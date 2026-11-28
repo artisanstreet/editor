@@ -7,15 +7,12 @@ use std::process::Command;
 
 pub fn emit() {
     println!("cargo:rerun-if-env-changed=ARTISAN_COMMIT");
-    for metadata in ["HEAD", "packed-refs"] {
-        watch_git_path(metadata);
-    }
-    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watch_git_path(&reference);
-    }
     let commit = match std::env::var("ARTISAN_COMMIT") {
         Ok(commit) if !commit.is_empty() => Some(commit),
-        Ok(_) | Err(_) => git(&["rev-parse", "--short=10", "HEAD"]),
+        Ok(_) | Err(_) => {
+            watch_git_head();
+            git(&["rev-parse", "--short=10", "HEAD"])
+        }
     };
     println!(
         "cargo:rustc-env=ARTISAN_COMMIT={}",
@@ -33,6 +30,15 @@ fn git(arguments: &[&str]) -> Option<String> {
             Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
         }
         Ok(_) | Err(_) => None,
+    }
+}
+
+fn watch_git_head() {
+    for metadata in ["HEAD", "packed-refs"] {
+        watch_git_path(metadata);
+    }
+    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watch_git_path(&reference);
     }
 }
 
