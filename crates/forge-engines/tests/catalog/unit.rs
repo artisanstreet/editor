@@ -138,7 +138,7 @@ fn a_corrupt_model_cache_is_an_error_not_an_absent_cache() {
 }
 
 fn recording(path: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = test_support::executable::package_dir()
         .join("transcripts")
         .join(path);
     std::fs::read_to_string(&path)

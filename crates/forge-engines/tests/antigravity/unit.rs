@@ -451,7 +451,7 @@ impl Replayed {
             .join(format!("agy{}", std::env::consts::EXE_SUFFIX));
         test_support::executable::install(&crate::fake_engine::binary(), &engine);
         std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            test_support::executable::package_dir()
                 .join("transcripts/replay/antigravity")
                 .join(format!("{case}.jsonl")),
             dir.path().join("transcript.jsonl"),

@@ -3,13 +3,13 @@
 mod tests {
     use artisan_paths::App;
     use std::net::{SocketAddr, TcpListener, TcpStream};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::{Command, Output};
     use std::time::Duration;
     use test_support::sandbox::{artisan_street, isolate};
 
     fn forge_binary() -> PathBuf {
-        let forge = Path::new(env!("CARGO_BIN_EXE_ae")).with_file_name("forge");
+        let forge = test_support::built_binary!("ae").with_file_name("forge");
         assert!(
             forge.is_file(),
             "{} is missing; build it first (`cargo build -p forge`)",
@@ -57,7 +57,7 @@ mod tests {
         }
 
         fn command(&self, action: &str) -> Command {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_ae"));
+            let mut command = Command::new(test_support::built_binary!("ae"));
             command.args(["forge", action]);
             isolate(&mut command, self.root.path());
             command

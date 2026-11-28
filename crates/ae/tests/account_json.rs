@@ -11,7 +11,7 @@ const ACCOUNT_ID: &str = "acct_test00000000000000000000";
 const EMAIL: &str = "op@example.invalid";
 
 fn ae() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_ae"))
+    Command::new(test_support::built_binary!("ae"))
 }
 
 fn isolated(command: &mut Command, home: &std::path::Path) -> std::io::Result<()> {
