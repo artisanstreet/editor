@@ -273,7 +273,7 @@ fn unrecorded_shapes(engine: EngineId, live: &Transcript) -> BTreeSet<String> {
 }
 
 fn recorded_shapes(engine: EngineId) -> BTreeSet<String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../forge-engines/transcripts");
+    let root = test_support::executable::package_dir().join("../forge-engines/transcripts");
     [
         root.join(engine.to_string()),
         root.join("replay").join(engine.to_string()),

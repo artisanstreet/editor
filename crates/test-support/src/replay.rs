@@ -46,7 +46,7 @@ fn reads_transcript(entry: &Path, example: &str) {
 
 #[must_use]
 fn transcript(engine: EngineId, case: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    crate::executable::package_dir()
         .join("../forge-engines/transcripts/replay")
         .join(engine.to_string())
         .join(format!("{case}.jsonl"))

@@ -8,3 +8,10 @@ failure-output = "final"
 
 [profile.ci]
 test-threads = "num-cpus"
+junit = { path = "junit.xml" }
+
+[profile.ci.archive]
+include = [
+    { path = "debug/examples", relative-to = "target", depth = 1, on-missing = "ignore" },
+    { path = "x86_64-pc-windows-gnu/debug/examples", relative-to = "target", depth = 1, on-missing = "ignore" },
+]

@@ -1,0 +1,52 @@
+name: Cargo target cache
+description: Restores or saves a job's Cargo target directory in R2 and backdates the sources it was built from
+inputs:
+  action:
+    description: restore or save
+    required: true
+  name:
+    description: The job's cache name
+    required: true
+  target:
+    description: The Cargo target directory
+    required: false
+    default: target
+runs:
+  using: composite
+  steps:
+    - name: ${{ inputs.action == 'save' && 'Save' || 'Restore' }} the build cache
+      shell: bash
+      env:
+        ACTION: ${{ inputs.action }}
+        NAME: ${{ inputs.name }}
+        TARGET: ${{ inputs.target }}
+        KEY: ${{ hashFiles('rust-toolchain.toml', 'flake.lock', '.cargo/config.toml') }}
+      run: |
+        set -euo pipefail
+        if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${SCCACHE_ENDPOINT:-}" ]]; then
+          echo "::warning::no R2 credentials, building without the target cache"
+          exit 0
+        fi
+        endpoint="$SCCACHE_ENDPOINT"
+        [[ "$endpoint" == http* ]] || endpoint="https://$endpoint"
+        object="s3://$SCCACHE_BUCKET/target/$NAME-$KEY.tar.zst"
+        s3() { aws --endpoint-url "$endpoint" --region auto s3 "$@"; }
+        case "$ACTION" in
+          restore)
+            mkdir -p "$TARGET"
+            if s3 cp --quiet "$object" - | zstd -d -T0 | tar -xP; then
+              echo "restored $object ($(du -sh "$TARGET" | cut -f1))"
+            else
+              echo "::notice::no build cache at $object yet"
+            fi
+            python3 src/mtimes.py restore "$TARGET"
+            ;;
+          save)
+            python3 src/mtimes.py record "$TARGET"
+            sources=("$HOME/.cargo/registry/index" "$HOME/.cargo/registry/cache" "$HOME/.cargo/git/db")
+            existing=()
+            for path in "$(realpath "$TARGET")" "${sources[@]}"; do [[ -e "$path" ]] && existing+=("$path"); done
+            tar -cP "${existing[@]}" | zstd -T0 -3 | s3 cp --quiet --expected-size 30000000000 - "$object"
+            echo "saved $object ($(du -sh "$TARGET" | cut -f1))"
+            ;;
+        esac

@@ -328,7 +328,7 @@ fn permissions_pick_auto_mode_or_skip_prompts() {
 
 #[test]
 fn transcripts() {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/transcripts/claude");
+    let directory = test_support::executable::package_dir().join("transcripts/claude");
     let mut files: Vec<_> = std::fs::read_dir(directory)
         .expect("transcripts directory")
         .map(|entry| entry.expect("entry").path())

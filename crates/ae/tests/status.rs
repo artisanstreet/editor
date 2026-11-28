@@ -88,7 +88,7 @@ async fn status(backend: Backend) -> Value {
     install_running_forge(dir.path(), control);
     let home = dir.path().to_owned();
     let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_ae"))
+        std::process::Command::new(test_support::built_binary!("ae"))
             .args(["status", "--json"])
             .env("HOME", home.join("home"))
             .env("XDG_DATA_HOME", home.join("data"))
@@ -147,7 +147,7 @@ fn status_reports_a_pid_file_it_cannot_read_instead_of_a_stopped_forge() {
     std::fs::write(forge.join("version"), "1.0.0\n").expect("write the Forge version");
     std::fs::write(data.join("forge.pid"), "forge\n").expect("write a damaged pid file");
 
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ae"))
+    let output = std::process::Command::new(test_support::built_binary!("ae"))
         .args(["status", "--json"])
         .env("HOME", dir.path().join("home"))
         .env("XDG_DATA_HOME", dir.path().join("data"))

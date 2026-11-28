@@ -169,9 +169,7 @@ fn binding_signatures_separate_roles_and_transcripts() {
 )]
 fn relay_vectors_reproduce_byte_exact() {
     let path = std::env::var("NOISE_FIXTURE_PATH").map_or_else(
-        |_unset| {
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/noise-xx.json")
-        },
+        |_unset| test_support::executable::package_dir().join("fixtures/noise-xx.json"),
         std::path::PathBuf::from,
     );
     let fixture: serde_json::Value =
