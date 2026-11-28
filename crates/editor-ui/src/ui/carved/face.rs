@@ -10,12 +10,12 @@ use crate::ui::theme::Oklch;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stop {
-    pub(crate) at: f32,
-    pub(crate) color: Oklch,
+    at: f32,
+    color: Oklch,
 }
 
 #[must_use]
-pub(crate) const fn stop(at: f32, color: Oklch) -> Stop {
+const fn stop(at: f32, color: Oklch) -> Stop {
     Stop { at, color }
 }
 
@@ -33,26 +33,26 @@ pub enum Fill {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
-    pub(crate) dx: f32,
-    pub(crate) dy: f32,
-    pub(crate) color: Oklch,
+    dx: f32,
+    dy: f32,
+    color: Oklch,
 }
 
 #[must_use]
-pub(crate) const fn line(dx: f32, dy: f32, color: Oklch) -> Line {
+const fn line(dx: f32, dy: f32, color: Oklch) -> Line {
     Line { dx, dy, color }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Face {
-    pub(crate) fill: Fill,
-    pub(crate) border: Option<Oklch>,
-    pub(crate) radius: f32,
-    pub(crate) lines: Vec<Line>,
+    fill: Fill,
+    border: Option<Oklch>,
+    radius: f32,
+    lines: Vec<Line>,
 }
 
 #[must_use]
-pub(crate) fn rgb(red: u8, green: u8, blue: u8) -> Oklch {
+fn rgb(red: u8, green: u8, blue: u8) -> Oklch {
     let [lightness, chroma, hue, _] = color::AlphaColor::<color::Srgb>::new([
         f32::from(red) / 255.0,
         f32::from(green) / 255.0,
@@ -65,7 +65,7 @@ pub(crate) fn rgb(red: u8, green: u8, blue: u8) -> Oklch {
 }
 
 #[must_use]
-pub(crate) fn horizon() -> Vec<Stop> {
+fn horizon() -> Vec<Stop> {
     vec![
         stop(0.0, rgb(0xc6, 0xdb, 0xf0)),
         stop(0.25, rgb(0x6f, 0x9b, 0xcb)),
@@ -75,7 +75,7 @@ pub(crate) fn horizon() -> Vec<Stop> {
 }
 
 #[must_use]
-pub(crate) fn pill() -> Vec<Stop> {
+fn pill() -> Vec<Stop> {
     vec![
         stop(0.0, rgb(0xc6, 0xdb, 0xf0)),
         stop(0.26, rgb(0x6f, 0x9b, 0xcb)),
@@ -85,7 +85,7 @@ pub(crate) fn pill() -> Vec<Stop> {
 }
 
 #[must_use]
-pub(crate) fn ember() -> Vec<Stop> {
+fn ember() -> Vec<Stop> {
     vec![
         stop(0.0, Oklch::new(0.86, 0.07, 20.0)),
         stop(0.25, Oklch::new(0.68, 0.16, 22.0)),
@@ -95,12 +95,12 @@ pub(crate) fn ember() -> Vec<Stop> {
 }
 
 #[must_use]
-pub(crate) fn navy_edge() -> Oklch {
+fn navy_edge() -> Oklch {
     rgb(0x0b, 0x16, 0x40)
 }
 
 #[must_use]
-pub(crate) fn sky_glint(alpha: f32) -> Oklch {
+fn sky_glint(alpha: f32) -> Oklch {
     rgb(220, 236, 255).with_alpha(alpha)
 }
 
@@ -257,7 +257,7 @@ impl Face {
     }
 
     #[must_use]
-    pub(crate) fn svg(&self, w: f32, h: f32) -> String {
+    fn svg(&self, w: f32, h: f32) -> String {
         let w = w.max(1.0);
         let h = h.max(1.0);
         let r = self.radius.min(w / 2.0).min(h / 2.0);
@@ -325,7 +325,7 @@ impl Face {
     }
 
     #[must_use]
-    pub(crate) fn item(&self, bounds: Rect) -> DisplayItem {
+    fn item(&self, bounds: Rect) -> DisplayItem {
         DisplayItem::GpuiSvg {
             bounds,
             source: Arc::<str>::from(self.svg(bounds.w, bounds.h)),
@@ -354,7 +354,7 @@ fn paint_of(color: Oklch) -> String {
 }
 
 #[must_use]
-pub(crate) fn rounded(left: f32, top: f32, width: f32, height: f32, radius: f32) -> String {
+fn rounded(left: f32, top: f32, width: f32, height: f32, radius: f32) -> String {
     let r = radius.min(width / 2.0).min(height / 2.0).max(0.0);
     let (right, bottom) = (left + width, top + height);
     format!(
@@ -367,7 +367,7 @@ pub(crate) fn rounded(left: f32, top: f32, width: f32, height: f32, radius: f32)
 }
 
 #[must_use]
-pub(crate) fn outline(carve: &Carve, w: f32, h: f32, radius: f32) -> String {
+fn outline(carve: &Carve, w: f32, h: f32, radius: f32) -> String {
     let (rim_top, rim_bottom, glint_top, glint_bottom) = if carve.dark {
         (
             super::black(0.52),

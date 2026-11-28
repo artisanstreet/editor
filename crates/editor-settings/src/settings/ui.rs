@@ -314,7 +314,7 @@ pub(crate) fn ruled(theme: &ArtisanTheme, block: Element) -> Element {
         .build()
 }
 
-pub(crate) fn card_box(theme: &ArtisanTheme, blocks: Vec<Element>) -> UiBox {
+fn card_box(theme: &ArtisanTheme, blocks: Vec<Element>) -> UiBox {
     let carve = Carve::of(theme);
     let rows = blocks.into_iter().enumerate().map(|(index, block)| {
         if index == 0 {

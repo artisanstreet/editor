@@ -114,7 +114,7 @@ impl Carve {
     }
 
     #[must_use]
-    pub(crate) fn press(&self) -> Vec<ShadowLayer> {
+    fn press(&self) -> Vec<ShadowLayer> {
         let alphas = if self.dark {
             [0.16, 0.10]
         } else {
@@ -173,17 +173,17 @@ impl Carve {
 }
 
 #[must_use]
-pub(crate) fn mix(from: Oklch, to: Oklch, amount: f32) -> Oklch {
+fn mix(from: Oklch, to: Oklch, amount: f32) -> Oklch {
     from.animate_to(to, amount)
 }
 
 #[must_use]
-pub(crate) fn black(alpha: f32) -> Oklch {
+fn black(alpha: f32) -> Oklch {
     BLACK.with_alpha(alpha)
 }
 
 #[must_use]
-pub(crate) fn white(alpha: f32) -> Oklch {
+fn white(alpha: f32) -> Oklch {
     WHITE.with_alpha(alpha)
 }
 
@@ -199,7 +199,7 @@ fn layer(dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: Oklch) ->
 }
 
 #[must_use]
-pub(crate) fn drop_shadow(dy: f32, blur: f32, spread: f32, color: Oklch) -> ShadowLayer {
+fn drop_shadow(dy: f32, blur: f32, spread: f32, color: Oklch) -> ShadowLayer {
     layer(0.0, dy, blur, spread, false, color)
 }
 
@@ -210,11 +210,11 @@ pub(crate) fn inner_shadow(dx: f32, dy: f32, blur: f32, spread: f32, color: Oklc
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Type {
-    pub(crate) size: f32,
-    pub(crate) line: f32,
-    pub(crate) weight: FontWeight,
-    pub(crate) tracking: f32,
-    pub(crate) mono: bool,
+    size: f32,
+    line: f32,
+    weight: FontWeight,
+    tracking: f32,
+    mono: bool,
 }
 
 impl Type {

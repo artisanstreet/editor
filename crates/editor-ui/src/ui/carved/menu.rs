@@ -17,10 +17,10 @@ const LABEL: Type = Type::sans(14.0, 21.0, 400);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuItem<V> {
-    pub(crate) value: V,
-    pub(crate) label: String,
-    pub(crate) icon: Icon,
-    pub(crate) danger: bool,
+    value: V,
+    label: String,
+    icon: Icon,
+    danger: bool,
 }
 
 impl<V> MenuItem<V> {
