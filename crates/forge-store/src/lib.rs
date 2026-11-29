@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
-use writer::{Durability, Job, Tx, Writer};
+use writer::{Job, Tx, Writer};
 
 pub use blobs::{
     BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError, InputImagesError,
@@ -596,7 +596,7 @@ fn recover_after_opening(
         Opened::Upgraded { from } => from,
     };
     writer
-        .transact(Durability::Background, |tx| tx.recover_threads(None))
+        .transact(|tx| tx.recover_threads(None))
         .map_err(OpenStoreError::Recover)?;
     let pending = |source| OpenStoreError::PendingRollback {
         database: database.to_owned(),
@@ -607,9 +607,7 @@ fn recover_after_opening(
     };
     if u32::try_from(from).is_ok_and(|from| from < rolled_back.found) {
         writer
-            .transact(Durability::Acknowledged, |tx| {
-                tx.record_rollback(&rolled_back)
-            })
+            .transact(|tx| tx.record_rollback(&rolled_back))
             .map_err(|source| OpenStoreError::RecordRollback {
                 database: database.to_owned(),
                 source,
@@ -1130,44 +1128,10 @@ impl Store {
         E: From<StorageError> + Send + 'static,
         F: FnOnce(&mut Tx<'_>) -> Result<R, E> + Send + 'static,
     {
-        self.write_with(Durability::Background, SMALL_WRITE_BYTES, job)
-            .await
+        self.write_carrying(SMALL_WRITE_BYTES, job).await
     }
 
     async fn write_carrying<R, E, F>(&self, bytes: usize, job: F) -> Result<R, E>
-    where
-        R: Send + 'static,
-        E: From<StorageError> + Send + 'static,
-        F: FnOnce(&mut Tx<'_>) -> Result<R, E> + Send + 'static,
-    {
-        self.write_with(Durability::Background, bytes, job).await
-    }
-
-    async fn write_acknowledged<R, E, F>(&self, job: F) -> Result<R, E>
-    where
-        R: Send + 'static,
-        E: From<StorageError> + Send + 'static,
-        F: FnOnce(&mut Tx<'_>) -> Result<R, E> + Send + 'static,
-    {
-        self.write_with(Durability::Acknowledged, SMALL_WRITE_BYTES, job)
-            .await
-    }
-
-    async fn write_acknowledged_carrying<R, E, F>(&self, bytes: usize, job: F) -> Result<R, E>
-    where
-        R: Send + 'static,
-        E: From<StorageError> + Send + 'static,
-        F: FnOnce(&mut Tx<'_>) -> Result<R, E> + Send + 'static,
-    {
-        self.write_with(Durability::Acknowledged, bytes, job).await
-    }
-
-    async fn write_with<R, E, F>(
-        &self,
-        durability: Durability,
-        bytes: usize,
-        job: F,
-    ) -> Result<R, E>
     where
         R: Send + 'static,
         E: From<StorageError> + Send + 'static,
@@ -1183,7 +1147,7 @@ impl Store {
         self.inner
             .jobs
             .send(Box::new(move |writer: &mut Writer| {
-                let outcome = writer.transact(durability, job);
+                let outcome = writer.transact(job);
                 drop(permit);
                 let _requester_gone = reply.send(outcome);
             }))

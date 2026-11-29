@@ -117,21 +117,6 @@ pub(crate) fn title_too_long(title: Option<&String>) -> Option<usize> {
         .filter(|bytes| *bytes > MAX_TITLE_BYTES)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Durability {
-    Acknowledged,
-    Background,
-}
-
-impl Durability {
-    const fn synchronous(self) -> &'static str {
-        match self {
-            Self::Acknowledged => "FULL",
-            Self::Background => "NORMAL",
-        }
-    }
-}
-
 pub(crate) struct Commits {
     pub(crate) count: Arc<AtomicU64>,
     pub(crate) committed: std::sync::mpsc::SyncSender<()>,
@@ -153,7 +138,6 @@ impl Commits {
 
 pub(crate) struct Writer {
     conn: Connection,
-    durability: Durability,
     head: Arc<AtomicU64>,
     events: Option<crate::feed::Feed>,
     hot: Arc<crate::hot::HotPages>,
@@ -172,12 +156,10 @@ impl Writer {
     ) -> Result<Self> {
         let seq = read::max_seq(&conn)?;
         head.store(seq, Ordering::Release);
-        let durability = Durability::Background;
-        conn.pragma_update(None, "synchronous", durability.synchronous())
+        conn.pragma_update(None, "synchronous", "NORMAL")
             .at("set the commit durability")?;
         Ok(Self {
             conn,
-            durability,
             head,
             events,
             hot,
@@ -199,35 +181,25 @@ impl Writer {
     pub(crate) fn transact_waiting_at_most<R, E: From<StorageError>>(
         &mut self,
         lock_wait: std::time::Duration,
-        durability: Durability,
         job: impl FnOnce(&mut Tx<'_>) -> Result<R, E>,
     ) -> Result<R, Attempt<E>> {
         ShortLockWait::begin(self, lock_wait)
             .map_err(|failure| Attempt::Failed(E::from(failure)))?
-            .attempt(durability, job)
+            .attempt(job)
     }
 
     pub(crate) fn transact<R, E: From<StorageError>>(
         &mut self,
-        durability: Durability,
         job: impl FnOnce(&mut Tx<'_>) -> Result<R, E>,
     ) -> Result<R, E> {
-        self.attempt(durability, job).map_err(Attempt::into_failure)
+        self.attempt(job).map_err(Attempt::into_failure)
     }
 
     fn attempt<R, E: From<StorageError>>(
         &mut self,
-        durability: Durability,
         job: impl FnOnce(&mut Tx<'_>) -> Result<R, E>,
     ) -> Result<R, Attempt<E>> {
         let failed = |failure: StorageError| Attempt::Failed(E::from(failure));
-        if self.durability != durability {
-            self.conn
-                .pragma_update(None, "synchronous", durability.synchronous())
-                .at("set the commit durability")
-                .map_err(failed)?;
-            self.durability = durability;
-        }
         let begun = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)

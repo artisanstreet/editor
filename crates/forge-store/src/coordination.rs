@@ -600,7 +600,7 @@ impl Store {
     ) -> Result<Record, CoordinationPutError> {
         let putting = caller.clone();
         let bytes = crate::encoded::len(&content);
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             let thread =
                 read::thread(tx, &caller)?.ok_or_else(|| CoordinationFailure::CallerGone {
                     thread: caller.clone(),
@@ -747,7 +747,7 @@ impl Store {
         update: Update,
     ) -> Result<Record, CoordinationUpdateError> {
         let (updating, record_id) = (caller.clone(), id.clone());
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let mut record =
                 get(tx, &id)?.ok_or_else(|| CoordinationFailure::NotFound { id: id.clone() })?;
             if record.revision != revision {
