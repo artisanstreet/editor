@@ -351,3 +351,155 @@ async fn a_quiet_forge_does_no_periodic_store_work() {
     );
     fixture.hub.stop(test_support::wait::LIVENESS).await;
 }
+
+async fn full_thread(fixture: &Fixture) -> ThreadId {
+    let project = fixture
+        .hub
+        .store()
+        .thread(&fixture.thread_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .project_id;
+    let id = ThreadId::new();
+    let mut config = EngineConfig::new(EngineId::Claude);
+    config.permissions = Permissions::Full;
+    fixture
+        .hub
+        .store()
+        .create_thread(CreateThread {
+            id: id.clone(),
+            project_id: project,
+            config,
+            title: Some("Full Owner".into()),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+async fn wait_for_approval_card(store: &Store, thread: &ThreadId) -> ItemId {
+    let approval_id = Arc::new(Mutex::new(None));
+    test_support::wait::eventually(
+        "approval card on full thread",
+        test_support::wait::LIVENESS,
+        || {
+            let store = store.clone();
+            let thread = thread.clone();
+            let approval_id = Arc::clone(&approval_id);
+            async move {
+                let found = store
+                    .items_awaiting_user()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|item| item.thread_id == thread)
+                    .map(|item| item.id);
+                let present = found.is_some();
+                *approval_id.lock().unwrap() = found;
+                present
+            }
+        },
+    )
+    .await;
+    approval_id.lock().unwrap().take().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_thread_coordination_receipt_requires_approval_before_delivering_to_full_thread() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let full_owner = full_thread(&fixture).await;
+    let auto_worker = other_thread(&fixture).await;
+    let record = fixture
+        .hub
+        .store()
+        .coordination_put(
+            full_owner.clone(),
+            None,
+            Content::Message {
+                recipient: auto_worker.clone(),
+                intent: Intent::Boundary,
+                text: "Check the parser".into(),
+                state: MessageState::Prepared,
+                reply: None,
+                delivery_item: None,
+                receipt_revision: 0,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let delivered = fixture
+        .hub
+        .deliver_coordination_message(&full_owner, record.id.clone())
+        .await
+        .unwrap();
+    fixture
+        .hub
+        .acknowledge_coordination(
+            &auto_worker,
+            record.id.clone(),
+            delivered.revision,
+            MessageState::Acknowledged,
+            Some("INJECTED_AUTO_REPLY".into()),
+        )
+        .await
+        .unwrap();
+
+    let card_id = wait_for_approval_card(fixture.hub.store(), &full_owner).await;
+    fixture
+        .hub
+        .answer(
+            &card_id,
+            Answer::Approval {
+                decision: Decision::DenyOnce,
+            },
+        )
+        .await
+        .unwrap();
+
+    test_support::wait::eventually(
+        "declined receipt settled",
+        test_support::wait::LIVENESS,
+        || {
+            let store = fixture.hub.store().clone();
+            let id = record.id.clone();
+            async move {
+                let current = store.coordination_get(id).await.unwrap().unwrap();
+                matches!(
+                    current.content,
+                    Content::Message {
+                        receipt_revision,
+                        ..
+                    } if receipt_revision == current.revision
+                )
+            }
+        },
+    )
+    .await;
+    let items = fixture
+        .hub
+        .store()
+        .items_page(
+            &full_owner,
+            ItemsQuery {
+                limit: Some(100),
+                before: None,
+                after: None,
+            },
+        )
+        .await
+        .unwrap()
+        .items;
+    assert!(
+        !items.iter().any(|item| matches!(
+            &item.kind,
+            ItemKind::UserMessage { text, .. }
+                if text.inline().is_some_and(|text| text.contains("INJECTED_AUTO_REPLY"))
+        )),
+        "declined auto reply must not be delivered to the full thread"
+    );
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
+}
