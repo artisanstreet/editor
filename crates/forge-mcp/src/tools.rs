@@ -449,7 +449,7 @@ fn host_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_host",
-            description: "Pairs the Editor with a Forge: kind this_computer, wsl (with distro), or remote (with address, code and fingerprint, which `ae pair` shows on the other machine; ask the user for them).",
+            description: "Pairs the Editor with a Forge: kind this_computer, wsl (with distro), or remote (with address, code and fingerprint, which `ae pair` shows on the other machine; ask the user for them). Asks the user first.",
             properties: || {
                 json!({
                     "kind": { "type": "string", "enum": ["this_computer", "wsl", "remote"] },
@@ -499,7 +499,7 @@ fn project_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_project",
-            description: "Adds a folder on this host as a project.",
+            description: "Adds a folder on this host as a project. Asks the user first.",
             properties: || json!({ "path": { "type": "string" }, "name": { "type": "string" } }),
             required: &["path"],
             output_schema: None,
@@ -589,7 +589,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "install_skill",
-            description: "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. `replace` updates a skill of the same name and asks the user first.",
+            description: "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. Asks the user first; `replace` updates a skill of the same name.",
             properties: || {
                 json!({
                     "path": { "type": "string", "description": "Absolute path of the skill folder" },
@@ -1540,6 +1540,22 @@ pub(crate) async fn call(
             }
             let add: Add = args(arguments)?;
             let navigate_user = add.navigate_user;
+            let host_detail = match (
+                add.kind.as_str(),
+                add.distro.as_deref(),
+                add.address.as_deref(),
+            ) {
+                ("wsl", Some(distro), _) => format!("WSL host {distro}"),
+                ("remote", _, Some(address)) => format!("remote host {address}"),
+                _ => format!("{} host", add.kind),
+            };
+            approve(
+                hub,
+                caller,
+                name,
+                format!("Pair the Editor with {host_detail}"),
+            )
+            .await?;
             let call = EditorCall::HostAdd {
                 kind: add.kind,
                 distro: add.distro,
@@ -1615,6 +1631,13 @@ pub(crate) async fn call(
             if !std::path::Path::new(&add.path).is_dir() {
                 return Err(Refused(format!("{} is not a folder on this host.", add.path)).into());
             }
+            approve(
+                hub,
+                caller,
+                name,
+                format!("Add {} as a project in Artisan", add.path),
+            )
+            .await?;
             let project = store
                 .create_project(artisan_api::CreateProject {
                     id: ProjectId::new(),
@@ -1868,15 +1891,12 @@ pub(crate) async fn call(
                 replace: bool,
             }
             let install: Install = args(arguments)?;
-            if install.replace {
-                approve(
-                    hub,
-                    caller,
-                    name,
-                    format!("Replace a skill with the one in {}", install.path),
-                )
-                .await?;
-            }
+            let description = if install.replace {
+                format!("Replace a skill with the one in {}", install.path)
+            } else {
+                format!("Install the skill in {} for every harness", install.path)
+            };
+            approve(hub, caller, name, description).await?;
             let skill = hub
                 .extensions()
                 .install_skill(install.path.into(), install.replace)
