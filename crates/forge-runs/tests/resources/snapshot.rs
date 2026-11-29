@@ -440,3 +440,17 @@ async fn a_reply_keeps_the_file_as_it_was_when_the_reply_was_published() {
     };
     assert_eq!(kept(&fixture, &item, &written).await, b"as replied");
 }
+
+#[test]
+fn svg_detection_requires_an_svg_root_element() {
+    use crate::resources::is_svg;
+    assert!(is_svg(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"));
+    assert!(is_svg(
+        b"\xEF\xBB\xBF  <?xml version=\"1.0\"?><!-- icon --><svg/>"
+    ));
+    assert!(is_svg(b"<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg></svg>"));
+    assert!(!is_svg(b"<html><body><svg></svg></body></html>"));
+    assert!(!is_svg(b"<!DOCTYPE html><svg></svg>"));
+    assert!(!is_svg(b"<svgfoo></svgfoo>"));
+    assert!(!is_svg(b"not an image"));
+}
