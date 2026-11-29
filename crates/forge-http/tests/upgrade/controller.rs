@@ -66,3 +66,63 @@ async fn the_first_gateway_sweeps_leftovers_before_any_backend_runs() {
     );
     drop(bound);
 }
+
+fn held_gateway_lock(registry: &Registry) -> File {
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(registry.root().join("gateway.lock"))
+        .unwrap();
+    held.try_lock_exclusive().unwrap();
+    held
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_waits_for_the_stopping_gateway_instead_of_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::ServeConfig {
+        data_dir: dir.path().to_path_buf(),
+        listen: "127.0.0.1:0".parse().unwrap(),
+    };
+    let registry = Registry::open(dir.path()).unwrap();
+    let stopping = held_gateway_lock(&registry);
+
+    let starting = tokio::spawn({
+        let registry = Registry::open(dir.path()).unwrap();
+        async move { binding(&config, &registry, None).await.map(drop) }
+    });
+    tokio::time::advance(Duration::from_secs(20)).await;
+    assert!(
+        !starting.is_finished(),
+        "the new gateway gave up while the previous one was still stopping"
+    );
+    drop(stopping);
+
+    starting
+        .await
+        .unwrap()
+        .expect("the new gateway did not start once the previous one had stopped");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gateway_that_never_stops_fails_the_restart_with_how_long_it_waited() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::ServeConfig {
+        data_dir: dir.path().to_path_buf(),
+        listen: "127.0.0.1:0".parse().unwrap(),
+    };
+    let registry = Registry::open(dir.path()).unwrap();
+    let _stuck = held_gateway_lock(&registry);
+
+    let failure = binding(&config, &registry, None)
+        .await
+        .map(drop)
+        .unwrap_err();
+
+    assert!(
+        matches!(failure, BindingError::Locked { waited, .. } if waited >= Duration::from_secs(60)),
+        "expected a lock failure after the grace period, got {failure}"
+    );
+}

@@ -287,8 +287,12 @@ pub enum BindingError {
         #[source]
         source: std::io::Error,
     },
-    #[error("another Forge gateway is running")]
-    Locked(#[source] std::io::Error),
+    #[error("another Forge gateway was still running {waited:?} after this one started")]
+    Locked {
+        waited: Duration,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("list the generations")]
     Peers(#[source] RegistryFileError),
     #[error("retire the unused registry entries")]
@@ -319,6 +323,33 @@ pub enum BindingError {
         #[source]
         source: std::io::Error,
     },
+}
+
+const PREVIOUS_GATEWAY_GRACE: Duration = Duration::from_secs(60);
+const GATEWAY_LOCK_RETRY: Duration = Duration::from_millis(250);
+
+async fn take_gateway_lock(lock: &File) -> Result<(), BindingError> {
+    let contended = fs2::lock_contended_error().raw_os_error();
+    let started = tokio::time::Instant::now();
+    let mut announced = false;
+    loop {
+        let source = match lock.try_lock_exclusive() {
+            Ok(()) => return Ok(()),
+            Err(source) => source,
+        };
+        let waited = started.elapsed();
+        if source.raw_os_error() != contended || waited >= PREVIOUS_GATEWAY_GRACE {
+            return Err(BindingError::Locked { waited, source });
+        }
+        if !announced {
+            tracing::info!(
+                grace = ?PREVIOUS_GATEWAY_GRACE,
+                "the previous Forge gateway is still stopping; waiting for it"
+            );
+            announced = true;
+        }
+        tokio::time::sleep(GATEWAY_LOCK_RETRY).await;
+    }
 }
 
 async fn binding(
@@ -360,7 +391,7 @@ async fn binding(
             path: lock_path,
             source,
         })?;
-    lock.try_lock_exclusive().map_err(BindingError::Locked)?;
+    take_gateway_lock(&lock).await?;
     if registry.peers().map_err(BindingError::Peers)?.is_empty() {
         registry.retire_unused().map_err(BindingError::Retire)?;
         let exclusive = crate::lock_data_dir(&config.data_dir)?;
