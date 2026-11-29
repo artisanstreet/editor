@@ -198,3 +198,113 @@ async fn a_sign_in_the_editor_started_without_a_link_fails_instead_of_offering_a
     assert_eq!(result["isError"], json!(true), "{reply}");
     assert!(!result.to_string().contains("the link is"), "{reply}");
 }
+
+async fn decline_next_approval(hub: &Hub, store: &Store) {
+    let pending_id = std::sync::Arc::new(std::sync::Mutex::new(None));
+    test_support::wait::eventually("approval card to appear", Duration::from_secs(10), || {
+        let store = store.clone();
+        let pending_id = std::sync::Arc::clone(&pending_id);
+        async move {
+            let found = store
+                .items_awaiting_user()
+                .await
+                .expect("read awaiting items")
+                .into_iter()
+                .next()
+                .map(|item| item.id);
+            let present = found.is_some();
+            *pending_id.lock().expect("pending lock") = found;
+            present
+        }
+    })
+    .await;
+    let item_id = pending_id
+        .lock()
+        .expect("pending lock")
+        .take()
+        .expect("pending approval id");
+    hub.answer(
+        &item_id,
+        artisan_api::Answer::Approval {
+            decision: artisan_api::Decision::DenyOnce,
+        },
+    )
+    .await
+    .expect("answer approval");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installing_a_new_skill_or_adding_a_project_or_host_requires_user_approval_in_auto_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let skill_dir = directory.path().join("my-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: my-skill\ndescription: test\n---\nInstructions\n",
+    )
+    .unwrap();
+    let project_dir = directory.path().join("added-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+
+    let store = Store::open(&directory.path().join("store")).unwrap();
+    let project = ProjectId::new();
+    store
+        .create_project(CreateProject {
+            id: project.clone(),
+            path: "/repo".into(),
+            name: Some("editor".into()),
+        })
+        .await
+        .unwrap();
+    let thread = ThreadId::new();
+    store
+        .create_thread(CreateThread {
+            id: thread.clone(),
+            project_id: project,
+            config: EngineConfig::new(EngineId::Claude),
+            title: Some("Auto".into()),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let hub = Hub::new(
+        store.clone(),
+        Engines::new(directory.path()),
+        directory.path().to_path_buf(),
+    );
+    let mcp = ArtisanMcp::new(hub.clone());
+
+    for (name, arguments) in [
+        (
+            "install_skill",
+            json!({"path": skill_dir.to_string_lossy()}),
+        ),
+        (
+            "add_project",
+            json!({"path": project_dir.to_string_lossy()}),
+        ),
+        ("add_host", json!({"kind": "this_computer"})),
+    ] {
+        let mcp = mcp.clone();
+        let thread = thread.clone();
+        let calling = tokio::spawn(async move {
+            server::handle(
+                &mcp,
+                &forge_runs::GatewayCaller {
+                    thread,
+                    ended: tokio_util::sync::CancellationToken::new(),
+                    acting: forge_runs::Acting::Run {
+                        stopped: tokio_util::sync::CancellationToken::new(),
+                    },
+                },
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+            )
+            .await
+        });
+        decline_next_approval(&hub, &store).await;
+        let reply = calling.await.unwrap().unwrap();
+        assert_eq!(reply["result"]["isError"], json!(true), "{name}: {reply}");
+    }
+    hub.shutdown();
+}
