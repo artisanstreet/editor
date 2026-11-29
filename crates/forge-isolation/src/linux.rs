@@ -401,6 +401,13 @@ pub fn protect_forge() -> Vec<Outcome> {
     outcomes
 }
 
+pub(crate) fn keep_resident() -> Outcome {
+    Outcome::of(
+        "Forge's code stays in RAM when the page cache is dropped or reclaimed",
+        rustix::mm::mlockall(rustix::mm::MlockAllFlags::CURRENT),
+    )
+}
+
 fn share(layout: &Layout) -> [Outcome; 4] {
     let memory = enable(layout, Controller::Memory);
     let ceiling = std::fs::read_to_string("/proc/meminfo")

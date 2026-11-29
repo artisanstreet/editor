@@ -31,7 +31,9 @@ impl Outcome {
 
 #[cfg(target_os = "linux")]
 pub fn protect_forge() -> Vec<Outcome> {
-    linux::protect_forge()
+    let mut outcomes = linux::protect_forge();
+    outcomes.push(linux::keep_resident());
+    outcomes
 }
 
 #[cfg(windows)]
