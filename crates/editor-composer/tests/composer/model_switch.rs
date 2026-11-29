@@ -9,7 +9,10 @@ fn antigravity() -> EngineStatus {
             version: "1.5.14".into(),
             update: None,
         },
-        sign_in: artisan_api::SignInState::SignedIn { account: None },
+        sign_in: artisan_api::SignInState::SignedIn {
+            account: None,
+            plan: None,
+        },
         models: std::sync::Arc::from([
             artisan_api::Model {
                 id: "gemini-4-neon".into(),
