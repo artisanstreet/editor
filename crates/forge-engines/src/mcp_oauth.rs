@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::hash::{Hash as _, Hasher as _};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs as _};
+use std::sync::Arc;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -14,15 +16,53 @@ const MAX_EXPIRES_IN_SECONDS: u64 = 10 * 365 * 24 * 60 * 60;
 
 #[derive(Clone, Debug)]
 pub struct Http {
-    fetch: reqwest::Client,
-    post: reqwest::Client,
+    fetch_loopback: reqwest::Client,
+    post_loopback: reqwest::Client,
+    fetch_remote: reqwest::Client,
+    post_remote: reqwest::Client,
 }
 
-fn client(policy: reqwest::redirect::Policy) -> reqwest::Client {
-    reqwest::Client::builder()
+struct PublicOnlyResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses = tokio::task::spawn_blocking(move || {
+                (host.as_str(), 0)
+                    .to_socket_addrs()
+                    .map(Iterator::collect::<Vec<SocketAddr>>)
+            })
+            .await
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
+            if addresses.is_empty()
+                || addresses
+                    .iter()
+                    .any(|address| is_non_public_ip(address.ip()))
+            {
+                return Err(Box::<dyn std::error::Error + Send + Sync>::from(
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "host resolves to a non-public address",
+                    ),
+                ));
+            }
+            let addrs: reqwest::dns::Addrs = Box::new(addresses.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+fn client(policy: reqwest::redirect::Policy, public_only: bool) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
         .user_agent(concat!("artisan-forge/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
-        .redirect(policy)
+        .redirect(policy);
+    if public_only {
+        builder = builder.dns_resolver(Arc::new(PublicOnlyResolver));
+    }
+    builder
         .build()
         .expect("invariant: the OAuth HTTP client builds with the default TLS backend")
 }
@@ -30,30 +70,54 @@ fn client(policy: reqwest::redirect::Policy) -> reqwest::Client {
 impl Http {
     #[must_use]
     pub fn new() -> Self {
-        let fetch = reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= MAX_REDIRECTS || !is_secure(attempt.url()) {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        });
-        let post = reqwest::redirect::Policy::custom(|attempt| {
-            let same_origin = attempt
-                .previous()
-                .first()
-                .is_some_and(|first| first.origin() == attempt.url().origin());
-            if attempt.previous().len() >= MAX_REDIRECTS
-                || !is_secure(attempt.url())
-                || !same_origin
-            {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        });
+        let fetch_policy = |allow_loopback: bool| {
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= MAX_REDIRECTS
+                    || !is_allowed_url(attempt.url(), allow_loopback)
+                {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            })
+        };
+        let post_policy = |allow_loopback: bool| {
+            reqwest::redirect::Policy::custom(move |attempt| {
+                let same_origin = attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|first| first.origin() == attempt.url().origin());
+                if attempt.previous().len() >= MAX_REDIRECTS
+                    || !is_allowed_url(attempt.url(), allow_loopback)
+                    || !same_origin
+                {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            })
+        };
         Self {
-            fetch: client(fetch),
-            post: client(post),
+            fetch_loopback: client(fetch_policy(true), false),
+            post_loopback: client(post_policy(true), false),
+            fetch_remote: client(fetch_policy(false), true),
+            post_remote: client(post_policy(false), true),
+        }
+    }
+
+    const fn fetch_client(&self, allow_loopback: bool) -> &reqwest::Client {
+        if allow_loopback {
+            &self.fetch_loopback
+        } else {
+            &self.fetch_remote
+        }
+    }
+
+    const fn post_client(&self, allow_loopback: bool) -> &reqwest::Client {
+        if allow_loopback {
+            &self.post_loopback
+        } else {
+            &self.post_remote
         }
     }
 }
@@ -157,17 +221,39 @@ pub enum InsecureUrl {
     },
     #[error("{url} isn't HTTPS")]
     NotHttps { url: ShownUrl },
+    #[error("{url} points to a local or private network address")]
+    NonPublic { url: ShownUrl },
+}
+
+impl SecureUrl {
+    fn parse_for(value: &str, allow_loopback: bool) -> Result<Self, InsecureUrl> {
+        let url = Url::parse(value).map_err(|source| InsecureUrl::Invalid {
+            value: ShownUrl::unparsed(value),
+            source,
+        })?;
+        Self::check(url, allow_loopback)
+    }
+
+    fn check(url: Url, allow_loopback: bool) -> Result<Self, InsecureUrl> {
+        if !is_secure(&url) {
+            return Err(InsecureUrl::NotHttps {
+                url: ShownUrl::of(&url),
+            });
+        }
+        if !allow_loopback && !is_allowed_url(&url, false) {
+            return Err(InsecureUrl::NonPublic {
+                url: ShownUrl::of(&url),
+            });
+        }
+        Ok(Self(Box::new(url)))
+    }
 }
 
 impl TryFrom<String> for SecureUrl {
     type Error = InsecureUrl;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let url = Url::parse(&value).map_err(|source| InsecureUrl::Invalid {
-            value: ShownUrl::unparsed(&value),
-            source,
-        })?;
-        Self::try_from(url)
+        Self::parse_for(&value, true)
     }
 }
 
@@ -175,13 +261,7 @@ impl TryFrom<Url> for SecureUrl {
     type Error = InsecureUrl;
 
     fn try_from(url: Url) -> Result<Self, Self::Error> {
-        if is_secure(&url) {
-            Ok(Self(Box::new(url)))
-        } else {
-            Err(InsecureUrl::NotHttps {
-                url: ShownUrl::of(&url),
-            })
-        }
+        Self::check(url, true)
     }
 }
 
@@ -191,16 +271,71 @@ impl From<SecureUrl> for String {
     }
 }
 
+const fn is_non_public_v4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_non_public_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_non_public_v4(v4);
+            }
+            let segments = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn is_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => {
+            domain.eq_ignore_ascii_case("localhost")
+                || domain.to_ascii_lowercase().ends_with(".localhost")
+        }
+        None => false,
+    }
+}
+
 fn is_secure(url: &Url) -> bool {
     match url.scheme() {
         "https" => true,
-        "http" => match url.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-            None => false,
-        },
+        "http" => is_loopback_host(url),
         _ => false,
+    }
+}
+
+fn is_allowed_url(url: &Url, allow_loopback: bool) -> bool {
+    if !is_secure(url) {
+        return false;
+    }
+    if allow_loopback {
+        return true;
+    }
+    if url.scheme() != "https" || is_loopback_host(url) {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => !is_non_public_v4(ip),
+        Some(url::Host::Ipv6(ip)) => !is_non_public_ip(IpAddr::V6(ip)),
+        Some(url::Host::Domain(_)) => true,
+        None => false,
     }
 }
 
@@ -569,8 +704,9 @@ pub async fn probe(
         url: ShownUrl::unparsed(server_url),
         source,
     })?;
+    let allow_loopback = is_loopback_host(&url);
     let mut request = http
-        .post
+        .post_client(allow_loopback)
         .post(url.clone())
         .timeout(TIMEOUT)
         .header(header::CONTENT_TYPE, "application/json")
@@ -656,6 +792,15 @@ pub enum DiscoveryError {
         claimed: ShownUrl,
     },
     #[error(
+        "authorization server {issuer} for MCP server {server} names {field} on another origin ({endpoint})"
+    )]
+    ForeignEndpoint {
+        server: String,
+        field: &'static str,
+        issuer: SecureUrl,
+        endpoint: SecureUrl,
+    },
+    #[error(
         "authorization server {issuer} for MCP server {server} doesn't support PKCE with S256, which MCP requires"
     )]
     NoPkce { server: String, issuer: SecureUrl },
@@ -684,7 +829,8 @@ async fn discover(
     server_url: &Url,
     challenge: &str,
 ) -> Result<Option<Discovery>, DiscoveryError> {
-    let secure_server = SecureUrl::try_from(server_url.clone()).map_err(|source| {
+    let allow_loopback = is_loopback_host(server_url);
+    let secure_server = SecureUrl::check(server_url.clone(), allow_loopback).map_err(|source| {
         DiscoveryError::InsecureServer {
             server: server.to_owned(),
             source,
@@ -693,7 +839,7 @@ async fn discover(
     let origin = server_url.origin().ascii_serialization();
     let path = server_url.path().trim_end_matches('/');
     let endpoint = |field: &'static str, value: String| {
-        SecureUrl::try_from(value).map_err(|source| DiscoveryError::Endpoint {
+        SecureUrl::parse_for(&value, allow_loopback).map_err(|source| DiscoveryError::Endpoint {
             server: server.to_owned(),
             field,
             source,
@@ -714,7 +860,7 @@ async fn discover(
         format!("{origin}/.well-known/oauth-protected-resource"),
     )?);
     let resource_metadata: Option<ResourceMetadata> =
-        first_document(http, server, &candidates).await?;
+        first_document(http, server, &candidates, allow_loopback).await?;
     let (resource, issuer, scopes) = match resource_metadata {
         Some(metadata) => (
             match metadata.resource {
@@ -739,16 +885,40 @@ async fn discover(
     let Some(metadata) = first_document::<AuthorizationMetadata>(
         http,
         server,
-        &authorization_metadata_urls(&issuer).map_err(|source| DiscoveryError::Endpoint {
-            server: server.to_owned(),
-            field: "issuer",
-            source,
+        &authorization_metadata_urls(&issuer, allow_loopback).map_err(|source| {
+            DiscoveryError::Endpoint {
+                server: server.to_owned(),
+                field: "issuer",
+                source,
+            }
         })?,
+        allow_loopback,
     )
     .await?
     else {
         return Ok(None);
     };
+    build_discovery(
+        server,
+        issuer,
+        resource,
+        &metadata,
+        challenge,
+        scopes,
+        allow_loopback,
+    )
+    .map(Some)
+}
+
+fn build_discovery(
+    server: &str,
+    issuer: SecureUrl,
+    resource: SecureUrl,
+    metadata: &AuthorizationMetadata,
+    challenge: &str,
+    scopes: Option<String>,
+    allow_loopback: bool,
+) -> Result<Discovery, DiscoveryError> {
     if !same_issuer(&metadata.issuer, &issuer) {
         return Err(DiscoveryError::IssuerMismatch {
             server: server.to_owned(),
@@ -764,23 +934,68 @@ async fn discover(
             issuer,
         });
     }
+    let authorization_endpoint = same_origin_endpoint(
+        server,
+        &issuer,
+        "authorization_endpoint",
+        &metadata.authorization_endpoint,
+        allow_loopback,
+    )?;
+    let token_endpoint = same_origin_endpoint(
+        server,
+        &issuer,
+        "token_endpoint",
+        &metadata.token_endpoint,
+        allow_loopback,
+    )?;
+    let registration_endpoint = metadata
+        .registration_endpoint
+        .as_deref()
+        .map(|registration| {
+            same_origin_endpoint(
+                server,
+                &issuer,
+                "registration_endpoint",
+                registration,
+                allow_loopback,
+            )
+        })
+        .transpose()?;
     let scope = param(challenge, "scope")
         .or(scopes)
         .filter(|scope| !scope.trim().is_empty());
-    Ok(Some(Discovery {
+    Ok(Discovery {
         issuer,
         resource,
-        authorization_endpoint: endpoint(
-            "authorization_endpoint",
-            metadata.authorization_endpoint,
-        )?,
-        token_endpoint: endpoint("token_endpoint", metadata.token_endpoint)?,
-        registration_endpoint: metadata
-            .registration_endpoint
-            .map(|registration| endpoint("registration_endpoint", registration))
-            .transpose()?,
+        authorization_endpoint,
+        token_endpoint,
+        registration_endpoint,
         scope,
-    }))
+    })
+}
+
+fn same_origin_endpoint(
+    server: &str,
+    issuer: &SecureUrl,
+    field: &'static str,
+    value: &str,
+    allow_loopback: bool,
+) -> Result<SecureUrl, DiscoveryError> {
+    let parsed =
+        SecureUrl::parse_for(value, allow_loopback).map_err(|source| DiscoveryError::Endpoint {
+            server: server.to_owned(),
+            field,
+            source,
+        })?;
+    if parsed.url().origin() != issuer.url().origin() {
+        return Err(DiscoveryError::ForeignEndpoint {
+            server: server.to_owned(),
+            field,
+            issuer: issuer.clone(),
+            endpoint: parsed,
+        });
+    }
+    Ok(parsed)
 }
 
 fn covers(resource: &Url, server: &Url) -> bool {
@@ -796,7 +1011,10 @@ fn same_issuer(claimed: &str, issuer: &SecureUrl) -> bool {
     claimed.trim_end_matches('/') == issuer.as_str().trim_end_matches('/')
 }
 
-fn authorization_metadata_urls(issuer: &SecureUrl) -> Result<Vec<SecureUrl>, InsecureUrl> {
+fn authorization_metadata_urls(
+    issuer: &SecureUrl,
+    allow_loopback: bool,
+) -> Result<Vec<SecureUrl>, InsecureUrl> {
     let origin = issuer.url().origin().ascii_serialization();
     let path = issuer.url().path().trim_end_matches('/');
     let candidates = if path.is_empty() {
@@ -811,17 +1029,21 @@ fn authorization_metadata_urls(issuer: &SecureUrl) -> Result<Vec<SecureUrl>, Ins
             format!("{origin}{path}/.well-known/openid-configuration"),
         ]
     };
-    candidates.into_iter().map(SecureUrl::try_from).collect()
+    candidates
+        .into_iter()
+        .map(|candidate| SecureUrl::parse_for(&candidate, allow_loopback))
+        .collect()
 }
 
 async fn first_document<T: serde::de::DeserializeOwned>(
     http: &Http,
     server: &str,
     candidates: &[SecureUrl],
+    allow_loopback: bool,
 ) -> Result<Option<T>, DiscoveryError> {
     for candidate in candidates {
         let answer = send(
-            http.fetch
+            http.fetch_client(allow_loopback)
                 .get(candidate.url().clone())
                 .header(header::ACCEPT, "application/json"),
             candidate.url(),
@@ -938,8 +1160,9 @@ pub async fn register(
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
     });
+    let allow_loopback = is_loopback_host(discovery.issuer.url());
     let answer: RegistrationAnswer = send(
-        http.post
+        http.post_client(allow_loopback)
             .post(endpoint.url().clone())
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json")
@@ -1144,8 +1367,9 @@ async fn tokens(
 ) -> Result<Tokens, TokenError> {
     let issuer = || discovery.issuer.clone();
     let endpoint = discovery.token_endpoint.url();
+    let allow_loopback = is_loopback_host(discovery.issuer.url());
     let answer = send(
-        http.post
+        http.post_client(allow_loopback)
             .post(endpoint.clone())
             .header(header::ACCEPT, "application/json")
             .form(form),

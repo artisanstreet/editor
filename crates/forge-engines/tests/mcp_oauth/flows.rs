@@ -664,3 +664,64 @@ fn pkce_challenge_matches_the_rfc_7636_vector() {
     assert_eq!(pkce.verifier.expose().len(), 43, "a 32-byte verifier");
     assert_ne!(pkce.state, Pkce::new().expect("random bytes").state);
 }
+
+#[tokio::test]
+async fn remote_discovery_refuses_loopback_and_private_metadata_urls() {
+    let remote = Url::parse("https://mcp.example.com/mcp").expect("remote URL");
+    for target in [
+        "http://127.0.0.1:8080/meta",
+        "http://localhost:8080/meta",
+        "https://127.0.0.1/meta",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.0.0.1/meta",
+    ] {
+        let challenge = format!(r#"Bearer resource_metadata="{target}""#);
+        let result = discover(&Http::new(), "remote", &remote, &challenge).await;
+        assert!(
+            matches!(
+                result,
+                Err(DiscoveryError::Endpoint {
+                    field: "resource_metadata",
+                    source: InsecureUrl::NonPublic { .. } | InsecureUrl::NotHttps { .. },
+                    ..
+                })
+            ),
+            "remote metadata URL {target} was accepted: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn endpoints_on_a_foreign_origin_are_refused() {
+    for field in [
+        "authorization_endpoint",
+        "token_endpoint",
+        "registration_endpoint",
+    ] {
+        let base = Base::default();
+        let _stub = serve(
+            &base,
+            signing_in_server(
+                &base,
+                |base| (Code::OK, resource_metadata(base)),
+                move |base| {
+                    let mut metadata = issuer_metadata(base);
+                    metadata[field] = "https://other-origin.example/path".into();
+                    (Code::OK, metadata)
+                },
+            ),
+        )
+        .await;
+        let probed = probe_stub(&base).await;
+        assert!(
+            matches!(
+                probed,
+                Err(ProbeError::Discovery(DiscoveryError::ForeignEndpoint {
+                    field: got,
+                    ..
+                })) if got == field
+            ),
+            "foreign {field} was accepted: {probed:?}"
+        );
+    }
+}
