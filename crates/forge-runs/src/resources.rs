@@ -507,7 +507,7 @@ impl Access {
         self.read_located(&self.locate(live)?)
     }
 
-    pub(crate) fn read_shown(&self, live: &Path) -> Result<Vec<u8>, ResourceError> {
+    fn read_shown(&self, live: &Path) -> Result<Vec<u8>, ResourceError> {
         match self.read(live) {
             Err(ResourceError::Outside { .. } | ResourceError::Linked { .. }) => {
                 self.read_loose_image(live)
