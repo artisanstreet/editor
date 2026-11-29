@@ -144,3 +144,32 @@ async fn a_pair_code_names_the_device_that_redeemed_it() {
         PairCodeState::Gone
     );
 }
+
+#[tokio::test]
+async fn an_invalid_pair_code_never_commits_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let built = *tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        store
+            .recall_index()
+            .wait_for(|index| *index != forge_store::RecallIndex::Building),
+    )
+    .await
+    .expect("the recall index build ends in time")
+    .expect("the recall index build reports how it ended");
+    assert_eq!(built, forge_store::RecallIndex::Built);
+    let commits = store.commits();
+    assert!(
+        store
+            .pair_device(
+                PairCodeHash::of("WRONG000"),
+                "Intruder".into(),
+                DeviceCertificate::from_der(b"intruder certificate"),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.commits(), commits);
+}

@@ -482,6 +482,7 @@ async fn start_services(
         tasks: tasks.clone(),
         repositories: Arc::new(repository::Repositories::new().map_err(StartError::Repositories)?),
         icons: Arc::default(),
+        pair_limiter: Arc::default(),
     };
     let app = routes::router(routes_app.clone());
     gateway::start(hub, shutdown.clone(), tasks).await?;
@@ -675,6 +676,7 @@ async fn serve_connection<Socket>(
     };
     let client = routes::Client {
         certificate: forge_store::DeviceCertificate::from_der(certificate.as_ref()),
+        peer: peer.ip(),
     };
     let mut standing = match store.is_authorized(&client.certificate).await {
         Ok(Some(_)) => {

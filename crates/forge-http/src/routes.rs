@@ -32,11 +32,76 @@ pub(crate) struct App {
     pub tasks: tokio_util::task::TaskTracker,
     pub repositories: Arc<crate::repository::Repositories>,
     pub icons: Arc<crate::repository::Icons>,
+    pub pair_limiter: Arc<PairLimiter>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Client {
     pub certificate: forge_store::DeviceCertificate,
+    pub peer: std::net::IpAddr,
+}
+
+const PAIR_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+const PAIR_PER_PEER: usize = 5;
+const PAIR_GLOBAL: usize = 20;
+const PAIR_MAX_PEERS: usize = 1024;
+
+#[derive(Default)]
+pub(crate) struct PairLimiter {
+    state: std::sync::Mutex<PairAttempts>,
+}
+
+#[derive(Default)]
+struct PairAttempts {
+    global: std::collections::VecDeque<std::time::Instant>,
+    by_peer:
+        std::collections::HashMap<std::net::IpAddr, std::collections::VecDeque<std::time::Instant>>,
+}
+
+impl PairLimiter {
+    fn admit(&self, peer: std::net::IpAddr) -> bool {
+        self.admit_at(peer, std::time::Instant::now())
+    }
+
+    fn admit_at(&self, peer: std::net::IpAddr, now: std::time::Instant) -> bool {
+        let peer = crate::handshakes::network_of(peer);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while state
+            .global
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= PAIR_WINDOW)
+        {
+            state.global.pop_front();
+        }
+        if state.global.len() >= PAIR_GLOBAL {
+            return false;
+        }
+        if state.by_peer.len() >= PAIR_MAX_PEERS && !state.by_peer.contains_key(&peer) {
+            state.by_peer.retain(|_, attempts| {
+                attempts.retain(|at| now.saturating_duration_since(*at) < PAIR_WINDOW);
+                !attempts.is_empty()
+            });
+            if state.by_peer.len() >= PAIR_MAX_PEERS {
+                return false;
+            }
+        }
+        let attempts = state.by_peer.entry(peer).or_default();
+        while attempts
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= PAIR_WINDOW)
+        {
+            attempts.pop_front();
+        }
+        if attempts.len() >= PAIR_PER_PEER {
+            return false;
+        }
+        attempts.push_back(now);
+        state.global.push_back(now);
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -1516,6 +1581,9 @@ async fn pair(
     Extension(client): Extension<Client>,
     Json(request): Json<PairRequest>,
 ) -> Result<Json<PairResponse>> {
+    if !app.pair_limiter.admit(client.peer) {
+        return Err(Unauthorized::PairCode.into());
+    }
     let store = app.hub.store();
     let Some(device_id) = store
         .pair_device(
