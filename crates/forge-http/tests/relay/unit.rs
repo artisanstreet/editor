@@ -353,6 +353,7 @@ pub(super) fn test_app() -> crate::routes::App {
         tasks: tokio_util::task::TaskTracker::new(),
         repositories: Arc::new(crate::repository::Repositories::new().unwrap()),
         icons: Arc::default(),
+        pair_limiter: Arc::default(),
     }
 }
 

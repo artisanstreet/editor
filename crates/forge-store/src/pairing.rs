@@ -315,6 +315,23 @@ impl Store {
         certificate: DeviceCertificate,
     ) -> Result<Option<DeviceId>, PairDeviceError> {
         let device = name.clone();
+        let now = self.now();
+        let hash = code.hex();
+        let redeemable: bool = self
+            .read(move |conn| {
+                conn.prepare_cached(include_str!("sql/pairing/redeemable.sql"))
+                    .at("pairing/redeemable.sql")?
+                    .query_row(params![hash, now], |row| row.get(0))
+                    .at("pairing/redeemable.sql")
+            })
+            .await
+            .map_err(|cause| PairDeviceError {
+                name: device.clone(),
+                cause: Box::new(cause),
+            })?;
+        if !redeemable {
+            return Ok(None);
+        }
         self.write_acknowledged(move |tx| {
             let redeemable: bool = tx
                 .query_row(

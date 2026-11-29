@@ -76,6 +76,41 @@ pub(crate) async fn read_events(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pair_rate_limits_after_five_attempts_from_one_peer() {
+    let (_dir, address, store) = forge().await;
+    let invite = invite(&store).await.unwrap();
+    let attacker = device(&invite.forge_certificate, address);
+    for _ in 0..5 {
+        let response = attacker
+            .http
+            .post(attacker.url("/pair"))
+            .json(&PairRequest {
+                code: "WRONG000".into(),
+                device_name: "attacker".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
+    }
+    let limited = attacker
+        .http
+        .post(attacker.url("/pair"))
+        .json(&PairRequest {
+            code: invite.code,
+            device_name: "attacker".into(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        limited.status(),
+        401,
+        "a peer over its pairing attempt budget is refused even with a valid code"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn a_paired_device_sends_a_message_and_follows_the_run() {
     let (_dir, address, store) = forge().await;
