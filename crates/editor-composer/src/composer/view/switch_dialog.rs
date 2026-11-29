@@ -51,7 +51,7 @@ impl ComposerOwner {
         }
     }
 
-    pub fn dispose_switch_dialog(&mut self, app: &mut aqua::UiApp) {
+    pub(crate) fn dispose_switch_dialog(&mut self, app: &mut aqua::UiApp) {
         if let Some((_, host)) = self.switch_dialog.take() {
             host.dispose(app);
         }

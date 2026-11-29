@@ -4,11 +4,11 @@ const UNCACHED_REREAD_TOKENS: u64 = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchPrompt {
-    pub config: EngineConfig,
-    pub from: String,
-    pub to: String,
-    pub context_tokens: u64,
-    pub compaction: Compaction,
+    pub(crate) config: EngineConfig,
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) context_tokens: u64,
+    pub(crate) compaction: Compaction,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +25,11 @@ pub enum SwitchChoice {
 }
 
 #[must_use]
-pub fn prompt(run: &Run, engine: Option<&EngineStatus>, to: EngineConfig) -> Option<SwitchPrompt> {
+pub(crate) fn prompt(
+    run: &Run,
+    engine: Option<&EngineStatus>,
+    to: EngineConfig,
+) -> Option<SwitchPrompt> {
     let from_model = run.model.as_deref()?;
     let to_model = to.model.as_deref()?;
     let context_tokens = run.usage.context_used?;
