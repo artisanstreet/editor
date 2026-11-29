@@ -332,7 +332,7 @@ impl Store {
         if !redeemable {
             return Ok(None);
         }
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let redeemable: bool = tx
                 .query_row(
                     include_str!("sql/pairing/redeemable.sql"),
@@ -375,7 +375,7 @@ impl Store {
         certificate: DeviceCertificate,
     ) -> Result<DeviceId, AddDeviceError> {
         let device = name.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let id: String = tx
                 .query_row(
                     include_str!("sql/pairing/authorize.sql"),
@@ -400,7 +400,7 @@ impl Store {
     pub async fn revoke_device(&self, id: &DeviceId) -> Result<bool, RevokeDeviceError> {
         let key = id.clone();
         let revoked = self
-            .write_acknowledged(move |tx| {
+            .write(move |tx| {
                 Ok(tx
                     .execute(include_str!("sql/pairing/revoke.sql"), [key.as_str()])
                     .at("pairing/revoke.sql")?
@@ -452,7 +452,7 @@ impl Store {
         code: PairCodeHash,
         expires_at: Timestamp,
     ) -> Result<(), AddPairCodeError> {
-        self.write_acknowledged(move |tx| add_pair_code(tx, &code, expires_at, tx.now()))
+        self.write(move |tx| add_pair_code(tx, &code, expires_at, tx.now()))
             .await
             .map_err(|cause| AddPairCodeError {
                 cause: Box::new(cause),

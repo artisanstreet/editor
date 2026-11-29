@@ -72,7 +72,7 @@ impl Store {
         request: CreateProject,
     ) -> Result<Project, CreateProjectError> {
         let project = request.id.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             if request.path.len() > MAX_PROJECT_PATH_BYTES {
                 return Err(CreateProjectFailure::PathTooLong {
                     bytes: request.path.len(),
@@ -112,7 +112,7 @@ impl Store {
     ) -> Result<Option<Project>, RemoveProjectError> {
         let project = id.clone();
         let id = id.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let Some(mut project) = read::project(tx, &id)? else {
                 return Ok(None);
             };
@@ -131,7 +131,7 @@ impl Store {
 
     pub async fn create_thread(&self, request: CreateThread) -> Result<Thread, CreateThreadError> {
         let thread = request.id.clone();
-        self.write_acknowledged(move |tx| tx.create_thread(request).map_err(Staged::Failed))
+        self.write(move |tx| tx.create_thread(request).map_err(Staged::Failed))
             .await
             .map_err(|staged| match staged {
                 Staged::Failed(error) => error,
@@ -146,7 +146,7 @@ impl Store {
     ) -> Result<Option<Thread>, UpdateThreadError> {
         let thread = id.clone();
         let id = id.clone();
-        self.write_acknowledged(move |tx| tx.update_thread(&id, update))
+        self.write(move |tx| tx.update_thread(&id, update))
             .await
             .map_err(|cause| UpdateThreadError {
                 thread,
@@ -162,7 +162,7 @@ impl Store {
     ) -> Result<Option<Thread>, ReplaceTitleError> {
         let thread = id.clone();
         let id = id.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             if let Some(bytes) = crate::writer::title_too_long(Some(&title)) {
                 return Err(ReplaceTitleFailure::TooLong { bytes });
             }
@@ -201,7 +201,7 @@ impl Store {
     pub async fn mark_unread(&self, id: &ThreadId) -> Result<Option<Thread>, MarkUnreadError> {
         let thread = id.clone();
         let id = id.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let Some(mut thread) = read::thread(tx, &id)? else {
                 return Ok(None);
             };

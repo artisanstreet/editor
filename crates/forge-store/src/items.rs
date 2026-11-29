@@ -178,7 +178,7 @@ impl Store {
         let blob_dir = self.inner.blob_dir.clone();
         let (item, thread) = (new.id.clone(), new.thread_id.clone());
         let bytes = crate::encoded::len(&new.kind);
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             let (item, created) = tx.insert_input(new, &blob_dir)?;
             if created {
                 tx.mark_activity(&item.thread_id, item.seq)?;
@@ -202,7 +202,7 @@ impl Store {
         let blob_dir = self.inner.blob_dir.clone();
         let (item, thread) = (message.id.clone(), thread_id.clone());
         let bytes = crate::encoded::len(&message);
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             tx.send_message(thread_id, message, acceptance, &blob_dir)
         })
         .await
@@ -255,7 +255,7 @@ impl Store {
         let bytes = crate::encoded::len(&agent.kind)
             .saturating_add(crate::encoded::len(&child))
             .saturating_add(crate::encoded::len(&prompt));
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             let agent = tx.upsert_item(agent)?;
             let child = tx.create_thread(child)?;
             let (prompt, _, _) =
@@ -341,14 +341,12 @@ impl Store {
 
     pub async fn request_continue(&self, thread: ThreadId) -> Result<(), RequestContinueError> {
         let asked = thread.clone();
-        self.write_acknowledged(move |tx| {
-            tx.request_continue(&thread, artisan_api::Continuation::Requested)
-        })
-        .await
-        .map_err(|cause| RequestContinueError {
-            thread: asked,
-            cause: Box::new(cause),
-        })
+        self.write(move |tx| tx.request_continue(&thread, artisan_api::Continuation::Requested))
+            .await
+            .map_err(|cause| RequestContinueError {
+                thread: asked,
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn continue_request(
@@ -394,7 +392,7 @@ impl Store {
 
     pub async fn unpark(&self, thread: ThreadId) -> Result<bool, UnparkError> {
         let unparked = thread.clone();
-        self.write_acknowledged(move |tx| tx.unpark(&thread))
+        self.write(move |tx| tx.unpark(&thread))
             .await
             .map_err(|cause| UnparkError {
                 thread: unparked,
@@ -471,7 +469,7 @@ impl Store {
         thread: ThreadId,
     ) -> Result<usize, RestoreInputsError> {
         let restored = thread.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let inputs: Vec<Item> = read::items(
                 tx,
                 "pending/undelivered_inputs.sql",
@@ -504,7 +502,7 @@ impl Store {
         through: Seq,
     ) -> Result<(), CancelInputsError> {
         let cancelled = thread.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             tx.take_continue(&thread)?;
             let inputs: Vec<Item> = read::items(
                 tx,
@@ -545,7 +543,7 @@ impl Store {
             note,
         } = settlement;
         let (id, thread) = (run.id.clone(), run.thread_id.clone());
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             if let Some(note) = note {
                 tx.upsert_item(note)?;
             }
@@ -641,7 +639,7 @@ impl Store {
         let blob_dir = self.inner.blob_dir.clone();
         let item = id.clone();
         let bytes = crate::encoded::len(&answers);
-        self.write_acknowledged_carrying(bytes, move |tx| answer(tx, &id, answers, &blob_dir))
+        self.write_carrying(bytes, move |tx| answer(tx, &id, answers, &blob_dir))
             .await
             .map_err(|cause| AnswerQuestionError {
                 item,

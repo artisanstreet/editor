@@ -99,7 +99,7 @@ impl Store {
     ) -> Result<Seq, SetSettingError> {
         let saved = key.clone();
         let bytes = crate::encoded::len(&value);
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             if key == artisan_api::MODEL_CUSTOMIZATIONS_KEY {
                 artisan_api::model_customizations(&value)
                     .map_err(SettingFailure::Customizations)?;
@@ -120,7 +120,7 @@ impl Store {
     ) -> Result<bool, SetSettingError> {
         let saved = key.clone();
         let bytes = key.len().saturating_add(crate::encoded::len(&value));
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             if read::setting(tx, &key)?.is_some() {
                 return Ok(false);
             }
@@ -164,7 +164,7 @@ impl Store {
         mutations: Vec<artisan_api::McpMutation>,
     ) -> Result<McpChange, MutateMcpError> {
         let bytes = crate::encoded::len(&mutations);
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             let mut servers: Vec<artisan_api::McpServer> = read::setting(tx, "mcp_servers")?
                 .map(read::from_value)
                 .transpose()?
@@ -192,7 +192,7 @@ impl Store {
         model: artisan_api::Model,
     ) -> Result<artisan_api::EngineConfig, SetDefaultModelError> {
         let chosen = model.id.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let remembered = tx.remembered_model_configs()?;
             let saved = artisan_api::saved_model_config(&remembered, engine, &model.id).cloned();
             let mut config = match saved {
@@ -233,7 +233,7 @@ impl Store {
         config.model = Some(model.id.clone());
         let (engine, chosen) = (config.engine, model.id.clone());
         let model = model.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let customizations = read::setting(tx, artisan_api::MODEL_CUSTOMIZATIONS_KEY)?
                 .as_ref()
                 .map(artisan_api::model_customizations)
@@ -258,7 +258,7 @@ impl Store {
         group: artisan_api::ModelGroup,
     ) -> Result<(), SetModelGroupError> {
         let name = group.name.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             let mut groups = tx.object_setting(artisan_api::MODEL_GROUPS_KEY)?;
             let entry = groups
                 .entry(engine.to_string())
@@ -296,7 +296,7 @@ impl Store {
         enabled: bool,
     ) -> Result<(), SetSkillEnabledError> {
         let skill = id.clone();
-        self.write_acknowledged(move |tx| {
+        self.write(move |tx| {
             turn_skills(tx, |disabled| {
                 if enabled {
                     disabled.remove(&id);
@@ -317,7 +317,7 @@ impl Store {
         base: u64,
         text: String,
     ) -> Result<Result<u64, u64>, SavePromptError> {
-        self.write_acknowledged_carrying(text.len(), move |tx| {
+        self.write_carrying(text.len(), move |tx| {
             let latest = read::prompt_version(tx)?;
             if latest != base {
                 return Ok(Err(latest));
@@ -338,7 +338,7 @@ impl Store {
         let bytes = bundle.prompt.as_ref().map_or(0, |prompt| prompt.text.len())
             + crate::encoded::len(&bundle.record)
             + bundle.mcp.iter().map(crate::encoded::len).sum::<usize>();
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             let ConfigBundle {
                 enable_skills,
                 prompt,
@@ -410,7 +410,7 @@ impl Store {
     ) -> Result<artisan_api::DraftWriteResult, SetDraftError> {
         let saved = scope.clone();
         let bytes = crate::encoded::len(&request);
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             let current = read::draft(tx, &scope)?;
             if current.revision != request.expected_revision {
                 return Ok(artisan_api::DraftWriteResult {
@@ -460,7 +460,7 @@ impl Store {
             .len()
             .saturating_add(url.len())
             .saturating_add(value.len());
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             let servers: Vec<artisan_api::McpServer> = read::setting(tx, "mcp_servers")?
                 .map(read::from_value)
                 .transpose()?
@@ -497,7 +497,7 @@ impl Store {
         let bytes = key
             .len()
             .saturating_add(value.as_ref().map_or(0, String::len));
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             crate::secrets::set_secret(tx, &key, value.as_deref())
         })
         .await
@@ -515,7 +515,7 @@ impl Store {
         let saved = key.to_owned();
         let key = key.to_owned();
         let bytes = key.len().saturating_add(value.len());
-        self.write_acknowledged_carrying(bytes, move |tx| {
+        self.write_carrying(bytes, move |tx| {
             crate::secrets::secret_or_insert(tx, &key, &value)
         })
         .await

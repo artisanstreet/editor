@@ -1,7 +1,7 @@
 use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
-use crate::writer::{Attempt, Durability, Job, Writer};
+use crate::writer::{Attempt, Job, Writer};
 use artisan_api::Item;
 use rusqlite::{Connection, OptionalExtension};
 use std::sync::Arc;
@@ -399,9 +399,8 @@ fn batch(jobs: &mpsc::Sender<Job>, pacing: &Pacing, commit_reserve: Duration) ->
     let pacing = pacing.clone();
     let job: Job = Box::new(move |writer: &mut Writer| {
         let mut budget = pacing.budget(commit_reserve);
-        let attempt = writer.transact_waiting_at_most(pacing.step, Durability::Background, |tx| {
-            build_batch(tx, &mut budget)
-        });
+        let attempt =
+            writer.transact_waiting_at_most(pacing.step, |tx| build_batch(tx, &mut budget));
         let answer = match attempt {
             Ok(batch) => Reply::Built {
                 built: Ok(batch),

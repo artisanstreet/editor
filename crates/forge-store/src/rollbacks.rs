@@ -41,7 +41,7 @@ pub(crate) fn current(conn: &Connection) -> Result<Option<DatabaseRollback>, Sto
 
 impl Store {
     pub async fn dismiss_rollback(&self) -> Result<(), DismissRollbackError> {
-        self.write_acknowledged(|tx| {
+        self.write(|tx| {
             tx.execute(include_str!("sql/rollbacks/dismiss.sql"), [])
                 .at("rollbacks/dismiss.sql")?;
             Ok::<_, StorageError>(())
