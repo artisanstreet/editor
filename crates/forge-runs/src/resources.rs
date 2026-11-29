@@ -522,6 +522,16 @@ impl Access {
             .map_err(|error| io_failure(live, error))?;
         self.may_read(&resolved)?;
         let file = open_kept(&resolved).map_err(|error| io_failure(&resolved, error))?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd as _;
+            let fd_path = format!("/proc/self/fd/{}", file.as_raw_fd());
+            let opened = std::fs::read_link(&fd_path).map_err(|source| ResourceError::Read {
+                path: resolved.clone(),
+                source,
+            })?;
+            self.may_read(&opened)?;
+        }
         #[cfg(windows)]
         {
             let opened = beneath::final_path(&file).map_err(|source| ResourceError::Read {
@@ -544,14 +554,52 @@ const ISO_MEDIA_IMAGE_BRANDS: [&[u8; 4]; 10] = [
 ];
 const BMP_HEADER_SIZES: [u32; 7] = [12, 40, 52, 56, 64, 108, 124];
 
-fn is_svg(bytes: &[u8]) -> bool {
+pub(crate) fn is_svg(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(1024)];
     let text = std::str::from_utf8(head).unwrap_or_else(|error| {
         std::str::from_utf8(&head[..error.valid_up_to()])
             .expect("invariant: the prefix up to valid_up_to is UTF-8")
     });
-    let text = text.trim_start_matches('\u{feff}').trim_start();
-    text.starts_with('<') && text.contains("<svg")
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("<?") {
+            let Some((_, tail)) = after.split_once("?>") else {
+                return false;
+            };
+            rest = tail.trim_start();
+        } else if let Some(after) = rest.strip_prefix("<!--") {
+            let Some((_, tail)) = after.split_once("-->") else {
+                return false;
+            };
+            rest = tail.trim_start();
+        } else if let Some(after) = rest
+            .get(..9)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("<!doctype"))
+            .and_then(|_| rest.get(9..))
+        {
+            let Some((declaration, tail)) = after.split_once('>') else {
+                return false;
+            };
+            let root = declaration.split_whitespace().next().unwrap_or_default();
+            if !root.eq_ignore_ascii_case("svg") {
+                return false;
+            }
+            rest = tail.trim_start();
+        } else {
+            break;
+        }
+    }
+    let Some(after) = rest
+        .get(..4)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("<svg"))
+        .and_then(|_| rest.get(4..))
+    else {
+        return false;
+    };
+    after
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
 }
 
 fn is_image(bytes: &[u8]) -> bool {
