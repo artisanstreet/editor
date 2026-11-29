@@ -2274,7 +2274,6 @@ dependencies = [
  "artisan-payload",
  "claude-ai-browser",
  "diagnostics",
- "editor-assets",
  "editor-core",
  "editor-ui",
  "serde_json",
