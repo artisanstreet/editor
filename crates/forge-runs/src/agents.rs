@@ -484,7 +484,7 @@ enum SettleAgentError {
 }
 
 impl Hub {
-    fn acting_config(&self, caller: &Thread) -> EngineConfig {
+    pub(crate) fn acting_config(&self, caller: &Thread) -> EngineConfig {
         let launched = self.lock().get(&caller.id).and_then(|live| live.launched);
         let mut config = caller.config.clone();
         config.permissions = match (caller.config.permissions, launched) {
