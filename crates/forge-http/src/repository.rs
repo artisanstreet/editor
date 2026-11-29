@@ -1,6 +1,7 @@
 use artisan_api::{BlobRef, ProjectRepository};
 use std::{
     collections::HashMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError},
     time::{Duration, Instant, SystemTime},
@@ -8,11 +9,63 @@ use std::{
 use tokio::sync::{Mutex, Semaphore};
 const ENTRIES: usize = 64;
 const AVATAR_BYTES: usize = 512 * 1024;
+const MAX_REDIRECTS: usize = 3;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{host} has no address on the public internet")]
+struct NoPublicAddress {
+    host: String,
+}
+
+struct PublicAddresses;
+
+impl reqwest::dns::Resolve for PublicAddresses {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let public: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|address| is_public(address.ip()))
+                .collect();
+            if public.is_empty() {
+                let refused: Box<dyn std::error::Error + Send + Sync> =
+                    Box::new(NoPublicAddress { host });
+                return Err(refused);
+            }
+            let addresses: reqwest::dns::Addrs = Box::new(public.into_iter());
+            Ok(addresses)
+        })
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AvatarError {
     #[error("took longer than {0:?}")]
     Slow(Duration),
+    #[error("parse avatar URL {url}")]
+    InvalidUrl {
+        url: String,
+        #[source]
+        source: url::ParseError,
+    },
+    #[error("refuse non-public or non-HTTPS avatar URL {url}")]
+    NotPublic { url: String },
+    #[error("{url} redirected without a location")]
+    MissingRedirectLocation { url: String },
+    #[error("{url} redirected to an unreadable location")]
+    RedirectLocation {
+        url: String,
+        #[source]
+        source: reqwest::header::ToStrError,
+    },
+    #[error("{url} redirected to an invalid URL")]
+    RedirectUrl {
+        url: String,
+        #[source]
+        source: url::ParseError,
+    },
+    #[error("{url} redirected more than {MAX_REDIRECTS} times")]
+    TooManyRedirects { url: String },
     #[error("fetch {url}")]
     Fetch {
         url: String,
@@ -47,7 +100,9 @@ impl Repositories {
             slots: Semaphore::new(4),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(3))
-                .redirect(reqwest::redirect::Policy::limited(3))
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .dns_resolver(Arc::new(PublicAddresses))
                 .user_agent(concat!("Artisan-Forge/", env!("CARGO_PKG_VERSION")))
                 .build()?,
         })
@@ -266,7 +321,7 @@ async fn read(path: &Path) -> Option<ProjectRepository> {
         .find(|name| *name == "origin")
         .or_else(|| remotes.lines().next());
     let remote = match name {
-        Some(name) => git(path, &["remote", "get-url", name]).await,
+        Some(name) => git(path, &["remote", "get-url", "--", name]).await,
         None => None,
     };
     let web_url = remote.as_deref().and_then(web_url);
@@ -353,11 +408,16 @@ async fn owner_avatar(
     };
     let owner = path.split('/').next().unwrap_or(path);
     let (metadata, fields, host): (String, &[&str], &'static str) = match host {
-        "github" if domain == "github.com" => (
-            format!("https://api.github.com/users/{owner}"),
-            &["/avatar_url"],
-            "github",
-        ),
+        "github" if domain == "github.com" => {
+            if !valid_owner(owner) {
+                return Ok(None);
+            }
+            (
+                format!("https://api.github.com/users/{owner}"),
+                &["/avatar_url"],
+                "github",
+            )
+        }
         "gitlab" => (
             format!(
                 "https://{domain}/api/v4/projects/{}",
@@ -373,33 +433,16 @@ async fn owner_avatar(
         ),
         _ => return Ok(None),
     };
-    let download = async |url: &str| -> Result<Vec<u8>, AvatarError> {
-        let fetch = |source| AvatarError::Fetch {
-            url: url.to_owned(),
-            source,
-        };
-        let response = http
-            .get(url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(fetch)?;
-        bounded_response(response, LIMIT)
-            .await
-            .map_err(|failure| match failure {
-                Bounded::TooLarge => AvatarError::TooLarge { limit: LIMIT },
-                Bounded::Read(source) => fetch(source),
-            })
-    };
-    let metadata: serde_json::Value = serde_json::from_slice(&download(&metadata).await?)
-        .map_err(|source| AvatarError::Metadata { host, source })?;
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fetch_public_https(http, &metadata, LIMIT).await?)
+            .map_err(|source| AvatarError::Metadata { host, source })?;
     let mut failed = None;
     for url in fields
         .iter()
         .filter_map(|field| metadata.pointer(field).and_then(serde_json::Value::as_str))
         .filter(|url| url.starts_with("https://"))
     {
-        match download(url).await {
+        match fetch_public_https(http, url, LIMIT).await {
             Ok(bytes) => return Ok(Some(bytes)),
             Err(error) => {
                 failed.get_or_insert(error);
@@ -407,6 +450,171 @@ async fn owner_avatar(
         }
     }
     failed.map_or(Ok(None), Err)
+}
+
+async fn fetch_public_https(
+    http: &reqwest::Client,
+    initial: &str,
+    limit: usize,
+) -> Result<Vec<u8>, AvatarError> {
+    let mut url = url::Url::parse(initial).map_err(|source| AvatarError::InvalidUrl {
+        url: initial.to_owned(),
+        source,
+    })?;
+    for hops in 0..=MAX_REDIRECTS {
+        if !public_https_destination(&url) {
+            return Err(AvatarError::NotPublic {
+                url: url.to_string(),
+            });
+        }
+        let response = http
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|source| AvatarError::Fetch {
+                url: url.to_string(),
+                source,
+            })?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            if hops == MAX_REDIRECTS {
+                return Err(AvatarError::TooManyRedirects {
+                    url: url.to_string(),
+                });
+            }
+            url = next_redirect(&url, response.headers())?;
+            continue;
+        }
+        let response = response
+            .error_for_status()
+            .map_err(|source| AvatarError::Fetch {
+                url: url.to_string(),
+                source,
+            })?;
+        return bounded_response(response, limit)
+            .await
+            .map_err(|failure| match failure {
+                Bounded::TooLarge => AvatarError::TooLarge { limit },
+                Bounded::Read(source) => AvatarError::Fetch {
+                    url: url.to_string(),
+                    source,
+                },
+            });
+    }
+    Err(AvatarError::TooManyRedirects {
+        url: url.to_string(),
+    })
+}
+
+fn next_redirect(
+    url: &url::Url,
+    headers: &reqwest::header::HeaderMap,
+) -> Result<url::Url, AvatarError> {
+    let location = headers
+        .get(reqwest::header::LOCATION)
+        .ok_or_else(|| AvatarError::MissingRedirectLocation {
+            url: url.to_string(),
+        })?
+        .to_str()
+        .map_err(|source| AvatarError::RedirectLocation {
+            url: url.to_string(),
+            source,
+        })?;
+    let next = url
+        .join(location)
+        .map_err(|source| AvatarError::RedirectUrl {
+            url: url.to_string(),
+            source,
+        })?;
+    if !public_https_destination(&next) {
+        return Err(AvatarError::NotPublic {
+            url: next.to_string(),
+        });
+    }
+    Ok(next)
+}
+
+fn valid_owner(owner: &str) -> bool {
+    !owner.is_empty()
+        && owner != "."
+        && owner != ".."
+        && owner
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn public_https_destination(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && match url.host() {
+            Some(url::Host::Ipv4(address)) => is_public(IpAddr::V4(address)),
+            Some(url::Host::Ipv6(address)) => is_public(IpAddr::V6(address)),
+            Some(url::Host::Domain(domain)) => {
+                let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+                domain != "localhost" && !domain.ends_with(".localhost")
+            }
+            None => false,
+        }
+}
+
+fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => is_public_v4(address),
+        IpAddr::V6(address) => match V6Route::of(address) {
+            V6Route::Native => is_public_v6(address),
+            V6Route::Embedded(embedded) => is_public_v4(embedded),
+            V6Route::Opaque => false,
+        },
+    }
+}
+
+enum V6Route {
+    Native,
+    Embedded(Ipv4Addr),
+    Opaque,
+}
+
+impl V6Route {
+    fn of(address: Ipv6Addr) -> Self {
+        let v4 = |high: u16, low: u16| {
+            let [a, b] = high.to_be_bytes();
+            let [c, d] = low.to_be_bytes();
+            Ipv4Addr::new(a, b, c, d)
+        };
+        match address.segments() {
+            [0, 0, 0, 0, 0, 0xffff | 0, high, last]
+            | [0, 0, 0, 0, 0xffff, 0, high, last]
+            | [0x0064, 0xff9b, 0, 0, 0, 0, high, last]
+            | [0x2002, high, last, ..] => Self::Embedded(v4(high, last)),
+            [0x0064, 0xff9b, 0x0001, ..] | [0x2001, 0, ..] => Self::Opaque,
+            _ => Self::Native,
+        }
+    }
+}
+
+fn is_public_v4(address: Ipv4Addr) -> bool {
+    let [first, second, third, _] = address.octets();
+    !(address.is_unspecified()
+        || address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_broadcast()
+        || address.is_documentation()
+        || address.is_multicast()
+        || first == 0
+        || first >= 240
+        || (first == 100 && (64..128).contains(&second))
+        || (first == 192 && second == 0 && third == 0)
+        || (first == 198 && (18..20).contains(&second)))
+}
+
+fn is_public_v6(address: Ipv6Addr) -> bool {
+    let [first, second, ..] = address.segments();
+    !(address.is_unspecified()
+        || address.is_loopback()
+        || address.is_multicast()
+        || address.is_unique_local()
+        || address.is_unicast_link_local()
+        || (first & 0xffc0) == 0xfec0
+        || (first == 0x2001 && second == 0x0db8))
 }
 
 #[derive(Debug)]

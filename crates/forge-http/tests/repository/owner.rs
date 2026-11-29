@@ -169,3 +169,25 @@ async fn unknown_length_chunked_avatar_is_rejected_before_buffering_the_tail() {
     ));
     server.await.unwrap();
 }
+#[tokio::test]
+async fn dash_prefixed_remote_name_does_not_inject_git_flags() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path();
+    command(path, &["init", "-b", "main"]).await;
+    command(
+        path,
+        &[
+            "remote",
+            "add",
+            "--",
+            "-odd",
+            "https://github.com/artisanstreet/editor.git",
+        ],
+    )
+    .await;
+    let repo = read(path).await.unwrap();
+    assert_eq!(
+        repo.web_url.as_deref(),
+        Some("https://github.com/artisanstreet/editor")
+    );
+}

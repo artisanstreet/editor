@@ -231,7 +231,7 @@ fn thread_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "create_thread",
-            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. Harness, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. For work you need back, use spawn_agent instead.",
+            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. Engine, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. For work you need back, use spawn_agent instead.",
             properties: || {
                 json!({
                     "title": { "type": "string" },
