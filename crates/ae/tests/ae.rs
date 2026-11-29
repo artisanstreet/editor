@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 use test_support::sandbox::{artisan_street, isolate};
 
 fn ae() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_ae"))
+    Command::new(test_support::built_binary!("ae"))
 }
 
 #[cfg(unix)]
@@ -133,12 +133,12 @@ fn carrier_name() -> String {
 
 #[cfg(unix)]
 fn carrier() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_BIN_EXE_ae"))
+    test_support::built_binary!("ae")
 }
 
 #[cfg(windows)]
 fn carrier() -> std::path::PathBuf {
-    let carrier = Path::new(env!("CARGO_BIN_EXE_ae"))
+    let carrier = test_support::built_binary!("ae")
         .with_file_name("examples")
         .join("editor_carrier.exe");
     assert!(
@@ -464,7 +464,7 @@ fn the_installed_ae_replaces_itself_with_a_newer_build_while_it_runs() {
         let build = home.path().join(name);
         let os = build.join(std::env::consts::OS);
         std::fs::create_dir_all(&os).unwrap();
-        let mut ae = std::fs::read(env!("CARGO_BIN_EXE_ae")).unwrap();
+        let mut ae = std::fs::read(test_support::built_binary!("ae")).unwrap();
         ae.extend_from_slice(format!("build {version}").as_bytes());
         std::fs::write(os.join(App::Ae.binary_name()), &ae).unwrap();
         std::fs::write(os.join("VERSION"), format!("{version}\n")).unwrap();

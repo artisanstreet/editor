@@ -7,7 +7,7 @@ fn a_second_forge_on_the_same_data_exits_and_logs_why() {
     std::fs::create_dir_all(&data).unwrap();
     let _lock = forge_http::lock_data_dir(&data).unwrap();
     let log = dir.path().join("forge.log");
-    let status = Command::new(env!("CARGO_BIN_EXE_forge"))
+    let status = Command::new(test_support::built_binary!("forge"))
         .arg("--data")
         .arg(&data)
         .args(["--listen", "127.0.0.1:0", "--log"])
@@ -28,7 +28,7 @@ fn forge_rotates_a_full_log_into_an_archive() {
     let log = dir.path().join("forge.log");
     let full = vec![b'x'; 16 * 1024 * 1024];
     std::fs::write(&log, &full).unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_forge"))
+    let status = Command::new(test_support::built_binary!("forge"))
         .arg("--data")
         .arg(&data)
         .args(["--listen", "127.0.0.1:0", "--log"])
@@ -62,7 +62,7 @@ fn a_stop_asked_for_while_forge_starts_stops_it() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_forge"));
+    let mut command = Command::new(test_support::built_binary!("forge"));
     command
         .arg("--data")
         .arg(&data)

@@ -13,7 +13,7 @@ mod tests {
     const NO_SYSTEMD: &str = "#!/bin/sh\nexit 1\n";
 
     fn forge_binary() -> PathBuf {
-        let forge = Path::new(env!("CARGO_BIN_EXE_ae")).with_file_name("forge");
+        let forge = test_support::built_binary!("ae").with_file_name("forge");
         assert!(
             forge.is_file(),
             "{} is missing; build it first (`cargo build -p forge`)",
@@ -91,7 +91,7 @@ mod tests {
         }
 
         fn command(&self, args: &[&str]) -> Command {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_ae"));
+            let mut command = Command::new(test_support::built_binary!("ae"));
             command.args(args);
             isolate(&mut command, self.root.path());
             let path = std::env::var_os("PATH").unwrap_or_default();
@@ -178,7 +178,7 @@ mod tests {
             let stage = self.root.path().join("stage").join(std::env::consts::OS);
             std::fs::create_dir_all(&stage).expect("create the stage");
             test_support::executable::install(
-                Path::new(env!("CARGO_BIN_EXE_ae")),
+                &test_support::built_binary!("ae"),
                 &stage.join("ae"),
             );
             test_support::executable::install(forge, &stage.join(App::Forge.binary_name()));
@@ -247,7 +247,7 @@ mod tests {
         );
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         script(&stage.join(App::Forge.binary_name()), BROKEN_FORGE);
 
         let update = sandbox.ae(&[
@@ -286,7 +286,7 @@ mod tests {
         script(&earlier, "#!/bin/sh\necho the earlier ae\n");
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         script(&stage.join(App::Forge.binary_name()), BROKEN_FORGE);
         let install = || {
             sandbox.ae(&[
@@ -334,7 +334,7 @@ mod tests {
         include_bytes!("../../forge-store/tests/fixtures/released/schema-26.sqlite3.gz");
 
     fn released_forge() -> PathBuf {
-        let legacy = Path::new(env!("CARGO_BIN_EXE_ae"))
+        let legacy = test_support::built_binary!("ae")
             .with_file_name("examples")
             .join("legacy_forge");
         assert!(
@@ -369,7 +369,7 @@ mod tests {
         sandbox.start_installed();
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         script(
             &stage.join(App::Forge.binary_name()),
             &format!(
@@ -428,7 +428,7 @@ mod tests {
         }
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         script(
             &stage.join(App::Forge.binary_name()),
             &format!(
@@ -500,7 +500,7 @@ mod tests {
         std::fs::write(&database, "not a database").expect("damage the database file");
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
 
         let update = sandbox.ae(&[
@@ -537,7 +537,7 @@ mod tests {
         );
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
 
         let update = sandbox.ae(&[
@@ -577,7 +577,7 @@ mod tests {
         .expect("the cut-short install had recorded the move");
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
 
         let update = sandbox.ae(&[
@@ -767,7 +767,7 @@ mod tests {
         std::fs::create_dir(&version).expect("leave a version that doesn't read as a file");
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
 
         let repaired = sandbox.ae(&[
@@ -896,7 +896,7 @@ mod tests {
     fn ae_only_stage(sandbox: &Sandbox) -> String {
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(Path::new(env!("CARGO_BIN_EXE_ae")), &stage.join("ae"));
+        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
         sandbox
             .root
             .path()

@@ -27,7 +27,7 @@ fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
 
 #[test]
 fn only_the_stopwatch_reads_real_time_so_a_test_clock_controls_every_shell_timer() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = test_support::executable::package_dir().join("src");
     let stopwatch = root.join("shell").join("stopwatch.rs");
     let mut files = Vec::new();
     sources(&root, &mut files);

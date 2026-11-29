@@ -149,7 +149,7 @@ fn an_unreadable_candidate_reports_why() {
 fn directory(variable: &str, fallback: &str) -> PathBuf {
     std::env::var_os(variable).map_or_else(
         || {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            test_support::executable::package_dir()
                 .join("tests/qualification")
                 .join(fallback)
         },

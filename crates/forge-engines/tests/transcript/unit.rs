@@ -3,7 +3,8 @@ use std::path::Path;
 
 pub(crate) fn read(provider: &str, case: &str) -> String {
     read_path(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("transcripts/{provider}/{case}.jsonl")),
+        &test_support::executable::package_dir()
+            .join(format!("transcripts/{provider}/{case}.jsonl")),
     )
 }
 pub(crate) fn read_path(path: &Path) -> String {

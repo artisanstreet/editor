@@ -6,10 +6,9 @@ use editor_aqua::conversation::thread::ThreadView;
 use editor_aqua::conversation::viewport::Fetch;
 use editor_aqua::qualification::fixture::ImmutableFixture;
 use std::collections::HashSet;
-use std::path::Path;
 
 fn tool_thread() -> ThreadView {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = test_support::executable::package_dir()
         .join("tests/qualification/fixtures/capture-tool.json");
     let fixture = ImmutableFixture::read(&path).unwrap();
     let thread = ThreadId("thread-content".into());

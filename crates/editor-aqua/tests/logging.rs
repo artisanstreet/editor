@@ -6,7 +6,7 @@ use std::process::Command;
     reason = "an Editor that cannot be started fails the test"
 )]
 fn launch_without_fixture(data: &Path, temporary: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_editor-aqua"))
+    Command::new(test_support::built_binary!("editor-aqua"))
         .arg("--source-encoded")
         .env("ARTISAN_EDITOR_DATA", data)
         .env_remove("ARTISAN_AQUA_FIXTURE_DIR")
@@ -63,7 +63,7 @@ fn an_unusable_log_folder_falls_back_to_a_temporary_log_that_names_the_cause() {
 #[test]
 fn a_launch_without_a_data_folder_says_why_in_the_temporary_log() {
     let root = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_editor-aqua"))
+    let output = Command::new(test_support::built_binary!("editor-aqua"))
         .env_remove("ARTISAN_EDITOR_DATA")
         .env_remove("RUST_LOG")
         .env("XDG_DATA_HOME", "relative/data")

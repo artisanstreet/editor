@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -72,7 +72,7 @@ fn an_idle_gateway_sleeps_until_its_generation_or_an_upgrade_needs_it() {
                 data_dir: data.clone(),
                 listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
             },
-            PathBuf::from(env!("CARGO_BIN_EXE_forge")),
+            test_support::built_binary!("forge"),
             None,
             diagnostics::Destination::Stderr,
             async {

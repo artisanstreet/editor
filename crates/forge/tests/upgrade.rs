@@ -70,7 +70,7 @@ fn alive(pid: u32) -> bool {
 async fn start() -> (tempfile::TempDir, Running, upgrade::Gateway) {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("data");
-    let child = Command::new(env!("CARGO_BIN_EXE_forge"))
+    let child = Command::new(test_support::built_binary!("forge"))
         .arg("--data")
         .arg(&data)
         .arg("--listen")
@@ -163,7 +163,7 @@ async fn replacement_preserves_the_listening_port_and_serves_requests_during_gat
     assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
     let data = running.data.clone();
     let mut replace = tokio::spawn(async move {
-        upgrade::replace(&data, std::path::Path::new(env!("CARGO_BIN_EXE_forge"))).await
+        upgrade::replace(&data, &test_support::built_binary!("forge")).await
     });
     let mut observed = 0;
     let replaced = tokio::time::timeout(test_support::wait::LIVENESS, async {
@@ -202,12 +202,9 @@ async fn replacement_preserves_the_listening_port_and_serves_requests_during_gat
     .expect("the replaced gateway exits in time")
     .unwrap()
     .unwrap();
-    let final_gateway = upgrade::replace(
-        &running.data,
-        std::path::Path::new(env!("CARGO_BIN_EXE_forge")),
-    )
-    .await
-    .unwrap();
+    let final_gateway = upgrade::replace(&running.data, &test_support::built_binary!("forge"))
+        .await
+        .unwrap();
     assert_ne!(final_gateway.pid, replacement.pid);
     assert_eq!(final_gateway.address, original.address);
     assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
@@ -349,7 +346,7 @@ fn a_start_that_upgrades_the_database_keeps_asking_systemd_for_more_time() {
     manager
         .set_read_timeout(Some(test_support::wait::LIVENESS))
         .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_forge"))
+    let child = Command::new(test_support::built_binary!("forge"))
         .arg("--data")
         .arg(&data)
         .arg("--listen")
