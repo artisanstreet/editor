@@ -867,9 +867,10 @@ async fn project_icon(
         .await?
         .ok_or_else(|| Missing::Project(id.clone()))?;
     let store = app.hub.store();
+    let root = std::path::Path::new(&project.path);
     for candidate in CANDIDATES {
-        let path = std::path::Path::new(&project.path).join(candidate);
-        let metadata = match tokio::fs::metadata(&path).await {
+        let path = root.join(candidate);
+        let metadata = match tokio::fs::symlink_metadata(&path).await {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
@@ -877,6 +878,9 @@ async fn project_icon(
                 continue;
             }
         };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            continue;
+        }
         let source = metadata.modified().ok().map(|modified| IconSource::File {
             path: path.clone(),
             modified,
@@ -890,7 +894,7 @@ async fn project_icon(
             Some(Icon::Unusable) => continue,
             None => {}
         }
-        let bytes = match crate::repository::icon_file(&path).await {
+        let bytes = match crate::repository::icon_file(root, candidate).await {
             Ok(Some(bytes)) => bytes,
             Ok(None) => continue,
             Err(error) => {
