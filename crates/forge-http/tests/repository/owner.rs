@@ -99,12 +99,47 @@ async fn a_fifo_icon_is_rejected_without_waiting_for_a_writer() {
         .unwrap();
     assert!(status.success());
     assert!(
-        tokio::time::timeout(test_support::wait::LIVENESS, icon_file(&path))
+        tokio::time::timeout(
+            test_support::wait::LIVENESS,
+            icon_file(folder.path(), "icon.png"),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .is_none()
+    );
+}
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_icon_outside_the_project_is_rejected() {
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.png");
+    std::fs::write(&secret, b"private image").unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".artisan")).unwrap();
+    std::os::unix::fs::symlink(&secret, project.path().join(".artisan/icon.png")).unwrap();
+    assert!(
+        icon_file(project.path(), ".artisan/icon.png")
             .await
-            .unwrap()
             .unwrap()
             .is_none()
     );
+}
+#[tokio::test]
+async fn untrusted_gitlab_and_gitea_remotes_do_not_fetch_avatars() {
+    let http = Repositories::new().unwrap().http;
+    for (host, web_url) in [
+        ("gitlab", "https://gitlab.attacker.invalid/org/repo"),
+        ("gitea", "https://gitea.attacker.invalid/org/repo"),
+    ] {
+        let repository = ProjectRepository {
+            branch: Some("main".into()),
+            host: Some(host.into()),
+            web_url: Some(web_url.into()),
+            worktree: None,
+        };
+        assert_eq!(owner_avatar(&http, &repository).await.unwrap(), None);
+    }
 }
 #[tokio::test]
 async fn oversized_sparse_local_icon_is_rejected_before_reading() {
@@ -113,10 +148,15 @@ async fn oversized_sparse_local_icon_is_rejected_before_reading() {
     let file = std::fs::File::create(&path).unwrap();
     file.set_len(forge_store::MAX_BLOB_BYTES as u64 + 1)
         .unwrap();
-    assert!(icon_file(&path).await.unwrap().is_none());
+    assert!(
+        icon_file(folder.path(), "icon.png")
+            .await
+            .unwrap()
+            .is_none()
+    );
     std::fs::write(&path, b"small native file").unwrap();
     assert_eq!(
-        icon_file(&path).await.unwrap().unwrap(),
+        icon_file(folder.path(), "icon.png").await.unwrap().unwrap(),
         b"small native file"
     );
 }

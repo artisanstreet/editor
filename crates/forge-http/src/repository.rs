@@ -418,18 +418,18 @@ async fn owner_avatar(
                 "github",
             )
         }
-        "gitlab" => (
+        "gitlab" if domain == "gitlab.com" => (
             format!(
-                "https://{domain}/api/v4/projects/{}",
+                "https://gitlab.com/api/v4/projects/{}",
                 path.replace('/', "%2F")
             ),
             &["/avatar_url", "/namespace/avatar_url", "/owner/avatar_url"],
             "gitlab",
         ),
-        "codeberg" | "gitea" => (
-            format!("https://{domain}/api/v1/repos/{path}"),
+        "codeberg" if domain == "codeberg.org" => (
+            format!("https://codeberg.org/api/v1/repos/{path}"),
             &["/avatar_url", "/owner/avatar_url"],
-            "gitea",
+            "codeberg",
         ),
         _ => return Ok(None),
     };
@@ -645,53 +645,160 @@ pub(crate) enum IconFileError {
     },
 }
 
-pub(crate) async fn icon_file(path: &Path) -> Result<Option<Vec<u8>>, IconFileError> {
-    use tokio::io::AsyncReadExt as _;
-    let usable = |metadata: &std::fs::Metadata| {
-        metadata.is_file() && metadata.len() <= forge_store::MAX_BLOB_BYTES as u64
-    };
-    let metadata = match tokio::fs::metadata(path).await {
-        Ok(metadata) => metadata,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(IconFileError::Inspect {
-                path: path.to_owned(),
-                source,
-            });
-        }
-    };
-    if !usable(&metadata) {
-        return Ok(None);
-    }
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(IconFileError::Open {
-                path: path.to_owned(),
-                source,
-            });
-        }
-    };
-    let metadata = file
-        .metadata()
+pub(crate) async fn icon_file(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<Vec<u8>>, IconFileError> {
+    let root = root.to_path_buf();
+    let relative = relative.to_owned();
+    let joined = root.join(&relative);
+    tokio::task::spawn_blocking(move || read_icon_beneath(&root, &relative))
         .await
-        .map_err(|source| IconFileError::Inspect {
-            path: path.to_owned(),
-            source,
-        })?;
-    if !usable(&metadata) {
+        .map_err(|source| IconFileError::Read {
+            path: joined,
+            source: std::io::Error::other(source),
+        })?
+}
+
+fn read_icon_beneath(root: &Path, relative: &str) -> Result<Option<Vec<u8>>, IconFileError> {
+    use std::io::Read as _;
+    let path = root.join(relative);
+    let Some(file) = open_icon_beneath(root, relative, &path)? else {
+        return Ok(None);
+    };
+    let metadata = file.metadata().map_err(|source| IconFileError::Inspect {
+        path: path.clone(),
+        source,
+    })?;
+    if !metadata.is_file() || metadata.len() > forge_store::MAX_BLOB_BYTES as u64 {
         return Ok(None);
     }
     let mut bytes = Vec::new();
     file.take(forge_store::MAX_BLOB_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .await
         .map_err(|source| IconFileError::Read {
-            path: path.to_owned(),
+            path: path.clone(),
             source,
         })?;
     Ok((bytes.len() <= forge_store::MAX_BLOB_BYTES).then_some(bytes))
+}
+
+#[cfg(unix)]
+fn open_icon_beneath(
+    root: &Path,
+    relative: &str,
+    full_path: &Path,
+) -> Result<Option<std::fs::File>, IconFileError> {
+    use rustix::fs::{Mode, OFlags};
+    use std::path::Component;
+    let components: Vec<&std::ffi::OsStr> = Path::new(relative)
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => Some(name),
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::CurDir
+            | Component::ParentDir => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default();
+    let Some((leaf, parents)) = components.split_last() else {
+        return Ok(None);
+    };
+    let mut dir = match rustix::fs::open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(error) if std::io::Error::from(error).kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(IconFileError::Open {
+                path: full_path.to_owned(),
+                source: std::io::Error::from(error),
+            });
+        }
+    };
+    for parent in parents {
+        dir = match rustix::fs::openat(
+            &dir,
+            *parent,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                return Ok(None);
+            }
+            Err(error) => {
+                return Err(IconFileError::Open {
+                    path: full_path.to_owned(),
+                    source: std::io::Error::from(error),
+                });
+            }
+        };
+    }
+    match rustix::fs::openat(
+        &dir,
+        *leaf,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => Ok(Some(std::fs::File::from(fd))),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+            Ok(None)
+        }
+        Err(error) => Err(IconFileError::Open {
+            path: full_path.to_owned(),
+            source: std::io::Error::from(error),
+        }),
+    }
+}
+
+#[cfg(not(unix))]
+fn open_icon_beneath(
+    root: &Path,
+    relative: &str,
+    full_path: &Path,
+) -> Result<Option<std::fs::File>, IconFileError> {
+    use std::path::Component;
+    let Ok(canonical_root) = std::fs::canonicalize(root) else {
+        return Ok(None);
+    };
+    let mut current = root.to_path_buf();
+    for component in Path::new(relative).components() {
+        let Component::Normal(name) = component else {
+            return Ok(None);
+        };
+        current.push(name);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Ok(None),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(IconFileError::Inspect {
+                    path: full_path.to_owned(),
+                    source,
+                });
+            }
+        }
+    }
+    let Ok(canonical_file) = std::fs::canonicalize(&current) else {
+        return Ok(None);
+    };
+    if !canonical_file.starts_with(&canonical_root) {
+        return Ok(None);
+    }
+    match std::fs::File::open(&current) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(IconFileError::Open {
+            path: full_path.to_owned(),
+            source,
+        }),
+    }
 }
 
 async fn bounded_response(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Bounded> {
