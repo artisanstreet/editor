@@ -134,6 +134,22 @@ impl ForgeClient {
         }
     }
 
+    pub(crate) async fn accepts_connections(&self) -> bool {
+        const PROBE: std::time::Duration = std::time::Duration::from_secs(3);
+        match &self.transport {
+            Transport::Direct(base) => {
+                let address = base
+                    .strip_prefix("https://")
+                    .expect("invariant: a direct transport's base starts with https://");
+                matches!(
+                    tokio::time::timeout(PROBE, tokio::net::TcpStream::connect(address)).await,
+                    Ok(Ok(_))
+                )
+            }
+            Transport::Relay(_) => false,
+        }
+    }
+
     pub(crate) fn close_relay(&self) {
         if let Some(relay) = self.relay() {
             relay.close_all();

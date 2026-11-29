@@ -92,6 +92,22 @@ pub enum SessionError {
 }
 
 impl SessionError {
+    fn timed_out(&self) -> bool {
+        match self {
+            Self::Silent { .. } | Self::OpenTimedOut { .. } => true,
+            Self::Open(error) | Self::Read(error) => error.is_timeout(),
+            Self::State(error) => error.timed_out(),
+            Self::Refused(_)
+            | Self::FrameTooLarge { .. }
+            | Self::InvalidEvent(_)
+            | Self::UnsequencedSetting { .. }
+            | Self::ProtocolChanged { .. }
+            | Self::Subscribe(_)
+            | Self::RelayEvent(_)
+            | Self::Encode(_) => false,
+        }
+    }
+
     fn fault(&self) -> Option<ForgeFault> {
         match self {
             Self::State(error) => Some(error.fault()),
@@ -208,15 +224,20 @@ pub async fn run(
                 crate::core::Problem::new("Forge closed its event stream."),
                 None,
             ),
-            Err(error) => (
-                crate::core::Problem::caused_by(
-                    error
-                        .fault()
-                        .map_or("Lost the connection to Forge.", ForgeFault::sentence),
-                    &error,
-                ),
-                error.fault(),
-            ),
+            Err(error) => {
+                let fault = if error.timed_out() && client.accepts_connections().await {
+                    Some(ForgeFault::Unresponsive)
+                } else {
+                    error.fault()
+                };
+                (
+                    crate::core::Problem::caused_by(
+                        fault.map_or("Lost the connection to Forge.", ForgeFault::sentence),
+                        &error,
+                    ),
+                    fault,
+                )
+            }
         };
         let failures_before = if cursor
             .live_since

@@ -135,6 +135,9 @@ impl HostData {
             | crate::core::ConnectionStatus::Reconnecting { .. } => Some("Connecting…"),
             crate::core::ConnectionStatus::Offline { fault, .. } => {
                 Some(match (&self.wsl, fault) {
+                    (_, Some(crate::core::client::ForgeFault::Unresponsive)) => {
+                        "Forge not responding"
+                    }
                     (Some(wsl), _) if !wsl.running => "WSL stopped",
                     (Some(_), Some(crate::core::client::ForgeFault::Unreachable)) => {
                         "Forge stopped"

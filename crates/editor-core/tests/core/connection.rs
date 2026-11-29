@@ -321,3 +321,31 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
         );
     });
 }
+
+async fn never_answers() -> Response {
+    std::future::pending().await
+}
+
+#[test]
+fn a_forge_that_accepts_connections_but_never_answers_is_not_called_stopped() {
+    current_thread(Duration::from_secs(20), async {
+        let mut follower = Follower::start(
+            axum::Router::new().route("/events", axum::routing::get(never_answers)),
+            Deadlines {
+                open: Duration::from_millis(300),
+                ..Deadlines::FORGE
+            },
+        )
+        .await;
+        let fault = loop {
+            if let ConnectionStatus::Offline { fault, .. } = follower.status().await {
+                break fault;
+            }
+        };
+        assert_eq!(
+            fault,
+            Some(editor_core::client::ForgeFault::Unresponsive),
+            "a Forge that is listening but silent must not be reported as stopped"
+        );
+    });
+}

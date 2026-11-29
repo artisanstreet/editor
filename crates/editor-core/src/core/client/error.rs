@@ -181,6 +181,11 @@ pub enum RelayClientError {
 
 impl CallError {
     #[must_use]
+    pub(crate) fn timed_out(&self) -> bool {
+        matches!(&*self.failure, CallFailure::Reach(error) if error.is_timeout())
+    }
+
+    #[must_use]
     pub fn refused(&self) -> Option<&Failure> {
         self.failure.refused()
     }
@@ -207,6 +212,7 @@ impl CallError {
 pub enum ForgeFault {
     Unrecognised,
     Unreachable,
+    Unresponsive,
     Unauthorized,
     Incompatible,
     Unreadable,
@@ -251,6 +257,7 @@ impl ForgeFault {
         match self {
             Self::Unrecognised => "Forge didn't recognise it.",
             Self::Unreachable => "Forge couldn't be reached.",
+            Self::Unresponsive => "Forge is running but didn't answer in time.",
             Self::Unauthorized => "Forge didn't accept this Editor's credential.",
             Self::Incompatible => "Forge and this Editor speak different versions.",
             Self::Unreadable => "Forge's answer couldn't be read.",

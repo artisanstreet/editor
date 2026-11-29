@@ -1,7 +1,7 @@
 use crate::routes::App;
 use artisan_api::{DeviceId, Envelope, Event, LiveTarget, Seq, ThreadId};
 use axum::extract::{Extension, Query, State};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::sse::{Event as SseEvent, Sse};
 use futures::Stream;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -14,6 +14,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 const BACKLOG_LIMIT: usize = 20_000;
 
 const QUEUE_BYTES: usize = 8 * 1024 * 1024;
+const HEARTBEAT: Duration = Duration::from_secs(15);
+const HEARTBEAT_READ: Duration = Duration::from_secs(10);
 
 struct Queued {
     seq: Option<Seq>,
@@ -156,6 +158,9 @@ pub(crate) async fn stream(
     };
     let stop = app.shutdown.child_token();
     let stream_stop = stop.clone();
+    let heartbeat_stop = stop.clone();
+    let heartbeat_store = app.hub.store().clone();
+    let heartbeat_device = device.clone();
     let tasks = app.tasks.clone();
     tasks.spawn(async move {
         let store = app.hub.store();
@@ -187,7 +192,11 @@ pub(crate) async fn stream(
             let queued = tokio::select! {
                 biased;
                 () = stop.cancelled() => return None,
-                queued = receiver.recv() => queued?,
+                queued = receiver.recv() => queued,
+            };
+            let Some(queued) = queued else {
+                stop.cancel();
+                return None;
             };
             let mut event = SseEvent::default();
             if let Some(seq) = queued.seq {
@@ -197,7 +206,34 @@ pub(crate) async fn stream(
             drop(queued);
             Some((Ok(event), (receiver, stop)))
         });
-    Sse::new(events).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+    let heartbeats = futures::stream::unfold(
+        (heartbeat_store, heartbeat_stop, heartbeat_device),
+        |(store, stop, device)| async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => return None,
+                    () = tokio::time::sleep(HEARTBEAT) => {},
+                }
+                match tokio::time::timeout(HEARTBEAT_READ, store.reads_get_through()).await {
+                    Ok(Ok(())) => {
+                        return Some((Ok(SseEvent::default().comment("")), (store, stop, device)));
+                    }
+                    Ok(Err(error)) => tracing::warn!(
+                        %device,
+                        error = diagnostics::chain(&error),
+                        "holding the event stream's heartbeat: the store refused a read"
+                    ),
+                    Err(_elapsed) => tracing::warn!(
+                        %device,
+                        within = ?HEARTBEAT_READ,
+                        "holding the event stream's heartbeat: the store didn't answer a read in time"
+                    ),
+                }
+            }
+        },
+    );
+    Sse::new(futures::stream::select(events, heartbeats))
 }
 
 #[expect(
