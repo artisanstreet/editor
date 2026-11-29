@@ -303,6 +303,7 @@ impl ConnectionPresenter {
             Some(
                 ForgeFault::Unrecognised
                 | ForgeFault::Unreachable
+                | ForgeFault::Unresponsive
                 | ForgeFault::Unreadable
                 | ForgeFault::TooLarge
                 | ForgeFault::Failed,
@@ -399,10 +400,16 @@ impl ConnectionPresenter {
                 .build();
                 (detail, vec![action])
             } else {
-                let detail = if reached {
-                    "Connection dropped — getting you back…"
-                } else {
-                    "Connecting to Artisan Forge…"
+                let unresponsive = self
+                    .last_failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.fault == Some(ForgeFault::Unresponsive));
+                let detail = match (unresponsive, reached) {
+                    (true, _) => {
+                        "Forge is running but isn't answering. It's usually short on memory or disk, and it catches up once that clears."
+                    }
+                    (false, true) => "Connection dropped — getting you back…",
+                    (false, false) => "Connecting to Artisan Forge…",
                 };
                 let actions = self.last_failure.is_some().then(|| {
                     vec![

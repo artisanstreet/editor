@@ -86,6 +86,15 @@ fn wsl_status_after_waiting(
     fingerprint: String,
     settled: fn(&ConnectionStatus) -> bool,
 ) -> Vec<String> {
+    wsl_status_showing(address, fingerprint, settled, None)
+}
+
+fn wsl_status_showing(
+    address: String,
+    fingerprint: String,
+    settled: fn(&ConnectionStatus) -> bool,
+    shown: Option<ConnectionStatus>,
+) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_core(directory.path());
     let config = HostConfig {
@@ -100,6 +109,9 @@ fn wsl_status_after_waiting(
         core.drain_with(|_, _| {});
         settled(&core.host(&config.id).unwrap().status)
     });
+    if let Some(shown) = shown {
+        core.host_mut(&config.id).unwrap().status = shown;
+    }
     core.host_mut(&config.id).unwrap().wsl = Some(WslStatus {
         distro: "Ubuntu".into(),
         running: true,
@@ -133,6 +145,33 @@ fn a_wsl_forge_that_is_slow_to_answer_is_not_called_stopped() {
         texts
             .iter()
             .any(|text| text.ends_with("Connecting to Artisan Forge…")),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .all(|text| !text.contains("isn't running") && text != "Start Forge"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_wsl_forge_that_stopped_answering_says_so_instead_of_offering_to_start_it() {
+    let forge = forge_that_never_answers();
+    let texts = wsl_status_showing(
+        forge.address().to_owned(),
+        forge.fingerprint().to_owned(),
+        |status| *status == ConnectionStatus::Connecting,
+        Some(ConnectionStatus::Offline {
+            attempt: 1,
+            reason: editor_aqua::core::Problem::new("Forge is running but didn't answer in time."),
+            fault: Some(editor_aqua::core::client::ForgeFault::Unresponsive),
+        }),
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("Forge is running but isn't answering.")),
         "{texts:?}"
     );
     assert!(

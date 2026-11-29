@@ -54,6 +54,10 @@ operation_error!(
     "read the state a client starts from"
 );
 operation_error!(ChangesSinceError(StorageError), "read the changes since seq {since}", since: Seq);
+operation_error!(
+    ReadsGetThroughError(StorageError),
+    "read the newest seq to prove reads get through"
+);
 operation_error!(ReadProjectError(StorageError), "read project {project}", project: ProjectId);
 operation_error!(ReadThreadError(StorageError), "read thread {thread}", thread: ThreadId);
 operation_error!(ReadRunError(StorageError), "read run {run}", run: RunId);
@@ -262,6 +266,14 @@ impl Store {
         .map_err(|cause| StateError {
             cause: Box::new(cause),
         })
+    }
+
+    pub async fn reads_get_through(&self) -> Result<(), ReadsGetThroughError> {
+        self.read(|conn| read::max_seq(conn).map(drop))
+            .await
+            .map_err(|cause| ReadsGetThroughError {
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn changes_since(
