@@ -1,3 +1,4 @@
+use super::brain::{Life, Spawned};
 use super::protocol::{
     Call, Change, Command, ConfigOption, FormProperty, FormRequest, OTHER_SUFFIX, OptionKind,
     PermissionOption, PermissionRequest, PlanStatus, Prompted, StopReason, ToolContent,
@@ -11,8 +12,8 @@ use artisan_api::{
     ToolKind, Usage,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 const COMMAND_KEYS: [&str; 4] = ["CommandLine", "commandLine", "command_line", "command"];
 const SUMMARY_KEYS: [&str; 1] = ["toolSummary"];
@@ -43,6 +44,13 @@ const EXIT_KEYS: [&str; 2] = ["exitCode", "exit_code"];
 const DAEMON_KEYS: [&str; 2] = ["IsDaemon", "isDaemon"];
 const COMMAND_OUTPUT: &str = "Command output:\n";
 const SCHEDULE_TITLES: [&str; 2] = ["Run schedule", "Running schedule"];
+const SPAWN_TOOL: &str = "invoke_subagent";
+const SPAWN_TITLE: &str = "Run invoke_subagent";
+const MESSAGE_TOOL: &str = "send_message";
+const INHERITED_MODEL: &str = "inherit";
+const FIRST_SURVEY: Duration = Duration::from_secs(1);
+const SURVEY_EVERY: Duration = Duration::from_secs(3);
+const SPAWN_GRACE: Duration = Duration::from_mins(1);
 
 #[derive(Debug, Default)]
 pub(super) struct Decoder {
@@ -60,6 +68,105 @@ pub(super) struct Decoder {
     usage: Usage,
     wake: Wake,
     waiting_on_hold: bool,
+    subagents: Vec<Subagent>,
+    claimed: HashSet<String>,
+    next_survey: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct Subagent {
+    key: String,
+    role: String,
+    type_name: String,
+    prompt: String,
+    model: Option<String>,
+    track: Track,
+}
+
+#[derive(Debug)]
+enum Track {
+    Spawning {
+        since: Instant,
+    },
+    Refused {
+        reason: Option<String>,
+    },
+    Working {
+        conversation: String,
+        activity: u64,
+    },
+    Reported {
+        conversation: String,
+        report: String,
+    },
+    Killed {
+        conversation: String,
+    },
+    Lost,
+    Stopped {
+        conversation: Option<String>,
+    },
+}
+
+impl Subagent {
+    const fn live(&self) -> bool {
+        matches!(self.track, Track::Spawning { .. } | Track::Working { .. })
+    }
+
+    fn conversation(&self) -> Option<&str> {
+        match &self.track {
+            Track::Working { conversation, .. }
+            | Track::Reported { conversation, .. }
+            | Track::Killed { conversation }
+            | Track::Stopped {
+                conversation: Some(conversation),
+            } => Some(conversation),
+            Track::Spawning { .. }
+            | Track::Refused { .. }
+            | Track::Lost
+            | Track::Stopped { conversation: None } => None,
+        }
+    }
+
+    fn event(&self) -> EngineEvent {
+        let (status, result) = match &self.track {
+            Track::Spawning { .. } | Track::Working { .. } => (Status::Running, None),
+            Track::Reported { report, .. } => (Status::Done, Some(report.clone())),
+            Track::Refused { reason } => (Status::Failed, reason.clone()),
+            Track::Lost => (
+                Status::Failed,
+                Some("Forge couldn't find this subagent in Antigravity's records.".to_owned()),
+            ),
+            Track::Killed { .. } | Track::Stopped { .. } => (Status::Cancelled, None),
+        };
+        let first_line = self
+            .prompt
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default();
+        let named = |text: &str| (!text.trim().is_empty()).then(|| text.trim().to_owned());
+        EngineEvent::Item {
+            key: self.key.clone(),
+            parent: None,
+            status,
+            kind: ItemKind::Agent {
+                name: named(&self.type_name),
+                description: named(&self.role)
+                    .unwrap_or_else(|| first_line.to_owned())
+                    .into(),
+                prompt: named(&self.prompt).map(Into::into),
+                agent_id: self.conversation().map(str::to_owned),
+                context_used: None,
+                model: self.model.clone(),
+                background: true,
+                result: result.map(Into::into),
+                label: named(&self.role),
+                engine: None,
+                thread: None,
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -468,7 +575,9 @@ impl Decoder {
         if let Some(text) = self.text.take() {
             let (status, phase) = match (cancelled, hold) {
                 (true, _) => (Status::Cancelled, Phase::Commentary),
-                (false, Hold::Commands | Hold::Schedule) => (Status::Done, Phase::Commentary),
+                (false, Hold::Commands | Hold::Agents | Hold::Schedule) => {
+                    (Status::Done, Phase::Commentary)
+                }
                 (false, Hold::Free) => (Status::Done, Phase::Final),
             };
             out.insert(0, text_item(text, status, phase));
@@ -530,14 +639,83 @@ impl Decoder {
     }
 
     pub(super) fn due(&self) -> Option<(Instant, Due)> {
-        if !self.pending.is_empty() {
-            return None;
-        }
+        let survey = self
+            .next_survey
+            .filter(|_| self.subagents.iter().any(Subagent::live))
+            .map(|at| (at, Due::Survey));
         let busy = self
             .tools
             .values()
             .any(|tool| !tool.status.is_terminal() && tool.lifetime != Lifetime::Daemon);
-        self.wake.due(self.hold(), busy)
+        let wake = if self.pending.is_empty() {
+            self.wake.due(self.hold(), busy)
+        } else {
+            None
+        };
+        match (survey, wake) {
+            (Some(survey), Some(wake)) => Some(if survey.0 <= wake.0 { survey } else { wake }),
+            (survey, wake) => survey.or(wake),
+        }
+    }
+
+    pub(super) fn known_subagents(&mut self, conversations: Vec<String>) {
+        self.claimed.extend(conversations);
+    }
+
+    pub(super) fn survey_failed(&mut self, now: Instant) {
+        self.next_survey = Some(now + SURVEY_EVERY);
+    }
+
+    pub(super) fn surveyed(&mut self, spawned: &[Spawned], now: Instant) -> Vec<EngineEvent> {
+        let mut out = Vec::new();
+        self.next_survey = Some(now + SURVEY_EVERY);
+        let mut progressed = false;
+        for subagent in &mut self.subagents {
+            let next = match &subagent.track {
+                Track::Spawning { since } => match spawned.iter().find(|record| {
+                    !self.claimed.contains(&record.conversation)
+                        && record.role == subagent.role
+                        && record.type_name == subagent.type_name
+                }) {
+                    Some(record) => {
+                        self.claimed.insert(record.conversation.clone());
+                        Some(track(record))
+                    }
+                    None if now.duration_since(*since) >= SPAWN_GRACE => {
+                        tracing::warn!(
+                            tool = subagent.key,
+                            role = subagent.role,
+                            type_name = subagent.type_name,
+                            "Antigravity spawned a subagent that never appeared in its records"
+                        );
+                        Some(Track::Lost)
+                    }
+                    None => None,
+                },
+                Track::Working {
+                    conversation,
+                    activity,
+                } => spawned
+                    .iter()
+                    .find(|record| record.conversation == *conversation)
+                    .filter(|record| record.life != Life::Working || record.activity != *activity)
+                    .map(track),
+                Track::Refused { .. }
+                | Track::Reported { .. }
+                | Track::Killed { .. }
+                | Track::Lost
+                | Track::Stopped { .. } => None,
+            };
+            if let Some(next) = next {
+                subagent.track = next;
+                progressed = true;
+                out.push(subagent.event());
+            }
+        }
+        if progressed {
+            self.see(Seen::Progress, now, &mut out);
+        }
+        out
     }
 
     pub(super) fn lapse(&mut self, now: Instant) -> Vec<EngineEvent> {
@@ -554,6 +732,16 @@ impl Decoder {
 
     fn call(&mut self, call: &Call, now: Instant, out: &mut Vec<EngineEvent>) {
         self.finish_compaction(Status::Done, None, out);
+        if self.spawns(call) {
+            self.see(Seen::Output, now, out);
+            self.close_text(out);
+            self.thinking = false;
+            self.spawn(call, now, out);
+            return;
+        }
+        if call.name.as_deref() == Some(MESSAGE_TOOL) {
+            self.instruct(call, out);
+        }
         let held = self
             .tools
             .get(&call.tool_call_id)
@@ -575,6 +763,86 @@ impl Decoder {
         }
     }
 
+    fn spawns(&self, call: &Call) -> bool {
+        call.name.as_deref() == Some(SPAWN_TOOL)
+            || call.title.as_deref() == Some(SPAWN_TITLE)
+            || self
+                .subagents
+                .iter()
+                .any(|subagent| subagent.key == call.tool_call_id)
+    }
+
+    fn spawn(&mut self, call: &Call, now: Instant, out: &mut Vec<EngineEvent>) {
+        let known = self
+            .subagents
+            .iter()
+            .position(|subagent| subagent.key == call.tool_call_id);
+        let index = if let Some(index) = known {
+            index
+        } else {
+            self.subagents.push(Subagent {
+                key: call.tool_call_id.clone(),
+                role: String::new(),
+                type_name: String::new(),
+                prompt: String::new(),
+                model: None,
+                track: Track::Spawning { since: now },
+            });
+            self.next_survey = Some(
+                self.next_survey
+                    .map_or(now + FIRST_SURVEY, |at| at.min(now + FIRST_SURVEY)),
+            );
+            self.subagents.len() - 1
+        };
+        let subagent = &mut self.subagents[index];
+        let input = |key: &str| {
+            call.raw_input
+                .as_ref()
+                .and_then(|input| input.get(key))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        if let Some(role) = input("Role") {
+            subagent.role = role;
+        }
+        if let Some(type_name) = input("TypeName") {
+            subagent.type_name = type_name;
+        }
+        if let Some(prompt) = input("Prompt") {
+            subagent.prompt = prompt;
+        }
+        if let Some(model) = input("Model") {
+            subagent.model = (model != INHERITED_MODEL).then_some(model);
+        }
+        if call.status == Some(ToolStatus::Failed)
+            && matches!(subagent.track, Track::Spawning { .. })
+        {
+            subagent.track = Track::Refused {
+                reason: output_text(call),
+            };
+        }
+        out.push(subagent.event());
+    }
+
+    fn instruct(&mut self, call: &Call, out: &mut Vec<EngineEvent>) {
+        let recipient = call
+            .raw_input
+            .as_ref()
+            .and_then(|input| input.get("Recipient"))
+            .and_then(Value::as_str);
+        for subagent in &mut self.subagents {
+            if let Track::Reported { conversation, .. } = &subagent.track
+                && Some(conversation.as_str()) == recipient
+            {
+                subagent.track = Track::Working {
+                    conversation: conversation.clone(),
+                    activity: 0,
+                };
+                out.push(subagent.event());
+            }
+        }
+    }
+
     fn step_ended(&mut self, now: Instant, out: &mut Vec<EngineEvent>) {
         for tool in self.tools.values_mut() {
             if tool.holds().is_some() {
@@ -588,13 +856,20 @@ impl Decoder {
     }
 
     fn hold(&self) -> Hold {
+        let agents = self
+            .subagents
+            .iter()
+            .any(Subagent::live)
+            .then_some(Hold::Agents);
         self.tools
             .values()
             .filter_map(Tool::holds)
+            .chain(agents)
             .max_by_key(|hold| match hold {
                 Hold::Free => 0,
                 Hold::Commands => 1,
-                Hold::Schedule => 2,
+                Hold::Agents => 2,
+                Hold::Schedule => 3,
             })
             .unwrap_or(Hold::Free)
     }
@@ -665,6 +940,12 @@ impl Decoder {
                     }
                 }),
         );
+        for subagent in self.subagents.iter_mut().filter(|subagent| subagent.live()) {
+            subagent.track = Track::Stopped {
+                conversation: subagent.conversation().map(str::to_owned),
+            };
+            out.push(subagent.event());
+        }
         out
     }
 
@@ -1197,4 +1478,19 @@ fn output_text(call: &Call) -> Option<String> {
         })
         .collect();
     (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+fn track(record: &Spawned) -> Track {
+    let conversation = record.conversation.clone();
+    match &record.life {
+        Life::Working => Track::Working {
+            conversation,
+            activity: record.activity,
+        },
+        Life::Reported { report } => Track::Reported {
+            conversation,
+            report: report.clone(),
+        },
+        Life::Killed => Track::Killed { conversation },
+    }
 }

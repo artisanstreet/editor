@@ -715,6 +715,7 @@ struct Turn {
     now: Instant,
     probes: usize,
     events: Vec<EngineEvent>,
+    spawned: Vec<super::brain::Spawned>,
 }
 
 impl Turn {
@@ -728,6 +729,7 @@ impl Turn {
             now: start,
             probes: 0,
             events,
+            spawned: Vec::new(),
         }
     }
 
@@ -771,6 +773,9 @@ impl Turn {
                             self.probes += 1;
                             self.events.extend(self.decoder.probed(queued, at));
                         }
+                        super::wake::Due::Survey => {
+                            self.events.extend(self.decoder.surveyed(&self.spawned, at));
+                        }
                         super::wake::Due::Lapse => self.events.extend(self.decoder.lapse(at)),
                         super::wake::Due::Abandon => return Run::Abandoned,
                     }
@@ -810,6 +815,110 @@ impl Turn {
     fn waiting(&self) -> Option<&str> {
         self.events.iter().filter_map(waiting_status).next_back()
     }
+
+    fn agents(&self) -> Vec<(String, artisan_api::Status, Option<String>, Option<String>)> {
+        let mut keys: Vec<String> = Vec::new();
+        let mut latest: Vec<(String, artisan_api::Status, Option<String>, Option<String>)> =
+            Vec::new();
+        for event in &self.events {
+            let EngineEvent::Item {
+                key, status, kind, ..
+            } = event
+            else {
+                continue;
+            };
+            let artisan_api::ItemKind::Agent {
+                label,
+                agent_id,
+                result,
+                ..
+            } = kind
+            else {
+                assert!(
+                    !key.starts_with("call_spawn"),
+                    "subagent {key} turned into {kind:?}"
+                );
+                continue;
+            };
+            let row = (
+                label.clone().expect("every subagent is named"),
+                *status,
+                agent_id.clone(),
+                result
+                    .as_ref()
+                    .map(|text| text.inline().unwrap_or_default().to_owned()),
+            );
+            if let Some(index) = keys.iter().position(|seen| seen == key) {
+                latest[index] = row;
+            } else {
+                keys.push(key.clone());
+                latest.push(row);
+            }
+        }
+        latest
+    }
+}
+
+fn spawn(id: &str, role: &str) -> super::protocol::Change {
+    change(serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": id,
+        "name": "invoke_subagent",
+        "status": "completed",
+        "kind": "other",
+        "title": "Run invoke_subagent",
+        "rawInput": {
+            "Prompt": format!("Do a thorough inventory for the {role}."),
+            "Role": role,
+            "TypeName": "research",
+        },
+    }))
+}
+
+fn spawned(
+    conversation: &str,
+    role: &str,
+    life: super::brain::Life,
+    activity: u64,
+) -> super::brain::Spawned {
+    super::brain::Spawned {
+        conversation: conversation.to_owned(),
+        role: role.to_owned(),
+        type_name: "research".to_owned(),
+        spawn_step: 15,
+        life,
+        activity,
+    }
+}
+
+fn reported(text: &str) -> super::brain::Life {
+    super::brain::Life::Reported {
+        report: text.to_owned(),
+    }
+}
+
+fn auditing() -> Turn {
+    let mut turn = Turn::prompt();
+    turn.update(1, spawn("call_spawn_core", "Core Repo Auditor"));
+    turn.update(1, spawn("call_spawn_relay", "Relay Repo Auditor"));
+    turn.update(2, say("still auditing core and relay in parallel."));
+    turn.update(2, step_ended());
+    turn.spawned = vec![
+        spawned(
+            "core-conv",
+            "Core Repo Auditor",
+            super::brain::Life::Working,
+            10,
+        ),
+        spawned(
+            "relay-conv",
+            "Relay Repo Auditor",
+            super::brain::Life::Working,
+            10,
+        ),
+    ];
+    turn.end_turn(3);
+    turn
 }
 
 fn backgrounded_command() -> Turn {
@@ -1108,6 +1217,486 @@ fn a_compact_prompt_emits_running_compaction_and_settles_before_output() {
             ..
         }) if key == "compaction:1"
     ));
+}
+
+#[test]
+fn a_turn_that_ends_while_its_subagents_work_waits_for_their_reports() {
+    use artisan_api::Status;
+    let mut turn = auditing();
+    assert_eq!(
+        turn.idle(10 * 60, false),
+        Run::Live,
+        "the subagents were cut off"
+    );
+    assert_eq!(
+        turn.waiting(),
+        Some("Antigravity is waiting on a background job")
+    );
+    assert_eq!(
+        turn.agents(),
+        vec![
+            (
+                "Core Repo Auditor".to_owned(),
+                Status::Running,
+                Some("core-conv".to_owned()),
+                None
+            ),
+            (
+                "Relay Repo Auditor".to_owned(),
+                Status::Running,
+                Some("relay-conv".to_owned()),
+                None
+            ),
+        ]
+    );
+    turn.spawned[0].life = reported("core: auth lives in Workers");
+    assert_eq!(
+        turn.idle(11 * 60, false),
+        Run::Live,
+        "one report released the turn"
+    );
+    turn.spawned[1].life = reported("relay: no datagram transport yet");
+    assert_eq!(
+        turn.idle(12 * 60, true),
+        Run::Live,
+        "the woken reply was cut off"
+    );
+    turn.update(12 * 60, step_ended());
+    turn.update(
+        12 * 60,
+        say("Inventory: relay has no datagram transport yet."),
+    );
+    turn.update(12 * 60 + 1, step_ended());
+    assert_eq!(turn.idle(12 * 60 + 10, false), Run::Settled);
+    assert_eq!(
+        turn.agents(),
+        vec![
+            (
+                "Core Repo Auditor".to_owned(),
+                Status::Done,
+                Some("core-conv".to_owned()),
+                Some("core: auth lives in Workers".to_owned())
+            ),
+            (
+                "Relay Repo Auditor".to_owned(),
+                Status::Done,
+                Some("relay-conv".to_owned()),
+                Some("relay: no datagram transport yet".to_owned())
+            ),
+        ]
+    );
+    assert_eq!(
+        turn.messages().last(),
+        Some(&(
+            "Inventory: relay has no datagram transport yet.".to_owned(),
+            artisan_api::Phase::Final
+        ))
+    );
+}
+
+#[test]
+fn subagents_that_keep_working_keep_the_turn_past_thirty_minutes() {
+    let mut turn = auditing();
+    for minute in 1..=50 {
+        turn.spawned[0].activity += 1;
+        assert_eq!(
+            turn.idle(minute * 60, false),
+            Run::Live,
+            "released at {minute} min"
+        );
+    }
+}
+
+#[test]
+fn subagents_silent_for_thirty_minutes_release_the_turn_as_cancelled() {
+    let mut turn = auditing();
+    assert_eq!(turn.idle(30 * 60, false), Run::Live);
+    assert_eq!(turn.idle(31 * 60, false), Run::Settled);
+    turn.events.extend(turn.decoder.finish());
+    assert!(
+        turn.agents()
+            .iter()
+            .all(|(_, status, ..)| *status == artisan_api::Status::Cancelled),
+        "{:?}",
+        turn.agents()
+    );
+}
+
+#[test]
+fn a_subagent_killed_by_the_model_releases_the_turn() {
+    let mut turn = auditing();
+    turn.spawned[0].life = super::brain::Life::Killed;
+    turn.spawned[1].life = super::brain::Life::Killed;
+    assert_eq!(turn.idle(60, false), Run::Settled);
+    assert!(
+        turn.agents()
+            .iter()
+            .all(|(_, status, ..)| *status == artisan_api::Status::Cancelled)
+    );
+}
+
+#[test]
+fn a_subagent_from_an_earlier_turn_is_not_taken_for_a_new_one() {
+    let mut turn = Turn::prompt();
+    turn.decoder.known_subagents(vec!["old-conv".to_owned()]);
+    turn.update(1, spawn("call_spawn_core", "Core Repo Auditor"));
+    turn.spawned = vec![
+        spawned("old-conv", "Core Repo Auditor", reported("stale"), 3),
+        spawned(
+            "new-conv",
+            "Core Repo Auditor",
+            super::brain::Life::Working,
+            1,
+        ),
+    ];
+    assert_eq!(turn.idle(5, false), Run::Live);
+    assert_eq!(
+        turn.agents(),
+        vec![(
+            "Core Repo Auditor".to_owned(),
+            artisan_api::Status::Running,
+            Some("new-conv".to_owned()),
+            None
+        )]
+    );
+}
+
+#[test]
+fn a_subagent_agy_never_records_fails_instead_of_holding_the_turn() {
+    let mut turn = Turn::prompt();
+    turn.update(1, spawn("call_spawn_core", "Core Repo Auditor"));
+    turn.update(2, step_ended());
+    turn.end_turn(2);
+    assert_eq!(turn.idle(50, false), Run::Live);
+    assert_eq!(turn.idle(2 * 60, false), Run::Settled);
+    assert_eq!(turn.agents()[0].1, artisan_api::Status::Failed);
+}
+
+#[test]
+fn a_reported_subagent_given_more_work_holds_the_turn_again() {
+    let mut turn = auditing();
+    turn.spawned[0].life = reported("core done");
+    turn.spawned[1].life = reported("relay done");
+    assert_eq!(turn.idle(10, true), Run::Live);
+    turn.update(
+        10,
+        change(serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_message",
+            "name": "send_message",
+            "status": "completed",
+            "kind": "other",
+            "rawInput": { "Recipient": "core-conv", "Message": "Also check the D1 schema." },
+        })),
+    );
+    turn.spawned[0].life = super::brain::Life::Working;
+    turn.update(11, say("Asked the core auditor for the schema too."));
+    turn.update(11, step_ended());
+    assert_eq!(
+        turn.idle(20 * 60, false),
+        Run::Live,
+        "the revived subagent was cut off"
+    );
+    assert_eq!(turn.agents()[0].1, artisan_api::Status::Running);
+}
+
+impl Brain {
+    fn conversation(&self, conversation: &str) -> std::path::PathBuf {
+        self.dir
+            .path()
+            .join("antigravity-cli/brain")
+            .join(conversation)
+            .join(".system_generated")
+    }
+
+    fn subagent(&self, conversation: &str, role: &str, state: &str) -> &Self {
+        let records = self.generated().join("subagents");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join(format!("{conversation}.json")),
+            serde_json::json!({
+                "conversationId": conversation,
+                "subagentDescriptor": { "typeName": "research", "role": role },
+                "state": state,
+                "spawnStepIndex": 15,
+                "workspaceUris": ["file:///work"],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        self
+    }
+
+    fn letter(inbox: &std::path::Path, id: &str, sender: &str, at: &str, content: &str) {
+        std::fs::create_dir_all(inbox).unwrap();
+        std::fs::write(
+            inbox.join(format!("{id}.json")),
+            serde_json::json!({
+                "id": id,
+                "sender": sender,
+                "priority": "MESSAGE_PRIORITY_HIGH",
+                "timestamp": at,
+                "content": content,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn instruct(&self, conversation: &str, id: &str, at: &str) -> &Self {
+        Self::letter(
+            &self.conversation(conversation).join("messages"),
+            id,
+            SESSION,
+            at,
+            "Audit the core repo.",
+        );
+        self
+    }
+
+    fn report(&self, conversation: &str, id: &str, at: &str, content: &str) -> &Self {
+        Self::letter(
+            &self.generated().join("messages"),
+            id,
+            conversation,
+            at,
+            content,
+        );
+        self
+    }
+
+    async fn survey(&self) -> Vec<(String, super::brain::Life)> {
+        super::brain::subagents(self.dir.path(), SESSION, std::time::SystemTime::UNIX_EPOCH)
+            .await
+            .expect("the fixture is readable")
+            .into_iter()
+            .map(|spawned| (spawned.conversation, spawned.life))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_subagent_is_working_until_it_answers_its_latest_instruction() {
+    use super::brain::Life;
+    let brain = Brain::new();
+    brain
+        .subagent("core-conv", "Core Repo Auditor", "SUBAGENT_STATE_ALIVE")
+        .subagent("old-conv", "Web Repo Auditor", "SUBAGENT_STATE_KILLED")
+        .instruct("core-conv", "i1", "2026-11-29T12:46:19.5Z");
+    assert_eq!(
+        brain.survey().await,
+        vec![
+            ("core-conv".to_owned(), Life::Working),
+            ("old-conv".to_owned(), Life::Killed)
+        ]
+    );
+    brain.report(
+        "core-conv",
+        "r1",
+        "2026-11-29T12:59:17.974397270Z",
+        "core: done",
+    );
+    assert_eq!(brain.survey().await[0].1, reported("core: done"));
+    brain.instruct("core-conv", "i2", "2026-11-29T13:00:01Z");
+    assert_eq!(brain.survey().await[0].1, Life::Working);
+    brain.report(
+        "core-conv",
+        "r2",
+        "2026-11-29T13:02:00Z",
+        "core: schema too",
+    );
+    assert_eq!(brain.survey().await[0].1, reported("core: schema too"));
+}
+
+#[tokio::test]
+async fn a_finished_subagent_wakes_the_run_and_its_report_is_recorded() {
+    use artisan_api::{ItemKind, Phase, Status};
+    const SPAWN: &str = "call_9714301237992667763";
+    let (mut replayed, gates) =
+        Replayed::start("subagent-wake", "gemini-3.8-flash", "low", &["report"]);
+    let brain = replayed
+        .dir
+        .path()
+        .join("home/.gemini/antigravity-cli/brain");
+    let parent = brain.join(PARENT).join(".system_generated");
+    let mut events = replayed
+        .until(
+            "Antigravity spawns the subagent",
+            |event| matches!(event, EngineEvent::Item { key, .. } if key == SPAWN),
+        )
+        .await;
+    spawn_sleep_tester(&brain);
+    events.extend(
+        replayed
+            .until("Forge finds the subagent's conversation", |event| {
+                matches!(
+                    event,
+                    EngineEvent::Item { kind: ItemKind::Agent { agent_id: Some(id), .. }, .. }
+                        if id == CHILD
+                )
+            })
+            .await,
+    );
+    assert!(
+        !replayed.running.is_finished()
+            && events
+                .iter()
+                .filter_map(waiting_status)
+                .any(|text| !text.is_empty()),
+        "the run stopped waiting while the subagent still worked"
+    );
+    report_back(&parent);
+    events.extend(
+        replayed
+            .until("the subagent's report lands", |event| {
+                matches!(event, EngineEvent::Item { key, status: Status::Done, .. } if key == SPAWN)
+            })
+            .await,
+    );
+    agy_dequeues_the_report(&parent);
+    for gate in gates {
+        gate.unlock().unwrap();
+    }
+    events.extend(
+        replayed
+            .until("Antigravity replies after the report", |event| {
+                matches!(
+                    event,
+                    EngineEvent::Live {
+                        target: crate::harness::LiveKind::Text { .. },
+                        ..
+                    }
+                )
+            })
+            .await,
+    );
+    write_last_step(
+        &parent,
+        "PLANNER_RESPONSE",
+        "The subagent completed its task.",
+    );
+    let (_outcome, rest) = replayed.finish().await;
+    events.extend(rest);
+    let items = latest_items(&events);
+    assert_reported(&items, SPAWN);
+    let last = items.iter().rev().find_map(|(_, _, kind)| {
+        if let ItemKind::AssistantMessage { text, phase } = kind {
+            Some((text.inline().unwrap_or_default().to_owned(), *phase))
+        } else {
+            None
+        }
+    });
+    assert_eq!(
+        last,
+        Some((
+            "\n\nThe subagent completed its task. Output:\n\n```\nslept\n```".to_owned(),
+            Phase::Final
+        ))
+    );
+}
+
+const PARENT: &str = "b5bc6c90-4376-4438-a99c-779d92e4699b";
+const CHILD: &str = "75d31e64-730b-41f3-ae01-1308456d07fa";
+
+fn spawn_sleep_tester(brain: &std::path::Path) {
+    let records = brain.join(PARENT).join(".system_generated/subagents");
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(
+        records.join(format!("{CHILD}.json")),
+        serde_json::json!({
+            "conversationId": CHILD,
+            "subagentDescriptor": { "typeName": "research", "role": "Sleep Tester" },
+            "state": "SUBAGENT_STATE_ALIVE",
+            "spawnStepIndex": 2,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    Brain::letter(
+        &brain.join(CHILD).join(".system_generated/messages"),
+        "f5b0d675",
+        PARENT,
+        "2026-11-29T12:58:47Z",
+        "Run the shell command `sleep 25 && echo slept` and report its output.",
+    );
+}
+
+fn assert_reported(items: &[(String, artisan_api::Status, artisan_api::ItemKind)], spawn: &str) {
+    use artisan_api::{ItemKind, Status};
+    let (_, status, kind) = items
+        .iter()
+        .find(|(key, ..)| key == spawn)
+        .expect("the subagent is a row");
+    assert_eq!(*status, Status::Done);
+    let ItemKind::Agent {
+        label,
+        agent_id,
+        result,
+        prompt,
+        ..
+    } = kind
+    else {
+        panic!("the subagent is shown as {kind:?}");
+    };
+    assert_eq!(label.as_deref(), Some("Sleep Tester"));
+    assert_eq!(agent_id.as_deref(), Some(CHILD));
+    assert_eq!(
+        prompt.as_ref().and_then(|text| text.inline()),
+        Some("Run the shell command `sleep 25 && echo slept` and report its output.")
+    );
+    assert_eq!(
+        result.as_ref().and_then(|text| text.inline()),
+        Some("The command `sleep 25 && echo slept` completed with exit code 0.\nOutput:\nslept")
+    );
+}
+
+fn report_back(parent: &std::path::Path) {
+    Brain::letter(
+        &parent.join("messages"),
+        "a7f1b20d",
+        CHILD,
+        "2026-11-29T12:59:17.974397270Z",
+        "The command `sleep 25 && echo slept` completed with exit code 0.\nOutput:\nslept",
+    );
+}
+
+fn agy_dequeues_the_report(parent: &std::path::Path) {
+    std::fs::write(parent.join("messages/read.json"), r#"{"a7f1b20d":true}"#).unwrap();
+    write_last_step(
+        parent,
+        "SYSTEM_MESSAGE",
+        &format!(
+            "<SYSTEM_MESSAGE>\n[Message] sender={CHILD} priority=MESSAGE_PRIORITY_HIGH content=slept"
+        ),
+    );
+}
+
+fn write_last_step(parent: &std::path::Path, kind: &str, content: &str) {
+    let logs = parent.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let step = serde_json::json!({
+        "step_index": 4,
+        "type": kind,
+        "status": "DONE",
+        "content": content,
+    });
+    std::fs::write(logs.join("transcript.jsonl"), format!("{step}\n")).unwrap();
+}
+
+fn latest_items(
+    events: &[EngineEvent],
+) -> Vec<(String, artisan_api::Status, artisan_api::ItemKind)> {
+    let mut items: Vec<(String, artisan_api::Status, artisan_api::ItemKind)> = Vec::new();
+    for event in events {
+        if let EngineEvent::Item {
+            key, status, kind, ..
+        } = event
+        {
+            items.retain(|(seen, ..)| seen != key);
+            items.push((key.clone(), *status, kind.clone()));
+        }
+    }
+    items
 }
 
 fn tool_row(update: Value) -> (Option<String>, artisan_api::ToolKind) {
