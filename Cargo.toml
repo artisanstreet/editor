@@ -34,10 +34,6 @@ members = [
     "crates/test-support",
 ]
 exclude = [
-    "vendor/highlighting/syntect",
-    "vendor/highlighting/onig",
-    "vendor/highlighting/onig_sys",
-    "vendor/highlighting/validation",
     "vendor/mermaid-rs-renderer",
 ]
 resolver = "3"
@@ -165,11 +161,33 @@ serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 sse-core = { version = "=0.2.3", default-features = false, features = ["std", "stream"] }
 rodio = { version = "=0.21.1", default-features = false, features = ["symphonia-all"] }
 crossbeam-channel = "=0.5.15"
-syntect = { version = "=5.3.0", default-features = false, features = [
-    "parsing",
-    "default-syntaxes",
-    "regex-onig",
-] }
+tree-sitter = "=0.27.2"
+tree-sitter-highlight = "=0.27.2"
+tree-sitter-language = "=0.1.9"
+tree-sitter-bash = "=0.25.1"
+tree-sitter-c = "=0.24.2"
+tree-sitter-c-sharp = "=0.24.0"
+tree-sitter-cpp = "=0.23.4"
+tree-sitter-css = "=0.25.0"
+tree-sitter-diff = "=0.1.0"
+tree-sitter-go = "=0.25.0"
+tree-sitter-html = "=0.23.2"
+tree-sitter-java = "=0.23.5"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-json = "=0.24.8"
+tree-sitter-lua = "=0.5.0"
+tree-sitter-nix = "=0.3.0"
+tree-sitter-php = "=0.25.2"
+tree-sitter-powershell = "=0.26.6"
+tree-sitter-python = "=0.25.0"
+tree-sitter-ruby = "=0.23.1"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-sequel = "=0.3.13"
+tree-sitter-swift = "=0.7.4"
+tree-sitter-toml-ng = "=0.7.0"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-yaml = "=0.7.2"
+tree-sitter-zig = "=1.1.2"
 image = { version = "=0.25.10", default-features = false }
 webp = { version = "=0.3.1", default-features = false }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
@@ -277,7 +295,3 @@ option_if_let_else = "allow"
 redundant_pub_crate = "allow"
 significant_drop_tightening = "allow"
 
-[patch.crates-io]
-syntect = { path = "vendor/highlighting/syntect" }
-onig = { path = "vendor/highlighting/onig" }
-onig_sys = { path = "vendor/highlighting/onig_sys" }

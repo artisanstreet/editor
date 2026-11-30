@@ -345,12 +345,6 @@ pub enum PrepareLeafError {
     },
     #[error("Markdown metadata of leaf {leaf} does not match its descriptor")]
     Descriptor { leaf: String },
-    #[error("Markdown preparation is unavailable for leaf {leaf}")]
-    Engine {
-        leaf: String,
-        #[source]
-        source: Arc<super::MarkdownError>,
-    },
     #[error("Couldn't prepare Markdown leaf {leaf}")]
     Normalize {
         leaf: String,
@@ -583,15 +577,14 @@ pub enum StoredUpdate {
     Remarked { key: String, ordinal: usize },
 }
 
-type WorkerEngine = Result<MarkdownEngine, Arc<super::MarkdownError>>;
-type WorkerJob = Box<dyn FnOnce(&WorkerEngine) + Send>;
+type WorkerJob = Box<dyn FnOnce(&MarkdownEngine) + Send>;
 
 fn preparation_worker() -> Result<tokio::sync::mpsc::Sender<WorkerJob>, String> {
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<WorkerJob>(QUEUE_DEPTH);
     std::thread::Builder::new()
         .name("artisan-markdown-stored".to_owned())
         .spawn(move || {
-            let engine = MarkdownEngine::new().map_err(Arc::new);
+            let engine = MarkdownEngine::new();
             while let Some(job) = receiver.blocking_recv() {
                 job(&engine);
             }
@@ -708,7 +701,7 @@ struct LeafJob<'a> {
 fn prepare_parts(
     job: &LeafJob<'_>,
     input: &PreparationInput,
-    engine: &WorkerEngine,
+    engine: &MarkdownEngine,
 ) -> Result<Box<PreparedParts>, PrepareLeafError> {
     let leaf = || job.key.to_owned();
     let (record, record_bytes, source) = match input {
@@ -733,10 +726,6 @@ fn prepare_parts(
     if record.leaf.source_range() != (start..end) {
         return Err(PrepareLeafError::Descriptor { leaf: leaf() });
     }
-    let engine = engine.as_ref().map_err(|source| PrepareLeafError::Engine {
-        leaf: leaf(),
-        source: Arc::clone(source),
-    })?;
     let normalized = |source: super::MarkdownIndexError| PrepareLeafError::Normalize {
         leaf: leaf(),
         source,

@@ -50,7 +50,7 @@ fn completed_image_invalidates_retained_loading_row() {
     let images = Images::new();
     let assets = ImageAssets::default();
     let mut presenter = MarkdownPresenter::default();
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     presenter
         .prepare(
             &engine,
@@ -207,7 +207,7 @@ fn completed_image_invalidates_retained_loading_row() {
 
 #[test]
 fn preparation_proof_and_complete_selection_follow_source_revision() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let original = presenter
         .prepare(&engine, "## Heading\n\nA **strong** paragraph.")
@@ -248,7 +248,7 @@ fn preparation_proof_and_complete_selection_follow_source_revision() {
 
 #[test]
 fn nested_lists_keep_selection_leaves_in_source_order() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
         .prepare(&engine, "Before\n\n- alpha\n  - beta\n- gamma\n\nAfter")
@@ -294,7 +294,7 @@ fn nested_lists_keep_selection_leaves_in_source_order() {
 
 #[test]
 fn table_cells_register_tab_and_row_separators_in_order() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
         .prepare(&engine, "| A | B |\n|---|---|\n| one | two |")
@@ -342,7 +342,7 @@ fn table_cells_register_tab_and_row_separators_in_order() {
 
 #[test]
 fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let source = "Before\n\n- alpha\n  - beta\n\n| A | B |\n|---|---|\n| one | two |";
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, source).unwrap();
@@ -446,7 +446,7 @@ fn projected_rows_share_complete_sources_and_revision_bound_ranges() {
 
 #[test]
 fn projected_ready_rich_row_uses_retained_dispatch_and_complete_text_sources() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let source = "Before\n\n```artisan-heatmap\n{\"values\":[[1]]}\n```\n\nAfter";
     presenter.prepare(&engine, source).unwrap();
@@ -496,7 +496,7 @@ fn projected_ready_rich_row_uses_retained_dispatch_and_complete_text_sources() {
 
 #[test]
 fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let source = "Before\n\n```rust\nlet x = 1;\nlet y = 2;\n```\n\nAfter";
     presenter.prepare(&engine, source).unwrap();
@@ -566,7 +566,7 @@ fn rich_identity_survives_surrounding_edits_but_not_replacement() {
 
 #[test]
 fn projected_reveal_metadata_tracks_keyed_cells_and_streaming_tail() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
         .prepare(
@@ -618,7 +618,7 @@ fn projected_reveal_metadata_tracks_keyed_cells_and_streaming_tail() {
 
 #[test]
 fn mermaid_fence_renders_as_a_diagram_with_source_copy_and_no_text_selection() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let diagram = "flowchart LR\n  A[Start] --> B[End]\n";
     let source = format!(
@@ -682,7 +682,7 @@ fn mermaid_fence_renders_as_a_diagram_with_source_copy_and_no_text_selection() {
 
 #[test]
 fn streaming_rich_fence_renders_its_placeholder_and_invalid_one_keeps_its_code() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let source = "Before\n\n```artisan-stats\n{\"nope\":1}\n```\n\nMid\n\n```artisan-image-compare\n{\"before\":";
     presenter.prepare(&engine, source).unwrap();
@@ -725,7 +725,7 @@ fn streaming_rich_fence_renders_its_placeholder_and_invalid_one_keeps_its_code()
 
 #[test]
 fn callout_draws_the_documented_subtitle_and_caption() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let source = "```artisan-callout\n{\"kind\":\"warning\",\"title\":\"Stale copy fails CI\",\"subtitle\":\"Checked on every push\",\"caption\":\"From ci.yml\",\"body\":\"Regenerate it.\"}\n```";
     presenter.prepare(&engine, source).unwrap();
@@ -781,7 +781,7 @@ fn callout_draws_the_documented_subtitle_and_caption() {
 
 #[test]
 fn leaf_proofs_survive_appends_but_not_edits_to_their_own_leaf() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, "alpha\n\nbeta\n\ngam").unwrap();
     let first = presenter.projected_leaf_info(0).unwrap();

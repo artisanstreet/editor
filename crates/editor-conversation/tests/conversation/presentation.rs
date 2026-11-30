@@ -118,7 +118,7 @@ const MESSAGES: [(&str, &str); 5] = [
 #[test]
 fn a_new_skill_changes_only_the_messages_that_show_it_as_a_chip() {
     let mut open = open();
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let start = Instant::now();
     open.markdown
         .sync_mentions(open.stub.host(), &open.thread, start);
@@ -140,7 +140,7 @@ fn a_new_skill_changes_only_the_messages_that_show_it_as_a_chip() {
 #[test]
 fn removing_a_skill_unchips_quoted_and_compact_table_mentions() {
     let mut open = open();
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let start = Instant::now();
     catalog(&mut open, vec![skill("review")]);
     open.markdown
@@ -162,7 +162,7 @@ fn removing_a_skill_unchips_quoted_and_compact_table_mentions() {
 #[test]
 fn an_unrelated_skill_keeps_every_prepared_message_current() {
     let mut open = open();
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let start = Instant::now();
     catalog(&mut open, vec![skill("review")]);
     open.markdown

@@ -41,7 +41,6 @@ fn embed_notices() -> Result<(), Box<dyn Error>> {
     files.extend(bundled);
     files.extend(
         [
-            "vendor/highlighting/NOTICE.txt",
             "vendor/mermaid-rs-renderer/LICENSE",
             "notices/editor.txt",
             "notices/ae.txt",

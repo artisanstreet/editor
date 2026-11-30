@@ -9,16 +9,14 @@ use crate::ui::text::slice::slice;
 use crate::ui::theme::{ArtisanTheme, Contrast, ThemeMode};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
-use syntect::highlighting::ScopeSelectors;
-use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 use thiserror::Error;
 
 mod diagram;
 mod fence;
+mod highlight;
 mod language;
 mod list;
 pub mod literal;
@@ -56,16 +54,6 @@ pub use table::{Table, TableAlignment, TableCell};
 pub enum MarkdownError {
     #[error("Markdown preview exceeds {0}; open the full source")]
     PreviewLimit(&'static str),
-    #[error("syntax highlighting failed while parsing a line")]
-    LineParse(#[from] syntect::parsing::ParsingError),
-    #[error("syntax highlighting failed while applying a scope operation")]
-    ScopeApply(#[from] syntect::parsing::ScopeError),
-    #[error("built-in scope selector `{selector}` failed to parse")]
-    Selector {
-        selector: &'static str,
-        #[source]
-        cause: syntect::parsing::ParseScopeError,
-    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -322,44 +310,15 @@ impl MarkdownDocument {
     }
 }
 
-static SYNTAX_SET: std::sync::LazyLock<SyntaxSet> =
-    std::sync::LazyLock::new(SyntaxSet::load_defaults_newlines);
-
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct MarkdownEngine {
-    syntax_set: &'static SyntaxSet,
-    classifiers: Vec<(ScopeSelectors, CodeTokenKind)>,
     diagrams: std::sync::Mutex<diagram::DiagramCache>,
 }
 
-const CLASSIFIER_RULES: &[(&str, CodeTokenKind)] = &[
-    ("comment", CodeTokenKind::Comment),
-    ("string", CodeTokenKind::Str),
-    ("constant.numeric", CodeTokenKind::Number),
-    ("keyword", CodeTokenKind::Keyword),
-    ("storage.type", CodeTokenKind::Type),
-    (
-        "entity.name.function, support.function",
-        CodeTokenKind::Function,
-    ),
-];
-
 impl MarkdownEngine {
-    pub fn new() -> Result<Self, MarkdownError> {
-        let classifiers = CLASSIFIER_RULES
-            .iter()
-            .map(|(selector, kind)| {
-                ScopeSelectors::from_str(selector)
-                    .map(|selectors| (selectors, *kind))
-                    .map_err(|cause| MarkdownError::Selector { selector, cause })
-            })
-            .collect::<Result<Vec<_>, MarkdownError>>()?;
-
-        Ok(Self {
-            syntax_set: &SYNTAX_SET,
-            classifiers,
-            diagrams: std::sync::Mutex::default(),
-        })
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
     fn parse_document_with_fence_memo(
@@ -371,15 +330,11 @@ impl MarkdownEngine {
             return Err(MarkdownError::PreviewLimit("256 KiB of source"));
         }
         let mut document = DocumentBuilder::default().build(source)?;
-        self.highlight_blocks(&mut document.blocks, memo)?;
+        self.highlight_blocks(&mut document.blocks, memo);
         Ok(document)
     }
 
-    fn highlight_blocks(
-        &self,
-        blocks: &mut [Block],
-        memo: &mut dyn FenceTokenMemo,
-    ) -> Result<(), MarkdownError> {
+    fn highlight_blocks(&self, blocks: &mut [Block], memo: &mut dyn FenceTokenMemo) {
         for block in blocks {
             match block {
                 Block::Code(fence) if fence.closed => {
@@ -390,13 +345,11 @@ impl MarkdownEngine {
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .get(&fence.source);
                     }
-                    if self.highlight_fence(fence, memo).is_err() {
-                        fence.tokens = None;
-                    }
+                    highlight_fence(fence, memo);
                 }
                 Block::List { items, .. } => {
                     for item in items {
-                        self.highlight_blocks(&mut item.blocks, memo)?;
+                        self.highlight_blocks(&mut item.blocks, memo);
                     }
                 }
                 Block::Heading { .. }
@@ -406,120 +359,22 @@ impl MarkdownEngine {
                 | Block::Table(_) => {}
             }
         }
-        Ok(())
     }
+}
 
-    fn highlight_fence(
-        &self,
-        fence: &mut CodeFence,
-        memo: &mut dyn FenceTokenMemo,
-    ) -> Result<(), MarkdownError> {
-        let Some(language) = fence.language.as_deref() else {
-            return Ok(());
-        };
-        let Some(syntax) = self.syntax_set.find_syntax_by_token(language) else {
-            return Ok(());
-        };
-        if let Some(tokens) = memo.cached(language, &fence.source) {
-            fence.tokens = Some(tokens);
-            return Ok(());
-        }
-
-        let mut parse_state = ParseState::new(syntax);
-        let mut scope_stack = ScopeStack::new();
-        let mut pending: Option<(Range<usize>, CodeTokenKind)> = None;
-        let mut merged = Vec::new();
-
-        for (offset, line) in LineOffsets::new(&fence.source) {
-            let produced = self.highlight_line(
-                &mut parse_state,
-                &mut scope_stack,
-                line,
-                offset,
-                &mut pending,
-            )?;
-            for token in produced {
-                merge_token(&mut merged, token);
-            }
-        }
-        if let Some((range, kind)) = pending.take() {
-            merged.push(CodeToken { kind, range });
-        }
-
-        let tokens: Arc<[CodeToken]> = merged.into();
+fn highlight_fence(fence: &mut CodeFence, memo: &mut dyn FenceTokenMemo) {
+    let Some(language) = fence.language.as_deref() else {
+        return;
+    };
+    let Some(grammar) = highlight::Grammar::from_tag(language) else {
+        return;
+    };
+    let tokens = memo.cached(language, &fence.source).unwrap_or_else(|| {
+        let tokens: Arc<[CodeToken]> = highlight::tokens(grammar, &fence.source).into();
         memo.remember(language, &fence.source, Arc::clone(&tokens));
-        fence.tokens = Some(tokens);
-        Ok(())
-    }
-
-    fn highlight_line(
-        &self,
-        parse_state: &mut ParseState,
-        scope_stack: &mut ScopeStack,
-        line: &str,
-        base: usize,
-        pending: &mut Option<(Range<usize>, CodeTokenKind)>,
-    ) -> Result<Vec<CodeToken>, MarkdownError> {
-        let operations = parse_state.parse_line(line, self.syntax_set)?;
-        let mut produced = Vec::new();
-        let mut cursor = base;
-
-        for (position, operation) in operations {
-            let absolute = base.saturating_add(position);
-            self.emit_segment(
-                scope_stack,
-                line,
-                base,
-                cursor,
-                absolute,
-                pending,
-                &mut produced,
-            );
-            cursor = cursor.max(absolute);
-            scope_stack.apply(&operation)?;
-        }
-        let end = base.saturating_add(line.len());
-        self.emit_segment(scope_stack, line, base, cursor, end, pending, &mut produced);
-
-        Ok(produced)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the classifier threads its scratch state through one call"
-    )]
-    fn emit_segment(
-        &self,
-        scope_stack: &ScopeStack,
-        line: &str,
-        base: usize,
-        start: usize,
-        end: usize,
-        pending: &mut Option<(Range<usize>, CodeTokenKind)>,
-        produced: &mut Vec<CodeToken>,
-    ) {
-        if end <= start {
-            return;
-        }
-        let Some(text) = line.get(start - base..end - base) else {
-            return;
-        };
-        let visible = text.trim_end().len();
-        if visible == 0 {
-            return;
-        }
-        if let Some(kind) = self.classify(scope_stack) {
-            extend(pending, start..start + visible, kind, produced);
-        }
-    }
-
-    fn classify(&self, scope_stack: &ScopeStack) -> Option<CodeTokenKind> {
-        let scopes = scope_stack.as_slice();
-        self.classifiers
-            .iter()
-            .find(|(selectors, _)| selectors.does_match(scopes).is_some())
-            .map(|(_, kind)| *kind)
-    }
+        tokens
+    });
+    fence.tokens = Some(tokens);
 }
 
 pub(crate) trait FenceTokenMemo {
@@ -572,38 +427,6 @@ impl FenceTokenMemo for NoFenceTokenMemo {
     fn remember(&mut self, _language: &str, _source: &str, _tokens: Arc<[CodeToken]>) {}
 }
 
-struct LineOffsets<'a> {
-    source: &'a str,
-    cursor: usize,
-}
-
-impl<'a> LineOffsets<'a> {
-    const fn new(source: &'a str) -> Self {
-        Self { source, cursor: 0 }
-    }
-}
-
-impl<'a> Iterator for LineOffsets<'a> {
-    type Item = (usize, &'a str);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let remainder = self.source.get(self.cursor..)?;
-        match remainder.find('\n') {
-            Some(newline) => {
-                let item = (self.cursor, slice(remainder, ..=newline));
-                self.cursor += newline + 1;
-                Some(item)
-            }
-            None if remainder.is_empty() => None,
-            None => {
-                let item = (self.cursor, remainder);
-                self.cursor = self.source.len();
-                Some(item)
-            }
-        }
-    }
-}
-
 fn merge_token(tokens: &mut Vec<CodeToken>, token: CodeToken) {
     if let Some(last) = tokens.last_mut()
         && last.kind == token.kind
@@ -613,35 +436,6 @@ fn merge_token(tokens: &mut Vec<CodeToken>, token: CodeToken) {
         return;
     }
     tokens.push(token);
-}
-
-#[expect(
-    clippy::suspicious_operation_groupings,
-    reason = "a run continues when the kind matches and the ranges touch"
-)]
-fn extend(
-    pending: &mut Option<(Range<usize>, CodeTokenKind)>,
-    range: Range<usize>,
-    kind: CodeTokenKind,
-    produced: &mut Vec<CodeToken>,
-) {
-    let continues = matches!(
-        pending,
-        Some((current, current_kind)) if *current_kind == kind && current.end == range.start
-    );
-    if continues {
-        if let Some((current, _)) = pending {
-            current.end = range.end;
-        }
-        return;
-    }
-    if let Some((finished_range, finished_kind)) = pending.take() {
-        produced.push(CodeToken {
-            kind: finished_kind,
-            range: finished_range,
-        });
-    }
-    *pending = Some((range, kind));
 }
 
 const fn heading_depth(level: HeadingLevel) -> u8 {

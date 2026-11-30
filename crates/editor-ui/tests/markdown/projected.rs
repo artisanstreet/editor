@@ -45,7 +45,7 @@ fn vocabulary() -> Arc<MessageVocabulary> {
 }
 
 fn leaves(source: &str, vocabulary: &Arc<MessageVocabulary>) -> (Vec<Vec<Piece>>, Vec<u64>) {
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let marks = MessageMarks::new(source, vocabulary);
     let projected = ProjectedDocument::new(&engine, source, Some(&marks), &mut NoFenceTokenMemo)
         .expect("projected message");
@@ -219,7 +219,7 @@ fn a_prepared_message_gains_and_loses_its_chip_with_the_vocabulary() {
     assert_eq!(without, [vec![plain("ask @Sidebar lag")]]);
     assert_ne!(signed, unsigned);
 
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
         .prepare_message(&engine, source, &known)
@@ -260,7 +260,7 @@ fn a_mention_inside_inline_html_stays_literal_but_one_after_it_is_marked() {
 #[test]
 fn a_bare_url_inside_a_title_stays_a_link() {
     assert!(!marked("open @Read https://example.com now"));
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let source = "open @Read https://example.com now";
     let marks = MessageMarks::new(source, &vocabulary());
     let projected = ProjectedDocument::new(&engine, source, Some(&marks), &mut NoFenceTokenMemo)
@@ -316,7 +316,7 @@ fn a_quoted_mention_gains_and_loses_its_chip_with_the_vocabulary() {
     let source = ">$review";
     let known = vocabulary();
     assert!(marked(source));
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
         .prepare_message(&engine, source, &known)
@@ -386,7 +386,7 @@ fn many_schemes_without_a_host_still_leave_the_mention_marked() {
 
 #[test]
 fn an_underscore_host_still_links_and_keeps_a_mention_beside_it() {
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let source = "open http://_internal/path then $review";
     let marks = MessageMarks::new(source, &vocabulary());
     let projected = ProjectedDocument::new(&engine, source, Some(&marks), &mut NoFenceTokenMemo)

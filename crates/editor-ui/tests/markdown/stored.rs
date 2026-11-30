@@ -491,7 +491,6 @@ fn worker_reuses_engine_across_jobs() {
         let send = send.clone();
         worker
             .try_send(Box::new(move |engine| {
-                let engine = engine.as_ref().unwrap();
                 send.send(std::ptr::from_ref(engine) as usize).unwrap();
             }))
             .unwrap();
@@ -821,7 +820,7 @@ fn tampered_record(token: &serde_json::Value) -> artisan_markdown_index::LeafRec
 
 #[test]
 fn stored_metadata_with_an_event_beyond_its_leaf_is_rejected_instead_of_aborting() {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     for token in [
         serde_json::json!({ "Structural": { "Html": "<" } }),
         serde_json::json!({ "Html": { "Range": { "start": 0, "end": 1 } } }),
@@ -851,7 +850,7 @@ fn a_stored_message_leaf_marks_its_mentions_from_the_start_of_the_leaf() {
     let index = artisan_markdown_index::MarkdownIndex::build(&source).expect("index");
     let titles: [&str; 0] = [];
     let vocabulary = artisan_mentions::MessageVocabulary::new(&["review"], &titles);
-    let engine = MarkdownEngine::new().expect("markdown engine");
+    let engine = MarkdownEngine::new();
     let last = index.leaves().len();
     let marked = |ordinal: usize| {
         let record = index.record(ordinal).expect("record");
@@ -889,7 +888,7 @@ fn stored_metadata_closing_a_tag_it_never_opened_is_a_typed_error() {
     events.remove(opened);
     let record: artisan_markdown_index::LeafRecord = serde_json::from_value(record).unwrap();
     let vocabulary = artisan_mentions::MessageVocabulary::new(&["review"], &[""; 0]);
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let result = super::super::source_index::normalize_message_record(
         &record,
         0,
@@ -1301,7 +1300,7 @@ fn a_failure_under_an_outdated_vocabulary_is_retried_with_the_current_one() {
     let plain = vocabulary(&[]);
     let index = artisan_markdown_index::MarkdownIndex::build(text).expect("index");
     let record = index.record(0).expect("record");
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let syntax = |vocabulary: &Arc<artisan_mentions::MessageVocabulary>| {
         super::super::source_index::normalize_message_record(
             &record,
