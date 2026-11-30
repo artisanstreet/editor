@@ -19,7 +19,7 @@ use protocol::{ConfigOption, Frame, Opened, Prompted, StopReason};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use wake::{Due, Wake};
 
 pub(crate) const GEMINI_DIR: &str = ".gemini";
@@ -418,9 +418,11 @@ async fn drive(
         permissions: turn.config.permissions,
         outcome: Outcome::Done,
     };
+    let gemini_dir = turn.home.join(GEMINI_DIR);
+    let began = SystemTime::now();
+    earlier_subagents(turn, &gemini_dir, &session.id, decoder).await;
     prompt(connection, &session, &mut state, decoder, io, &turn.input).await?;
     let cancel = io.cancel.clone();
-    let gemini_dir = turn.home.join(GEMINI_DIR);
     loop {
         let settled = state.prompts.is_empty() && !decoder.waiting();
         if settled && decoder.wake() == Wake::Quiet {
@@ -456,6 +458,7 @@ async fn drive(
                     let pending = pending_wake(&gemini_dir, &session.id).await;
                     emit_all(io, decoder.probed(pending, Instant::now())).await;
                 }
+                Due::Survey => survey(turn, &gemini_dir, &session.id, began, decoder, io).await,
                 Due::Lapse => emit_all(io, decoder.lapse(Instant::now())).await,
                 Due::Abandon => {
                     tracing::warn!(
@@ -468,6 +471,44 @@ async fn drive(
                     return Ok(Outcome::failed(SILENT));
                 }
             },
+        }
+    }
+}
+
+async fn earlier_subagents(turn: &Turn, gemini_dir: &Path, session: &str, decoder: &mut Decoder) {
+    match brain::spawned_before(gemini_dir, session).await {
+        Ok(conversations) => decoder.known_subagents(conversations),
+        Err(failure) => {
+            let error: &dyn std::error::Error = &failure;
+            tracing::warn!(
+                thread = %turn.thread_id,
+                session,
+                error,
+                "couldn't list Antigravity's earlier subagents"
+            );
+        }
+    }
+}
+
+async fn survey(
+    turn: &Turn,
+    gemini_dir: &Path,
+    session: &str,
+    began: SystemTime,
+    decoder: &mut Decoder,
+    io: &RunIo,
+) {
+    match brain::subagents(gemini_dir, session, began).await {
+        Ok(spawned) => emit_all(io, decoder.surveyed(&spawned, Instant::now())).await,
+        Err(failure) => {
+            let error: &dyn std::error::Error = &failure;
+            tracing::warn!(
+                thread = %turn.thread_id,
+                session,
+                error,
+                "couldn't read Antigravity's subagents"
+            );
+            decoder.survey_failed(Instant::now());
         }
     }
 }

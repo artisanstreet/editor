@@ -38,12 +38,14 @@ pub(super) enum Seen {
 pub(super) enum Hold {
     Free,
     Commands,
+    Agents,
     Schedule,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Due {
     Probe,
+    Survey,
     Lapse,
     Abandon,
 }
@@ -89,7 +91,7 @@ impl Wake {
             (Self::Prompted { heard }, _, false) => Some((heard + PROMPT_SILENCE, Due::Abandon)),
             (
                 Self::Open { heard } | Self::Closed { heard } | Self::Pending { heard },
-                Hold::Commands,
+                Hold::Commands | Hold::Agents,
                 _,
             ) => Some((heard + COMMAND_SILENCE, Due::Lapse)),
             (Self::Open { heard } | Self::Pending { heard }, Hold::Free, _) => {
