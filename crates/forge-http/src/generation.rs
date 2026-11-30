@@ -404,6 +404,19 @@ pub(crate) fn start_primary_services(
     tasks.spawn(primary_services(data, app, stop.clone()));
 }
 
+pub(crate) async fn while_active<F: Future<Output = ()>>(
+    generation: &forge_runs::runtime::Generation,
+    work: impl Fn() -> F,
+) {
+    let mut overlap = generation.watch();
+    while settled(&mut overlap, |overlap| overlap.phase == Phase::Active).await {
+        tokio::select! {
+            () = work() => return,
+            watching = settled(&mut overlap, |overlap| overlap.phase != Phase::Active) => if !watching { return },
+        }
+    }
+}
+
 async fn settled(
     overlap: &mut tokio::sync::watch::Receiver<Overlap>,
     condition: impl FnMut(&Overlap) -> bool,
