@@ -1,5 +1,6 @@
 ---
 source: crates/forge-engines/src/../tests/antigravity/unit.rs
+assertion_line: 255
 expression: "replay(\"tools\", Permissions::Auto)"
 ---
 [
@@ -129,6 +130,25 @@ expression: "replay(\"tools\", Permissions::Auto)"
         Item {
             key: "call_12971474460270214344",
             parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Read {
+                    path: "/work/a.txt",
+                    range: None,
+                },
+                title: Some(
+                    "File a.txt",
+                ),
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+        },
+    ),
+    Event(
+        Item {
+            key: "call_12971474460270214344",
+            parent: None,
             status: Done,
             kind: Tool {
                 tool: Read {
@@ -137,6 +157,29 @@ expression: "replay(\"tools\", Permissions::Auto)"
                 },
                 title: Some(
                     "File a.txt",
+                ),
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+        },
+    ),
+    Event(
+        Item {
+            key: "call_12971474460270213299",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Shell {
+                    command: Inline(
+                        "ls",
+                    ),
+                    cwd: None,
+                    background: false,
+                    watch: false,
+                },
+                title: Some(
+                    "List directory contents",
                 ),
                 output: None,
                 exit_code: None,
@@ -172,6 +215,32 @@ expression: "replay(\"tools\", Permissions::Auto)"
                 exit_code: Some(
                     0,
                 ),
+                approval: None,
+            },
+        },
+    ),
+    Event(
+        Item {
+            key: "call_12971474460270212254",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Edit {
+                    changes: Inline(
+                        [
+                            FileChange {
+                                path: "/work/b.txt",
+                                op: Modify,
+                                diff: None,
+                            },
+                        ],
+                    ),
+                },
+                title: Some(
+                    "File b.txt",
+                ),
+                output: None,
+                exit_code: None,
                 approval: None,
             },
         },

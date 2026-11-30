@@ -113,6 +113,7 @@ pub(super) enum Change {
     AgentThoughtChunk {
         content: Block,
     },
+    #[serde(rename = "tool_call")]
     Call(Call),
     ToolCallUpdate(Call),
     Plan {

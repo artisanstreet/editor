@@ -1,6 +1,6 @@
 ---
 source: crates/forge-engines/src/../tests/antigravity/unit.rs
-assertion_line: 261
+assertion_line: 281
 expression: "replay(\"question\", Permissions::Full)"
 ---
 [
@@ -125,6 +125,29 @@ expression: "replay(\"question\", Permissions::Full)"
                 cost_usd: None,
             },
         ),
+    ),
+    Event(
+        Item {
+            key: "call_2333878851551036082",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Other {
+                    name: "ask_question",
+                    input: Some(
+                        Inline(
+                            "{\"questions\":[{\"is_multi_select\":false,\"options\":[\"(Recommended) Red\",\"Blue\"],\"question\":\"Do you prefer red or blue?\"}]}",
+                        ),
+                    ),
+                },
+                title: Some(
+                    "Run ask_question",
+                ),
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+        },
     ),
     Event(
         Item {
