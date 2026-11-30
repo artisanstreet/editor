@@ -407,10 +407,7 @@ impl Decoder {
                     tracing::warn!(thread, "skipping a Codex reroute with blank turn or models");
                     return;
                 }
-                let text = format!(
-                    "Codex moved this turn from {} to {} ({}).",
-                    reroute.from_model, reroute.to_model, reroute.reason
-                );
+                let text = crate::safety::rerouted(&reroute.from_model, &reroute.reason, None);
                 self.notice(
                     &format!("reroute:{}", reroute.turn_id),
                     scope,
@@ -479,12 +476,7 @@ impl Decoder {
                     self.last_error = Some(message.clone());
                     self.last_retry = retry;
                 }
-                let kind = if refused {
-                    ErrorKind::Refusal
-                } else {
-                    ErrorKind::Api
-                };
-                self.error_item(scope, kind, &message, out);
+                self.failure_item(scope, refused, &message, out);
             }
             Notification::Warning(warning) => {
                 if let Some(message) = warning.message {
@@ -582,12 +574,7 @@ impl Decoder {
                     let refused = turn.error.as_ref().is_some_and(CodexError::is_refusal);
                     let message = message.unwrap_or_else(|| "Codex failed this turn".to_owned());
                     if self.last_error.as_deref() != Some(message.as_str()) {
-                        let kind = if refused {
-                            ErrorKind::Refusal
-                        } else {
-                            ErrorKind::Api
-                        };
-                        self.error_item(None, kind, &message, out);
+                        self.failure_item(None, refused, &message, out);
                     }
                     let retry = match turn.error.as_ref() {
                         Some(error) if error.codex_error_info.is_some() => error.retry(),
@@ -1298,6 +1285,21 @@ impl Decoder {
     fn malformed(&mut self, scope: Scope, item: &str, message: &str, out: &mut Vec<EngineEvent>) {
         tracing::warn!(item, message, "Codex sent a malformed item");
         self.error_item(scope, ErrorKind::Execution, message, out);
+    }
+
+    fn failure_item(
+        &mut self,
+        scope: Scope,
+        refused: bool,
+        message: &str,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        if refused {
+            let declined = crate::safety::declined("Codex", Some(message));
+            self.error_item(scope, ErrorKind::Refusal, &declined, out);
+        } else {
+            self.error_item(scope, ErrorKind::Api, message, out);
+        }
     }
 
     fn error_item(
