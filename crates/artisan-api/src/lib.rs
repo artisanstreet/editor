@@ -17,7 +17,6 @@ mod source_index;
 mod thread;
 #[cfg(feature = "tls")]
 pub mod tls;
-pub mod transport;
 mod tunnel;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
@@ -80,10 +79,6 @@ pub use source_index::{
 };
 pub use thread::{
     Continuation, Project, Run, RunAlreadyFinished, RunOutcome, RunState, RunStatus, Thread, Usage,
-};
-pub use transport::{
-    CLAUDE_AI, CLAUDE_AI_SESSION_PREFIX, CLAUDE_CODE, ClaudeAiSession, ClaudeAiState,
-    TRANSPORT_KEY, transport_of,
 };
 pub use tunnel::{
     BYTES_ENVELOPE_KEY, BodyDecodeError, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE,

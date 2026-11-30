@@ -2,7 +2,6 @@ mod account;
 pub mod antigravity;
 mod catalog;
 pub mod claude;
-pub mod claudeai;
 pub mod codex;
 mod commands;
 mod compaction;
@@ -36,7 +35,6 @@ mod transcript_tests;
 mod usage;
 
 pub use account::{SignIn, SubmitCodeError};
-pub use claude::{CLAUDE_AI_TRANSPORT, CLAUDE_AI_UNAVAILABLE};
 pub use commands::{MissingPrompt, normalize_command};
 pub use compaction::{COMPACTION_NUDGE, compaction_prompt, is_compaction_summary};
 pub(crate) use customise::materialize;
@@ -57,10 +55,7 @@ pub use harness::{
     SetTitleError, SideQueryError, SideReply, SideUsage, Turn, UserInput,
 };
 pub use manager::{BinaryLease, EngineChange, Engines};
-pub use manager::{
-    ClaudeAiSignInError, InstallError, ListVersionsError, NoBuild, NotInstalled,
-    ValidateVersionError,
-};
+pub use manager::{InstallError, ListVersionsError, NoBuild, NotInstalled, ValidateVersionError};
 pub use marketplace::{
     FetchSkillError, SKILLS_SH_URL, SearchSkillsError, fetch_skill, search_skills,
 };

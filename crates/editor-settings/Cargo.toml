@@ -23,7 +23,6 @@ thiserror.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tokio-util.workspace = true
-claude-ai-browser.workspace = true
 editor-core.workspace = true
 editor-ui.workspace = true
 

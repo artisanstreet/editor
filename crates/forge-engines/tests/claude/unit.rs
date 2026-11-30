@@ -57,7 +57,7 @@ async fn protocol_output_errors_fail_even_after_a_successful_result() {
             .outcome(test_support::wait::LIVENESS)
             .await
             .expect("protocol failure must not await a blocked process");
-        assert_eq!(outcome.status(), RunStatus::Failed);
+        assert_eq!(outcome.run_outcome().status(), RunStatus::Failed);
         assert!(outcome.error().unwrap().contains(if malformed {
             "protocol JSON"
         } else {
@@ -89,7 +89,7 @@ async fn input_stays_open_while_a_background_agent_works() {
         .await
         .expect("the run ends once the agent reported");
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );
@@ -203,7 +203,7 @@ async fn input_stays_open_through_a_long_turn_after_an_agent_reports() {
         .await
         .expect("the run ends once the second agent reported");
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );
@@ -388,7 +388,10 @@ fn turn_end(case: &str) -> crate::Outcome {
 #[test]
 fn a_turn_the_usage_limit_rejected_waits_for_the_reset_it_named() {
     let outcome = turn_end("usage-limit");
-    assert_eq!(outcome.status(), artisan_api::RunStatus::Failed);
+    assert_eq!(
+        outcome.run_outcome().status(),
+        artisan_api::RunStatus::Failed
+    );
     assert_eq!(
         outcome.retry(),
         Some(crate::Retry::UsageLimit {
@@ -400,7 +403,10 @@ fn a_turn_the_usage_limit_rejected_waits_for_the_reset_it_named() {
 #[test]
 fn an_overloaded_turn_can_be_retried() {
     let outcome = turn_end("overloaded");
-    assert_eq!(outcome.status(), artisan_api::RunStatus::Failed);
+    assert_eq!(
+        outcome.run_outcome().status(),
+        artisan_api::RunStatus::Failed
+    );
     assert_eq!(outcome.retry(), Some(crate::Retry::Overloaded));
 }
 

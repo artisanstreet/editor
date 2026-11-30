@@ -1,4 +1,3 @@
-mod claude_ai;
 mod database_rollback;
 mod expected;
 mod images;
@@ -291,14 +290,6 @@ pub(super) enum HostCompletion {
         u64,
         Result<Option<artisan_api::ProjectRepository>, crate::core::client::CallError>,
     ),
-    ClaudeAiCaptured(
-        claude_ai_browser::Ticket,
-        Result<artisan_api::ClaudeAiSession, claude_ai_browser::RenewError>,
-    ),
-    ClaudeAiHanded(
-        claude_ai_browser::Ticket,
-        Result<(), crate::core::client::CallError>,
-    ),
 }
 
 #[derive(Clone)]
@@ -392,7 +383,6 @@ pub struct HostData {
     retry: Arc<Notify>,
     delivery: Delivery<HostMessage>,
     connection: AbortOnDropHandle<()>,
-    claude_ai: claude_ai_browser::Renewal<AbortOnDropHandle<()>>,
     repositories: HashMap<ProjectId, RepositoryEntry>,
     repository_reads: HashMap<ProjectId, (u64, AbortOnDropHandle<()>)>,
     repository_order: VecDeque<ProjectId>,
@@ -495,7 +485,6 @@ impl HostData {
             retry,
             delivery,
             connection,
-            claude_ai: claude_ai_browser::Renewal::default(),
             repositories: HashMap::new(),
             repository_reads: HashMap::new(),
             repository_order: VecDeque::new(),
@@ -1101,7 +1090,6 @@ impl HostData {
             .into_iter()
             .map(|status| (status.engine, status))
             .collect();
-        self.renew_claude_ai();
         self.waiting.clear();
         for item in state.waiting {
             self.waiting
@@ -1134,12 +1122,6 @@ impl HostData {
     }
     fn apply_completion(&mut self, completion: HostCompletion, events: &HostEffects) {
         match completion {
-            HostCompletion::ClaudeAiCaptured(ticket, result) => {
-                self.finish_claude_ai_capture(ticket, result);
-            }
-            HostCompletion::ClaudeAiHanded(ticket, result) => {
-                self.finish_claude_ai_handover(ticket, result);
-            }
             HostCompletion::DecodedImage(hash, generation, result) => {
                 if self.finish_decoded_image(hash, generation, result) {
                     events.push(HostEvent::ImagesChanged);
@@ -1454,7 +1436,6 @@ impl HostData {
                     self.refresh_skill_catalog();
                 }
                 self.engines.insert(status.engine, status);
-                self.renew_claude_ai();
                 events.push(HostEvent::Changed);
             }
             Event::Item { item } => self.apply_item(item, events),

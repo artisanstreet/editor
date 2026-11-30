@@ -8,7 +8,6 @@ members = [
     "crates/artisan-payload",
     "crates/build-info",
     "crates/artisan-mentions",
-    "crates/claude-ai-browser",
     "crates/diagnostics",
     "crates/editor-aqua",
     "crates/editor-core",
@@ -53,7 +52,6 @@ artisan-mentions = { path = "crates/artisan-mentions" }
 artisan-paths = { path = "crates/artisan-paths" }
 artisan-payload = { path = "crates/artisan-payload" }
 build-info = { path = "crates/build-info" }
-claude-ai-browser = { path = "crates/claude-ai-browser" }
 diagnostics = { path = "crates/diagnostics" }
 editor-aqua = { path = "crates/editor-aqua" }
 editor-assets = { path = "crates/editor-assets" }

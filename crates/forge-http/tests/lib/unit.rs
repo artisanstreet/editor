@@ -768,26 +768,6 @@ async fn refusals_name_what_is_missing_or_stale_and_only_switches_save_raw() {
             Some(serde_json::json!(false))
         );
     }
-    let claude_ai = editor
-        .http
-        .put(editor.url("/settings/claude_transport"))
-        .json(&serde_json::json!("claude_ai"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(claude_ai.status(), 200);
-    assert_eq!(
-        store.setting("claude_transport").await.unwrap(),
-        Some(serde_json::json!("claude_ai"))
-    );
-    let unknown = editor
-        .http
-        .put(editor.url("/settings/claude_transport"))
-        .json(&serde_json::json!("carrier pigeon"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unknown.status(), 400);
 }
 
 #[tokio::test(flavor = "multi_thread")]

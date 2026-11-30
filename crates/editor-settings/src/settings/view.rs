@@ -46,8 +46,6 @@ pub enum ViewAction {
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
-    ClaudeTransport(editor_core::HostId, editor_core::HostInstance, bool),
-    ClaudeSignIn,
     AccountEdited,
     AccountPresentationChanged,
     AccountRequestLink,
@@ -217,19 +215,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 );
             }
         }
-        ViewAction::ClaudeTransport(host, instance, enabled) => controller.set_host_setting_for(
-            core,
-            host,
-            instance,
-            artisan_api::TRANSPORT_KEY,
-            if enabled {
-                artisan_api::CLAUDE_AI
-            } else {
-                artisan_api::CLAUDE_CODE
-            }
-            .into(),
-        ),
-        ViewAction::ClaudeSignIn => controller.sign_in_claude_ai(core),
         ViewAction::AccountRequestLink => controller.sign_in.request_link(core),
         ViewAction::AccountFinish => controller.sign_in.finish_sign_in(core),
         ViewAction::AccountDismiss => core.account_mut().dismiss_error(),
@@ -801,7 +786,6 @@ fn settings_search(
 
 fn setting_label(key: &'static str) -> &'static str {
     match key {
-        artisan_api::TRANSPORT_KEY => "Claude connection",
         artisan_api::THREAD_RETENTION_DAYS_KEY => "Delete inactive threads",
         _ => artisan_api::setting_decl(key).map_or(key, |decl| decl.label),
     }
@@ -2147,7 +2131,6 @@ impl ViewSnapshot {
             "summary_titles",
             "artisan_system_prompt",
             artisan_api::THREAD_RETENTION_DAYS_KEY,
-            artisan_api::TRANSPORT_KEY,
         ];
         let host_keys = host_keys
             .into_iter()
@@ -2178,16 +2161,10 @@ impl ViewSnapshot {
             host_settings: host_keys
                 .map(|key| {
                     host.and_then(|host| {
-                        if key == artisan_api::TRANSPORT_KEY {
-                            Some(serde_json::json!(artisan_api::transport_of(
-                                host.setting(key)
-                            )))
-                        } else {
-                            host.setting(key).cloned().or_else(|| {
-                                artisan_api::setting_decl(key)
-                                    .map(artisan_api::SettingDecl::default_value)
-                            })
-                        }
+                        host.setting(key).cloned().or_else(|| {
+                            artisan_api::setting_decl(key)
+                                .map(artisan_api::SettingDecl::default_value)
+                        })
                     })
                 })
                 .collect(),

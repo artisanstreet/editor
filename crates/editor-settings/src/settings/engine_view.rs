@@ -581,28 +581,6 @@ pub(crate) fn page(
             .child(ui::card(theme, vec![ui::note(theme, &note)]))
             .build();
     };
-    if engine == EngineId::Claude
-        && artisan_api::transport_of(host.setting(artisan_api::TRANSPORT_KEY))
-            == artisan_api::CLAUDE_AI
-    {
-        content = content.child(ui::card(
-            theme,
-            vec![ui::row(
-                theme,
-                "Claude connection",
-                "This Forge still uses the retired claude.ai mode.",
-                Some(button(
-                    theme,
-                    "settings-use-claude-code",
-                    "Use Claude Code",
-                    ButtonTone::Primary,
-                    false,
-                    ViewAction::ClaudeTransport(host.id.clone(), host.instance(), false),
-                    Rc::clone(emit),
-                )),
-            )],
-        ));
-    }
     if selected.shows(SettingsSection::Installation(engine)) {
         content = content.child(installation(controller, host, status, theme, emit));
     }

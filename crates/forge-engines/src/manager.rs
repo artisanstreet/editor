@@ -38,7 +38,6 @@ struct Inner {
     statuses: broadcast::Sender<EngineChange>,
     slots: [Slot; EngineId::ALL.len()],
     usage: crate::UsageCache,
-    claude_ai_sign_outs: crate::claudeai::SignOuts,
 }
 
 #[derive(Debug)]
@@ -208,24 +207,6 @@ pub(crate) struct RefreshModelsError {
     source: Arc<catalog::ListModelsError>,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ClaudeAiSignInError {
-    #[error("that browser is not signed in to claude.ai")]
-    NotSignedIn,
-    #[error("the session has no user agent")]
-    NoUserAgent,
-    #[error("build the claude.ai client")]
-    Client(#[source] crate::claudeai::BuildClientError),
-    #[error("claude.ai did not take the session")]
-    Bootstrap(#[source] crate::claudeai::RequestError),
-    #[error("claude.ai named no organization for the account")]
-    NoOrganization,
-    #[error("keeping the claude.ai session")]
-    Save(#[source] crate::claudeai::SaveSessionError),
-    #[error("claude.ai was signed out while this sign-in was being checked")]
-    SignedOutMeanwhile,
-}
-
 fn loaded(layout: &Layout, engine: EngineId) -> (Event, Option<String>) {
     match layout.installed(engine) {
         Ok(version) => (
@@ -284,7 +265,6 @@ impl Engines {
                 statuses: broadcast::channel(64).0,
                 slots,
                 usage: crate::UsageCache::new(accounts::USAGE_TTL),
-                claude_ai_sign_outs: crate::claudeai::SignOuts::default(),
             }),
         }
     }
@@ -313,78 +293,11 @@ impl Engines {
             usage: self.inner.usage.cached(engine),
             integrity: integrity(engine),
             versions: self.published(engine),
-            claude_ai: (engine == EngineId::Claude)
-                .then(|| crate::claudeai::Session::state(&self.home(engine))),
         }
     }
 
     pub fn changed(&self, engine: EngineId) {
         self.publish(engine);
-    }
-
-    pub async fn claude_ai_sign_in(
-        &self,
-        captured: artisan_api::ClaudeAiSession,
-    ) -> Result<artisan_api::ClaudeAiState, ClaudeAiSignInError> {
-        use crate::claudeai::{Session, Transport};
-        if !captured.signed_in() {
-            return Err(ClaudeAiSignInError::NotSignedIn);
-        }
-        if captured.user_agent.trim().is_empty() {
-            return Err(ClaudeAiSignInError::NoUserAgent);
-        }
-        let ticket = self.inner.claude_ai_sign_outs.ticket();
-        let home = self.home(EngineId::Claude);
-        let org = captured
-            .cookie("lastActiveOrg")
-            .unwrap_or_default()
-            .to_owned();
-        let transport = Transport::new(&home, Session::new(captured, org, None))
-            .map_err(ClaudeAiSignInError::Client)?;
-        let bootstrap = transport
-            .get("/api/bootstrap")
-            .await
-            .map_err(ClaudeAiSignInError::Bootstrap)?;
-        let account = &bootstrap["account"];
-        let mut session = transport.session();
-        session.account = account["email_address"]
-            .as_str()
-            .or_else(|| account["full_name"].as_str())
-            .map(str::to_owned);
-        if session.org_uuid.is_empty() {
-            let memberships = account["memberships"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let chats = |membership: &&serde_json::Value| {
-                membership["organization"]["capabilities"]
-                    .as_array()
-                    .is_some_and(|capabilities| capabilities.iter().any(|c| c == "chat"))
-            };
-            memberships
-                .iter()
-                .find(chats)
-                .or_else(|| memberships.first())
-                .and_then(|membership| membership["organization"]["uuid"].as_str())
-                .ok_or(ClaudeAiSignInError::NoOrganization)?
-                .clone_into(&mut session.org_uuid);
-        }
-        self.inner
-            .claude_ai_sign_outs
-            .keep(ticket, || session.save(&home))
-            .ok_or(ClaudeAiSignInError::SignedOutMeanwhile)?
-            .map_err(ClaudeAiSignInError::Save)?;
-        self.publish(EngineId::Claude);
-        Ok(session.status())
-    }
-
-    pub fn claude_ai_sign_out(&self) -> Result<(), crate::claudeai::RemoveSessionError> {
-        let home = self.home(EngineId::Claude);
-        self.inner
-            .claude_ai_sign_outs
-            .sign_out(|| crate::claudeai::Session::remove(&home))?;
-        self.publish(EngineId::Claude);
-        Ok(())
     }
 
     pub fn install_state(&self, engine: EngineId) -> InstallState {

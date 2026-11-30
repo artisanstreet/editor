@@ -175,7 +175,7 @@ async fn threads_share_one_app_server_across_turns_without_crosstalk() {
         run(fixture.turn("hello", None)),
     );
     assert_eq!(
-        (spawned.status(), plain.status()),
+        (spawned.run_outcome().status(), plain.run_outcome().status()),
         (artisan_api::RunStatus::Done, artisan_api::RunStatus::Done)
     );
     let (a_thread, b_thread) = (session(&a), session(&b));
@@ -200,7 +200,7 @@ async fn threads_share_one_app_server_across_turns_without_crosstalk() {
     let mut again = fixture.turn("again", Some(&a_thread));
     again.config.model = Some("second-model".into());
     let (outcome, events) = run(again).await;
-    assert_eq!(outcome.status(), artisan_api::RunStatus::Done);
+    assert_eq!(outcome.run_outcome().status(), artisan_api::RunStatus::Done);
     let seen = format!("{events:?}");
     assert!(
         seen.contains(&format!("reply on {a_thread} to again")),
@@ -223,10 +223,18 @@ async fn threads_share_one_app_server_across_turns_without_crosstalk() {
 async fn a_cached_app_server_that_exits_before_opening_the_session_hands_the_turn_to_a_fresh_one() {
     let fixture = Fixture::new();
     let (first, events) = run(fixture.turn("then exit on resume", None)).await;
-    assert_eq!(first.status(), artisan_api::RunStatus::Done, "{first:?}");
+    assert_eq!(
+        first.run_outcome().status(),
+        artisan_api::RunStatus::Done,
+        "{first:?}"
+    );
     let thread = session(&events);
     let (second, events) = run(fixture.turn("again", Some(&thread))).await;
-    assert_eq!(second.status(), artisan_api::RunStatus::Done, "{second:?}");
+    assert_eq!(
+        second.run_outcome().status(),
+        artisan_api::RunStatus::Done,
+        "{second:?}"
+    );
     let seen = format!("{events:?}");
     assert!(
         seen.contains(&format!("reply on {thread} to again")),
@@ -239,7 +247,7 @@ async fn a_cached_app_server_that_exits_before_opening_the_session_hands_the_tur
 async fn a_changed_codex_config_starts_a_fresh_app_server() {
     let fixture = Fixture::new();
     let (first, events) = run(fixture.turn("hello", None)).await;
-    assert_eq!(first.status(), artisan_api::RunStatus::Done);
+    assert_eq!(first.run_outcome().status(), artisan_api::RunStatus::Done);
     let thread = session(&events);
     let config = fixture.root.join("home/.codex/config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -249,7 +257,7 @@ async fn a_changed_codex_config_starts_a_fresh_app_server() {
     )
     .unwrap();
     let (second, events) = run(fixture.turn("again", Some(&thread))).await;
-    assert_eq!(second.status(), artisan_api::RunStatus::Done);
+    assert_eq!(second.run_outcome().status(), artisan_api::RunStatus::Done);
     assert!(format!("{events:?}").contains(&format!("reply on {thread} to again")));
     assert_eq!(fixture.spawns(), 2);
 }
@@ -263,7 +271,7 @@ async fn an_approval_reaches_only_the_thread_that_asked() {
         fixture.release_slow_once_read("\"decision\""),
     );
     assert_eq!(
-        (asked.status(), other.status()),
+        (asked.run_outcome().status(), other.run_outcome().status()),
         (artisan_api::RunStatus::Done, artisan_api::RunStatus::Done)
     );
     let (a_thread, b_thread) = (session(&a), session(&b));
@@ -306,7 +314,7 @@ async fn retired_server_releases_a_thread_while_another_run_continues() {
     std::fs::write(&config, "# changed launch\n").unwrap();
     let (outcome, events) = run(fixture.turn("again", Some(&thread))).await;
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );
@@ -319,7 +327,7 @@ async fn retired_server_releases_a_thread_while_another_run_continues() {
     fixture.release_slow();
     let (outcome, _) = other.await.unwrap();
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "the other turn completes normally"
     );
@@ -340,7 +348,7 @@ async fn changing_context_window_releases_the_previous_writer() {
         .insert("context_window".into(), serde_json::json!(100_000));
     let (outcome, _) = run(again).await;
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );
@@ -354,7 +362,7 @@ async fn quotes_backslashes_and_unicode_reach_codex_and_come_back_intact() {
     let said = r#"say "hi" \ to Bjørn ✓"#;
     let (outcome, events) = run(fixture.turn(said, None)).await;
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{:?}",
         outcome.error()

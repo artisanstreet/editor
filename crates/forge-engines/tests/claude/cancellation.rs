@@ -23,7 +23,7 @@ async fn cancellation_sends_the_interrupt_and_reaps_even_an_unresponsive_cli() {
         running.cancel();
         let outcome = running.outcome(Duration::from_secs(10)).await.unwrap();
         assert_eq!(
-            outcome.status(),
+            outcome.run_outcome().status(),
             RunStatus::Cancelled,
             "{:?}",
             outcome.error()
@@ -59,7 +59,7 @@ async fn cancellation_still_ends_a_cli_that_closed_its_output_but_lives_on() {
         .await
         .expect("Stop ends the run even after the CLI closed its output");
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         RunStatus::Cancelled,
         "{:?}",
         outcome.error()

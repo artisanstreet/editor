@@ -1,13 +1,10 @@
 use crate::EngineCommand;
 use crate::paths::{self, LocateError};
 use crate::ui::{self, AskError};
-use artisan_api::{ClaudeAiState, EngineId, EngineStatus, InstallState, SignInState};
+use artisan_api::{EngineId, EngineStatus, InstallState, SignInState};
 use artisan_paths::App;
-use claude_ai_browser::SignInError;
-use forge_engines::{ClaudeAiSignInError, EngineChange, Engines, NotInstalled, SubmitCodeError};
+use forge_engines::{EngineChange, Engines, NotInstalled, SubmitCodeError};
 use std::io::IsTerminal;
-use std::path::PathBuf;
-use std::process::ExitStatus;
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -28,45 +25,9 @@ pub(crate) enum EngineError {
         source: forge_engines::InstallError,
     },
     #[error(transparent)]
-    Capture(#[from] CaptureError),
-    #[error("read the claude.ai session")]
-    ReadSession(#[source] std::io::Error),
-    #[error("the claude.ai session is not JSON")]
-    ParseSession(#[source] serde_json::Error),
-    #[error("--claude-ai is for Claude")]
-    OnlyClaude,
-    #[error("check the session with claude.ai")]
-    KeepSession(#[source] ClaudeAiSignInError),
-    #[error("sign out of claude.ai")]
-    SignOutClaudeAi(#[source] forge_engines::claudeai::RemoveSessionError),
-    #[error(transparent)]
     NotInstalled(#[from] NotInstalled),
     #[error(transparent)]
     Login(#[from] LoginError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum CaptureError {
-    #[error("sign in to claude.ai in a browser")]
-    Browser(#[source] SignInError),
-    #[error("ask Windows where its apps live")]
-    LocalAppData(#[source] std::io::Error),
-    #[error("run wslpath")]
-    Wslpath(#[source] std::io::Error),
-    #[error(
-        "no browser in WSL, and no Windows `ae` to open Windows' browser; run `ae engine login claude --claude-ai` in Windows instead"
-    )]
-    NoWindowsAe,
-    #[error("run {}", ae.display())]
-    RunWindowsAe {
-        ae: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("Windows' ae could not capture the session ({status})")]
-    WindowsAeFailed { status: ExitStatus },
-    #[error("Windows' ae printed no session")]
-    NoSession(#[source] serde_json::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,26 +50,6 @@ pub(crate) enum LoginError {
     },
     #[error("sign-in cancelled")]
     Cancelled,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum IntoWslError {
-    #[error("start the async runtime")]
-    Runtime(#[source] std::io::Error),
-    #[error("sign in to claude.ai in a browser")]
-    Capture(#[source] SignInError),
-    #[error("run ae in {distro} (WSL)")]
-    Run {
-        distro: String,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("hand the claude.ai session to ae in {distro} (WSL)")]
-    Hand {
-        distro: String,
-        #[source]
-        source: std::io::Error,
-    },
 }
 
 pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
@@ -135,58 +76,24 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                 }
                 Ok(())
             }
-            EngineCommand::Login {
-                capture_only: true,
-                ..
-            } => {
-                let session = capture_in_browser().await?;
-                ui::print(format_args!("{}", session_json(&session)));
-                Ok(())
-            }
-            EngineCommand::Login {
-                engine,
-                claude_ai: true,
-                session_stdin,
-                ..
-            } => {
-                only_claude(engine)?;
-                let session = if session_stdin {
-                    let mut text = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-                        .map_err(EngineError::ReadSession)?;
-                    serde_json::from_str(&text).map_err(EngineError::ParseSession)?
-                } else {
-                    ui::intro("Sign in to claude.ai");
-                    capture_here().await?
-                };
-                keep_claude_ai(&engines, session).await
-            }
-            EngineCommand::Login { engine, .. } => {
-                let engine = pick_engine(&engines, engine, "Sign in to", "which engine to sign in to")?;
+            EngineCommand::Login { engine } => {
+                let engine =
+                    pick_engine(&engines, engine, "Sign in to", "which engine to sign in to")?;
                 Ok(login(&engines, engine).await?)
             }
-            EngineCommand::Logout {
-                engine,
-                claude_ai: true,
-            } => {
-                only_claude(engine)?;
-                engines.claude_ai_sign_out().map_err(EngineError::SignOutClaudeAi)?;
-                ui::success("Signed out of claude.ai. claude.ai mode runs on Claude Code until you sign in again.");
-                Ok(())
-            }
-            EngineCommand::Logout { engine, .. } => {
-                let engine = pick_engine(&engines, engine, "Sign out of", "which engine to sign out of")?;
+            EngineCommand::Logout { engine } => {
+                let engine = pick_engine(
+                    &engines,
+                    engine,
+                    "Sign out of",
+                    "which engine to sign out of",
+                )?;
                 engines.logout(engine)?;
                 ui::success(format!("Signing {} out.", engine.display_name()));
                 Ok(())
             }
         }
     })
-}
-
-fn session_json(session: &artisan_api::ClaudeAiSession) -> String {
-    serde_json::to_string(session)
-        .expect("invariant: a claude.ai session always serializes as JSON")
 }
 
 fn pick_engine(
@@ -209,149 +116,6 @@ fn pick_engine(
             select.interact().map_err(ui::prompt_error)
         }
         None => Err(ui::needs_flag(question, "an engine name")),
-    }
-}
-
-fn only_claude(engine: Option<EngineId>) -> Result<(), EngineError> {
-    if engine.is_none_or(|engine| engine == EngineId::Claude) {
-        Ok(())
-    } else {
-        Err(EngineError::OnlyClaude)
-    }
-}
-
-async fn keep_claude_ai(
-    engines: &Engines,
-    session: artisan_api::ClaudeAiSession,
-) -> Result<(), EngineError> {
-    let progress = ui::Progress::spinner("Checking the session with claude.ai");
-    let state = engines.claude_ai_sign_in(session).await;
-    progress.clear();
-    if let ClaudeAiState::SignedIn {
-        account: Some(account),
-    } = state.map_err(EngineError::KeepSession)?
-    {
-        ui::outro(format!(
-            "Signed in to claude.ai as {account}. Turn on claude.ai mode in the Editor's settings to use it."
-        ));
-    } else {
-        ui::outro(
-            "Signed in to claude.ai. Turn on claude.ai mode in the Editor's settings to use it.",
-        );
-    }
-    Ok(())
-}
-
-async fn capture_here() -> Result<artisan_api::ClaudeAiSession, CaptureError> {
-    if crate::platform::in_wsl() && claude_ai_browser::find_browser().is_none() {
-        return capture_through_windows().await;
-    }
-    capture_in_browser().await
-}
-
-async fn capture_in_browser() -> Result<artisan_api::ClaudeAiSession, CaptureError> {
-    sign_in_here().await.map_err(CaptureError::Browser)
-}
-
-async fn sign_in_here() -> Result<artisan_api::ClaudeAiSession, SignInError> {
-    if !claude_ai_browser::has_profile() {
-        ui::note(
-            "A browser window opens on claude.ai",
-            "Sign in there as you normally would. The window closes by itself once you're signed in.\nArtisan keeps this browser profile so it can renew the session later without asking.",
-        );
-    }
-    let progress = ui::Progress::spinner("Waiting for you to sign in to claude.ai");
-    let session = claude_ai_browser::sign_in().await;
-    progress.clear();
-    session
-}
-
-async fn capture_through_windows() -> Result<artisan_api::ClaudeAiSession, CaptureError> {
-    let local = tokio::process::Command::new("cmd.exe")
-        .args(["/c", "echo %LOCALAPPDATA%"])
-        .current_dir("/mnt/c")
-        .output()
-        .await
-        .map_err(CaptureError::LocalAppData)?;
-    let local = String::from_utf8_lossy(&local.stdout).trim().to_owned();
-    let converted = tokio::process::Command::new("wslpath")
-        .args(["-u", &local])
-        .output()
-        .await
-        .map_err(CaptureError::Wslpath)?;
-    let ae = PathBuf::from(String::from_utf8_lossy(&converted.stdout).trim())
-        .join("Artisan Street")
-        .join("ae")
-        .join("ae.exe");
-    if !ae.is_file() {
-        return Err(CaptureError::NoWindowsAe);
-    }
-    let output = tokio::process::Command::new(&ae)
-        .args(["engine", "login", "claude", "--claude-ai", "--capture-only"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit())
-        .output()
-        .await
-        .map_err(|source| CaptureError::RunWindowsAe {
-            ae: ae.clone(),
-            source,
-        })?;
-    if !output.status.success() {
-        return Err(CaptureError::WindowsAeFailed {
-            status: output.status,
-        });
-    }
-    serde_json::from_slice(&output.stdout).map_err(CaptureError::NoSession)
-}
-
-pub(crate) fn claude_ai_into_wsl(distro: &str) -> Result<std::process::ExitCode, IntoWslError> {
-    let runtime = tokio::runtime::Runtime::new().map_err(IntoWslError::Runtime)?;
-    ui::intro("Sign in to claude.ai");
-    let session = runtime
-        .block_on(sign_in_here())
-        .map_err(IntoWslError::Capture)?;
-    let mut child = crate::wsl::ae(distro)
-        .args([
-            "engine",
-            "login",
-            "claude",
-            "--claude-ai",
-            "--session-stdin",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|source| IntoWslError::Run {
-            distro: distro.to_owned(),
-            source,
-        })?;
-    {
-        let mut stdin = child
-            .stdin
-            .take()
-            .expect("invariant: the WSL ae was started with a piped stdin");
-        std::io::Write::write_all(&mut stdin, session_json(&session).as_bytes()).map_err(
-            |source| IntoWslError::Hand {
-                distro: distro.to_owned(),
-                source,
-            },
-        )?;
-    }
-    let status = child.wait().map_err(|source| IntoWslError::Run {
-        distro: distro.to_owned(),
-        source,
-    })?;
-    Ok(crate::wsl::exit_code(status))
-}
-
-fn claude_ai_line(state: &ClaudeAiState) -> String {
-    match state {
-        ClaudeAiState::SignedOut => "not signed in".to_owned(),
-        ClaudeAiState::SignedIn {
-            account: Some(account),
-        } => format!("signed in as {account}"),
-        ClaudeAiState::SignedIn { account: None } => "signed in".to_owned(),
-        ClaudeAiState::NeedsRenewal { .. } => "needs renewing in a browser".to_owned(),
-        ClaudeAiState::Expired { reason } => format!("expired: {reason}"),
     }
 }
 
@@ -379,7 +143,6 @@ async fn list(engines: &Engines, json: bool) -> Result<(), EngineError> {
                     "engine": status.engine.as_str(),
                     "install": install_line(&status.install),
                     "account": sign_in_line(&status.sign_in),
-                    "claude_ai": status.claude_ai.as_ref().map(claude_ai_line),
                 })
             })
             .collect();
@@ -400,9 +163,6 @@ async fn list(engines: &Engines, json: bool) -> Result<(), EngineError> {
         "{}",
         ui::table(&["ENGINE", "VERSION", "ACCOUNT"], &rows)
     ));
-    if let Some(state) = statuses.iter().find_map(|status| status.claude_ai.as_ref()) {
-        ui::note("claude.ai mode", claude_ai_line(state));
-    }
     Ok(())
 }
 

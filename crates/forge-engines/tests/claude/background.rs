@@ -17,7 +17,12 @@ async fn a_turn_ends_when_claude_replays_queued_messages_as_one() {
     let outcome = running.outcome(Duration::from_secs(10)).await.expect(
         "one replay covering both queued messages answers them both, so the reply ends the run",
     );
-    assert_eq!(outcome.status(), RunStatus::Done, "{:?}", outcome.error());
+    assert_eq!(
+        outcome.run_outcome().status(),
+        RunStatus::Done,
+        "{:?}",
+        outcome.error()
+    );
     assert!(
         dir.path().join("input_closed").exists(),
         "input closes after the reply"
@@ -43,7 +48,12 @@ async fn a_steer_is_answered_while_a_monitor_outlives_the_reply() {
         .outcome(Duration::from_secs(10))
         .await
         .expect("the run ends once the steer is answered and the monitor is gone");
-    assert_eq!(outcome.status(), RunStatus::Done, "{:?}", outcome.error());
+    assert_eq!(
+        outcome.run_outcome().status(),
+        RunStatus::Done,
+        "{:?}",
+        outcome.error()
+    );
     assert!(
         !dir.path().join("input_closed_under_the_monitor").exists(),
         "input must stay open while the monitor runs"

@@ -372,16 +372,6 @@ pub enum EngineFailure {
     ApiKeyUnsupported { engine: EngineId },
     #[error("Enter an API key for {engine}.")]
     ApiKeyInvalid { engine: EngineId },
-    #[error("Only Claude signs in to claude.ai, not {engine}.")]
-    ClaudeAiEngine { engine: EngineId },
-    #[error("That browser isn't signed in to claude.ai.")]
-    ClaudeAiSignedOut,
-    #[error("The claude.ai session has no user agent.")]
-    ClaudeAiNoUserAgent,
-    #[error("claude.ai didn't take the session: {detail}")]
-    ClaudeAiRefused { detail: String },
-    #[error("claude.ai named no organization for the account.")]
-    ClaudeAiNoOrganization,
 }
 
 impl Failure {
@@ -569,12 +559,7 @@ impl EngineFailure {
             | Self::NoSignIn { .. }
             | Self::SignInClosed { .. }
             | Self::ApiKeyUnsupported { .. }
-            | Self::ApiKeyInvalid { .. }
-            | Self::ClaudeAiEngine { .. }
-            | Self::ClaudeAiSignedOut
-            | Self::ClaudeAiNoUserAgent
-            | Self::ClaudeAiRefused { .. }
-            | Self::ClaudeAiNoOrganization => ErrorCode::BadRequest,
+            | Self::ApiKeyInvalid { .. } => ErrorCode::BadRequest,
         }
     }
 }

@@ -549,7 +549,7 @@ impl Replayed {
         let log = std::fs::read_to_string(dir.path().join("replay.log"))
             .unwrap_or_else(|error| format!("no replay log: {error}"));
         assert_eq!(
-            outcome.status(),
+            outcome.run_outcome().status(),
             artisan_api::RunStatus::Done,
             "{:?}\n{log}",
             outcome.error()

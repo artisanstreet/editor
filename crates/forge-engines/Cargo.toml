@@ -30,7 +30,6 @@ flate2.workspace = true
 fs2.workspace = true
 futures.workspace = true
 pulldown-cmark.workspace = true
-regex.workspace = true
 process-wrap = { version = "=10.0.1", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
 getrandom.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
@@ -40,9 +39,7 @@ thiserror.workspace = true
 url.workspace = true
 serde_yaml_ng = "=0.10.0"
 walkdir = "=2.5.0"
-ignore = "=0.4.33"
 globset = "=0.4.20"
-encoding_rs = "=0.8.35"
 sse-core.workspace = true
 sha2.workspace = true
 hex.workspace = true
@@ -61,15 +58,10 @@ rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 axum.workspace = true
-divan.workspace = true
 insta.workspace = true
 test-support = { workspace = true, features = ["http", "logs", "transcript"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "net"] }
-
-[[bench]]
-name = "web_fetch"
-harness = false
 
 [lints]
 workspace = true

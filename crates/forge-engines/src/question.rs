@@ -1,6 +1,6 @@
 use artisan_api::{Collection, Question, QuestionAnswer};
 
-pub(crate) fn native_answers(
+fn native_answers(
     questions: &[Question],
     answers: &[Option<QuestionAnswer>],
 ) -> Result<Vec<Option<Vec<String>>>, String> {

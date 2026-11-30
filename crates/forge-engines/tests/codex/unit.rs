@@ -190,14 +190,20 @@ fn turn_end(case: &str) -> Outcome {
 #[test]
 fn a_turn_failed_at_capacity_can_be_retried() {
     let outcome = turn_end("overloaded");
-    assert_eq!(outcome.status(), artisan_api::RunStatus::Failed);
+    assert_eq!(
+        outcome.run_outcome().status(),
+        artisan_api::RunStatus::Failed
+    );
     assert_eq!(outcome.retry(), Some(crate::Retry::Overloaded));
 }
 
 #[test]
 fn a_turn_failed_on_the_usage_limit_waits_for_the_reset() {
     let outcome = turn_end("usage-limit");
-    assert_eq!(outcome.status(), artisan_api::RunStatus::Failed);
+    assert_eq!(
+        outcome.run_outcome().status(),
+        artisan_api::RunStatus::Failed
+    );
     assert_eq!(
         outcome.retry(),
         Some(crate::Retry::UsageLimit { resets_at: None })
@@ -434,7 +440,7 @@ fn opaque_web_actions_do_not_invent_execution_errors_or_fail_the_turn() {
     assert!(
         steps
             .iter()
-            .any(|step| matches!(step, Step::TurnEnd(outcome) if outcome.status() == artisan_api::RunStatus::Done && outcome.error().is_none()))
+            .any(|step| matches!(step, Step::TurnEnd(outcome) if outcome.run_outcome().status() == artisan_api::RunStatus::Done && outcome.error().is_none()))
     );
 }
 

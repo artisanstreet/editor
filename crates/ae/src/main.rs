@@ -143,32 +143,9 @@ pub enum EngineCommand {
     #[command(about = "Install engines, or update them to the newest version (asks which)")]
     Install { engines: Vec<EngineId> },
     #[command(about = "Sign an engine in to its account (asks which)")]
-    Login {
-        engine: Option<EngineId>,
-        #[arg(
-            long,
-            help = "Claude only: sign in to claude.ai for claude.ai mode, in a browser window on this device"
-        )]
-        claude_ai: bool,
-        #[arg(
-            long,
-            hide = true,
-            help = "Read the claude.ai session from stdin: an `ae` on the device with the browser captured it"
-        )]
-        session_stdin: bool,
-        #[arg(
-            long,
-            hide = true,
-            help = "Capture the claude.ai session here and print it, for an `ae` in WSL to keep"
-        )]
-        capture_only: bool,
-    },
+    Login { engine: Option<EngineId> },
     #[command(about = "Sign an engine out of its account (asks which)")]
-    Logout {
-        engine: Option<EngineId>,
-        #[arg(long, help = "Claude only: forget the claude.ai session")]
-        claude_ai: bool,
-    },
+    Logout { engine: Option<EngineId> },
 }
 
 fn main() -> std::process::ExitCode {
@@ -208,8 +185,6 @@ enum AeError {
     ForgeTarget(#[from] wsl::ForgeTargetError),
     #[error(transparent)]
     Forward(#[from] wsl::ForwardError),
-    #[error(transparent)]
-    ClaudeAiIntoWsl(#[from] engine::IntoWslError),
     #[error(transparent)]
     Recover(#[from] install::RecoverError),
     #[error(transparent)]
@@ -261,27 +236,8 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
             | Command::Devices { .. }
             | Command::Account(_)
             | Command::Engine { .. }
-    ) && !matches!(
-        cli.command,
-        Command::Engine {
-            command: EngineCommand::Login {
-                capture_only: true,
-                ..
-            }
-        }
     );
     if forge_command && let Some(distro) = wsl::forge_target(cli.distro.as_deref())? {
-        if let Command::Engine {
-            command:
-                EngineCommand::Login {
-                    claude_ai: true,
-                    session_stdin: false,
-                    ..
-                },
-        } = &cli.command
-        {
-            return Ok(engine::claude_ai_into_wsl(&distro)?);
-        }
         return Ok(wsl::forward(&distro)?);
     }
     if forge_command {

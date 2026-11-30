@@ -167,7 +167,6 @@ fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() 
         usage: None,
         integrity: None,
         versions: Vec::new().into(),
-        claude_ai: None,
     };
     let installed = || InstallState::Installed {
         version: "1.0.0".into(),
@@ -294,7 +293,6 @@ fn every_setting_engine() -> artisan_api::EngineStatus {
         usage: None,
         integrity: None,
         versions: Vec::new().into(),
-        claude_ai: None,
     }
 }
 
