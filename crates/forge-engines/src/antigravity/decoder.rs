@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 const COMMAND_KEYS: [&str; 4] = ["CommandLine", "commandLine", "command_line", "command"];
+const SUMMARY_KEYS: [&str; 1] = ["toolSummary"];
 const CWD_KEYS: [&str; 5] = [
     "Cwd",
     "cwd",
@@ -763,8 +764,8 @@ impl Decoder {
             {
                 *tool = kind;
             }
-            if let Some(name) = call.title.as_ref().filter(|name| !name.trim().is_empty()) {
-                *title = Some(name.clone());
+            if let Some(label) = label(call) {
+                *title = Some(label.to_owned());
             }
             if let Some(text) = output_text(call) {
                 *output = Some(Output::from_text(&text));
@@ -1007,6 +1008,19 @@ fn field<'a>(raw: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|key| raw.get(*key).and_then(Value::as_str))
         .filter(|value| !value.trim().is_empty())
+}
+
+fn label(call: &Call) -> Option<&str> {
+    let input = call.raw_input.as_ref();
+    let title = call
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty());
+    match call.kind {
+        Some(WireKind::Execute) => field(input, &SUMMARY_KEYS)
+            .or_else(|| title.filter(|title| Some(*title) != field(input, &COMMAND_KEYS))),
+        _ => title,
+    }
 }
 
 fn first_path(call: &Call) -> Option<String> {

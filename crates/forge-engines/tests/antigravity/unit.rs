@@ -1109,3 +1109,63 @@ fn a_compact_prompt_emits_running_compaction_and_settles_before_output() {
         }) if key == "compaction:1"
     ));
 }
+
+fn tool_row(update: Value) -> (Option<String>, artisan_api::ToolKind) {
+    Decoder::default()
+        .update(change(update), Instant::now())
+        .into_iter()
+        .find_map(|event| {
+            if let EngineEvent::Item {
+                kind: artisan_api::ItemKind::Tool { title, tool, .. },
+                ..
+            } = event
+            {
+                Some((title, tool))
+            } else {
+                None
+            }
+        })
+        .expect("the call became a tool row")
+}
+
+#[test]
+fn a_long_script_is_titled_by_its_summary_and_keeps_the_whole_command() {
+    let script = long_script();
+    let (title, tool) = tool_row(serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "classify",
+        "status": "in_progress",
+        "kind": "execute",
+        "title": script,
+        "rawInput": {
+            "CommandLine": script,
+            "toolSummary": "Classify Finn.no Mac mini listings",
+        },
+    }));
+    assert_eq!(title.as_deref(), Some("Classify Finn.no Mac mini listings"));
+    let artisan_api::ToolKind::Shell { command, .. } = tool else {
+        panic!("the command row is not a shell row: {tool:?}");
+    };
+    assert_eq!(command.inline(), Some(script.as_str()));
+}
+
+#[test]
+fn a_long_script_without_a_summary_is_not_titled_by_its_own_text() {
+    let script = long_script();
+    let (title, _) = tool_row(serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "classify",
+        "status": "in_progress",
+        "kind": "execute",
+        "title": script,
+        "rawInput": { "CommandLine": script },
+    }));
+    assert_eq!(title, None);
+}
+
+fn long_script() -> String {
+    format!(
+        "python3 - << 'EOF'\n{}EOF",
+        "print('listing')\n".repeat(600)
+    )
+}
