@@ -1,6 +1,5 @@
 ---
 source: crates/forge-engines/src/../tests/antigravity/unit.rs
-assertion_line: 235
 expression: "replay(\"tools\", Permissions::Auto)"
 ---
 [
@@ -160,7 +159,7 @@ expression: "replay(\"tools\", Permissions::Auto)"
                     watch: false,
                 },
                 title: Some(
-                    "ls",
+                    "List directory contents",
                 ),
                 output: Some(
                     Output {

@@ -1,6 +1,5 @@
 ---
 source: crates/forge-engines/src/../tests/antigravity/unit.rs
-assertion_line: 240
 expression: "replay(\"approval\", Permissions::Auto)"
 ---
 [
@@ -141,7 +140,7 @@ expression: "replay(\"approval\", Permissions::Auto)"
                     watch: false,
                 },
                 title: Some(
-                    "echo approved && echo denied",
+                    "Run echo commands",
                 ),
                 output: None,
                 exit_code: None,
@@ -164,7 +163,7 @@ expression: "replay(\"approval\", Permissions::Auto)"
                     watch: false,
                 },
                 title: Some(
-                    "echo approved && echo denied",
+                    "Run echo commands",
                 ),
                 output: None,
                 exit_code: None,
@@ -210,7 +209,7 @@ expression: "replay(\"approval\", Permissions::Auto)"
                     watch: false,
                 },
                 title: Some(
-                    "echo approved && echo denied",
+                    "Run echo commands",
                 ),
                 output: None,
                 exit_code: None,
@@ -250,7 +249,7 @@ expression: "replay(\"approval\", Permissions::Auto)"
                     watch: false,
                 },
                 title: Some(
-                    "echo approved && echo denied",
+                    "Run echo commands",
                 ),
                 output: None,
                 exit_code: None,
@@ -290,7 +289,7 @@ expression: "replay(\"approval\", Permissions::Auto)"
                     watch: false,
                 },
                 title: Some(
-                    "echo approved && echo denied",
+                    "Run echo commands",
                 ),
                 output: Some(
                     Output {
