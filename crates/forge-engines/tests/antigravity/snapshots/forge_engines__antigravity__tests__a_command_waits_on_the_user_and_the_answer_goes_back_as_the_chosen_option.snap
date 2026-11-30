@@ -1,5 +1,6 @@
 ---
 source: crates/forge-engines/src/../tests/antigravity/unit.rs
+assertion_line: 260
 expression: "replay(\"approval\", Permissions::Auto)"
 ---
 [
@@ -124,6 +125,29 @@ expression: "replay(\"approval\", Permissions::Auto)"
                 cost_usd: None,
             },
         ),
+    ),
+    Event(
+        Item {
+            key: "call_3029910710714710833",
+            parent: None,
+            status: Running,
+            kind: Tool {
+                tool: Shell {
+                    command: Inline(
+                        "echo approved && echo denied",
+                    ),
+                    cwd: None,
+                    background: false,
+                    watch: false,
+                },
+                title: Some(
+                    "Run echo commands",
+                ),
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+        },
     ),
     Event(
         Item {
