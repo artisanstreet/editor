@@ -43,7 +43,6 @@ NOTICES = ("notices/", "LICENSE.md")
 NOTICE_PACKAGES = ("ae", "forge", "editor-aqua")
 PACKAGES_OUTSIDE_CRATES = {"skills/": ("forge-engines",)}
 NIX = ("Cargo.lock", "Cargo.toml", "flake.nix", "flake.lock", "nix/", "vendor/", "notices/", "LICENSE.md")
-HIGHLIGHTING = ("vendor/highlighting/", "Cargo.lock", "rust-toolchain.toml", ".config/nextest.toml", ".github/workflows/ci.yml")
 AQUA = "editor-aqua"
 ARM = ("forge-engines", "forge-isolation", "forge-runs", "forge", "ae")
 CGROUP = ("forge-isolation", "forge-engines")
@@ -135,7 +134,6 @@ def classify(paths, graph):
 
 def plan(paths, graph, macos_crates):
     everything, changed, checks, notices, nix = classify(paths, graph)
-    highlighting = any(under(path, HIGHLIGHTING) for path in paths)
     linked, affected = (set(graph), set(graph)) if everything else dependents(graph, changed)
     if "ae" in affected:
         affected.add("forge")
@@ -154,7 +152,6 @@ def plan(paths, graph, macos_crates):
         "arm": bool(linked & set(ARM)),
         "arm_filter": " | ".join(f"package({name})" for name in ARM if name in linked) or "none()",
         "cgroup": bool(linked & set(CGROUP)),
-        "highlighting": highlighting,
     }
 
 

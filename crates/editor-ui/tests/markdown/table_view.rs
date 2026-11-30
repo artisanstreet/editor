@@ -22,7 +22,7 @@ fn semantics(element: Element) -> Vec<SemanticNode> {
 }
 
 fn prepared() -> MarkdownPresenter {
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, TABLE).unwrap();
     presenter.prepare_document(&engine).unwrap();

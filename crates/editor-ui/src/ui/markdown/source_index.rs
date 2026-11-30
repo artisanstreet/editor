@@ -147,7 +147,7 @@ fn shape_record(
     engine: &MarkdownEngine,
     memo: &mut dyn super::FenceTokenMemo,
 ) -> Result<IndexedLeafContent, MarkdownIndexError> {
-    engine.highlight_blocks(&mut document.blocks, memo)?;
+    engine.highlight_blocks(&mut document.blocks, memo);
     if document.blocks.len() != 1 {
         return Err(MarkdownIndexError::InvalidShape);
     }

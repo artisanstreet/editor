@@ -10,7 +10,7 @@ use aqua_text::document::{SelectionDocumentId, SelectionSourceId};
 use std::rc::Rc;
 
 fn rendered_rows(source: &str) -> Vec<Result<(), String>> {
-    let engine = MarkdownEngine::new().expect("engine");
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, source).expect("prepared");
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
@@ -85,7 +85,7 @@ fn rich_kinds(presenter: &MarkdownPresenter) -> Vec<Option<(String, bool)>> {
 
 #[test]
 fn a_rewritten_reply_is_prepared_from_scratch() {
-    let engine = MarkdownEngine::new().expect("engine");
+    let engine = MarkdownEngine::new();
     let mut rewritten = MarkdownPresenter::default();
     for source in [
         "First.\n\n- one\n- two\n",
@@ -106,7 +106,7 @@ fn a_rewritten_reply_is_prepared_from_scratch() {
 #[test]
 fn a_reply_prepared_delta_by_delta_matches_one_prepared_whole() {
     let reply = "# Report\n\nThe heatmap below is **hot**.\n\n```artisan-heatmap\n{\"values\":[[1,2],[3,4]]}\n```\n\n- one\n- two with `code`\n\n```rust\nfn main() {\n\n    paint();\n}\n```\n\nBetween fences.\n\n```artisan-callout\n{\"kind\":\"warning\",\"title\":\"Stale\",\"body\":\"Regenerate it.\"}\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nDone.\n";
-    let engine = MarkdownEngine::new().expect("engine");
+    let engine = MarkdownEngine::new();
     let mut streamed = MarkdownPresenter::default();
     let mut identities = Vec::new();
     for end in (1..=reply.len()).filter(|end| reply.is_char_boundary(*end)) {

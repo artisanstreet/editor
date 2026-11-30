@@ -532,7 +532,7 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
     assert!(app.unregister_selection_source_in(document, SelectionSourceId(42)));
     let proof = markdown.borrow().capture_projected(&key, 1).unwrap();
     assert!(markdown.borrow().accepts_projected(&scope, &proof, text));
-    let engine = editor_aqua::ui::markdown::MarkdownEngine::new().unwrap();
+    let engine = editor_aqua::ui::markdown::MarkdownEngine::new();
     markdown
         .borrow_mut()
         .prepare_on_realization(
@@ -876,7 +876,7 @@ fn markdown_edits_keep_equal_funnel_state_and_changed_models_reset_it() {
     let mut app = ui_app(800.0, 600.0);
     let mut owners = MarkdownOwners::new(SelectionDocumentId(18));
     owners.rebind(&mut app, Some(scope.clone()));
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let services = HeatmapServices::new(*theme);
     let key = BodyKey {

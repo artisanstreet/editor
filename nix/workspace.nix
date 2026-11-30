@@ -16,7 +16,6 @@ let
   roots = [
     "crates"
     "notices"
-    "vendor/highlighting"
     "vendor/mermaid-rs-renderer"
     "skills"
     ".cargo"

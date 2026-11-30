@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 fn answer(source: &str, on_link: impl Fn(LinkAction) + 'static) -> aqua::UiApp {
     let on_link: Rc<dyn Fn(LinkAction)> = Rc::new(on_link);
-    let engine = MarkdownEngine::new().unwrap();
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, source).unwrap();
     presenter.prepare_document(&engine).unwrap();

@@ -102,7 +102,7 @@ impl RowFactory {
         let mut engine = self.engine.borrow_mut();
         let engine = match &mut *engine {
             Some(engine) => engine,
-            absent @ None => absent.insert(editor_ui::markdown::MarkdownEngine::new()?),
+            absent @ None => absent.insert(editor_ui::markdown::MarkdownEngine::new()),
         };
         let shaped = self.shape_counts.contains_key(&body.key);
         let (count, revision) = match self.prepare_prose(&mut owners, engine, body, reveal)? {

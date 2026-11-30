@@ -97,7 +97,7 @@ fn index_signature_reply() -> String {
 }
 
 fn prepare_streamed(reply: &str) {
-    let engine = MarkdownEngine::new().expect("bench: engine");
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     for end in (DELTA_BYTES..=reply.len()).step_by(DELTA_BYTES) {
         presenter
@@ -168,7 +168,7 @@ fn shape_a_200_kib_reply_streamed_in_50_byte_deltas(bencher: Bencher<'_, '_>) {
 }
 
 fn prepare_growing(bencher: Bencher<'_, '_>, base: &str) {
-    let engine = MarkdownEngine::new().expect("bench: engine");
+    let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let mut source = base.to_owned();
     presenter.prepare(&engine, &source).expect("bench: prepare");

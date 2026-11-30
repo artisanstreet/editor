@@ -40,7 +40,6 @@ fn section<'a>(label: &str, text: &'a str) -> Section<'a> {
         "crates/editor-assets/licenses/spline-sans-mono-OFL.txt" => named("Spline Sans Mono"),
         "crates/editor-assets/licenses/svgl-svelte-LICENSE.txt" => named("SVGL"),
         "crates/editor-assets/licenses/tabler-MIT.txt" => named("Tabler Icons"),
-        "vendor/highlighting/NOTICE.txt" => named("Syntax highlighting grammars"),
         "vendor/mermaid-rs-renderer/LICENSE" => named("mermaid-rs-renderer"),
         "notices/fff-MIT.txt" => named("fff"),
         _ if file.ends_with("NOTES.md")

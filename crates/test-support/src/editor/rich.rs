@@ -51,7 +51,7 @@ impl MountedBody {
         app.set_viewport(720.0, 900.0, 1.0);
         let mut body = Self {
             app,
-            engine: MarkdownEngine::new().expect("the markdown engine starts"),
+            engine: MarkdownEngine::new(),
             presenter: MarkdownPresenter::default(),
             services: HeatmapServices::new(*theme),
             theme: *theme,
