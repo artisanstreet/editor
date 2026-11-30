@@ -28,6 +28,7 @@ mod question;
 mod reasoning;
 mod retained;
 mod rpc;
+mod safety;
 pub mod trace;
 #[cfg(test)]
 #[path = "../tests/transcript/unit.rs"]

@@ -39,6 +39,145 @@ fn a_refusal_ends_only_its_own_turn() {
     assert_eq!(result(&mut decoder), Outcome::Done);
 }
 
+fn finish(decoder: &mut ClaudeDecoder, frames: &[Value]) -> (Vec<(String, ItemKind)>, Outcome) {
+    let mut events: Vec<EngineEvent> = frames
+        .iter()
+        .flat_map(|frame| feed(decoder, frame).unwrap())
+        .collect();
+    events.extend(
+        feed(
+            decoder,
+            &json!({ "type": "result", "subtype": "success", "result": "ok", "usage": {} }),
+        )
+        .unwrap(),
+    );
+    let outcome = decoder.take_outcome().expect("a result ends the turn");
+    let mut shown: Vec<(String, ItemKind)> = Vec::new();
+    for event in events {
+        if let EngineEvent::Item { key, kind, .. } = event
+            && matches!(kind, ItemKind::Error { .. } | ItemKind::Notice { .. })
+        {
+            match shown.iter_mut().find(|(known, _)| *known == key) {
+                Some(slot) => slot.1 = kind,
+                None => shown.push((key, kind)),
+            }
+        }
+    }
+    (shown, outcome)
+}
+
+fn message(id: &str, model: &str, stop: &str) -> [Value; 2] {
+    [
+        json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": id, "model": model } } }),
+        json!({ "type": "stream_event", "event": { "type": "message_delta", "delta": { "stop_reason": stop, "stop_details": { "type": stop, "category": "cyber", "explanation": "Cyber safeguards flagged this message." } }, "usage": {} } }),
+    ]
+}
+
+fn fallback() -> Value {
+    json!({
+        "type": "system", "subtype": "model_refusal_fallback",
+        "original_model": "claude-opus-5-5", "fallback_model": "claude-opus-4-8",
+        "api_refusal_category": "cyber",
+        "api_refusal_explanation": "Cyber safeguards flagged this message.",
+    })
+}
+
+#[test]
+fn a_refusal_answered_by_the_fallback_model_is_one_reroute_notice_and_a_finished_turn() {
+    let mut decoder = ClaudeDecoder::default();
+    let [first_start, first_refusal] = message("m1", "claude-opus-5-5", "refusal");
+    let [retry_start, retry_refusal] = message("m2", "claude-opus-5-5", "refusal");
+    let [answer_start, answer_end] = message("m3", "claude-opus-4-8", "end_turn");
+    let (shown, outcome) = finish(
+        &mut decoder,
+        &[
+            first_start,
+            first_refusal,
+            json!({ "type": "system", "subtype": "informational", "content": "continuing once" }),
+            retry_start,
+            fallback(),
+            retry_refusal,
+            answer_start,
+            answer_end,
+        ],
+    );
+    let [
+        (
+            _,
+            ItemKind::Notice {
+                kind: NoticeKind::Reroute { model },
+                text,
+            },
+        ),
+    ] = shown.as_slice()
+    else {
+        panic!("expected one reroute notice, got {shown:?}");
+    };
+    assert_eq!(model, "claude-opus-4-8");
+    assert_eq!(
+        text.inline(),
+        Some(
+            "claude-opus-5-5 handed this turn off (cyber). Cyber safeguards flagged this message."
+        )
+    );
+    assert_eq!(outcome, Outcome::Done);
+}
+
+#[test]
+fn a_refusal_by_the_fallback_model_still_refuses_the_turn() {
+    let mut decoder = ClaudeDecoder::default();
+    let [first_start, first_refusal] = message("m1", "claude-opus-5-5", "refusal");
+    let [answer_start, answer_refusal] = message("m2", "claude-opus-4-8", "refusal");
+    let (shown, outcome) = finish(
+        &mut decoder,
+        &[
+            first_start,
+            fallback(),
+            first_refusal,
+            answer_start,
+            answer_refusal,
+        ],
+    );
+    let [
+        (
+            _,
+            ItemKind::Notice {
+                kind: NoticeKind::Reroute { .. },
+                ..
+            },
+        ),
+        (
+            _,
+            ItemKind::Error {
+                kind: ErrorKind::Refusal,
+                message,
+                ..
+            },
+        ),
+    ] = shown.as_slice()
+    else {
+        panic!("expected a reroute then one refusal, got {shown:?}");
+    };
+    assert_eq!(
+        message.inline(),
+        Some("Claude declined this request. Cyber safeguards flagged this message.")
+    );
+    assert_eq!(outcome, Outcome::Refused);
+}
+
+#[test]
+fn a_refusal_recovered_by_a_later_message_leaves_no_line_and_finishes_the_turn() {
+    let mut decoder = ClaudeDecoder::default();
+    let [first_start, first_refusal] = message("m1", "claude-opus-5-5", "refusal");
+    let [retry_start, retry_end] = message("m2", "claude-opus-5-5", "end_turn");
+    let (shown, outcome) = finish(
+        &mut decoder,
+        &[first_start, first_refusal, retry_start, retry_end],
+    );
+    assert!(shown.is_empty(), "{shown:?}");
+    assert_eq!(outcome, Outcome::Done);
+}
+
 #[test]
 fn a_malformed_background_snapshot_keeps_the_background_work() {
     let mut decoder = ClaudeDecoder::default();

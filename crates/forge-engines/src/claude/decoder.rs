@@ -27,6 +27,26 @@ pub enum DecodeError {
     NoMessageId,
     #[error("read Claude's background task snapshot")]
     Background(#[source] serde_json::Error),
+    #[error("read Claude's refusal fallback")]
+    Fallback(#[source] serde_json::Error),
+}
+
+#[derive(serde::Deserialize)]
+struct RefusalFallback {
+    original_model: String,
+    fallback_model: String,
+    api_refusal_category: Option<String>,
+    api_refusal_explanation: Option<String>,
+}
+
+impl RefusalFallback {
+    fn text(&self) -> String {
+        crate::safety::rerouted(
+            &self.original_model,
+            self.api_refusal_category.as_deref().unwrap_or_default(),
+            self.api_refusal_explanation.as_deref(),
+        )
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -46,8 +66,22 @@ enum MainTurn {
     #[default]
     Idle,
     Active {
-        refused: bool,
+        refusal: Refusal,
     },
+}
+
+#[derive(Debug, Default)]
+enum Refusal {
+    #[default]
+    None,
+    Declined {
+        reason: Option<String>,
+    },
+    Rerouting {
+        key: String,
+        fallback: String,
+    },
+    Rerouted,
 }
 
 #[derive(Debug, Default)]
@@ -242,7 +276,9 @@ impl ClaudeDecoder {
             )
             && matches!(self.turn, MainTurn::Idle)
         {
-            self.turn = MainTurn::Active { refused: false };
+            self.turn = MainTurn::Active {
+                refusal: Refusal::None,
+            };
         }
         match str_at(frame, "type").unwrap_or_default() {
             "system" => self.system(frame, &mut out)?,
@@ -600,6 +636,24 @@ impl ClaudeDecoder {
                     append: false,
                 });
             }
+            "informational" => {
+                if let MainTurn::Active {
+                    refusal: Refusal::Declined { .. },
+                } = self.turn
+                    && let Some(text) = str_at(frame, "content")
+                {
+                    out.push(EngineEvent::Live {
+                        target: LiveKind::Status,
+                        text: text.to_owned(),
+                        append: false,
+                    });
+                }
+            }
+            "model_refusal_fallback" => {
+                let fallback =
+                    RefusalFallback::deserialize(frame).map_err(DecodeError::Fallback)?;
+                self.reroute(&fallback, out);
+            }
             "task_started" => self.task_started(frame, out),
             "task_updated" if frame["patch"]["is_backgrounded"].as_bool() == Some(true) => {
                 if let Some(tool) = str_at(frame, "task_id")
@@ -819,6 +873,12 @@ impl ClaudeDecoder {
                     self.streamed.insert(id.to_owned());
                     self.current = Some(id.to_owned());
                 }
+                if let MainTurn::Active { refusal } = &mut self.turn
+                    && let Refusal::Rerouting { fallback, .. } = refusal
+                    && str_at(&event["message"], "model") == Some(fallback.as_str())
+                {
+                    *refusal = Refusal::Rerouted;
+                }
             }
             "content_block_start" => self.block_start(event, out),
             "content_block_delta" => self.block_delta(event, out),
@@ -829,16 +889,12 @@ impl ClaudeDecoder {
                 let stop = str_at(&event["delta"], "stop_reason");
                 self.settle_message(&id, stop == Some("end_turn"), out);
                 if stop == Some("refusal") {
-                    if let MainTurn::Active { refused } = &mut self.turn {
-                        *refused = true;
-                    }
-                    let key = self.next_key("error");
-                    out.push(error_item(
-                        key,
-                        ErrorKind::Refusal,
-                        "Claude declined this request.".to_owned(),
-                        false,
-                    ));
+                    self.declined(&event["delta"]["stop_details"]);
+                } else if stop.is_some()
+                    && let MainTurn::Active { refusal } = &mut self.turn
+                    && matches!(refusal, Refusal::Declined { .. })
+                {
+                    *refusal = Refusal::None;
                 }
                 let usage = &event["usage"];
                 if let Some(input) = usage["input_tokens"].as_u64() {
@@ -856,6 +912,49 @@ impl ClaudeDecoder {
             }
             _ => {}
         }
+    }
+
+    fn declined(&mut self, details: &Value) {
+        if let MainTurn::Active {
+            refusal: Refusal::Rerouting { .. },
+        } = self.turn
+        {
+            return;
+        }
+        self.turn = MainTurn::Active {
+            refusal: Refusal::Declined {
+                reason: str_at(details, "explanation").map(str::to_owned),
+            },
+        };
+    }
+
+    fn reroute(&mut self, fallback: &RefusalFallback, out: &mut Vec<EngineEvent>) {
+        let key = match &self.turn {
+            MainTurn::Active {
+                refusal: Refusal::Rerouting { key, .. },
+            } => key.clone(),
+            MainTurn::Idle
+            | MainTurn::Active {
+                refusal: Refusal::None | Refusal::Declined { .. } | Refusal::Rerouted,
+            } => self.next_key("reroute"),
+        };
+        out.push(EngineEvent::Item {
+            key: key.clone(),
+            parent: None,
+            status: Status::Done,
+            kind: ItemKind::Notice {
+                kind: NoticeKind::Reroute {
+                    model: fallback.fallback_model.clone(),
+                },
+                text: fallback.text().into(),
+            },
+        });
+        self.turn = MainTurn::Active {
+            refusal: Refusal::Rerouting {
+                key,
+                fallback: fallback.fallback_model.clone(),
+            },
+        };
     }
 
     fn assistant(&mut self, frame: &Value, parent: Option<String>, out: &mut Vec<EngineEvent>) {
@@ -1149,10 +1248,12 @@ impl ClaudeDecoder {
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {
-        let refused = matches!(
-            std::mem::take(&mut self.turn),
-            MainTurn::Active { refused: true }
-        );
+        let refused = match std::mem::take(&mut self.turn) {
+            MainTurn::Active {
+                refusal: Refusal::Declined { reason },
+            } => Some(reason),
+            MainTurn::Idle | MainTurn::Active { .. } => None,
+        };
         self.worked_this_turn = false;
         let usage = &frame["usage"];
         let count = |field: &str| usage[field].as_u64().unwrap_or_default();
@@ -1237,13 +1338,20 @@ impl ClaudeDecoder {
                 }
                 None => Outcome::failed(message),
             }
-        } else if refused {
-            Outcome::Refused
+        } else if let Some(reason) = refused {
+            self.refused(reason.as_deref(), out)
         } else {
             Outcome::done()
         };
         self.limit_reached = None;
         self.result = TurnResult::Arrived(outcome);
+    }
+
+    fn refused(&mut self, reason: Option<&str>, out: &mut Vec<EngineEvent>) -> Outcome {
+        let key = self.next_key("error");
+        let message = crate::safety::declined("Claude", reason);
+        out.push(error_item(key, ErrorKind::Refusal, message, false));
+        Outcome::Refused
     }
 
     fn rate_limit(&mut self, info: &Value) {

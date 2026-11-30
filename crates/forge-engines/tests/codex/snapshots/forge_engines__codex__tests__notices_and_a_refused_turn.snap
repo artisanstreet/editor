@@ -29,7 +29,7 @@ expression: "replay(\"notices\")"
                     model: "gpt-5.6-safe",
                 },
                 text: Inline(
-                    "Codex moved this turn from gpt-5.6 to gpt-5.6-safe (highRiskCyberActivity).",
+                    "gpt-5.6 handed this turn off (high risk cyber activity).",
                 ),
             },
         },
@@ -128,7 +128,7 @@ expression: "replay(\"notices\")"
             kind: Error {
                 kind: Refusal,
                 message: Inline(
-                    "Blocked by policy",
+                    "Codex declined this request. Blocked by policy",
                 ),
                 retryable: false,
             },
