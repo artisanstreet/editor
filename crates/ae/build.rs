@@ -2,7 +2,11 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     artisan_payload::embed("ARTISAN_FORGE_PAYLOAD", "forge.gz")?;
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("invariant: cargo sets CARGO_MANIFEST_DIR for every build script"),
+    )
+    .join("../..");
     let files =
         |names: &[&str]| -> Vec<PathBuf> { names.iter().map(|name| root.join(name)).collect() };
     artisan_payload::embed_notices(
