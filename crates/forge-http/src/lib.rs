@@ -451,6 +451,7 @@ async fn reconcile_startup(hub: &Hub) -> Result<(), StartError> {
 
 fn refresh_engines(hub: &Hub, shutdown: &CancellationToken, tasks: &TaskTracker) {
     let engines = hub.engines().clone();
+    let generation = hub.generation().cloned();
     let stop = shutdown.clone();
     tasks.spawn(async move {
         use futures::StreamExt as _;
@@ -461,7 +462,10 @@ fn refresh_engines(hub: &Hub, shutdown: &CancellationToken, tasks: &TaskTracker)
                     let engines = &engines;
                     async move { engines.refresh(engine).await; }
                 }).await;
-                engines.keep_usage_fresh().await;
+                match &generation {
+                    None => engines.keep_usage_fresh().await,
+                    Some(generation) => generation::while_active(generation, || engines.keep_usage_fresh()).await,
+                }
             } => {},
         }
     });
