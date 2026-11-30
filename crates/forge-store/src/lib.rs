@@ -305,6 +305,7 @@ struct Inner {
     reads: AtomicU64,
     commits: Arc<AtomicU64>,
     committed: Arc<watch::Sender<u64>>,
+    lock_waits: Arc<watch::Sender<u64>>,
     readers: Mutex<Vec<Connection>>,
     read_slots: Arc<Semaphore>,
     scan_slots: Arc<Semaphore>,
@@ -885,6 +886,7 @@ impl Store {
         let hot = Arc::new(hot::HotPages::default());
         let commits = Arc::new(AtomicU64::new(0));
         let committed_watch = Arc::new(watch::Sender::new(0));
+        let lock_waits = Arc::new(watch::Sender::new(0));
         let (committed, wakes) = std::sync::mpsc::sync_channel(1);
         let mut writer = Writer::new(
             conn,
@@ -896,6 +898,7 @@ impl Store {
                 committed,
                 watch: Arc::clone(&committed_watch),
             },
+            Arc::clone(&lock_waits),
             clock.clone(),
         )
         .map_err(prepare)?;
@@ -936,6 +939,7 @@ impl Store {
                 reads: AtomicU64::new(0),
                 commits,
                 committed: committed_watch,
+                lock_waits,
                 readers: Mutex::new(vec![first_reader]),
                 read_slots: Arc::new(Semaphore::new(READ_SLOTS)),
                 scan_slots: Arc::new(Semaphore::new(SCAN_SLOTS)),
@@ -1047,6 +1051,11 @@ impl Store {
     #[must_use]
     pub fn watch_commits(&self) -> watch::Receiver<u64> {
         self.inner.committed.subscribe()
+    }
+
+    #[must_use]
+    pub fn watch_write_lock_waits(&self) -> watch::Receiver<u64> {
+        self.inner.lock_waits.subscribe()
     }
 
     #[must_use]

@@ -142,7 +142,14 @@ pub(crate) struct Writer {
     events: Option<crate::feed::Feed>,
     hot: Arc<crate::hot::HotPages>,
     commits: Commits,
+    lock_waits: Arc<tokio::sync::watch::Sender<u64>>,
     clock: artisan_api::WallClock,
+}
+
+#[derive(Clone, Copy)]
+enum OnHeldLock {
+    GiveWay,
+    Outwait,
 }
 
 impl Writer {
@@ -152,6 +159,7 @@ impl Writer {
         events: Option<crate::feed::Feed>,
         hot: Arc<crate::hot::HotPages>,
         commits: Commits,
+        lock_waits: Arc<tokio::sync::watch::Sender<u64>>,
         clock: artisan_api::WallClock,
     ) -> Result<Self> {
         let seq = read::max_seq(&conn)?;
@@ -164,6 +172,7 @@ impl Writer {
             events,
             hot,
             commits,
+            lock_waits,
             clock,
         })
     }
@@ -185,29 +194,45 @@ impl Writer {
     ) -> Result<R, Attempt<E>> {
         ShortLockWait::begin(self, lock_wait)
             .map_err(|failure| Attempt::Failed(E::from(failure)))?
-            .attempt(job)
+            .attempt(OnHeldLock::GiveWay, job)
     }
 
     pub(crate) fn transact<R, E: From<StorageError>>(
         &mut self,
         job: impl FnOnce(&mut Tx<'_>) -> Result<R, E>,
     ) -> Result<R, E> {
-        self.attempt(job).map_err(Attempt::into_failure)
+        self.attempt(OnHeldLock::Outwait, job)
+            .map_err(Attempt::into_failure)
     }
 
     fn attempt<R, E: From<StorageError>>(
         &mut self,
+        on_held_lock: OnHeldLock,
         job: impl FnOnce(&mut Tx<'_>) -> Result<R, E>,
     ) -> Result<R, Attempt<E>> {
         let failed = |failure: StorageError| Attempt::Failed(E::from(failure));
-        let begun = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .at("begin a write transaction");
-        let sql = match begun {
-            Ok(sql) => sql,
-            Err(failure) if held_elsewhere(&failure) => return Err(Attempt::LockHeld(failure)),
-            Err(failure) => return Err(failed(failure)),
+        let asked = std::time::Instant::now();
+        let sql = loop {
+            let begun = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .at("begin a write transaction");
+            match (begun, on_held_lock) {
+                (Ok(sql), _) => break sql,
+                (Err(failure), OnHeldLock::GiveWay) if held_elsewhere(&failure) => {
+                    return Err(Attempt::LockHeld(failure));
+                }
+                (Err(failure), OnHeldLock::Outwait) if held_elsewhere(&failure) => {
+                    self.lock_waits.send_modify(|waits| *waits += 1);
+                    tracing::warn!(
+                        waited_ms = asked.elapsed().as_millis(),
+                        "another connection still holds the store's write lock; the write keeps waiting for it"
+                    );
+                }
+                (Err(failure), OnHeldLock::GiveWay | OnHeldLock::Outwait) => {
+                    return Err(failed(failure));
+                }
+            }
         };
         let seq = read::max_seq(&sql).map_err(failed)?;
         let mut tx = Tx {

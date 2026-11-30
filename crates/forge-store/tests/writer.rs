@@ -53,6 +53,48 @@ async fn a_stalled_writer_queues_at_most_its_byte_budget() {
     assert_eq!(store.queued_write_bytes(), 0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_outwaits_a_lock_another_process_holds_past_the_busy_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(directory.path()).unwrap();
+    let mut lock_waits = store.watch_write_lock_waits();
+    let blocker = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    blocker
+        .execute_batch(include_str!("writer/begin_immediate.sql"))
+        .unwrap();
+    let write = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .set_setting("held".to_owned(), serde_json::json!("saved"))
+                .await
+        }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        lock_waits.wait_for(|waits| *waits >= 1),
+    )
+    .await
+    .expect("the write waits out a whole busy timeout")
+    .unwrap();
+    assert!(
+        !write.is_finished(),
+        "the write gave up while another process held the lock"
+    );
+    blocker
+        .execute_batch(include_str!("writer/rollback.sql"))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), write)
+        .await
+        .expect("the write lands once the lock is free")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.setting("held").await.unwrap(),
+        Some(serde_json::json!("saved"))
+    );
+}
+
 const ALLOW: u8 = 0;
 const REFUSE_READING_THREAD_IDS: u8 = 1;
 const REFUSE_SAVING_ITEMS: u8 = 2;
