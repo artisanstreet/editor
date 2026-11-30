@@ -6,6 +6,7 @@ mod disk;
 pub mod error;
 mod extensions;
 pub mod failure;
+mod fit;
 mod gateway;
 mod handoff;
 mod images;

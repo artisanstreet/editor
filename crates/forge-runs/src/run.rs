@@ -1476,7 +1476,8 @@ async fn apply(
             }
         }
         EngineEvent::Title { title } => {
-            let title = title.trim().to_owned();
+            let mut title = title.trim().to_owned();
+            crate::fit::thread_title(&mut title);
             if !title.is_empty() {
                 hub.inner.side.titled(&thread_id);
             }
@@ -1637,6 +1638,7 @@ async fn apply_item(
     status: Status,
     mut kind: ItemKind,
 ) -> Result<(), ApplyError> {
+    crate::fit::item(&mut kind);
     let store = hub.store();
     let thread_id = run.thread_id.clone();
     if matches!(kind, ItemKind::Error { .. }) {
