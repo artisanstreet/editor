@@ -19,6 +19,7 @@ const INTRODUCING_AT_ONCE: usize = 4;
 const SILENT_AT_MOST: Duration = Duration::from_secs(60);
 const BUSY_RETRY: Duration = Duration::from_secs(1);
 const FAILED_RETRY: Duration = Duration::from_secs(10);
+const HANDOVER_WITHIN: Duration = Duration::from_secs(30);
 const LARGEST_MESSAGE: usize = 64 << 20;
 const EXTENSION_ORIGINS: [&str; 1] = ["chrome-extension://"];
 
@@ -78,18 +79,16 @@ pub async fn serve(broker: Broker, stop: CancellationToken, tasks: TaskTracker) 
     let _close_connections = open.clone().drop_guard();
     let _retire = Retire(broker.clone());
     let address = broker.address();
+    let started = tokio::time::Instant::now();
     let listener = loop {
         match TcpListener::bind(address).await {
             Ok(listener) => break listener,
             Err(error) => {
                 let busy = error.kind() == std::io::ErrorKind::AddrInUse;
-                broker.unavailable(if busy {
-                    artisan_api::ListenProblem::PortInUse
-                } else {
-                    artisan_api::ListenProblem::Failed {
-                        error: error.to_string(),
-                    }
-                });
+                tracing::warn!(%address, "listen for browsers: {error}");
+                if !busy || started.elapsed() >= HANDOVER_WITHIN {
+                    broker.unavailable(listen_problem(error.kind()));
+                }
                 tokio::select! {
                     () = tokio::time::sleep(if busy { BUSY_RETRY } else { FAILED_RETRY }) => {}
                     () = stop.cancelled() => return,
@@ -127,6 +126,19 @@ pub async fn serve(broker: Broker, stop: CancellationToken, tasks: TaskTracker) 
             },
             () = stop.cancelled() => return,
         }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "io::ErrorKind is non-exhaustive; every other kind is a failure the log explains"
+)]
+fn listen_problem(kind: std::io::ErrorKind) -> artisan_api::ListenProblem {
+    match kind {
+        std::io::ErrorKind::AddrInUse => artisan_api::ListenProblem::PortInUse,
+        std::io::ErrorKind::PermissionDenied => artisan_api::ListenProblem::NotPermitted,
+        std::io::ErrorKind::AddrNotAvailable => artisan_api::ListenProblem::AddressUnavailable,
+        _ => artisan_api::ListenProblem::Failed,
     }
 }
 

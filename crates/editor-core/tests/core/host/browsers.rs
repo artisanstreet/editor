@@ -40,7 +40,7 @@ fn listening(paired: Vec<PairedBrowser>) -> Browsers {
 fn forge_with(paired: Vec<PairedBrowser>, clock: &std::sync::Arc<ManualClock>) -> StubbedHost {
     let mut state = empty_state();
     state.browsers = Some(listening(paired));
-    StubbedHost::start_with_clock(state, axum::Router::new(), clock.clock())
+    StubbedHost::start_on_this_computer(state, axum::Router::new(), clock.clock())
 }
 
 fn code(expires_at: Timestamp) -> BrowserPairCode {

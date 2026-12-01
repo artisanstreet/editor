@@ -1,6 +1,6 @@
 use super::account::{
-    ScriptedAe, StubRelay, account_url, add_machine, machine, open_account, present_machine_key,
-    unenrolled_ae,
+    ScriptedAe, StubRelay, account_url, add_machine, enrolled_ae, machine, open_account,
+    present_machine_key, unenrolled_ae,
 };
 use super::forge::StubForge;
 use editor_core::{
@@ -16,17 +16,22 @@ pub fn test_core(directory: &Path) -> Core {
 }
 
 pub fn test_core_with_clock(directory: &Path, clock: Clock) -> Core {
-    test_core_with(directory, clock, Ae::new(ScriptedAe(unenrolled_ae)))
+    test_core_with(directory, clock, |_| Ae::new(ScriptedAe(unenrolled_ae)))
 }
 
-fn test_core_with(directory: &Path, clock: Clock, ae: Ae) -> Core {
+fn test_core_with(directory: &Path, clock: Clock, ae: impl FnOnce(&str) -> Ae) -> Core {
     let files = EditorFiles {
         dir: directory.to_owned(),
     };
-    let saved = sign_in(&files);
+    let (account, saved) = sign_in(&files);
     let mut core = Core::with_services(
         files,
-        Services::new(account_url(), ae, RelayRoute::dial(StubRelay), clock),
+        Services::new(
+            account_url(),
+            ae(&account),
+            RelayRoute::dial(StubRelay),
+            clock,
+        ),
     )
     .expect("open a signed-in component-test Core");
     let deadline = std::time::Instant::now() + CONNECT_WITHIN;
@@ -49,10 +54,11 @@ fn test_core_with(directory: &Path, clock: Clock, ae: Ae) -> Core {
     }
 }
 
-fn sign_in(files: &EditorFiles) -> Vec<HostId> {
+fn sign_in(files: &EditorFiles) -> (String, Vec<HostId>) {
     let saved = files.hosts().expect("read the test's saved hosts");
     let identity = files.identity().expect("open the test Editor's identity");
     let profile = open_account(Vec::new());
+    let account_id = profile.account_id.clone();
     for config in &saved.hosts {
         let client = ForgeClient::new(&config.address, &config.fingerprint, &identity)
             .unwrap_or_else(|error| {
@@ -77,7 +83,10 @@ fn sign_in(files: &EditorFiles) -> Vec<HostId> {
     std::fs::create_dir_all(&files.dir).expect("create the test's Editor folder");
     std::fs::write(files.dir.join("account.json"), account.to_string())
         .expect("write the test's signed-in account");
-    saved.hosts.into_iter().map(|config| config.id).collect()
+    (
+        account_id,
+        saved.hosts.into_iter().map(|config| config.id).collect(),
+    )
 }
 
 pub fn remote_host(id: &str) -> HostConfig {
@@ -170,6 +179,35 @@ impl StubbedHost {
         let mut core = test_core_with_clock(directory.path(), clock);
         let config = stub_host("stub-forge", "Stub", &forge);
         connect(&mut core, &config);
+        let mut stubbed = Self {
+            core,
+            forge,
+            host: config.id,
+            directory,
+        };
+        stubbed.settle("the stub Forge to go live", |core, host| {
+            core.host(host).is_some_and(editor_core::HostData::is_live)
+        });
+        stubbed
+    }
+
+    pub fn start_on_this_computer(
+        state: artisan_api::State,
+        routes: axum::Router,
+        clock: Clock,
+    ) -> Self {
+        let directory = tempfile::tempdir().expect("create a test data folder");
+        let forge = editor_core::runtime::runtime().block_on(StubForge::serve(state, routes));
+        let config = stub_host("stub-forge", "Stub", &forge);
+        EditorFiles {
+            dir: directory.path().to_owned(),
+        }
+        .update_hosts(|file| file.hosts.push(config.clone()))
+        .expect("save the stub Forge as this computer's Forge");
+        let machine = config.id.0.clone();
+        let core = test_core_with(directory.path(), clock, |account| {
+            Ae::new(ScriptedAe(enrolled_ae(account.to_owned(), machine)))
+        });
         let mut stubbed = Self {
             core,
             forge,

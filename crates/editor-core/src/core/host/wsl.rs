@@ -20,6 +20,7 @@ pub struct WslStatus {
 
 impl HostData {
     pub(crate) fn set_pairing(&mut self, kind: &HostKind, address: &str) {
+        self.locate_forge(kind, address);
         self.wsl_target = match kind {
             HostKind::Wsl { distro } => WslTarget::Distro(distro.clone()),
             HostKind::Local | HostKind::Remote if cfg!(windows) && hosts::is_loopback(address) => {
