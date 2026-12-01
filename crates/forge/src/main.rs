@@ -56,6 +56,9 @@ struct Cli {
     ready_file: Option<PathBuf>,
     #[cfg(unix)]
     #[arg(long, hide = true)]
+    public: Option<SocketAddr>,
+    #[cfg(unix)]
+    #[arg(long, hide = true)]
     handoff: Option<PathBuf>,
 }
 
@@ -237,7 +240,11 @@ fn run(cli: &Cli, data_dir: PathBuf) -> Result<(), RunError> {
                             source,
                         }
                     })?;
-                let server = forge_http::start_generation(config, registry).await?;
+                let public = match cli.public {
+                    Some(public) => public,
+                    None => forge_http::configured_listen(&config.data_dir)?,
+                };
+                let server = forge_http::start_generation(config, registry, public).await?;
                 let ready = cli
                     .ready_file
                     .as_deref()

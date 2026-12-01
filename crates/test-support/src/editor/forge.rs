@@ -226,6 +226,10 @@ pub fn empty_state() -> State {
         waiting: Vec::new(),
         account: None,
         database_rollback: None,
+        browsers: Some(artisan_api::Browsers::Listening {
+            address: "127.0.0.1:47901".into(),
+            paired: Vec::new(),
+        }),
     }
 }
 

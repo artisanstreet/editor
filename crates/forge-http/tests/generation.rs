@@ -145,6 +145,7 @@ async fn generation(
             listen: "127.0.0.1:0".parse().unwrap(),
         },
         registry.clone(),
+        "127.0.0.1:47900".parse().unwrap(),
         Arc::new(move |_| Arc::clone(&harness)),
     )
     .await

@@ -16,6 +16,7 @@ GRAPH = {
     "editor-aqua": Package("crates/editor-aqua", {"editor-ui"}, {"test-support"}),
     "test-support": Package("crates/test-support", {"editor-aqua", "forge-engines"}, set()),
     "artisan-paths": Package("crates/artisan-paths", set(), set()),
+    "forge-browser": Package("crates/forge-browser", set(), set()),
 }
 
 
@@ -71,6 +72,20 @@ class Affected(unittest.TestCase):
             self.assertEqual(outputs["packages"], "--workspace --exclude editor-aqua")
             self.assertEqual(outputs["filter"], "all()")
             self.assertTrue(outputs["macos"] and outputs["arm"] and outputs["aqua"] and outputs["nix"])
+
+    def test_the_browser_extension_runs_only_its_own_job(self):
+        outputs = plan("extension/src/background/index.ts")
+        self.assertTrue(outputs["extension"])
+        self.assertFalse(outputs["rust"])
+        self.assertFalse(outputs["everything"])
+        self.assertFalse(plan("crates/forge/src/main.rs")["extension"])
+        self.assertTrue(plan("Cargo.lock")["extension"])
+
+    def test_both_sides_of_the_browser_wire_run_when_either_changes(self):
+        contract = plan("extension/tests/protocol/wire.json")
+        self.assertTrue(contract["extension"])
+        self.assertIn("package(forge-browser)", contract["filter"])
+        self.assertTrue(plan("crates/forge-browser/src/wire.rs")["extension"])
 
     def test_notices_rebuild_the_crates_that_embed_them(self):
         outputs = plan("notices/forge.txt")

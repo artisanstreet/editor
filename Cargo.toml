@@ -23,6 +23,7 @@ members = [
     "crates/editor-audio",
     "crates/forge",
     "crates/forge-content",
+    "crates/forge-browser",
     "crates/forge-computer",
     "crates/forge-engines",
     "crates/forge-http",
@@ -65,6 +66,7 @@ editor-settings = { path = "crates/editor-settings" }
 editor-sidebar = { path = "crates/editor-sidebar" }
 editor-sources = { path = "crates/editor-sources" }
 editor-ui = { path = "crates/editor-ui" }
+forge-browser = { path = "crates/forge-browser" }
 forge-computer = { path = "crates/forge-computer" }
 forge-content = { path = "crates/forge-content" }
 forge-engines = { path = "crates/forge-engines" }
@@ -190,6 +192,7 @@ image = { version = "=0.25.10", default-features = false }
 webp = { version = "=0.3.1", default-features = false }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 sha2 = "=0.11.0"
+ring = { version = "=0.17.14", default-features = false }
 hex = "=0.4.3"
 similar = "=2.7.0"
 socket2 = "=0.6.5"

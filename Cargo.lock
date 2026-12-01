@@ -2656,6 +2656,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-browser"
+version = "0.0.0"
+dependencies = [
+ "artisan-api",
+ "base64 0.22.1",
+ "diagnostics",
+ "forge-engines",
+ "forge-mcp",
+ "forge-runs",
+ "forge-store",
+ "futures",
+ "getrandom 0.4.3",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "forge-computer"
 version = "0.0.0"
 dependencies = [
@@ -2743,6 +2768,7 @@ dependencies = [
  "diagnostics",
  "dirs",
  "ed25519-dalek",
+ "forge-browser",
  "forge-computer",
  "forge-engines",
  "forge-mcp",

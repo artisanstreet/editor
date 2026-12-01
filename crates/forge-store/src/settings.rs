@@ -507,6 +507,30 @@ impl Store {
         })
     }
 
+    pub async fn update_secret<T, F>(&self, key: &str, update: F) -> Result<T, SetSecretError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Option<String>) -> SecretUpdate<T> + Send + 'static,
+    {
+        let saved = key.to_owned();
+        let key = key.to_owned();
+        self.write(move |tx| {
+            let current = crate::secrets::secret(tx, &key)?;
+            match update(current) {
+                SecretUpdate::Keep(outcome) => Ok(outcome),
+                SecretUpdate::Write { value, outcome } => {
+                    crate::secrets::set_secret(tx, &key, value.as_deref())?;
+                    Ok(outcome)
+                }
+            }
+        })
+        .await
+        .map_err(|cause| SetSecretError {
+            key: saved,
+            cause: Box::new(cause),
+        })
+    }
+
     pub async fn secret_or_insert(
         &self,
         key: &str,
@@ -545,6 +569,12 @@ impl ForgottenMcpServers {
     pub fn into_names(self) -> Vec<String> {
         self.0
     }
+}
+
+#[derive(Debug)]
+pub enum SecretUpdate<T> {
+    Keep(T),
+    Write { value: Option<String>, outcome: T },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

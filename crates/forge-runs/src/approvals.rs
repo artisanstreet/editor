@@ -87,8 +87,16 @@ impl Hub {
         tool: &str,
         description: String,
     ) -> Result<(), ApprovalError> {
-        self.show_card(server, thread, tool, description, true)
-            .await
+        self.show_card(
+            server,
+            thread,
+            tool,
+            description,
+            true,
+            ANSWER_WITHIN,
+            std::future::pending(),
+        )
+        .await
     }
 
     pub async fn ask_user_on(
@@ -98,10 +106,43 @@ impl Hub {
         tool: &str,
         description: String,
     ) -> Result<(), ApprovalError> {
-        self.show_card(server, thread, tool, description, false)
-            .await
+        self.show_card(
+            server,
+            thread,
+            tool,
+            description,
+            false,
+            ANSWER_WITHIN,
+            std::future::pending(),
+        )
+        .await
     }
 
+    pub async fn ask_user_alongside(
+        &self,
+        server: &str,
+        thread: &ThreadId,
+        tool: &str,
+        description: String,
+        within: Duration,
+        answered_elsewhere: impl Future<Output = Decision>,
+    ) -> Result<(), ApprovalError> {
+        self.show_card(
+            server,
+            thread,
+            tool,
+            description,
+            false,
+            within,
+            answered_elsewhere,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every way of asking shares one card lifecycle"
+    )]
     async fn show_card(
         &self,
         server: &str,
@@ -109,6 +150,8 @@ impl Hub {
         tool: &str,
         description: String,
         permission: bool,
+        within: Duration,
+        answered_elsewhere: impl Future<Output = Decision>,
     ) -> Result<(), ApprovalError> {
         let store = self.store();
         let id = ItemId::new();
@@ -173,11 +216,13 @@ impl Hub {
             });
         }
         let decision = tokio::select! {
+            biased;
             decision = answered => match decision {
                 Ok(decision) => decision,
                 Err(_withdrawn) => Decision::Cancelled,
             },
-            () = tokio::time::sleep(ANSWER_WITHIN) => Decision::Cancelled,
+            decision = answered_elsewhere => decision,
+            () = tokio::time::sleep(within) => Decision::Cancelled,
             () = self.inner.shutdown.cancelled() => Decision::Cancelled,
             () = stopped.cancelled() => Decision::Cancelled,
         };

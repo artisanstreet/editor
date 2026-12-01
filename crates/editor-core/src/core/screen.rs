@@ -50,6 +50,7 @@ pub enum SettingsSection {
     Account(EngineId),
     McpServers,
     Skills,
+    Browser,
 }
 
 impl SettingsSection {
@@ -61,7 +62,7 @@ impl SettingsSection {
             }
             Self::Automation | Self::Assistance | Self::Archive => SettingsPage::Threads,
             Self::Installation(engine) | Self::Account(engine) => SettingsPage::Engine(engine),
-            Self::McpServers | Self::Skills => SettingsPage::Extensions,
+            Self::McpServers | Self::Skills | Self::Browser => SettingsPage::Extensions,
         }
     }
 
@@ -79,6 +80,7 @@ impl SettingsSection {
             Self::Account(_) => "account",
             Self::McpServers => "mcp-servers",
             Self::Skills => "skills",
+            Self::Browser => "browser",
         }
     }
 
@@ -96,6 +98,7 @@ impl SettingsSection {
             Self::Account(_) => "Account",
             Self::McpServers => "MCPs",
             Self::Skills => "Skills",
+            Self::Browser => "Browser",
         }
     }
 }
@@ -128,7 +131,7 @@ impl SettingsPage {
             ],
             Self::Threads => vec![S::Automation, S::Assistance, S::Archive],
             Self::Engine(engine) => vec![S::Installation(engine), S::Account(engine)],
-            Self::Extensions => vec![S::McpServers, S::Skills],
+            Self::Extensions => vec![S::McpServers, S::Skills, S::Browser],
             Self::Section(_) | Self::Hosts | Self::About | Self::GlobalPrompt | Self::Account => {
                 Vec::new()
             }

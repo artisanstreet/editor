@@ -172,8 +172,8 @@ impl Following {
         }
         loop {
             tokio::select! {
-                received = self.live.recv() => return Some(Frame::Live {
-                    envelope: Box::new(match received {
+                received = self.live.recv() => {
+                    let envelope = match received {
                         Ok(envelope) => envelope,
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Envelope {
                             seq: None,
@@ -181,8 +181,14 @@ impl Following {
                             event: artisan_api::Event::Reset,
                         },
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                    }),
-                }),
+                    };
+                    if matches!(envelope.event, artisan_api::Event::Browsers { .. }) {
+                        continue;
+                    }
+                    return Some(Frame::Live {
+                        envelope: Box::new(envelope),
+                    });
+                }
                 received = self.durable.recv() => {
                     let durable = match received {
                         Ok(envelope) => envelope.seq.is_some(),

@@ -169,7 +169,7 @@ impl ForgeClient {
     }
 
     pub(crate) fn events_url(&self, since: artisan_api::Seq) -> String {
-        self.url(&format!("/events?since={since}"))
+        self.url(&format!("/events?since={since}&browsers=true"))
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> Request {
@@ -338,6 +338,19 @@ impl ForgeClient {
         mutation: &artisan_api::McpMutation,
     ) -> Result<Vec<artisan_api::McpServer>, CallError> {
         self.call(self.json(reqwest::Method::PATCH, "/mcp", mutation))
+            .await
+    }
+
+    pub(crate) async fn pair_browser(&self) -> Result<artisan_api::BrowserPairCode, CallError> {
+        self.call(self.request(reqwest::Method::POST, "/browsers/pair"))
+            .await
+    }
+
+    pub(crate) async fn remove_browser(
+        &self,
+        browser: &artisan_api::BrowserId,
+    ) -> Result<(), CallError> {
+        self.call_empty(self.request(reqwest::Method::DELETE, &format!("/browsers/{browser}")))
             .await
     }
 

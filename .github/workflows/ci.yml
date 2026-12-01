@@ -47,6 +47,7 @@ jobs:
       arm: ${{ steps.affected.outputs.arm }}
       arm_filter: ${{ steps.affected.outputs.arm_filter }}
       cgroup: ${{ steps.affected.outputs.cgroup }}
+      extension: ${{ steps.affected.outputs.extension }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -240,6 +241,41 @@ jobs:
         with:
           action: save
           name: linux
+  extension:
+    needs: changes
+    if: needs.changes.outputs.extension == 'true'
+    name: browser extension
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.29.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: extension/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium for the end-to-end test
+        run: pnpm exec playwright-core install --with-deps chromium
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build
+        run: pnpm build
+      - name: Tests
+        run: pnpm test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: artisan-browser-extension
+          path: extension/dist/artisan-extension.zip
   hawk:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -635,7 +671,7 @@ jobs:
   check:
     name: Check
     if: always()
-    needs: [changes, checks, lint, linux, hawk, windows-build, windows, macos, arm, shipping, nix-packages]
+    needs: [changes, checks, lint, linux, hawk, windows-build, windows, macos, arm, shipping, nix-packages, extension]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

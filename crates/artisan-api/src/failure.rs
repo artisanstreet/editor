@@ -343,6 +343,8 @@ pub enum ExtensionFailure {
     PromptNotDrifted { engine: EngineId },
     #[error("There is no prompt {candidate} to choose.")]
     PromptCandidateMissing { candidate: String },
+    #[error("No browser {browser} is paired with this Forge.")]
+    UnknownBrowser { browser: crate::BrowserId },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -543,6 +545,7 @@ impl ExtensionFailure {
             | Self::PromptChanged { .. }
             | Self::PromptNotDrifted { .. }
             | Self::PromptCandidateMissing { .. } => ErrorCode::Conflict,
+            Self::UnknownBrowser { .. } => ErrorCode::NotFound,
         }
     }
 }

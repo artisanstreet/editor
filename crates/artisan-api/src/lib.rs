@@ -1,4 +1,5 @@
 mod agent_names;
+mod browser;
 mod clock;
 mod content;
 mod engine;
@@ -20,6 +21,9 @@ pub mod tls;
 mod tunnel;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
+pub use browser::{
+    BrowserConnection, BrowserId, BrowserPairCode, Browsers, ListenProblem, PairedBrowser,
+};
 pub use clock::WallClock;
 pub use content::{
     CONTENT_RANGE_BYTES, ContentId, ContentQuery, ContentRange, ContentRef, INLINE_TEXT_BYTES,

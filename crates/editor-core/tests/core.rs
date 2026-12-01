@@ -1,5 +1,7 @@
 #[path = "core/agent_calls.rs"]
 mod agent_calls;
+#[path = "core/host/browsers.rs"]
+mod browsers;
 #[path = "core/client.rs"]
 mod client;
 #[path = "core/client/error.rs"]

@@ -3433,6 +3433,7 @@ fn previewed(fixture: &Fixture, target: &LiveTarget) -> String {
             | Event::Suggestion { .. }
             | Event::Engine { .. }
             | Event::EngineInstall { .. }
+            | Event::Browsers { .. }
             | Event::EditorCall { .. }
             | Event::Reset => None,
         })

@@ -439,6 +439,12 @@ async fn binding(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
+    #[error("read the address the gateway bound for {address}")]
+    PublicAddress {
+        address: SocketAddr,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("open the runtime registry in {}", data.display())]
     Registry {
         data: PathBuf,
@@ -608,11 +614,18 @@ pub(super) async fn serve(
         id,
         directory,
     } = binding(&config, &registry, handoff).await?;
+    let public = listener
+        .local_addr()
+        .map_err(|source| ServeError::PublicAddress {
+            address: config.listen,
+            source,
+        })?;
     let mut backend = process::spawn_backend(
         &binary,
         &config.data_dir,
         &log,
         &directory.join("backend.json"),
+        public,
     )?;
     let member = match process::ready(&mut backend, &directory.join("backend.json")).await {
         Ok(member) => member,
@@ -936,6 +949,8 @@ async fn drain(
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum MaintainError {
+    #[error("read the address the gateway listens on")]
+    PublicAddress(#[source] std::io::Error),
     #[error("read the gateway record")]
     Record(#[source] RegistryFileError),
     #[error("take the upgrade lock")]
@@ -1024,8 +1039,17 @@ async fn restart(service: &Service, backend: &mut Backend) -> Result<String, Mai
         .join("binaries")
         .join(&service.gateway.id)
         .join(format!("restart-{}.json", artisan_api::ItemId::new()));
-    let mut child =
-        process::spawn_backend(&service.gateway.binary, &service.data, &service.log, &ready)?;
+    let public = service
+        .listener
+        .local_addr()
+        .map_err(MaintainError::PublicAddress)?;
+    let mut child = process::spawn_backend(
+        &service.gateway.binary,
+        &service.data,
+        &service.log,
+        &ready,
+        public,
+    )?;
     let member: runtime::Member = process::ready(&mut child, &ready).await?;
     process::healthy(&member).await?;
     runtime::request(&member, &Command::Activate)

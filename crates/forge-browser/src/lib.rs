@@ -1,0 +1,28 @@
+mod broker;
+mod command;
+mod listener;
+mod mcp;
+mod pairings;
+mod reply;
+mod tools;
+mod wire;
+
+pub use broker::{
+    Broker, CallError, LoadPairingsError, PairCodeError, RemoveBrowserError, SavePairingsError,
+};
+pub use listener::serve;
+pub use mcp::{BrowserError, BrowserMcp};
+pub use reply::ReplyShapeError;
+pub use wire::{CallId, Failure};
+
+#[must_use]
+pub fn address_for(forge: std::net::SocketAddr) -> std::net::SocketAddr {
+    std::net::SocketAddr::new(
+        std::net::Ipv4Addr::LOCALHOST.into(),
+        forge.port().wrapping_add(1),
+    )
+}
+
+#[cfg(test)]
+#[path = "../tests/lib/unit.rs"]
+mod tests;

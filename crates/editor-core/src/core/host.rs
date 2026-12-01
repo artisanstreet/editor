@@ -1,8 +1,10 @@
+mod browsers;
 mod database_rollback;
 mod expected;
 mod images;
 mod overlay;
 mod pages;
+pub use browsers::{BrowserPairing, BrowserRemoval};
 pub use images::{BlobImage, BlobImages};
 mod preferences;
 mod project_icons;
@@ -290,6 +292,16 @@ pub(super) enum HostCompletion {
         u64,
         Result<Option<artisan_api::ProjectRepository>, crate::core::client::CallError>,
     ),
+    BrowserPairCode(
+        u64,
+        Result<artisan_api::BrowserPairCode, crate::core::client::CallError>,
+    ),
+    BrowserPairCodeExpired(u64),
+    BrowserRemoved(
+        artisan_api::BrowserId,
+        u64,
+        Result<(), crate::core::client::CallError>,
+    ),
 }
 
 #[derive(Clone)]
@@ -347,6 +359,7 @@ pub struct HostData {
     stopping: HashMap<ThreadId, stopping::Stopping>,
     pub settings: HostSettings,
     pub engines: BTreeMap<EngineId, EngineStatus>,
+    browsers: browsers::BrowserPanel,
     account: Option<Account>,
     pub global_prompt: Option<Arc<artisan_api::GlobalPrompt>>,
     prompt_load: Projection,
@@ -449,6 +462,7 @@ impl HostData {
             stopping: HashMap::new(),
             settings,
             engines: BTreeMap::new(),
+            browsers: browsers::BrowserPanel::default(),
             account: None,
             global_prompt: None,
             prompt_load: Projection::default(),
@@ -865,6 +879,7 @@ impl HostData {
             | Event::Engine { .. }
             | Event::EngineInstall { .. }
             | Event::EditorCall { .. }
+            | Event::Browsers { .. }
             | Event::Reset => false,
         };
         if !relevant {
@@ -1090,6 +1105,10 @@ impl HostData {
             .into_iter()
             .map(|status| (status.engine, status))
             .collect();
+        match state.browsers {
+            Some(browsers) => self.learn_browsers(browsers),
+            None => self.forget_browsers(),
+        }
         self.waiting.clear();
         for item in state.waiting {
             self.waiting
@@ -1122,6 +1141,21 @@ impl HostData {
     }
     fn apply_completion(&mut self, completion: HostCompletion, events: &HostEffects) {
         match completion {
+            HostCompletion::BrowserPairCode(generation, result) => {
+                if self.finish_browser_pairing(generation, result) {
+                    events.push(HostEvent::Changed);
+                }
+            }
+            HostCompletion::BrowserPairCodeExpired(generation) => {
+                if self.expire_browser_pair_code(generation) {
+                    events.push(HostEvent::Changed);
+                }
+            }
+            HostCompletion::BrowserRemoved(browser, generation, result) => {
+                if self.finish_browser_removal(browser, generation, result) {
+                    events.push(HostEvent::Changed);
+                }
+            }
             HostCompletion::DecodedImage(hash, generation, result) => {
                 if self.finish_decoded_image(hash, generation, result) {
                     events.push(HostEvent::ImagesChanged);
@@ -1472,6 +1506,10 @@ impl HostData {
                 events.push(HostEvent::ThreadChanged { thread_id });
             }
             Event::EditorCall { id, call } => events.push(HostEvent::EditorCall { id, call }),
+            Event::Browsers { browsers } => {
+                self.learn_browsers(browsers);
+                events.push(HostEvent::Changed);
+            }
             Event::Reset => {}
         }
     }

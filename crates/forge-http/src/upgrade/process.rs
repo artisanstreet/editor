@@ -211,6 +211,7 @@ pub(super) fn spawn_backend(
     data: &Path,
     log: &Destination,
     ready: &Path,
+    public: std::net::SocketAddr,
 ) -> Result<ChildProcess, SpawnError> {
     let mut command = std::process::Command::new(binary);
     logging_to(&mut command, log);
@@ -219,6 +220,8 @@ pub(super) fn spawn_backend(
         .arg(data)
         .arg("--listen")
         .arg("127.0.0.1:0")
+        .arg("--public")
+        .arg(public.to_string())
         .arg("--backend")
         .arg("--ready-file")
         .arg(ready)

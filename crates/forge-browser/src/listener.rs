@@ -1,0 +1,414 @@
+use crate::broker::{Admission, AdmitError, Admitted, Broker, Challenge};
+use crate::pairings::Proofs;
+use crate::wire::{FrameError, FromBrowser, PROTOCOL, PairRequest, Refusal, ToBrowser};
+use artisan_api::BrowserId;
+use futures::{SinkExt as _, StreamExt as _};
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+const INTRODUCE_WITHIN: Duration = Duration::from_secs(10);
+const WRITE_WITHIN: Duration = Duration::from_secs(10);
+const INTRODUCING_AT_ONCE: usize = 4;
+const SILENT_AT_MOST: Duration = Duration::from_secs(60);
+const BUSY_RETRY: Duration = Duration::from_secs(1);
+const FAILED_RETRY: Duration = Duration::from_secs(10);
+const LARGEST_MESSAGE: usize = 64 << 20;
+const EXTENSION_ORIGINS: [&str; 1] = ["chrome-extension://"];
+
+#[derive(Clone, Debug)]
+enum Party {
+    Unadmitted(std::net::SocketAddr),
+    Browser(BrowserId),
+}
+
+impl std::fmt::Display for Party {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unadmitted(peer) => write!(f, "unadmitted peer {peer}"),
+            Self::Browser(browser) => write!(f, "browser {browser}"),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ConnectionError {
+    #[error("complete the WebSocket handshake with {peer}")]
+    Handshake {
+        peer: std::net::SocketAddr,
+        #[source]
+        source: WsError,
+    },
+    #[error("{peer} didn't finish the WebSocket handshake within {} s", INTRODUCE_WITHIN.as_secs())]
+    SlowHandshake {
+        peer: std::net::SocketAddr,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
+    #[error("{party} didn't take a frame within {} s", WRITE_WITHIN.as_secs())]
+    SlowWrite {
+        party: Party,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
+    #[error("read from {party}")]
+    Read {
+        party: Party,
+        #[source]
+        source: WsError,
+    },
+    #[error("write to {party}")]
+    Write {
+        party: Party,
+        #[source]
+        source: WsError,
+    },
+    #[error("admit the browser")]
+    Admit(#[source] AdmitError),
+}
+
+pub async fn serve(broker: Broker, stop: CancellationToken, tasks: TaskTracker) {
+    let open = stop.child_token();
+    let _close_connections = open.clone().drop_guard();
+    let _retire = Retire(broker.clone());
+    let address = broker.address();
+    let listener = loop {
+        match TcpListener::bind(address).await {
+            Ok(listener) => break listener,
+            Err(error) => {
+                let busy = error.kind() == std::io::ErrorKind::AddrInUse;
+                broker.unavailable(if busy {
+                    artisan_api::ListenProblem::PortInUse
+                } else {
+                    artisan_api::ListenProblem::Failed {
+                        error: error.to_string(),
+                    }
+                });
+                tokio::select! {
+                    () = tokio::time::sleep(if busy { BUSY_RETRY } else { FAILED_RETRY }) => {}
+                    () = stop.cancelled() => return,
+                }
+            }
+        }
+    };
+    let bound = listener
+        .local_addr()
+        .expect("invariant: a listener that just bound has a local address");
+    tracing::info!(%bound, "listening for browsers");
+    broker.listening(bound);
+    let introducing = std::sync::Arc::new(tokio::sync::Semaphore::new(INTRODUCING_AT_ONCE));
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((socket, peer)) => {
+                    let Ok(introduction) = std::sync::Arc::clone(&introducing).try_acquire_owned() else {
+                        tracing::info!(%peer, "turned a browser connection away: {INTRODUCING_AT_ONCE} are already introducing themselves");
+                        drop(socket);
+                        continue;
+                    };
+                    let broker = broker.clone();
+                    let open = open.clone();
+                    tasks.spawn(async move {
+                        if let Err(error) = connection(&broker, socket, peer, introduction, &open).await {
+                            tracing::info!(%peer, "browser connection ended: {}", diagnostics::chain(&error));
+                        }
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(%address, "accept a browser connection: {error}");
+                    tokio::time::sleep(BUSY_RETRY).await;
+                }
+            },
+            () = stop.cancelled() => return,
+        }
+    }
+}
+
+struct Retire(Broker);
+
+impl Drop for Retire {
+    fn drop(&mut self) {
+        self.0.retired();
+    }
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "tungstenite's handshake callback returns its own response type"
+)]
+fn extension_only(request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+    let from_extension = request.headers().get("origin").is_some_and(|origin| {
+        EXTENSION_ORIGINS
+            .iter()
+            .any(|prefix| origin.as_bytes().starts_with(prefix.as_bytes()))
+    });
+    if from_extension {
+        Ok(response)
+    } else {
+        let mut refused = ErrorResponse::new(Some(
+            "Only the Artisan browser extension connects here.".to_owned(),
+        ));
+        *refused.status_mut() = StatusCode::FORBIDDEN;
+        Err(refused)
+    }
+}
+
+async fn send(
+    socket: &mut WebSocketStream<TcpStream>,
+    party: &Party,
+    text: String,
+) -> Result<(), ConnectionError> {
+    tokio::time::timeout(WRITE_WITHIN, socket.send(Message::text(text)))
+        .await
+        .map_err(|source| ConnectionError::SlowWrite {
+            party: party.clone(),
+            source,
+        })?
+        .map_err(|source| ConnectionError::Write {
+            party: party.clone(),
+            source,
+        })
+}
+
+async fn close(
+    socket: &mut WebSocketStream<TcpStream>,
+    party: &Party,
+) -> Result<(), ConnectionError> {
+    socket
+        .close(None)
+        .await
+        .map_err(|source| ConnectionError::Write {
+            party: party.clone(),
+            source,
+        })
+}
+
+async fn refuse(
+    socket: &mut WebSocketStream<TcpStream>,
+    party: &Party,
+    reason: Refusal,
+    message: &str,
+) -> Result<(), ConnectionError> {
+    send(
+        socket,
+        party,
+        ToBrowser::Refused { reason, message }.encode(),
+    )
+    .await?;
+    close(socket, party).await
+}
+
+async fn introduce(
+    broker: &Broker,
+    socket: &mut WebSocketStream<TcpStream>,
+    peer: std::net::SocketAddr,
+) -> Result<Option<Admitted>, ConnectionError> {
+    let stranger = Party::Unadmitted(peer);
+    let first = match tokio::time::timeout(INTRODUCE_WITHIN, socket.next()).await {
+        Ok(Some(Ok(Message::Text(text)))) => FromBrowser::parse(&text),
+        Ok(Some(Ok(_)) | None) | Err(_) => {
+            refuse(
+                socket,
+                &stranger,
+                Refusal::Malformed,
+                "Introduce the browser with pair or hello first.",
+            )
+            .await?;
+            return Ok(None);
+        }
+        Ok(Some(Err(source))) => {
+            return Err(ConnectionError::Read {
+                party: stranger,
+                source,
+            });
+        }
+    };
+    let admission = match first {
+        Ok(
+            FromBrowser::Pair(PairRequest { protocol, .. }) | FromBrowser::Hello { protocol, .. },
+        ) if protocol != PROTOCOL => Admission::Refused(
+            Refusal::Outdated,
+            "This extension speaks another protocol than this Forge. Update the Artisan extension.",
+        ),
+        Ok(FromBrowser::Pair(request)) => broker
+            .admit_pair(request)
+            .await
+            .map_err(ConnectionError::Admit)?,
+        Ok(FromBrowser::Hello {
+            browser,
+            nonce,
+            product,
+            ..
+        }) => match broker
+            .challenge(&browser, &nonce)
+            .await
+            .map_err(ConnectionError::Admit)?
+        {
+            Challenge::Refused(reason, message) => Admission::Refused(reason, message),
+            Challenge::Issued {
+                forge_nonce,
+                proofs,
+            } => {
+                prove(
+                    broker,
+                    socket,
+                    &stranger,
+                    &browser,
+                    &forge_nonce,
+                    &proofs,
+                    product,
+                )
+                .await?
+            }
+        },
+        Ok(FromBrowser::Ping | FromBrowser::Prove { .. } | FromBrowser::Answer { .. }) | Err(_) => {
+            refuse(
+                socket,
+                &stranger,
+                Refusal::Malformed,
+                "Introduce the browser with pair or hello first.",
+            )
+            .await?;
+            return Ok(None);
+        }
+    };
+    match admission {
+        Admission::Admitted(admitted) => Ok(Some(admitted)),
+        Admission::Refused(reason, message) => {
+            refuse(socket, &stranger, reason, message).await?;
+            Ok(None)
+        }
+    }
+}
+
+async fn prove(
+    broker: &Broker,
+    socket: &mut WebSocketStream<TcpStream>,
+    stranger: &Party,
+    browser: &BrowserId,
+    forge_nonce: &str,
+    proofs: &Proofs,
+    product: String,
+) -> Result<Admission, ConnectionError> {
+    send(
+        socket,
+        stranger,
+        ToBrowser::Challenge {
+            nonce: forge_nonce,
+            proof: &proofs.forge,
+        }
+        .encode(),
+    )
+    .await?;
+    Ok(
+        match tokio::time::timeout(INTRODUCE_WITHIN, socket.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => match FromBrowser::parse(&text) {
+                Ok(FromBrowser::Prove { proof }) => {
+                    broker.admit_proven(browser, proofs, &proof, product)
+                }
+                Ok(_) => Admission::Refused(Refusal::Malformed, "Answer the challenge with prove."),
+                Err(error) => {
+                    tracing::info!(%browser, category = error.category(), "unreadable answer to the challenge");
+                    Admission::Refused(Refusal::Malformed, "Answer the challenge with prove.")
+                }
+            },
+            Ok(Some(Err(source))) => {
+                return Err(ConnectionError::Read {
+                    party: stranger.clone(),
+                    source,
+                });
+            }
+            Ok(Some(Ok(_)) | None) | Err(_) => {
+                Admission::Refused(Refusal::Malformed, "Answer the challenge with prove.")
+            }
+        },
+    )
+}
+
+async fn connection(
+    broker: &Broker,
+    stream: TcpStream,
+    peer: std::net::SocketAddr,
+    introduction: tokio::sync::OwnedSemaphorePermit,
+    open: &CancellationToken,
+) -> Result<(), ConnectionError> {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(LARGEST_MESSAGE))
+        .max_frame_size(Some(LARGEST_MESSAGE));
+    let upgraded = tokio::time::timeout(
+        INTRODUCE_WITHIN,
+        tokio_tungstenite::accept_hdr_async_with_config(stream, extension_only, Some(config)),
+    )
+    .await
+    .map_err(|source| ConnectionError::SlowHandshake { peer, source })?;
+    let mut socket = upgraded.map_err(|source| ConnectionError::Handshake { peer, source })?;
+    let introduced = tokio::select! {
+        introduced = introduce(broker, &mut socket, peer) => introduced,
+        () = open.cancelled() => return close(&mut socket, &Party::Unadmitted(peer)).await,
+    };
+    drop(introduction);
+    let Some(mut admitted) = introduced? else {
+        return Ok(());
+    };
+    let browser = admitted.browser.clone();
+    let party = Party::Browser(browser.clone());
+    let session = admitted.session;
+    let served = async {
+        send(&mut socket, &party, admitted.welcome.clone()).await?;
+        let silent_at = tokio::time::sleep(SILENT_AT_MOST);
+        tokio::pin!(silent_at);
+        loop {
+            tokio::select! {
+                biased;
+                () = admitted.revoked.cancelled() => return close(&mut socket, &party).await,
+                incoming = socket.next() => match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        silent_at.as_mut().reset(tokio::time::Instant::now() + SILENT_AT_MOST);
+                        match FromBrowser::parse(&text) {
+                        Ok(FromBrowser::Ping) => {
+                            send(&mut socket, &party, ToBrowser::Pong.encode()).await?;
+                        }
+                        Ok(FromBrowser::Answer { id, outcome }) => {
+                            broker.answered(&browser, session, id, outcome);
+                        }
+                        Ok(FromBrowser::Pair(_) | FromBrowser::Hello { .. } | FromBrowser::Prove { .. }) => {
+                            tracing::info!(%browser, "browser introduced itself twice; ignored");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%browser, call = ?error.call(), category = error.category(), "unreadable frame from the browser");
+                            if let Some(id) = error.call() {
+                                broker.answered(&browser, session, id, FrameError::unreadable(id));
+                            }
+                        }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Ok(_)) => {}
+                    Some(Err(source)) => {
+                        return Err(ConnectionError::Read { party, source });
+                    }
+                },
+                () = &mut silent_at => {
+                    tracing::info!(%browser, "browser went silent for {} s", SILENT_AT_MOST.as_secs());
+                    return Ok(());
+                }
+                outgoing = admitted.outbox.recv() => {
+                    let Some(text) = outgoing else {
+                        return close(&mut socket, &party).await;
+                    };
+                    send(&mut socket, &party, text).await?;
+                },
+                () = open.cancelled() => return close(&mut socket, &party).await,
+            }
+        }
+    }
+    .await;
+    broker.disconnected(&browser, session).await;
+    served
+}

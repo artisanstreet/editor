@@ -120,6 +120,8 @@ pub(crate) struct Since {
     #[serde(default)]
     summary: bool,
     thread: Option<ThreadId>,
+    #[serde(default)]
+    browsers: bool,
 }
 
 impl Since {
@@ -285,6 +287,7 @@ pub(crate) async fn forward(
                 | Event::Suggestion { .. }
                 | Event::Engine { .. }
                 | Event::EngineInstall { .. }
+                | Event::Browsers { .. }
                 | Event::EditorCall { .. }
                 | Event::Reset => {}
             }
@@ -301,7 +304,7 @@ pub(crate) async fn forward(
     }
     let mut cursor =
         send_live_snapshot(app, scope, sender, last, &completed_items, &completed_runs).await?;
-    send_engine_statuses(app, sender)
+    send_engine_statuses(app, scope, sender)
         .await
         .map_err(sent("engine statuses"))?;
     loop {
@@ -316,6 +319,7 @@ pub(crate) async fn forward(
                     Event::EngineInstall { engine, install } => {
                         *install = app.hub.engines().install_state(*engine);
                     }
+                    Event::Browsers { browsers } => *browsers = app.browsers.browsers(),
                     Event::Hello { .. }
                     | Event::Project { .. }
                     | Event::Thread { .. }
@@ -386,7 +390,11 @@ async fn send_live_snapshot(
     Ok(cursor)
 }
 
-async fn send_engine_statuses(app: &App, sender: &impl EnvelopeSink) -> Result<(), SinkError> {
+async fn send_engine_statuses(
+    app: &App,
+    scope: &Since,
+    sender: &impl EnvelopeSink,
+) -> Result<(), SinkError> {
     for engine in artisan_api::EngineId::ALL {
         send(
             sender,
@@ -397,7 +405,17 @@ async fn send_engine_statuses(app: &App, sender: &impl EnvelopeSink) -> Result<(
         )
         .await?;
     }
-    Ok(())
+    if !scope.browsers {
+        return Ok(());
+    }
+    send(
+        sender,
+        None,
+        Event::Browsers {
+            browsers: app.browsers.browsers(),
+        },
+    )
+    .await
 }
 
 pub(crate) struct Cursor {
@@ -428,6 +446,7 @@ impl Cursor {
                 | Event::Suggestion { .. }
                 | Event::Engine { .. }
                 | Event::EngineInstall { .. }
+                | Event::Browsers { .. }
                 | Event::EditorCall { .. }
                 | Event::Reset => None,
             })
@@ -480,6 +499,7 @@ impl Cursor {
             | Event::Setting { .. }
             | Event::Engine { .. }
             | Event::EngineInstall { .. }
+            | Event::Browsers { .. }
             | Event::EditorCall { .. }
             | Event::Reset => true,
         }
@@ -531,6 +551,9 @@ async fn still_authorized(
 }
 
 fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
+    if matches!(envelope.event, Event::Browsers { .. }) && !scope.browsers {
+        return None;
+    }
     if !scope.summary {
         return Some(envelope);
     }
@@ -555,6 +578,7 @@ fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
         | Event::Suggestion { .. }
         | Event::Engine { .. }
         | Event::EngineInstall { .. }
+        | Event::Browsers { .. }
         | Event::EditorCall { .. }
         | Event::Reset => {}
     }

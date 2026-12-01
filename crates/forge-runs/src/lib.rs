@@ -1566,6 +1566,7 @@ fn snapshot_key(event: &Event) -> (Option<&ThreadId>, Option<&LiveTarget>, Optio
         | Event::Suggestion { .. }
         | Event::Engine { .. }
         | Event::EngineInstall { .. }
+        | Event::Browsers { .. }
         | Event::Reset => (event.thread_id(), None, None),
     }
 }

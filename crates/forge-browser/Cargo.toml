@@ -1,0 +1,37 @@
+[package]
+name = "forge-browser"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+description = "Browser use: agents drive the user's own Chromium browser through the Artisan extension, served to every engine through Forge's gateway."
+
+[lib]
+doctest = false
+
+[dependencies]
+artisan-api.workspace = true
+base64.workspace = true
+diagnostics.workspace = true
+forge-engines.workspace = true
+forge-mcp.workspace = true
+forge-runs.workspace = true
+forge-store.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

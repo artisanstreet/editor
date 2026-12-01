@@ -6,6 +6,7 @@ pub mod about;
 pub mod account_view;
 pub mod archive;
 pub mod archive_view;
+mod browser_view;
 pub mod controller;
 pub mod display;
 mod engine_view;

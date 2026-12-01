@@ -1,0 +1,94 @@
+{
+  "forge": [
+    {
+      "type": "paired",
+      "browser": "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b",
+      "key": "c2VjcmV0",
+      "forge_version": "1.4.0",
+      "proof": "1168d60b6df4a272a291699342f1e742538ec0953c8f76fdabe94b1d749ea448"
+    },
+    {
+      "type": "challenge",
+      "nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "proof": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    },
+    {
+      "type": "welcome",
+      "forge_version": "1.4.0"
+    },
+    {
+      "type": "refused",
+      "reason": "expired_code",
+      "message": "That code expired."
+    },
+    {
+      "type": "pong"
+    },
+    {
+      "type": "call",
+      "id": "7",
+      "thread": {
+        "id": "01a22d70-74c7-76a2-9e7d-c5209ffc68be",
+        "title": "Book the dentist"
+      },
+      "command": {
+        "op": "tabs"
+      }
+    },
+    {
+      "type": "cancel",
+      "id": "7"
+    }
+  ],
+  "extension": [
+    {
+      "type": "pair",
+      "protocol": 1,
+      "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "code_proof": "be37f7927fc32f0749125be54094d98386c553d5bb7d93c1f723dcf8de293c79",
+      "name": "Helium",
+      "product": "Chrome/138.0.0.0",
+      "replaces": "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b"
+    },
+    {
+      "type": "hello",
+      "protocol": 1,
+      "browser": "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b",
+      "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "product": "Chrome/138.0.0.0"
+    },
+    {
+      "type": "prove",
+      "proof": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    },
+    {
+      "type": "ping"
+    },
+    {
+      "type": "result",
+      "id": "7",
+      "ok": {
+        "tabs": []
+      }
+    },
+    {
+      "type": "result",
+      "id": "7",
+      "error": {
+        "kind": "no_tab",
+        "message": "t3 is not open"
+      }
+    }
+  ],
+  "proofs": {
+    "key": "secret-key",
+    "browser_nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "forge_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "forge": "0b824f62f87dcb91338d235b816df6e23fb0ee1a29ad3e92991302d16657b43b",
+    "browser": "348a8201dd1bc0ac49e6e40e058e5910e5ff78bd516258d5a4216ff3d694d579",
+    "code": "ABCD-EFGH",
+    "pair": "be37f7927fc32f0749125be54094d98386c553d5bb7d93c1f723dcf8de293c79",
+    "paired": "1168d60b6df4a272a291699342f1e742538ec0953c8f76fdabe94b1d749ea448",
+    "code_key": "6f0f5746a92dfe760ed1f18fa9d39e3ab37b242badc56824cd1f18a6073593fa"
+  }
+}
