@@ -20,6 +20,7 @@ fn main() -> ExitCode {
         "claude-coalesced-steer" => claude::coalesced_steer(),
         "claude-protocol-error" => claude::protocol_error(),
         "claude-background-agent" => claude::background_agent(),
+        "claude-background-shell" => claude::background_shell(),
         "claude-long-turn" => claude::long_turn(),
         "claude-side-fork" => claude::side_fork(),
         "opencode-title" => opencode::serve(opencode::Mode::Title),

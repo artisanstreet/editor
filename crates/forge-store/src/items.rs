@@ -93,6 +93,8 @@ operation_error!(SpawnAgentError(SpawnFailure), "spawn agent {agent} of thread {
 operation_error!(AcceptInputsError(WriteFailure), "accept the inputs of thread {thread} into run {run}", thread: ThreadId, run: RunId);
 operation_error!(SetItemStatusError(WriteFailure), "set the status of item {item}", item: ItemId);
 operation_error!(RequestContinueError(StorageError), "ask thread {thread} to continue", thread: ThreadId);
+operation_error!(CarriedItemsError(StorageError), "read the items thread {thread} carries from a parked session", thread: ThreadId);
+operation_error!(SettleCarriedError(WriteFailure), "settle the items thread {thread} carried from a parked session", thread: ThreadId);
 operation_error!(ReadContinueError(StorageError), "read the continue request of thread {thread}", thread: ThreadId);
 operation_error!(BeginRunError(WriteFailure), "begin run {run} of thread {thread}", run: RunId, thread: ThreadId);
 operation_error!(TakeContinueError(StorageError), "take the continue request of thread {thread}", thread: ThreadId);
@@ -348,6 +350,44 @@ impl Store {
         self.write(move |tx| tx.request_continue(&thread, artisan_api::Continuation::Requested))
             .await
             .map_err(|cause| RequestContinueError {
+                thread: asked,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn request_wake(&self, thread: ThreadId) -> Result<(), RequestContinueError> {
+        let asked = thread.clone();
+        self.write(move |tx| tx.request_continue(&thread, artisan_api::Continuation::Background))
+            .await
+            .map_err(|cause| RequestContinueError {
+                thread: asked,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn carried_items(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Vec<read::Carried>, CarriedItemsError> {
+        let asked = thread.clone();
+        let thread = thread.clone();
+        self.read(move |conn| read::carried(conn, &thread))
+            .await
+            .map_err(|cause| CarriedItemsError {
+                thread: asked,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn settle_carried(
+        &self,
+        thread: ThreadId,
+        settled: Vec<(String, Status)>,
+    ) -> Result<usize, SettleCarriedError> {
+        let asked = thread.clone();
+        self.write(move |tx| tx.settle_carried(&thread, &settled))
+            .await
+            .map_err(|cause| SettleCarriedError {
                 thread: asked,
                 cause: Box::new(cause),
             })

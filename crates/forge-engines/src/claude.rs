@@ -1,11 +1,12 @@
 mod decoder;
 mod door;
 pub mod permissions;
+mod resident;
 mod side;
 pub(crate) mod tools;
 
 pub(crate) use decoder::{ClaudeDecoder, DecodeError};
-use door::{Door, Ending, Session};
+use door::{Awaiting, Door, Ending, Session};
 pub use side::SideQueryError;
 
 use crate::process::{self, EngineProcess, Exit, ReadError, SendError, StderrWritten};
@@ -90,7 +91,25 @@ impl Harness for ClaudeHarness {
     }
 
     fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
-        Box::pin(run(turn, io, std::sync::Arc::clone(&self.grace)))
+        Box::pin(run(
+            turn,
+            io,
+            std::sync::Arc::clone(&self.grace),
+            Opening::Prompt,
+        ))
+    }
+
+    fn resume(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
+        Box::pin(run(
+            turn,
+            io,
+            std::sync::Arc::clone(&self.grace),
+            Opening::Woken,
+        ))
+    }
+
+    fn release(&self, thread: &ThreadId) {
+        resident::release(thread);
     }
 
     fn side_query(
@@ -198,30 +217,84 @@ fn apply_env(turn: &mut Turn) {
     }
 }
 
-async fn run(turn: Turn, io: RunIo, grace: std::sync::Arc<dyn InputGrace>) -> Outcome {
-    run_claude_code(turn, io, grace.as_ref()).await
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    Prompt,
+    Woken,
 }
 
-async fn run_claude_code(mut turn: Turn, mut io: RunIo, grace: &dyn InputGrace) -> Outcome {
+async fn run(
+    turn: Turn,
+    io: RunIo,
+    grace: std::sync::Arc<dyn InputGrace>,
+    opening: Opening,
+) -> Outcome {
+    run_claude_code(turn, io, grace, opening).await
+}
+
+async fn adopt(turn: &Turn, io: &RunIo) -> Option<resident::Held> {
+    let mut held = resident::claim(&turn.thread_id).await?;
+    if held.launched != resident::Launched::of(turn) {
+        held.engine
+            .note("the thread's launch settings changed; the parked session ends");
+        held.engine.kill().await;
+        for event in std::mem::take(&mut held.heard)
+            .into_iter()
+            .chain(held.decoder.finish())
+        {
+            io.emit(event).await;
+        }
+        return None;
+    }
+    for event in std::mem::take(&mut held.heard) {
+        io.emit(event).await;
+    }
+    Some(held)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one run: adopt or spawn, deliver, drive, then park or reap"
+)]
+async fn run_claude_code(
+    mut turn: Turn,
+    mut io: RunIo,
+    grace: std::sync::Arc<dyn InputGrace>,
+    opening: Opening,
+) -> Outcome {
     apply_env(&mut turn);
+    let mut adopted = adopt(&turn, &io).await;
+    if opening == Opening::Woken && adopted.is_none() {
+        return Outcome::failed(
+            "Claude's parked session ended before Artisan could pick up the turn it started",
+        );
+    }
     let mut decoder = ClaudeDecoder::default();
     let mut session = turn.session_id.clone();
-    let fresh = session.is_none();
-    let mut next: VecDeque<(UserInput, bool)> = VecDeque::from([(turn.input.clone(), false)]);
+    let fresh = session.is_none() && adopted.is_none();
+    let mut next: VecDeque<(UserInput, bool)> = match opening {
+        Opening::Prompt => VecDeque::from([(turn.input.clone(), false)]),
+        Opening::Woken => VecDeque::new(),
+    };
     let mut inbox_open = true;
     let mut outcome = None;
 
-    while !next.is_empty() && !io.cancel.is_cancelled() {
-        let args = launch_args(&turn.config, session.as_deref(), &turn.launch.readable);
-        let mut engine = match process::spawn(&turn, &args).await {
-            Ok(engine) => engine,
-            Err(failure) => {
-                let error: &dyn std::error::Error = &failure;
-                tracing::error!(thread = %turn.thread_id, error, "Claude could not start");
-                return Outcome::failed(format!(
-                    "Claude could not start: {}",
-                    diagnostics::chain(&failure)
-                ));
+    while (!next.is_empty() || adopted.is_some()) && !io.cancel.is_cancelled() {
+        let mut engine = if let Some(held) = adopted.take() {
+            decoder = held.decoder;
+            held.engine
+        } else {
+            let args = launch_args(&turn.config, session.as_deref(), &turn.launch.readable);
+            match process::spawn(&turn, &args).await {
+                Ok(engine) => engine,
+                Err(failure) => {
+                    let error: &dyn std::error::Error = &failure;
+                    tracing::error!(thread = %turn.thread_id, error, "Claude could not start");
+                    return Outcome::failed(format!(
+                        "Claude could not start: {}",
+                        diagnostics::chain(&failure)
+                    ));
+                }
             }
         };
         let mut delivered = 0;
@@ -247,7 +320,6 @@ async fn run_claude_code(mut turn: Turn, mut io: RunIo, grace: &dyn InputGrace) 
             &mut io,
             &mut next,
             &mut inbox_open,
-            grace,
         )
         .await;
         let finished = match finished {
@@ -265,11 +337,41 @@ async fn run_claude_code(mut turn: Turn, mut io: RunIo, grace: &dyn InputGrace) 
                 ));
             }
         };
-        let (exit, cancelled) = reap(&mut engine, &io.cancel, finished.cancelled).await;
-        emit_finished(&mut decoder, &io).await;
         if let Some(id) = decoder.session() {
             session = Some(id.to_owned());
         }
+        let cancelling = match finished {
+            Finished::Parked => {
+                assert!(
+                    next.is_empty(),
+                    "invariant: thread {} parks Claude only with every message delivered",
+                    turn.thread_id
+                );
+                let parked = decoder
+                    .take_outcome()
+                    .expect("invariant: Claude parks only after the turn's result");
+                let titled = decoder.titled();
+                io.emit(EngineEvent::Parked {
+                    live: decoder.live_keys(),
+                })
+                .await;
+                resident::park(
+                    turn.thread_id.clone(),
+                    resident::Held {
+                        engine,
+                        decoder,
+                        launched: resident::Launched::of(&turn),
+                        heard: Vec::new(),
+                    },
+                    std::sync::Arc::clone(&grace),
+                    io.residency.clone(),
+                );
+                return titled_outcome(&turn, fresh, titled, session.as_deref(), &io, parked).await;
+            }
+            Finished::Ended { cancelled } => cancelled,
+        };
+        let (exit, cancelled) = reap(&mut engine, &io.cancel, cancelling).await;
+        emit_finished(&mut decoder, &io).await;
         if cancelled {
             return Outcome::cancelled();
         }
@@ -289,18 +391,36 @@ async fn run_claude_code(mut turn: Turn, mut io: RunIo, grace: &dyn InputGrace) 
         }
     }
 
-    if fresh
-        && !decoder.titled()
-        && let Some(title) = session
-            .as_deref()
-            .and_then(|id| transcript_title(&turn, id))
-    {
-        io.emit(EngineEvent::Title { title }).await;
-    }
     if io.cancel.is_cancelled() {
         return Outcome::cancelled();
     }
-    outcome.unwrap_or_else(|| Outcome::failed("Claude produced no result"))
+    let outcome = outcome.unwrap_or_else(|| Outcome::failed("Claude produced no result"));
+    titled_outcome(
+        &turn,
+        fresh,
+        decoder.titled(),
+        session.as_deref(),
+        &io,
+        outcome,
+    )
+    .await
+}
+
+async fn titled_outcome(
+    turn: &Turn,
+    fresh: bool,
+    titled: bool,
+    session: Option<&str>,
+    io: &RunIo,
+    outcome: Outcome,
+) -> Outcome {
+    if fresh
+        && !titled
+        && let Some(title) = session.and_then(|id| transcript_title(turn, id))
+    {
+        io.emit(EngineEvent::Title { title }).await;
+    }
+    outcome
 }
 
 async fn emit_finished(decoder: &mut ClaudeDecoder, io: &RunIo) {
@@ -316,8 +436,9 @@ fn exited_without_result(exit: &Exit, stderr: &StderrWritten) -> Outcome {
     ))
 }
 
-struct Finished {
-    cancelled: bool,
+enum Finished {
+    Ended { cancelled: bool },
+    Parked,
 }
 
 async fn reap(
@@ -335,10 +456,40 @@ async fn reap(
     (Exit::Killed, cancelled)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one select loop; each arm is one event source"
-)]
+fn session_of(decoder: &ClaudeDecoder) -> Session {
+    Session {
+        in_turn: decoder.in_turn(),
+        background: decoder.background_running(),
+        awaiting: if decoder.steering() {
+            Awaiting::Steer
+        } else if decoder.titling() {
+            Awaiting::Title
+        } else {
+            Awaiting::Nothing
+        },
+    }
+}
+
+fn step_door(
+    engine: &mut EngineProcess,
+    decoder: &mut ClaudeDecoder,
+    door: &mut Door,
+    cancelling: bool,
+) {
+    let session = session_of(decoder);
+    let ending = decoder.take_result_seen().then_some(if cancelling {
+        Ending::Cancelled
+    } else {
+        Ending::Replied
+    });
+    let next = ending.map_or_else(
+        || door.after_frame(session),
+        |ending| door.after_result(session, ending),
+    );
+    let why = ending.map_or(Moved::Frame, Moved::Result);
+    move_door(engine, decoder, door, next, why);
+}
+
 async fn drive(
     thread: &ThreadId,
     engine: &mut EngineProcess,
@@ -346,14 +497,16 @@ async fn drive(
     io: &mut RunIo,
     next: &mut VecDeque<(UserInput, bool)>,
     inbox_open: &mut bool,
-    grace: &dyn InputGrace,
 ) -> Result<Finished, ExchangeError> {
     let mut cancelling = false;
     let interrupted = tokio::time::sleep(Duration::from_secs(u64::from(u32::MAX)));
     tokio::pin!(interrupted);
     let mut door = Door::Open;
-    let mut settle: Option<BoxFuture<'static, ()>> = None;
+    step_door(engine, decoder, &mut door, cancelling);
     loop {
+        if door == Door::Parked {
+            return Ok(Finished::Parked);
+        }
         tokio::select! {
             line = engine.next_line() => {
                 let line = match line {
@@ -371,39 +524,7 @@ async fn drive(
                         tracing::warn!(%thread, session = ?decoder.session(), "answering Claude: {error:#}");
                     }
                 }
-                let session = Session {
-                    in_turn: decoder.in_turn(),
-                    awaiting_input: decoder.awaiting_input(),
-                    background: decoder.background_running(),
-                };
-                let ending = decoder.take_result_seen().then_some(if cancelling {
-                    Ending::Cancelled
-                } else {
-                    Ending::Replied
-                });
-                let next = ending.map_or_else(
-                    || door.after_frame(session),
-                    |ending| door.after_result(session, ending),
-                );
-                match (door, next) {
-                    (Door::Settling, Door::Settling) => {}
-                    (_, Door::Settling) => settle = Some(grace.countdown()),
-                    (
-                        _,
-                        Door::Open | Door::HeldForReply | Door::HeldForBackground | Door::Closed,
-                    ) => settle = None,
-                }
-                let why = ending.map_or(Moved::Frame, Moved::Result);
-                move_door(engine, decoder, grace, &mut door, next, why);
-            }
-            () = counted_down(&mut settle), if settle.is_some() => {
-                settle = None;
-                let next = door.after_grace(Session {
-                    in_turn: decoder.in_turn(),
-                    awaiting_input: decoder.awaiting_input(),
-                    background: decoder.background_running(),
-                });
-                move_door(engine, decoder, grace, &mut door, next, Moved::Grace);
+                step_door(engine, decoder, &mut door, cancelling);
             }
             input = io.inbox.recv(), if *inbox_open && !cancelling => match input {
                 Some(Input::Steer(steer)) => {
@@ -467,7 +588,7 @@ async fn drive(
             }
         }
     }
-    Ok(Finished {
+    Ok(Finished::Ended {
         cancelled: cancelling,
     })
 }
@@ -483,13 +604,11 @@ async fn counted_down(settle: &mut Option<BoxFuture<'static, ()>>) {
 enum Moved {
     Frame,
     Result(Ending),
-    Grace,
 }
 
 fn move_door(
     engine: &mut EngineProcess,
     decoder: &ClaudeDecoder,
-    grace: &dyn InputGrace,
     door: &mut Door,
     next: Door,
     why: Moved,
@@ -500,10 +619,6 @@ fn move_door(
     }
     let jobs = decoder.background_summary();
     match (next, why) {
-        (Door::Closed, Moved::Grace) => engine.close_stdin(&format!(
-            "no background work for {}s ({jobs})",
-            grace.length().as_secs()
-        )),
         (Door::Closed, Moved::Result(ending)) => engine.close_stdin(&format!(
             "result (cancelling: {}; {jobs})",
             ending == Ending::Cancelled
@@ -511,25 +626,15 @@ fn move_door(
         (Door::Closed, Moved::Frame) => {
             engine.close_stdin("what held input open after the result was answered");
         }
-        (Door::HeldForBackground, Moved::Result(_)) => {
+        (Door::Parked, _) => {
             engine.note(&format!(
-                "result; input stays open for background work ({jobs})"
+                "result; the turn ends and the session parks for background work ({jobs})"
             ));
-        }
-        (Door::HeldForBackground, Moved::Frame | Moved::Grace) if from == Door::Settling => {
-            engine.note("background work started again; input stays open");
         }
         (Door::HeldForReply, Moved::Result(_)) => {
             engine.note("result; input stays open: a steer or title request is on its way");
         }
-        (Door::Open, Moved::Frame) if from == Door::Settling => {
-            engine.note("a turn started while input was counting down; input stays open");
-        }
-        (Door::Settling, _) => engine.note(&format!(
-            "background work ended; input closes in {}s unless more starts ({jobs})",
-            grace.length().as_secs()
-        )),
-        (Door::Open | Door::HeldForReply | Door::HeldForBackground, _) => {}
+        (Door::Open | Door::HeldForReply, _) => {}
     }
 }
 
@@ -762,6 +867,10 @@ mod door_tests;
 #[cfg(test)]
 #[path = "../tests/claude/reply.rs"]
 mod reply_tests;
+
+#[cfg(test)]
+#[path = "../tests/claude/resident.rs"]
+mod resident_tests;
 
 #[cfg(test)]
 #[path = "../tests/claude/tools.rs"]

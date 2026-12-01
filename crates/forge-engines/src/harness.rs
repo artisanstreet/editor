@@ -88,6 +88,9 @@ pub enum EngineEvent {
     InputAccepted {
         id: ItemId,
     },
+    Parked {
+        live: Vec<String>,
+    },
 }
 
 impl EngineEvent {
@@ -280,6 +283,35 @@ pub struct RunIo {
     pub inbox: mpsc::Receiver<Input>,
     pub events: mpsc::Sender<EngineEvent>,
     pub cancel: CancellationToken,
+    pub residency: Residency,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResidentNews {
+    Woke {
+        thread: ThreadId,
+    },
+    Closed {
+        thread: ThreadId,
+        settled: Vec<(String, Status)>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Residency(mpsc::UnboundedSender<ResidentNews>);
+
+impl Residency {
+    #[must_use]
+    pub fn channel() -> (Self, mpsc::UnboundedReceiver<ResidentNews>) {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        (Self(sender), receiver)
+    }
+
+    pub(crate) fn tell(&self, news: ResidentNews) {
+        if let Err(unheard) = self.0.send(news) {
+            tracing::warn!(news = ?unheard.0, "nobody hears the parked session any more");
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -303,6 +335,14 @@ impl RunIo {
 
 pub trait Harness: Send + Sync {
     fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome>;
+
+    fn resume(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
+        let engine = turn.engine;
+        drop((turn, io));
+        Box::pin(async move { Outcome::failed(format!("{engine} never parks a session")) })
+    }
+
+    fn release(&self, _thread: &ThreadId) {}
 
     fn set_title(
         &self,

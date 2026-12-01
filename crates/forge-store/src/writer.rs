@@ -938,6 +938,13 @@ impl Tx<'_> {
             include_str!("sql/recovery/runs.sql"),
             [&scope],
         )?;
+        if scope.is_none() {
+            self.sql
+                .prepare_cached(include_str!("sql/continues/forget_wakes.sql"))
+                .at("continues/forget_wakes.sql")?
+                .execute([])
+                .at("continues/forget_wakes.sql")?;
+        }
         let interrupted = runs.len();
         let mut continued = 0;
         for mut run in runs {
@@ -1126,6 +1133,34 @@ impl Tx<'_> {
             .iter()
             .take_while(|run| run.continuation == Some(continuation))
             .count())
+    }
+
+    pub(crate) fn settle_carried(
+        &mut self,
+        thread: &ThreadId,
+        settled: &[(String, Status)],
+    ) -> Result<usize, WriteFailure> {
+        let carried = read::carried(self, thread)?;
+        let mut changed = 0;
+        for carried in carried {
+            let status = settled
+                .iter()
+                .find(|(native, _)| *native == carried.native)
+                .map_or(Status::Cancelled, |(_, status)| *status);
+            let Some(old) = read::item(self, &carried.id)? else {
+                unreachable!(
+                    "invariant: carried item {} of thread {thread} was just read",
+                    carried.id
+                );
+            };
+            let item = Item {
+                status: old.next_status(status),
+                ..old.clone()
+            };
+            self.save_item(item, Some(old))?;
+            changed += 1;
+        }
+        Ok(changed)
     }
 
     pub(crate) fn take_continue(&mut self, thread: &ThreadId) -> Result<Option<Continuation>> {

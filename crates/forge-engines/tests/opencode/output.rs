@@ -29,6 +29,7 @@ async fn an_unreadable_stdout_line_fails_the_run_with_its_cause_not_as_an_exit()
             inbox,
             events,
             cancel: CancellationToken::new(),
+            residency: crate::Residency::channel().0,
         },
     ));
     let drain = tokio::spawn(async move { while received.recv().await.is_some() {} });

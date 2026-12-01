@@ -51,8 +51,9 @@ pub use customise::{
 };
 pub use engines::host_entry;
 pub use harness::{
-    ClearGoalError, EngineEvent, Failure, Harness, Input, Launch, LiveKind, Outcome, Retry, RunIo,
-    SetTitleError, SideQueryError, SideReply, SideUsage, Turn, UserInput,
+    ClearGoalError, EngineEvent, Failure, Harness, Input, Launch, LiveKind, Outcome, Residency,
+    ResidentNews, Retry, RunIo, SetTitleError, SideQueryError, SideReply, SideUsage, Turn,
+    UserInput,
 };
 pub use manager::{BinaryLease, EngineChange, Engines};
 pub use manager::{InstallError, ListVersionsError, NoBuild, NotInstalled, ValidateVersionError};

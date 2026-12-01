@@ -98,6 +98,8 @@ pub(crate) enum DriveError {
     Begin(#[from] forge_store::BeginRunError),
     #[error(transparent)]
     Restore(#[from] forge_store::RestoreInputsError),
+    #[error(transparent)]
+    Carried(#[from] forge_store::CarriedItemsError),
 }
 
 impl DriveError {
@@ -107,6 +109,7 @@ impl DriveError {
             | Self::PendingInputs(_)
             | Self::ReadThread(_)
             | Self::Restore(_)
+            | Self::Carried(_)
             | Self::Begin(_) => true,
             Self::ThreadGone { .. } | Self::LatestRun(_) | Self::CancelledItems(_) => false,
         }
@@ -331,6 +334,7 @@ pub(crate) async fn drive(
     hub.agent_attention(thread_id).await;
 
     let mut items = Work::new(hub, &thread, first_run, &pending);
+    items.carry(hub.store().carried_items(thread_id).await?);
     hub.inner
         .side
         .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
@@ -410,8 +414,8 @@ async fn start(
     run.session_id = launch.resume().map(|session| session.as_str().to_owned());
     let run = store.begin_run(run).await?;
     let carry_on = match run.continuation {
+        Some(artisan_api::Continuation::Background) | None => None,
         Some(continuation) => Some(continue_prompt(hub, continuation, previous.as_ref()).await?),
-        None => None,
     };
     Ok(Started {
         run,
@@ -527,6 +531,9 @@ async fn continue_prompt(
             now reset. Continue from where you left off; check the current state before \
             repeating anything that may already have finished."
             .to_owned(),
+        artisan_api::Continuation::Background => {
+            unreachable!("invariant: a session that woke on its own already has its prompt")
+        }
     };
     let Some(previous) = previous else {
         return Ok(text);
@@ -707,20 +714,14 @@ async fn execute(
         .await?;
         Ok::<_, ExecuteError>((prepared, initial_ids, initial_ack))
     };
-    let (
-        Prepared {
-            turn,
-            gateway: _gateway,
-        },
-        initial_ids,
-        initial_ack,
-    ) = tokio::select! {
+    let (Prepared { turn, gateway }, initial_ids, initial_ack) = tokio::select! {
         biased;
         () = cancel.cancelled() => return Ok(Ending::Stopped(Cleanup::Confirmed)),
         () = hub.inner.shutdown.cancelled() => return Ok(Ending::Stopped(Cleanup::Confirmed)),
         prepared = preparing => prepared?,
     };
     run.config = Some(turn.config.clone());
+    hub.unpark_gateway(&run.thread_id);
     if let Some(live) = hub.lock().get_mut(&run.thread_id)
         && live.id == run.id
     {
@@ -739,15 +740,23 @@ async fn execute(
         hub.inner.disk.clone(),
         vec![turn.cwd.clone(), hub.data_dir().to_path_buf()],
     );
+    let io = RunIo {
+        inbox: adapter_inbox,
+        events,
+        cancel: cancel.clone(),
+        residency: hub.inner.residency.clone(),
+    };
     let adapter_outcome = tracing::Instrument::instrument(
-        harness.run(
-            turn,
-            RunIo {
-                inbox: adapter_inbox,
-                events,
-                cancel: cancel.clone(),
-            },
-        ),
+        match run.continuation {
+            Some(artisan_api::Continuation::Background) => harness.resume(turn, io),
+            Some(
+                artisan_api::Continuation::Requested
+                | artisan_api::Continuation::Restart
+                | artisan_api::Continuation::Overloaded
+                | artisan_api::Continuation::UsageLimit,
+            )
+            | None => harness.run(turn, io),
+        },
         tracing::warn_span!("run", thread = %run.thread_id, run = %run.id, %engine),
     );
     tokio::pin!(adapter_outcome);
@@ -879,6 +888,9 @@ async fn execute(
             break;
         }
     }
+    if !items.kept.is_empty() {
+        hub.park_gateway(&run.thread_id, gateway);
+    }
     if let Some(config) = &mut run.config {
         config.permissions = if approvals_lock(&approvals).full {
             Permissions::Full
@@ -925,7 +937,8 @@ impl Approvals {
             | EngineEvent::Live { .. }
             | EngineEvent::Usage(..)
             | EngineEvent::Commands(..)
-            | EngineEvent::InputAccepted { .. } => return None,
+            | EngineEvent::InputAccepted { .. }
+            | EngineEvent::Parked { .. } => return None,
         };
         if !asks {
             self.waiting.remove(key);
@@ -1185,6 +1198,8 @@ impl<V> Recent<V> {
 struct Work {
     binary: Option<forge_engines::BinaryLease>,
     by_key: HashMap<String, Tracked>,
+    carried: HashMap<String, RunId>,
+    kept: HashSet<String>,
     settled: Recent<Tracked>,
     initial: Option<(ItemId, Vec<ItemId>)>,
     weighed: crate::side::Work,
@@ -1340,6 +1355,24 @@ impl Work {
         if let Some(tracked) = self.by_key.remove(key) {
             self.settled.insert(key.to_owned(), tracked);
         }
+    }
+
+    fn carry(&mut self, carried: Vec<forge_store::Carried>) {
+        for carried in carried {
+            self.by_key.insert(
+                carried.native.clone(),
+                Tracked::Stored {
+                    id: carried.id,
+                    parent: carried.parent,
+                    status: carried.status,
+                },
+            );
+            self.carried.insert(carried.native, carried.run);
+        }
+    }
+
+    fn run_of<'a>(&'a self, key: &str, run: &'a RunId) -> &'a RunId {
+        self.carried.get(key).unwrap_or(run)
     }
 
     fn id(&mut self, key: &str) -> ItemId {
@@ -1582,6 +1615,7 @@ async fn apply(
             };
             *run = store.upsert_run(run.clone()).await?;
         }
+        EngineEvent::Parked { live } => items.kept.extend(live),
         EngineEvent::InputAccepted { id } => {
             let (ids, delivered) = items.initial.take_if(|(ack, _)| *ack == id).map_or_else(
                 || (vec![id], forge_store::Delivered::Steer),
@@ -1730,6 +1764,7 @@ async fn apply_item(
     {
         *tracked_status = item.status;
     }
+    let owner = items.run_of(&key, &run.id).clone();
     let tracked = items.by_key.get_mut(&key).unwrap_or_else(|| {
         unreachable!(
             "invariant: item {id} of run {} is tracked once named",
@@ -1769,7 +1804,7 @@ async fn apply_item(
         .upsert_item(new_item(
             id.clone(),
             &thread_id,
-            Some(&run.id),
+            Some(&owner),
             parent_id.clone(),
             Some(key.clone()),
             status,
@@ -1807,8 +1842,9 @@ async fn apply_item(
 fn open_items(items: &Work) -> Vec<ItemId> {
     items
         .by_key
-        .values()
-        .filter_map(Tracked::open)
+        .iter()
+        .filter(|(key, _)| !items.kept.contains(*key))
+        .filter_map(|(_, tracked)| tracked.open())
         .cloned()
         .collect()
 }

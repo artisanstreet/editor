@@ -113,6 +113,45 @@ pub(crate) fn items(
         .collect::<rusqlite::Result<_>>()
         .at(step)
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Carried {
+    pub id: ItemId,
+    pub native: String,
+    pub run: RunId,
+    pub parent: Option<ItemId>,
+    pub status: artisan_api::Status,
+}
+
+pub(crate) fn carried(conn: &Connection, thread: &ThreadId) -> Result<Vec<Carried>> {
+    let step = "items/carried.sql";
+    let rows: Vec<(String, String, String, Option<String>, String)> = conn
+        .prepare_cached(include_str!("sql/items/carried.sql"))
+        .at(step)?
+        .query_map([thread.as_str()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
+        .at(step)?
+        .collect::<rusqlite::Result<_>>()
+        .at(step)?;
+    rows.into_iter()
+        .map(|(id, native, run, parent, status)| {
+            Ok(Carried {
+                id: ItemId::from(id),
+                native,
+                run: RunId::from(run),
+                parent: parent.map(ItemId::from),
+                status: untag(status)?,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn item(conn: &Connection, id: &ItemId) -> Result<Option<Item>> {
     conn.prepare_cached(include_str!("sql/items/by_id.sql"))
         .at("items/by_id.sql")?

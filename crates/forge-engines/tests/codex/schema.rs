@@ -232,7 +232,8 @@ fn complaints(events: &[EngineEvent]) -> Vec<String> {
             | EngineEvent::Live { .. }
             | EngineEvent::Usage(_)
             | EngineEvent::Commands(_)
-            | EngineEvent::InputAccepted { .. } => None,
+            | EngineEvent::InputAccepted { .. }
+            | EngineEvent::Parked { .. } => None,
         })
         .filter(|message| message.contains("Codex"))
         .collect()

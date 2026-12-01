@@ -37,6 +37,8 @@ mod mcp_reach_tests;
 mod oversized;
 #[path = "../park/unreadable.rs"]
 mod park_unreadable;
+#[path = "../run/parked.rs"]
+mod parked;
 #[path = "../resources/beneath.rs"]
 mod resource_beneath;
 #[path = "../resources/limit.rs"]
@@ -2269,8 +2271,8 @@ async fn durable_queued_threads_do_not_allocate_live_owners_until_a_slot_is_free
     .unwrap();
     assert_eq!(fixture.hub.lock().keys().count(), 8);
     assert!(
-        fixture.hub.inner.tasks.len() <= 11,
-        "only dispatcher, status forwarder, coordination worker and eight run tasks"
+        fixture.hub.inner.tasks.len() <= 12,
+        "only dispatcher, status forwarder, coordination worker, parked-session listener and eight run tasks"
     );
     let last = queued.last().unwrap();
     assert!(!fixture.hub.is_live(last));

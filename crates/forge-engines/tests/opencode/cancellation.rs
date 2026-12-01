@@ -35,6 +35,7 @@ async fn cancellation_interrupts_the_session_and_reaps_the_server_even_during_a_
                 inbox,
                 events,
                 cancel: cancel.clone(),
+                residency: crate::Residency::channel().0,
             },
         ));
         within("the run opens its OpenCode session", SESSION_OPENS, async {
