@@ -682,7 +682,7 @@ pub const ARTISAN_MCP: &str = "artisan";
 
 pub const COMPUTER_MCP: &str = "computer";
 
-pub const BROWSER_MCP: &str = "browser";
+pub const BROWSER_MCP: &str = "artisan_browser";
 
 pub fn with_gateway_mcp(engine: EngineId, launch: &mut Launch, name: &str, url: &str) {
     launch.mcp_servers.push(McpServer {

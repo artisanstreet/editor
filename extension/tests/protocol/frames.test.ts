@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { Effect, Either, Option } from "effect";
-import { code_key, code_proof, paired_proof, proof } from "../../src/connection/proof.ts";
+import { browser_signs, code_key, concat, decode, encode, forge_signs, hex, mac, open, seal, session_from_secret, text_bytes, transcript, verify } from "../../src/connection/keys.ts";
 import { describe, expect, test } from "vitest";
 import { call_error } from "../../src/protocol/call-error.ts";
 import { Hello, Pair, Ping, Prove, call_id_of, decode_inbound, encode_outbound, result_frame } from "../../src/protocol/frames.ts";
@@ -38,13 +38,16 @@ describe("inbound frames", () => {
 
 describe("outbound frames", () => {
   test("handshake frames use the wire type field", () => {
-    expect(JSON.parse(encode_outbound(Pair.make({ protocol: 1, nonce: "n", code_proof: "p", name: "Helium", product: "Chrome/138.0.0.0" })))).toEqual({
+    expect(
+      JSON.parse(encode_outbound(Pair.make({ protocol: 2, share: "s", identity: "i", code_proof: "p", name: "Helium", product: "Helium 138" }))),
+    ).toEqual({
       type: "pair",
-      protocol: 1,
-      nonce: "n",
+      protocol: 2,
+      share: "s",
+      identity: "i",
       code_proof: "p",
       name: "Helium",
-      product: "Chrome/138.0.0.0",
+      product: "Helium 138",
     });
     expect(JSON.parse(encode_outbound(Ping.make({})))).toEqual({ type: "ping" });
   });
@@ -62,46 +65,62 @@ describe("outbound frames", () => {
 });
 
 describe("the wire contract shared with Forge", () => {
-  test("every frame Forge sends decodes and every frame the extension sends matches Forge's", async () => {
+  test("every frame and every proof matches what Forge sends and checks", async () => {
     const wire = JSON.parse(readFileSync(new URL("./wire.json", import.meta.url), "utf8")) as {
       forge: Array<unknown>;
       extension: Array<unknown>;
-      proofs: {
-        key: string;
-        browser_nonce: string;
-        forge_nonce: string;
-        forge: string;
-        browser: string;
-        code: string;
-        code_key: string;
-        pair: string;
-        paired: string;
-      };
+      proofs: Record<string, string>;
     };
+    const v = wire.proofs as Record<
+      | "browser"
+      | "identity"
+      | "share"
+      | "forge"
+      | "forge_share"
+      | "code"
+      | "code_key"
+      | "pair"
+      | "paired"
+      | "forge_signature"
+      | "browser_signature"
+      | "secret"
+      | "welcome"
+      | "sealed_welcome"
+      | "ping"
+      | "sealed_ping",
+      string
+    >;
     wire.forge.forEach((frame) => expect(Either.isRight(decode_inbound(JSON.stringify(frame)))).toBe(true));
-    const product = "Chrome/138.0.0.0";
+    const product = "Helium 138";
     const sent = [
-      Pair.make({
-        protocol: 1,
-        nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        code_proof: "be37f7927fc32f0749125be54094d98386c553d5bb7d93c1f723dcf8de293c79",
-        name: "Helium",
-        product,
-        replaces: "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b",
-      }),
-      Hello.make({ protocol: 1, browser: "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b", nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", product }),
-      Prove.make({ proof: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }),
+      Pair.make({ protocol: 2, share: v.share, identity: v.identity, code_proof: v.pair, name: "Helium", product, replaces: v.browser }),
+      Hello.make({ protocol: 2, browser: v.browser, share: v.share, product }),
+      Prove.make({ signature: v.browser_signature }),
       Ping.make({}),
       result_frame("7", Either.right({ tabs: [] })),
       result_frame("7", Either.left(call_error("no_tab", "t3 is not open"))),
     ].map((frame) => JSON.parse(encode_outbound(frame)) as unknown);
     expect(sent).toEqual(wire.extension);
-    const { key, browser_nonce, forge_nonce } = wire.proofs;
-    expect(await Effect.runPromise(proof("forge", key, browser_nonce, forge_nonce))).toBe(wire.proofs.forge);
-    expect(await Effect.runPromise(proof("browser", key, browser_nonce, forge_nonce))).toBe(wire.proofs.browser);
-    const key_of_code = await Effect.runPromise(code_key(wire.proofs.code.toLowerCase()));
-    expect(key_of_code).toBe(wire.proofs.code_key);
-    expect(await Effect.runPromise(code_proof(key_of_code, browser_nonce))).toBe(wire.proofs.pair);
-    expect(await Effect.runPromise(paired_proof(key_of_code, browser_nonce, key))).toBe(wire.proofs.paired);
+    const bytes = (text: string) => Either.getOrThrow(decode(text, "fixture"));
+    const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+    const key_of_code = await run(code_key(v.code.toLowerCase()));
+    expect(hex(key_of_code)).toBe(v.code_key);
+    const offered = await run(transcript("artisan-browser/2 pair", [bytes(v.share), bytes(v.identity)]));
+    expect(await run(mac(key_of_code, offered))).toBe(v.pair);
+    const settled = await run(
+      transcript("artisan-browser/2 paired", [bytes(v.share), bytes(v.identity), text_bytes(v.browser), bytes(v.forge), bytes(v.forge_share)]),
+    );
+    expect(await run(mac(key_of_code, settled))).toBe(v.paired);
+    const hello = await run(
+      transcript("artisan-browser/2 hello", [text_bytes(v.browser), bytes(v.identity), bytes(v.share), bytes(v.forge), bytes(v.forge_share)]),
+    );
+    expect(await run(verify(bytes(v.forge), concat([forge_signs, hello]), bytes(v.forge_signature)))).toBe(true);
+    expect(await run(verify(bytes(v.forge), concat([browser_signs, hello]), bytes(v.forge_signature)))).toBe(false);
+    expect(await run(verify(bytes(v.identity), concat([browser_signs, hello]), bytes(v.browser_signature)))).toBe(true);
+    const browser_side = await run(session_from_secret(bytes(v.secret), hello, "browser"));
+    expect(encode(await run(seal(browser_side, v.ping)))).toBe(v.sealed_ping);
+    expect(await run(open(browser_side, bytes(v.sealed_welcome)))).toBe(v.welcome);
+    const replayed = await run(Effect.either(open(browser_side, bytes(v.sealed_welcome))));
+    expect(Either.isLeft(replayed)).toBe(true);
   });
 });

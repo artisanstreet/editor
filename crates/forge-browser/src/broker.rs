@@ -1,6 +1,12 @@
 use crate::command::Command;
-use crate::pairings::{self, Codes, Matched, Pairing, Proofs};
-use crate::wire::{CallId, Failure, Outcome, PairRequest, Refusal, ThreadRef, ToBrowser};
+use crate::keys::{
+    BrowserIdentity, ForgeIdentity, Greeting, IdentityError, KeyShapeError, PairOffer, PeerShare,
+    RandomError, Session, SessionError, Share, Signature,
+};
+use crate::pairings::{self, HeldCode, Matched, Pairing};
+use crate::wire::{
+    CallId, Failure, HelloRequest, Outcome, PairRequest, Refusal, ThreadRef, ToBrowser,
+};
 use artisan_api::{
     BrowserConnection, BrowserId, BrowserPairCode, Browsers, Event, ListenProblem, PairedBrowser,
     ThreadId, Timestamp,
@@ -16,6 +22,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const PAIRINGS_KEY: &str = "browser_pairings";
+const CODES_KEY: &str = "browser_pair_codes";
+const IDENTITY_KEY: &str = "browser_forge_identity";
+const PIN_IDLE_MS: Timestamp = 60 * 60 * 1000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadPairingsError {
@@ -34,9 +43,31 @@ pub enum SavePairingsError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum CodesError {
+    #[error("read the open pairing codes")]
+    Read(#[source] forge_store::ReadSecretError),
+    #[error("parse the open pairing codes")]
+    Parse(#[source] serde_json::Error),
+    #[error("save the open pairing codes")]
+    Save(#[source] forge_store::SetSecretError),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum PairCodeError {
     #[error("draw a browser pairing code")]
     Random(#[source] getrandom::Error),
+    #[error("hold the new browser pairing code")]
+    Hold(#[source] CodesError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LoadIdentityError {
+    #[error("make Forge's browser identity")]
+    Make(#[source] IdentityError),
+    #[error("store Forge's browser identity")]
+    Store(#[source] forge_store::SetSecretError),
+    #[error("read Forge's stored browser identity")]
+    Read(#[source] IdentityError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -53,8 +84,24 @@ pub enum RemoveBrowserError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AdmitError {
-    #[error("issue a key for the new browser")]
-    Random(#[source] getrandom::Error),
+    #[error("draw a key share for browser {browser}")]
+    Random {
+        browser: BrowserId,
+        #[source]
+        source: RandomError,
+    },
+    #[error("load Forge's browser identity to admit {browser}")]
+    Identity {
+        browser: BrowserId,
+        #[source]
+        source: LoadIdentityError,
+    },
+    #[error("check the pairing code offered by browser {browser}")]
+    Codes {
+        browser: BrowserId,
+        #[source]
+        source: CodesError,
+    },
     #[error("read the paired browsers before adding {browser}")]
     Load {
         browser: BrowserId,
@@ -115,6 +162,12 @@ enum Listener {
 }
 
 #[derive(Debug)]
+struct Pin {
+    browser: BrowserId,
+    used_at: Timestamp,
+}
+
+#[derive(Debug)]
 struct Live {
     session: u64,
     since: Timestamp,
@@ -141,9 +194,8 @@ struct State {
     listener: Listener,
     pairings: Vec<Pairing>,
     live: HashMap<BrowserId, Live>,
-    codes: Codes,
     calls: HashMap<CallId, PendingCall>,
-    working_in: HashMap<ThreadId, BrowserId>,
+    working_in: HashMap<ThreadId, Pin>,
 }
 
 #[derive(Debug)]
@@ -151,6 +203,7 @@ struct Inner {
     hub: Hub,
     address: SocketAddr,
     forge_version: String,
+    identity: tokio::sync::OnceCell<Arc<ForgeIdentity>>,
     writes: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     next: AtomicU64,
@@ -164,17 +217,44 @@ pub(crate) struct Admitted {
     pub(crate) session: u64,
     pub(crate) outbox: mpsc::UnboundedReceiver<String>,
     pub(crate) revoked: CancellationToken,
+    pub(crate) keys: Session,
+    pub(crate) in_clear: Option<String>,
     pub(crate) welcome: String,
 }
 
 pub(crate) enum Admission {
-    Admitted(Admitted),
+    Admitted(Box<Admitted>),
     Refused(Refusal, &'static str),
 }
 
+pub(crate) struct Issued {
+    browser: BrowserId,
+    identity: BrowserIdentity,
+    theirs: PeerShare,
+    ours: Share,
+    greeting: Greeting,
+    product: String,
+    pub(crate) frame: String,
+}
+
 pub(crate) enum Challenge {
-    Issued { forge_nonce: String, proofs: Proofs },
+    Issued(Box<Issued>),
     Refused(Refusal, &'static str),
+}
+
+fn offered_keys(request: &PairRequest) -> Result<(PeerShare, BrowserIdentity), Admission> {
+    let share = PeerShare::parse(&request.share).map_err(|error| malformed("key share", &error))?;
+    let identity =
+        BrowserIdentity::parse(&request.identity).map_err(|error| malformed("identity", &error))?;
+    Ok((share, identity))
+}
+
+fn malformed(what: &str, error: &KeyShapeError) -> Admission {
+    tracing::info!("a browser's {what} {error}");
+    Admission::Refused(
+        Refusal::Malformed,
+        "The extension sent a key Forge can't read.",
+    )
 }
 
 impl Broker {
@@ -184,12 +264,12 @@ impl Broker {
             hub,
             address,
             forge_version,
+            identity: tokio::sync::OnceCell::new(),
             writes: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
                 listener: Listener::Starting,
                 pairings: Vec::new(),
                 live: HashMap::new(),
-                codes: Codes::default(),
                 calls: HashMap::new(),
                 working_in: HashMap::new(),
             }),
@@ -227,8 +307,72 @@ impl Broker {
             .map_err(LoadPairingsError::Read)?;
         match stored {
             None => Ok(Vec::new()),
-            Some(text) => serde_json::from_str(&text).map_err(LoadPairingsError::Parse),
+            Some(text) => pairings::parse(&text).map_err(LoadPairingsError::Parse),
         }
+    }
+
+    async fn identity(&self) -> Result<Arc<ForgeIdentity>, LoadIdentityError> {
+        self.0
+            .identity
+            .get_or_try_init(|| async {
+                let fresh = ForgeIdentity::generate().map_err(LoadIdentityError::Make)?;
+                let stored = self
+                    .0
+                    .hub
+                    .store()
+                    .secret_or_insert(IDENTITY_KEY, fresh)
+                    .await
+                    .map_err(LoadIdentityError::Store)?;
+                ForgeIdentity::from_stored(&stored)
+                    .map(Arc::new)
+                    .map_err(LoadIdentityError::Read)
+            })
+            .await
+            .cloned()
+    }
+
+    async fn open_codes(&self) -> Result<Vec<HeldCode>, CodesError> {
+        let stored = self
+            .0
+            .hub
+            .store()
+            .secret(CODES_KEY)
+            .await
+            .map_err(CodesError::Read)?;
+        stored.map_or_else(
+            || Ok(Vec::new()),
+            |text| serde_json::from_str(&text).map_err(CodesError::Parse),
+        )
+    }
+
+    async fn change_codes<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Vec<HeldCode>) -> T + Send + 'static,
+    ) -> Result<T, CodesError> {
+        self.0
+            .hub
+            .store()
+            .update_secret(CODES_KEY, move |stored| {
+                let parsed = stored.map_or_else(
+                    || Ok(Vec::new()),
+                    |text| serde_json::from_str::<Vec<HeldCode>>(&text),
+                );
+                match parsed {
+                    Err(error) => SecretUpdate::Keep(Err(error)),
+                    Ok(mut held) => {
+                        let outcome = change(&mut held);
+                        let text = serde_json::to_string(&held)
+                            .expect("invariant: open pairing codes always serialize to JSON");
+                        SecretUpdate::Write {
+                            value: Some(text),
+                            outcome: Ok(outcome),
+                        }
+                    }
+                }
+            })
+            .await
+            .map_err(CodesError::Save)?
+            .map_err(CodesError::Parse)
     }
 
     async fn rewrite<T: Send + 'static>(
@@ -239,10 +383,7 @@ impl Broker {
             .hub
             .store()
             .update_secret(PAIRINGS_KEY, move |stored| {
-                let parsed = stored.map_or_else(
-                    || Ok(Vec::new()),
-                    |text| serde_json::from_str::<Vec<Pairing>>(&text),
-                );
+                let parsed = stored.map_or_else(|| Ok(Vec::new()), |text| pairings::parse(&text));
                 match parsed {
                     Err(error) => SecretUpdate::Keep(Err(error)),
                     Ok(mut pairings) => {
@@ -336,9 +477,14 @@ impl Broker {
         self.changed();
     }
 
-    pub fn pair_code(&self) -> Result<BrowserPairCode, PairCodeError> {
+    pub async fn pair_code(&self) -> Result<BrowserPairCode, PairCodeError> {
         let code = pairings::new_code().map_err(PairCodeError::Random)?;
-        let expires_at = self.state().codes.hold(&code, artisan_api::now());
+        let now = artisan_api::now();
+        let held = HeldCode::new(&code, now);
+        let expires_at = self
+            .change_codes(move |open| pairings::hold(open, held, now))
+            .await
+            .map_err(PairCodeError::Hold)?;
         Ok(BrowserPairCode {
             code,
             address: self.browsers().address().to_owned(),
@@ -370,7 +516,7 @@ impl Broker {
             let mut state = self.state();
             state.pairings = remaining;
             state.live.remove(browser);
-            state.working_in.retain(|_, pinned| pinned != browser);
+            state.working_in.retain(|_, pin| pin.browser != *browser);
             fail_calls(&mut state, browser, None);
         }
         self.changed();
@@ -378,119 +524,211 @@ impl Broker {
     }
 
     pub(crate) async fn admit_pair(&self, request: PairRequest) -> Result<Admission, AdmitError> {
-        if !pairings::is_nonce(&request.nonce) {
-            return Ok(Admission::Refused(
-                Refusal::Malformed,
-                "Pair with a fresh 32-byte nonce.",
-            ));
-        }
+        let (theirs, identity) = match offered_keys(&request) {
+            Ok(keys) => keys,
+            Err(refused) => return Ok(refused),
+        };
+        let browser = BrowserId::new();
         let _writing = self.0.writes.lock().await;
         let now = artisan_api::now();
-        let matched = self
-            .state()
-            .codes
-            .matching(&request.nonce, &request.code_proof, now);
-        let code = match matched {
-            Matched::Open(code) => code,
-            Matched::Wrong => {
-                return Ok(Admission::Refused(
-                    Refusal::BadCode,
-                    "That pairing code isn't one this Forge gave out. Pair a browser again in the Artisan Editor.",
-                ));
-            }
-            Matched::Expired => {
-                return Ok(Admission::Refused(
-                    Refusal::ExpiredCode,
-                    "That pairing code expired. Pair a browser again in the Artisan Editor.",
-                ));
-            }
+        let offer = PairOffer {
+            share: &theirs,
+            identity: &identity,
         };
-        let issued = pairings::issue(&request.name, now).map_err(AdmitError::Random)?;
-        let browser = issued.pairing.id.clone();
-        let pairing = issued.pairing;
-        let previous = request.replaces;
-        let (pairings, replaced) = self
-            .rewrite(move |pairings| {
-                let replaced =
-                    previous.filter(|old| pairings.iter().any(|pairing| pairing.id == *old));
-                pairings.retain(|pairing| Some(&pairing.id) != replaced.as_ref());
-                pairings.push(pairing);
-                replaced
-            })
+        let code = match self
+            .offered_code(&browser, &offer, &request.code_proof, now)
+            .await?
+        {
+            Ok(code) => code,
+            Err(refused) => return Ok(refused),
+        };
+        let forge = self
+            .identity()
             .await
-            .map_err(|source| AdmitError::Save {
+            .map_err(|source| AdmitError::Identity {
                 browser: browser.clone(),
                 source,
             })?;
-        let welcome = ToBrowser::Paired {
+        let ours = Share::fresh().map_err(|source| AdmitError::Random {
+            browser: browser.clone(),
+            source,
+        })?;
+        let ours_encoded = ours.encoded();
+        let (proof, keys) = match offer.accept(code.key(), &browser, &forge, ours) {
+            Ok(accepted) => accepted,
+            Err(SessionError::Share) => {
+                return Ok(Admission::Refused(
+                    Refusal::Malformed,
+                    "The extension's key share isn't a point Forge can use.",
+                ));
+            }
+        };
+        let pairing = Pairing {
+            id: browser.clone(),
+            name: pairings::display_name(&request.name, &request.product),
+            identity,
+            paired_at: now,
+            last_seen: now,
+        };
+        let (stored, replaced) = self.remember(pairing, request.replaces).await?;
+        self.spend(&browser, code, now).await;
+        let in_clear = ToBrowser::Paired {
             browser: &browser,
-            key: &issued.key,
-            forge_version: &self.0.forge_version,
-            proof: &code.paired_proof(&request.nonce, &issued.key),
+            forge: forge.public(),
+            share: &ours_encoded,
+            proof: &proof,
         }
         .encode();
         let admitted = {
             let mut state = self.state();
-            state.codes.spend(&code);
             if let Some(old) = &replaced {
                 state.live.remove(old);
                 fail_calls(&mut state, old, None);
                 state
                     .working_in
                     .values_mut()
-                    .filter(|pinned| *pinned == old)
-                    .for_each(|pinned| *pinned = browser.clone());
+                    .filter(|pin| pin.browser == *old)
+                    .for_each(|pin| pin.browser = browser.clone());
             }
-            state.pairings = pairings;
+            state.pairings = stored;
             go_live(
                 &mut state,
-                self.next(),
-                browser.clone(),
-                request.product,
-                welcome,
+                Entry {
+                    session: self.next(),
+                    browser: browser.clone(),
+                    product: request.product,
+                    keys,
+                    in_clear: Some(in_clear),
+                    welcome: self.welcome(),
+                },
             )
         };
         tracing::info!(%browser, replaced = ?replaced, session = admitted.session, "browser paired and connected");
         self.changed();
-        Ok(Admission::Admitted(admitted))
+        Ok(Admission::Admitted(Box::new(admitted)))
     }
 
-    pub(crate) async fn challenge(
+    async fn remember(
+        &self,
+        pairing: Pairing,
+        previous: Option<BrowserId>,
+    ) -> Result<(Vec<Pairing>, Option<BrowserId>), AdmitError> {
+        let browser = pairing.id.clone();
+        self.rewrite(move |pairings| {
+            let replaced = previous.filter(|old| pairings.iter().any(|held| held.id == *old));
+            pairings.retain(|held| Some(&held.id) != replaced.as_ref());
+            pairings.push(pairing);
+            replaced
+        })
+        .await
+        .map_err(|source| AdmitError::Save { browser, source })
+    }
+
+    async fn spend(&self, browser: &BrowserId, code: HeldCode, now: Timestamp) {
+        if let Err(error) = self
+            .change_codes(move |open| pairings::spend(open, &code, now))
+            .await
+        {
+            tracing::warn!(%browser, "spend the pairing code: {}", diagnostics::chain(&error));
+        }
+    }
+
+    async fn offered_code(
         &self,
         browser: &BrowserId,
-        browser_nonce: &str,
-    ) -> Result<Challenge, AdmitError> {
-        if !pairings::is_nonce(browser_nonce) {
-            return Ok(Challenge::Refused(
-                Refusal::Malformed,
-                "Say hello with a fresh 32-byte nonce.",
-            ));
+        offer: &PairOffer<'_>,
+        given: &str,
+        now: Timestamp,
+    ) -> Result<Result<HeldCode, Admission>, AdmitError> {
+        let open = self
+            .open_codes()
+            .await
+            .map_err(|source| AdmitError::Codes {
+                browser: browser.clone(),
+                source,
+            })?;
+        Ok(match pairings::matching(&open, offer, given, now) {
+            Matched::Open(code) => Ok(code),
+            Matched::Wrong => Err(Admission::Refused(
+                Refusal::BadCode,
+                "That pairing code isn't one this Forge gave out. Pair a browser again in the Artisan Editor.",
+            )),
+            Matched::Expired => Err(Admission::Refused(
+                Refusal::ExpiredCode,
+                "That pairing code expired. Pair a browser again in the Artisan Editor.",
+            )),
+        })
+    }
+
+    fn welcome(&self) -> String {
+        ToBrowser::Welcome {
+            forge_version: &self.0.forge_version,
         }
+        .encode()
+    }
+
+    pub(crate) async fn challenge(&self, hello: HelloRequest) -> Result<Challenge, AdmitError> {
+        let theirs = match PeerShare::parse(&hello.share) {
+            Ok(share) => share,
+            Err(error) => {
+                tracing::info!(browser = %hello.browser, "a browser's key share {error}");
+                return Ok(Challenge::Refused(
+                    Refusal::Malformed,
+                    "The extension sent a key Forge can't read.",
+                ));
+            }
+        };
         let found = {
             let _writing = self.0.writes.lock().await;
             let stored = self.stored().await.map_err(|source| AdmitError::Load {
-                browser: browser.clone(),
+                browser: hello.browser.clone(),
                 source,
             })?;
             let found = stored
                 .iter()
-                .find(|pairing| pairing.id == *browser)
-                .cloned();
+                .find(|pairing| pairing.id == hello.browser)
+                .map(|pairing| pairing.identity.clone());
             self.refresh(stored);
             found
         };
-        let Some(pairing) = found else {
+        let Some(identity) = found else {
             return Ok(Challenge::Refused(
                 Refusal::Unpaired,
                 "This browser isn't paired with this Forge anymore. Pair it again in the Artisan Editor.",
             ));
         };
-        let forge_nonce = pairings::new_nonce().map_err(AdmitError::Random)?;
-        let proofs = pairing.proofs(browser_nonce, &forge_nonce);
-        Ok(Challenge::Issued {
-            forge_nonce,
-            proofs,
-        })
+        let forge = self
+            .identity()
+            .await
+            .map_err(|source| AdmitError::Identity {
+                browser: hello.browser.clone(),
+                source,
+            })?;
+        let ours = Share::fresh().map_err(|source| AdmitError::Random {
+            browser: hello.browser.clone(),
+            source,
+        })?;
+        let greeting = Greeting::new(&hello.browser, &identity, &theirs, &forge, &ours);
+        let signature = greeting
+            .forge_signature(&forge)
+            .map_err(|source| AdmitError::Random {
+                browser: hello.browser.clone(),
+                source,
+            })?;
+        let frame = ToBrowser::Challenge {
+            share: &ours.encoded(),
+            signature: &signature.encoded(),
+        }
+        .encode();
+        Ok(Challenge::Issued(Box::new(Issued {
+            browser: hello.browser,
+            identity,
+            theirs,
+            ours,
+            greeting,
+            product: hello.product,
+            frame,
+        })))
     }
 
     fn refresh(&self, stored: Vec<Pairing>) {
@@ -509,7 +747,7 @@ impl Broker {
             }
             state
                 .working_in
-                .retain(|_, pinned| stored.iter().any(|pairing| pairing.id == *pinned));
+                .retain(|_, pin| stored.iter().any(|pairing| pairing.id == pin.browser));
             state.pairings = stored;
             changed || !revoked.is_empty()
         };
@@ -518,37 +756,62 @@ impl Broker {
         }
     }
 
-    pub(crate) fn admit_proven(
-        &self,
-        browser: &BrowserId,
-        proofs: &Proofs,
-        given: &str,
-        product: String,
-    ) -> Admission {
-        if !proofs.accepts(given) {
+    pub(crate) fn admit_proven(&self, issued: Issued, given: &str) -> Admission {
+        let Issued {
+            browser,
+            identity,
+            theirs,
+            ours,
+            greeting,
+            product,
+            ..
+        } = issued;
+        let proven = match Signature::parse(given) {
+            Ok(signature) => greeting.browser_signed(&identity, &signature),
+            Err(error) => {
+                tracing::info!(%browser, "a browser's signature {error}");
+                false
+            }
+        };
+        if !proven {
             return Admission::Refused(
                 Refusal::BadKey,
                 "This browser's key doesn't match. Pair it again in the Artisan Editor.",
             );
         }
-        let welcome = ToBrowser::Welcome {
-            forge_version: &self.0.forge_version,
-        }
-        .encode();
+        let keys = match greeting.agree(ours, &theirs) {
+            Ok(keys) => keys,
+            Err(SessionError::Share) => {
+                return Admission::Refused(
+                    Refusal::Malformed,
+                    "The extension's key share isn't a point Forge can use.",
+                );
+            }
+        };
         let session = self.next();
         let admitted = {
             let mut state = self.state();
-            if !state.pairings.iter().any(|pairing| pairing.id == *browser) {
+            if !state.pairings.iter().any(|pairing| pairing.id == browser) {
                 return Admission::Refused(
                     Refusal::Unpaired,
                     "This browser isn't paired with this Forge anymore. Pair it again in the Artisan Editor.",
                 );
             }
-            go_live(&mut state, session, browser.clone(), product, welcome)
+            go_live(
+                &mut state,
+                Entry {
+                    session,
+                    browser: browser.clone(),
+                    product,
+                    keys,
+                    in_clear: None,
+                    welcome: self.welcome(),
+                },
+            )
         };
         tracing::info!(%browser, session, "browser connected");
         self.changed();
-        Admission::Admitted(admitted)
+        Admission::Admitted(Box::new(admitted))
     }
 
     pub(crate) fn answered(&self, browser: &BrowserId, session: u64, id: CallId, outcome: Outcome) {
@@ -661,7 +924,17 @@ impl Broker {
                     answer,
                 },
             );
-            state.working_in.insert(thread.clone(), browser.clone());
+            let now = artisan_api::now();
+            state
+                .working_in
+                .retain(|_, pin| now.saturating_sub(pin.used_at) < PIN_IDLE_MS);
+            state.working_in.insert(
+                thread.clone(),
+                Pin {
+                    browser: browser.clone(),
+                    used_at: now,
+                },
+            );
             (browser, session)
         };
         let withdraw = Withdraw {
@@ -740,40 +1013,61 @@ impl Drop for Withdraw {
     }
 }
 
-fn go_live(
-    state: &mut State,
+struct Entry {
     session: u64,
     browser: BrowserId,
     product: String,
+    keys: Session,
+    in_clear: Option<String>,
     welcome: String,
-) -> Admitted {
+}
+
+fn go_live(state: &mut State, entry: Entry) -> Admitted {
     let (outbox, receiver) = mpsc::unbounded_channel();
     let revoked = CancellationToken::new();
-    fail_calls(state, &browser, None);
-    state.live.insert(
-        browser.clone(),
+    fail_calls(state, &entry.browser, None);
+    let previous = state.live.insert(
+        entry.browser.clone(),
         Live {
-            session,
+            session: entry.session,
             since: artisan_api::now(),
-            product,
+            product: entry.product,
             outbox,
             revoked: revoked.clone(),
         },
     );
+    if let Some(previous) = previous
+        && previous
+            .outbox
+            .send(
+                ToBrowser::Refused {
+                    reason: Refusal::Replaced,
+                    message: "Another browser profile connected with this pairing, so this one stepped aside. Pair this profile on its own in the Artisan Editor.",
+                }
+                .encode(),
+            )
+            .is_err()
+    {
+        tracing::debug!(browser = %entry.browser, session = previous.session, "the replaced connection had already ended");
+    }
     Admitted {
-        browser,
-        session,
+        browser: entry.browser,
+        session: entry.session,
         outbox: receiver,
         revoked,
-        welcome,
+        keys: entry.keys,
+        in_clear: entry.in_clear,
+        welcome: entry.welcome,
     }
 }
 
 fn browser_for(state: &State, thread: &ThreadId) -> Result<BrowserId, CallError> {
-    let pinned = state
-        .working_in
-        .get(thread)
-        .and_then(|browser| state.pairings.iter().find(|pairing| pairing.id == *browser));
+    let pinned = state.working_in.get(thread).and_then(|pin| {
+        state
+            .pairings
+            .iter()
+            .find(|pairing| pairing.id == pin.browser)
+    });
     match pinned {
         Some(pairing) if state.live.contains_key(&pairing.id) => Ok(pairing.id.clone()),
         Some(pairing) => Err(CallError::Away {

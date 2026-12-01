@@ -165,8 +165,10 @@ chrome.alarms.onAlarm.addListener((alarm) =>
   alarm.name === sweep_alarm ? void after_restore("idle sweep", sweep) : undefined,
 );
 
+const one_request_at_a_time = Effect.unsafeMakeSemaphore(1);
+
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-  void Effect.runPromise(handle_request(message)).then(respond);
+  void Effect.runPromise(one_request_at_a_time.withPermits(1)(handle_request(message))).then(respond);
   return true;
 });
 

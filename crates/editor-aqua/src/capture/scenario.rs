@@ -3,8 +3,12 @@ use crate::qualification::fixture::{
     Fixture, ForgeServer, InvalidFixture, PairingError, SeedError, StartForgeError,
 };
 use crate::qualification::sign_in::{JoinForgeError, join_forge};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+const FORGE_PORTS: Range<u16> = 20_000..30_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RouteError {
@@ -46,6 +50,8 @@ pub enum ScenarioError {
         #[source]
         source: std::io::Error,
     },
+    #[error("find two free ports for the capture Forge and its browser listener in {ports:?}")]
+    NoForgePorts { ports: Range<u16> },
     #[error("start the capture Forge")]
     Start(#[source] StartForgeError),
     #[error("seed the capture Forge")]
@@ -112,6 +118,17 @@ fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
     })
 }
 
+fn forge_listen() -> Result<SocketAddr, ScenarioError> {
+    FORGE_PORTS
+        .step_by(2)
+        .find(|port| {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()
+                && TcpListener::bind((Ipv4Addr::LOCALHOST, port + 1)).is_ok()
+        })
+        .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        .ok_or(ScenarioError::NoForgePorts { ports: FORGE_PORTS })
+}
+
 pub(crate) struct Served {
     forge: Option<ForgeServer>,
 }
@@ -162,9 +179,8 @@ impl Served {
             })?;
         }
         let runtime = crate::core::runtime::runtime();
-        let loopback = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
         let server = runtime
-            .block_on(ForgeServer::start(forge_dir, loopback))
+            .block_on(ForgeServer::start(forge_dir, forge_listen()?))
             .map_err(ScenarioError::Start)?;
         runtime
             .block_on(fixture.seed(&server.store))
