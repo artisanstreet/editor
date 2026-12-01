@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Artisan</title>
+    <link rel="stylesheet" href="./options.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="/icons/icon-48.png" alt="" width="32" height="32" />
+        <div>
+          <h1>Artisan</h1>
+          <p class="lede">Lets your Artisan agents use this browser, with your logins, in background tabs.</p>
+        </div>
+      </header>
+
+      <section class="card" aria-live="polite">
+        <div class="status">
+          <span id="status-dot" class="dot"></span>
+          <span id="status-text">Checking…</span>
+        </div>
+        <p id="status-detail" class="detail"></p>
+        <button id="unpair" type="button" class="quiet" hidden>Unpair this browser</button>
+      </section>
+
+      <section id="pair-section" class="card">
+        <h2>Pair with Artisan</h2>
+        <p class="detail">Open the Artisan Editor → Settings → Extensions → Browser → <strong>Pair a browser</strong>, then enter the code it shows.</p>
+        <form id="pair-form">
+          <label>Pairing code<input id="code" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH" required /></label>
+          <label>Name this browser<input id="name" autocomplete="off" spellcheck="false" required /></label>
+          <button type="submit" class="primary">Connect</button>
+        </form>
+        <p id="pair-problem" class="problem" hidden></p>
+      </section>
+
+      <details class="card">
+        <summary>Advanced</summary>
+        <form id="address-form">
+          <label>Forge address<input id="address" autocomplete="off" spellcheck="false" required /></label>
+          <button type="submit">Save</button>
+        </form>
+        <p class="detail">The Editor shows the address next to the code when it isn't the usual one.</p>
+      </details>
+    </main>
+    <script type="module" src="./options.ts"></script>
+  </body>
+</html>

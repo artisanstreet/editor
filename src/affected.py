@@ -41,8 +41,9 @@ NOTHING = (
 )
 NOTICES = ("notices/", "LICENSE.md")
 NOTICE_PACKAGES = ("ae", "forge", "editor-aqua")
-PACKAGES_OUTSIDE_CRATES = {"skills/": ("forge-engines",)}
+PACKAGES_OUTSIDE_CRATES = {"skills/": ("forge-engines",), "extension/tests/protocol/wire.json": ("forge-browser",)}
 NIX = ("Cargo.lock", "Cargo.toml", "flake.nix", "flake.lock", "nix/", "vendor/", "notices/", "LICENSE.md")
+EXTENSION = ("extension/",)
 AQUA = "editor-aqua"
 ARM = ("forge-engines", "forge-isolation", "forge-runs", "forge", "ae")
 CGROUP = ("forge-isolation", "forge-engines")
@@ -118,6 +119,8 @@ def classify(paths, graph):
             notices = notices or path.endswith("/Cargo.toml")
         elif outside is not None:
             changed.update(outside)
+        elif under(path, EXTENSION):
+            pass
         elif under(path, NOTICES):
             changed.update(NOTICE_PACKAGES)
             notices = True
@@ -135,6 +138,7 @@ def classify(paths, graph):
 def plan(paths, graph, macos_crates):
     everything, changed, checks, notices, nix = classify(paths, graph)
     linked, affected = (set(graph), set(graph)) if everything else dependents(graph, changed)
+    extension = everything or "forge-browser" in affected or any(under(path, EXTENSION) for path in paths)
     if "ae" in affected:
         affected.add("forge")
     rust = bool(affected)
@@ -152,6 +156,7 @@ def plan(paths, graph, macos_crates):
         "arm": bool(linked & set(ARM)),
         "arm_filter": " | ".join(f"package({name})" for name in ARM if name in linked) or "none()",
         "cgroup": bool(linked & set(CGROUP)),
+        "extension": extension,
     }
 
 
