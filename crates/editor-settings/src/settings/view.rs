@@ -106,6 +106,7 @@ pub enum ViewAction {
     SetFrameRate(bool),
     SetVsync(bool),
     SetNotifications(bool),
+    SetRelayEnabled(bool),
     ReloadSettings,
     SetHostSetting(
         editor_core::HostId,
@@ -348,6 +349,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::SetNotifications(enabled) => {
             controller.set_editor_setting(core, "notifications", enabled.into());
         }
+        ViewAction::SetRelayEnabled(enabled) => core.account_mut().set_relay_enabled(enabled),
         ViewAction::ReloadSettings => controller.reload_editor_settings(core),
         ViewAction::SetHostSetting(host, instance, key, enabled) => {
             controller.set_host_setting_for(core, host, instance, key, enabled.into());
@@ -1025,6 +1027,61 @@ fn about(
         .build()
 }
 
+fn relay_rows(theme: &ArtisanTheme, core: &Core, emit: &Rc<dyn Fn(ViewAction)>) -> Vec<Element> {
+    let emit = Rc::clone(emit);
+    let switch = Switch::new(
+        "settings-switch-relay",
+        *theme,
+        core.account().relay_enabled(),
+        "Artisan Datagram Relay",
+    )
+    .on_change(move |enabled| emit(ViewAction::SetRelayEnabled(enabled)))
+    .build();
+    let mut rows = vec![ui::row(
+        theme,
+        "Artisan Datagram Relay",
+        "Artisan Street offers this service as a relay and broker for pairing machines and connecting any host without hassle, so you can talk to your machines anywhere in the world, at any time. Artisan Datagram Relay is, to the best of its capabilities, end-to-end encrypted. Artisan Street does not claim this service is trustless.",
+        Some(switch),
+    )];
+    if let Some(quota) = core.account().relay_quota() {
+        let percent = quota.used_percent();
+        rows.push(ui::row(
+            theme,
+            "Monthly transfer",
+            format!(
+                "{} of {} used in {} on the {} plan",
+                relay_bytes(quota.bytes_used),
+                relay_bytes(quota.bytes_limit),
+                quota.period,
+                quota.plan.label(),
+            ),
+            Some(ui::typed(
+                theme,
+                ui::DESC,
+                if percent >= 90 {
+                    Ink::Danger
+                } else {
+                    Ink::Muted
+                },
+                format!("{percent}%"),
+            )),
+        ));
+    }
+    rows
+}
+
+fn relay_bytes(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+    let (unit, name) = if bytes >= GIB {
+        (GIB, "GB")
+    } else {
+        (MIB, "MB")
+    };
+    let tenths = bytes.saturating_mul(10) / unit;
+    format!("{}.{} {name}", tenths / 10, tenths % 10)
+}
+
 fn hosts(
     controller: &SettingsController,
     theme: &ArtisanTheme,
@@ -1035,15 +1092,7 @@ fn hosts(
         theme,
         "Artisan Datagram Relay",
         None,
-        ui::card(
-            theme,
-            vec![ui::row(
-                theme,
-                "Artisan Datagram Relay",
-                "Artisan Street offers this service as a relay and broker for pairing machines and connecting any host without hassle, so you can talk to your machines anywhere in the world, at any time. Artisan Datagram Relay is, to the best of its capabilities, end-to-end encrypted. Artisan Street does not claim this service is trustless.",
-                None,
-            )],
-        ),
+        ui::card(theme, relay_rows(theme, core, emit)),
     );
     let enrolled = core.account().machines();
     let open: Vec<_> = core

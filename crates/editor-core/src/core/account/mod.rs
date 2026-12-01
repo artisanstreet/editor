@@ -10,7 +10,9 @@ use crate::core::{
 };
 pub use artisan_account::browser::Provider;
 use artisan_account::browser::{self, Callback, Handoff, Problem, ReceiveError};
-use artisan_account::network::{AccountProfile, CoreSessionClient, NetworkError, SessionToken};
+use artisan_account::network::{
+    AccountProfile, CoreSessionClient, NetworkError, RelayQuota, SessionToken,
+};
 pub use enrollment::LocalForge;
 use enrollment::{AeBinding, BindForgeError};
 use serde::{Deserialize, Serialize};
@@ -140,7 +142,11 @@ pub enum AccountEvent {
     Synced,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+const fn relay_on_by_default() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize)]
 struct AccountFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base_url: Option<String>,
@@ -148,6 +154,19 @@ struct AccountFile {
     session_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<AccountProfile>,
+    #[serde(default = "relay_on_by_default")]
+    relay_enabled: bool,
+}
+
+impl Default for AccountFile {
+    fn default() -> Self {
+        Self {
+            base_url: None,
+            session_token: None,
+            profile: None,
+            relay_enabled: true,
+        }
+    }
 }
 
 enum SignInStatus {
@@ -175,6 +194,7 @@ enum Message {
     Synced(
         u64,
         Result<AccountProfile, NetworkError>,
+        Option<RelayQuota>,
         tokio::sync::oneshot::Sender<()>,
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
@@ -204,6 +224,8 @@ pub struct Account {
     onboarding: Option<OnboardingRecord>,
     binding: Option<AeBinding>,
     last_error: Option<crate::core::Problem>,
+    relay_enabled: bool,
+    relay_quota: Option<RelayQuota>,
     delivery: Delivery<Message>,
     sign_in: Option<AbortOnDropHandle<()>>,
     sync: Option<AbortOnDropHandle<()>>,
@@ -279,6 +301,8 @@ impl Account {
             onboarding: None,
             binding: None,
             last_error: None,
+            relay_enabled: stored.relay_enabled,
+            relay_quota: None,
             delivery: Delivery::with_order(
                 NonZeroUsize::new(64)
                     .expect("invariant: the account delivery capacity is non-zero"),
@@ -358,6 +382,27 @@ impl Account {
     fn changed(&self) {
         self.events.account(AccountEvent::Changed);
     }
+    #[must_use]
+    pub fn relay_enabled(&self) -> bool {
+        self.relay_enabled
+    }
+    pub fn set_relay_enabled(&mut self, enabled: bool) {
+        if self.relay_enabled == enabled {
+            return;
+        }
+        self.relay_enabled = enabled;
+        if let Err(error) = self.persist() {
+            self.last_error = Some(crate::core::Problem::caused_by(
+                "Couldn't save your Relay preference on this device.",
+                &error,
+            ));
+        }
+        self.changed();
+    }
+    #[must_use]
+    pub fn relay_quota(&self) -> Option<&RelayQuota> {
+        self.relay_quota.as_ref()
+    }
     fn persist(&self) -> Result<(), config_file::WriteConfigError> {
         config_file::write(
             &self.files.dir.join("account.json"),
@@ -365,6 +410,7 @@ impl Account {
                 base_url: Some(self.base_url.clone()),
                 session_token: self.session.as_ref().map(|token| token.as_str().to_owned()),
                 profile: self.profile().cloned(),
+                relay_enabled: self.relay_enabled,
             },
         )
     }
@@ -394,6 +440,7 @@ impl Account {
         self.session = None;
         self.phase = AccountPhase::SignedOut;
         self.onboarding = None;
+        self.relay_quota = None;
         self.sign_in = None;
         self.sync = None;
         self.forge = None;
@@ -592,10 +639,24 @@ impl Account {
             let mut delay = Duration::from_secs(2);
             loop {
                 let result = http.me(&session).await;
+                let quota = match &result {
+                    Ok(_) => match http.relay_quota(&session).await {
+                        Ok(quota) => Some(quota),
+                        Err(error) => {
+                            tracing::warn!(
+                                generation,
+                                error = %::diagnostics::chain(&error),
+                                "couldn't load the Relay quota"
+                            );
+                            None
+                        }
+                    },
+                    Err(_) => None,
+                };
                 let retry = matches!(&result, Err(error) if !is_session_invalid(error));
                 let (applied, acknowledged) = tokio::sync::oneshot::channel();
                 if sender
-                    .send(Message::Synced(generation, result, applied))
+                    .send(Message::Synced(generation, result, quota, applied))
                     .await
                     .is_err()
                 {
@@ -802,7 +863,12 @@ impl Account {
                 self.changed();
                 None
             }
-            Message::Synced(generation, result, applied) if generation == self.sync_generation => {
+            Message::Synced(generation, result, quota, applied)
+                if generation == self.sync_generation =>
+            {
+                if let Some(quota) = quota {
+                    self.relay_quota = Some(quota);
+                }
                 self.synced(result);
                 Some(applied)
             }
