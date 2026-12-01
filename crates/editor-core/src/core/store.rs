@@ -661,10 +661,22 @@ impl Core {
             return;
         }
         let direct = self.dials_directly(id);
+        let account_id = profile.account_id.clone();
         if !direct && !self.account.relay_enabled() {
             return;
         }
-        let account_id = profile.account_id.clone();
+        if !direct
+            && let Err(error) = self
+                .account
+                .pin_machine_key(&machine.id, &machine.public_key.x)
+        {
+            self.dials.insert(id.clone(), Dial::Failed);
+            self.account.report(
+                "Refused to connect: this computer's key changed since you first connected.",
+                &error,
+            );
+            return;
+        }
         let generation = self.dial_generations.entry(id.clone()).or_default();
         *generation += 1;
         let generation = *generation;
