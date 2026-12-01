@@ -484,13 +484,13 @@ fn model_list_pane(
         .child(picker.model_edges.inset_band(
             MODEL_EDGE_TOP,
             editor_ui::scroll_edge::Edge::Top,
-            theme.colors.background,
+            editor_ui::scroll_edge::glass_shadow(theme),
             0.0,
         ))
         .child(picker.model_edges.inset_band(
             MODEL_EDGE_BOTTOM,
             editor_ui::scroll_edge::Edge::Bottom,
-            theme.colors.background,
+            editor_ui::scroll_edge::glass_shadow(theme),
             Radius::Panel.px(),
         ))
         .build()

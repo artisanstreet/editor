@@ -74,13 +74,13 @@ pub fn project_menu(
                     .child(picker.project_edges.inset_band(
                         PROJECT_EDGE_TOP,
                         editor_ui::scroll_edge::Edge::Top,
-                        theme.colors.background,
+                        editor_ui::scroll_edge::glass_shadow(theme),
                         0.0,
                     ))
                     .child(picker.project_edges.inset_band(
                         PROJECT_EDGE_BOTTOM,
                         editor_ui::scroll_edge::Edge::Bottom,
-                        theme.colors.background,
+                        editor_ui::scroll_edge::glass_shadow(theme),
                         0.0,
                     ))
                     .build(),

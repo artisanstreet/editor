@@ -24,6 +24,15 @@ pub enum EdgePaint {
 }
 
 #[must_use]
+pub fn glass_shadow(theme: &super::theme::ArtisanTheme) -> Oklch {
+    let shade = match theme.colors.mode {
+        super::theme::ThemeMode::Light => super::theme::Opacity::ScrollEdgeShadeLight,
+        super::theme::ThemeMode::Dark => super::theme::Opacity::ScrollEdgeShade,
+    };
+    theme.colors.black.at(shade)
+}
+
+#[must_use]
 fn target(hidden: f32) -> f32 {
     (hidden / SCROLL_EDGE_RAMP).clamp(0.0, 1.0)
 }
