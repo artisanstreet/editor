@@ -854,7 +854,7 @@ fn stop_reclaims_undelivered_cancelled_message_and_images_into_empty_composer() 
         composer
             .attachments
             .as_ref()
-            .and_then(|attachments| attachments.ready_hashes()),
+            .and_then(crate::composer::attachment::Attachments::ready_hashes),
         Some(vec![BlobHash("a".repeat(64))])
     );
     assert!(
