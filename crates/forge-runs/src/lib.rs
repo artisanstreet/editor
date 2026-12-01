@@ -60,6 +60,7 @@ use artisan_api::{
 use forge_engines::{Engines, Harness};
 use forge_store::Store;
 use run::Inbound;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
@@ -124,6 +125,8 @@ struct Inner {
     approvals: approvals::OwnApprovals,
     disk: disk::Probe,
     stop_deadline: std::time::Duration,
+    residency: forge_engines::Residency,
+    parked_gateways: Mutex<HashMap<ThreadId, gateway::GatewayPass>>,
 }
 
 struct Surroundings {
@@ -293,6 +296,7 @@ impl Hub {
         let extensions = Extensions::new(store.clone(), engines.clone(), data_dir.clone());
         let mcp = Mcp::new(store.clone());
         let side = side::SideQueries::new(store.clone());
+        let (residency, news) = forge_engines::Residency::channel();
         let hub = Self {
             inner: Arc::new(Inner {
                 generation,
@@ -314,8 +318,11 @@ impl Hub {
                 approvals: approvals::OwnApprovals::default(),
                 disk,
                 stop_deadline,
+                residency,
+                parked_gateways: Mutex::new(HashMap::new()),
             }),
         };
+        hub.hear_residents(news);
         hub.forward_engine_status();
         hub.start_dispatcher();
         hub.start_coordination();
@@ -325,6 +332,78 @@ impl Hub {
     #[must_use]
     pub fn store(&self) -> &Store {
         &self.inner.store
+    }
+
+    fn parked_gateways(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<ThreadId, gateway::GatewayPass>> {
+        self.inner
+            .parked_gateways
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn park_gateway(&self, thread: &ThreadId, pass: gateway::GatewayPass) {
+        self.parked_gateways().insert(thread.clone(), pass);
+    }
+
+    fn unpark_gateway(&self, thread: &ThreadId) {
+        let released = self.parked_gateways().remove(thread);
+        drop(released);
+    }
+
+    fn hear_residents(&self, mut news: mpsc::UnboundedReceiver<forge_engines::ResidentNews>) {
+        let hub = self.clone();
+        self.inner.tasks.spawn(async move {
+            loop {
+                tokio::select! {
+                    () = hub.inner.shutdown.cancelled() => break,
+                    heard = news.recv() => match heard {
+                        Some(heard) => hub.hear(heard).await,
+                        None => break,
+                    },
+                }
+            }
+        });
+    }
+
+    async fn hear(&self, news: forge_engines::ResidentNews) {
+        match news {
+            forge_engines::ResidentNews::Woke { thread } => {
+                let engine = match self.store().thread(&thread).await {
+                    Ok(found) => found
+                        .filter(|found| !found.archived)
+                        .map(|found| found.config.engine),
+                    Err(error) => {
+                        tracing::error!(%thread, "read the thread whose parked session woke: {}", diagnostics::chain(&error));
+                        None
+                    }
+                };
+                if engine != Some(EngineId::Claude) {
+                    tracing::info!(%thread, ?engine, "a parked Claude session woke on a thread that no longer runs Claude; ending it");
+                    (self.inner.harness_for)(EngineId::Claude).release(&thread);
+                    return;
+                }
+                match self.store().request_wake(thread.clone()).await {
+                    Ok(()) => self.resume_pending(),
+                    Err(error) => {
+                        tracing::error!(%thread, "ask for a run to take over the woken session; ending it: {}", diagnostics::chain(&error));
+                        (self.inner.harness_for)(EngineId::Claude).release(&thread);
+                    }
+                }
+            }
+            forge_engines::ResidentNews::Closed { thread, settled } => {
+                self.unpark_gateway(&thread);
+                match self.store().settle_carried(thread.clone(), settled).await {
+                    Ok(changed) => {
+                        tracing::info!(%thread, changed, "settled the work a parked session carried");
+                    }
+                    Err(error) => {
+                        tracing::error!(%thread, "settle the work a parked session carried: {}", diagnostics::chain(&error));
+                    }
+                }
+            }
+        }
     }
 
     #[must_use]

@@ -13,6 +13,7 @@ async fn cancellation_during_turn_start_waits_for_its_id_and_interrupts_it() {
         inbox,
         events,
         cancel: cancel.clone(),
+        residency: crate::Residency::channel().0,
     };
     let harness = super::super::CodexHarness.run(fixture.turn("slow", None), io);
     let running = tokio::spawn(harness);
@@ -58,6 +59,7 @@ async fn an_unconfirmed_interrupt_fails_and_unsubscribes_instead_of_claiming_can
             inbox: peer_inbox,
             events: peer_events,
             cancel: CancellationToken::new(),
+            residency: crate::Residency::channel().0,
         },
     ));
     let (_inputs, inbox) = mpsc::channel(8);
@@ -69,6 +71,7 @@ async fn an_unconfirmed_interrupt_fails_and_unsubscribes_instead_of_claiming_can
             inbox,
             events,
             cancel: cancel.clone(),
+            residency: crate::Residency::channel().0,
         },
     ));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -114,6 +117,7 @@ async fn a_deferred_interrupt_receives_its_full_confirmation_grace() {
         inbox,
         events,
         cancel: cancel.clone(),
+        residency: crate::Residency::channel().0,
     };
     let harness = super::super::CodexHarness.run(fixture.turn("slow", None), io);
     let running = tokio::spawn(harness);

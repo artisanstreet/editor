@@ -1,7 +1,7 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
-fn fake_engine() -> PathBuf {
+pub(super) fn fake_engine() -> PathBuf {
     let test = std::env::current_exe().expect("the test binary has a path");
     let profile = test
         .parent()

@@ -2,16 +2,23 @@
 pub(super) enum Door {
     Open,
     HeldForReply,
-    HeldForBackground,
-    Settling,
+    Parked,
     Closed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Awaiting {
+    #[default]
+    Nothing,
+    Title,
+    Steer,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Session {
     pub in_turn: bool,
-    pub awaiting_input: bool,
     pub background: bool,
+    pub awaiting: Awaiting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,44 +30,44 @@ pub(super) enum Ending {
 impl Door {
     #[must_use]
     pub(super) const fn takes_input(self) -> bool {
-        !matches!(self, Self::Closed)
+        matches!(self, Self::Open | Self::HeldForReply)
     }
 
     #[must_use]
     pub(super) const fn after_result(self, session: Session, ending: Ending) -> Self {
-        match (self, ending, session.background, session.awaiting_input) {
-            (Self::Closed, ..)
-            | (_, Ending::Cancelled, ..)
-            | (_, Ending::Replied, false, false) => Self::Closed,
-            (_, Ending::Replied, true, _) => Self::HeldForBackground,
-            (_, Ending::Replied, false, true) => Self::HeldForReply,
+        match (self, ending) {
+            (Self::Closed, _) | (_, Ending::Cancelled) => Self::Closed,
+            (_, Ending::Replied) => Self::settled(session),
         }
     }
 
     #[must_use]
     pub(super) const fn after_frame(self, session: Session) -> Self {
         match self {
-            Self::Open | Self::Closed => self,
-            Self::HeldForReply | Self::HeldForBackground | Self::Settling if session.background => {
-                Self::HeldForBackground
-            }
-            Self::HeldForReply | Self::HeldForBackground | Self::Settling if session.in_turn => {
-                Self::Open
-            }
-            Self::HeldForReply if session.awaiting_input => Self::HeldForReply,
-            Self::HeldForReply => Self::Closed,
-            Self::HeldForBackground | Self::Settling => Self::Settling,
+            Self::Open | Self::Parked | Self::Closed => self,
+            Self::HeldForReply if session.in_turn => Self::Open,
+            Self::HeldForReply => Self::settled(session),
         }
     }
 
-    #[must_use]
-    pub(super) const fn after_grace(self, session: Session) -> Self {
-        match self.after_frame(session) {
-            Self::Settling if session.awaiting_input => Self::HeldForReply,
-            Self::Settling => Self::Closed,
-            door @ (Self::Open | Self::HeldForReply | Self::HeldForBackground | Self::Closed) => {
-                door
-            }
+    const fn settled(session: Session) -> Self {
+        match session {
+            Session {
+                awaiting: Awaiting::Steer,
+                ..
+            } => Self::HeldForReply,
+            Session {
+                background: true, ..
+            } => Self::Parked,
+            Session {
+                awaiting: Awaiting::Title,
+                ..
+            } => Self::HeldForReply,
+            Session {
+                awaiting: Awaiting::Nothing,
+                background: false,
+                ..
+            } => Self::Closed,
         }
     }
 }

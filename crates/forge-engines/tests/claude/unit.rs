@@ -78,40 +78,60 @@ async fn protocol_output_errors_fail_even_after_a_successful_result() {
     }
 }
 
-#[tokio::test]
-async fn input_stays_open_while_a_background_agent_works() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut turn = super::scenario::turn(dir.path(), "claude-background-agent", &[]);
-    turn.trace_dir = Some(dir.path().join("data/traces"));
-    let mut running = super::scenario::start(turn);
+async fn done(running: &mut super::scenario::Running, what: &str) {
     let outcome = running
-        .outcome(std::time::Duration::from_secs(20))
+        .outcome(test_support::wait::LIVENESS)
         .await
-        .expect("the run ends once the agent reported");
+        .unwrap_or_else(|| panic!("{what}"));
     assert_eq!(
         outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
-        "{outcome:?}"
+        "{what}: {outcome:?}"
     );
-    let traces = dir.path().join("data/traces");
-    let read_traces = || -> String {
-        std::fs::read_dir(&traces)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
-            .collect()
-    };
+}
+
+async fn woke(running: &mut super::scenario::Running, turn: &crate::Turn) {
+    assert_eq!(
+        running.news().await,
+        crate::ResidentNews::Woke {
+            thread: turn.thread_id.clone()
+        },
+        "the parked session asks for a run once Claude starts a turn of its own"
+    );
+}
+
+fn traces(dir: &std::path::Path) -> String {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_background_agent_parks_the_session_and_its_report_wakes_a_new_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut turn = super::scenario::turn(dir.path(), "claude-background-agent", &[]);
+    let trace_dir = dir.path().join("data/traces");
+    turn.trace_dir = Some(trace_dir.clone());
+    let mut parked = super::scenario::start(turn.clone());
+    done(&mut parked, "the reply ends the run while the agent works").await;
+    woke(&mut parked, &turn).await;
+    let mut woken =
+        super::scenario::resume_with(turn.clone(), std::sync::Arc::new(super::WallClock));
+    done(&mut woken, "the woken run ends at the agent's report").await;
     test_support::wait::eventually(
         "the trace to record the exit",
         test_support::wait::LIVENESS,
-        || std::future::ready(read_traces().contains("exited")),
+        || std::future::ready(traces(&trace_dir).contains("exited")),
     )
     .await;
-    let trace = read_traces();
+    let trace = traces(&trace_dir);
     for expected in [
-        "background_tasks_changed",
-        "input stays open for background work (1 background task(s)",
+        "the session parks for background work (1 background task(s)",
+        "Claude started a turn of its own",
+        "a new run takes over the parked session",
         "closing stdin: result (cancelling: false; 0 background task(s)",
         "exited",
     ] {
@@ -154,7 +174,7 @@ impl super::InputGrace for HeldGrace {
 }
 
 #[tokio::test]
-async fn input_stays_open_through_a_long_turn_after_an_agent_reports() {
+async fn a_turn_claude_starts_while_parked_stops_the_close_countdown() {
     let dir = tempfile::tempdir().unwrap();
     let gate_path = dir.path().join("countdown-gate");
     let gate = std::fs::File::create(&gate_path).unwrap();
@@ -165,48 +185,45 @@ async fn input_stays_open_through_a_long_turn_after_an_agent_reports() {
         "claude-long-turn",
         &[("ARTISAN_TEST_COUNTDOWN_GATE", &gate_env)],
     );
-    let traces = dir.path().join("data/traces");
-    turn.trace_dir = Some(traces.clone());
+    let trace_dir = dir.path().join("data/traces");
+    turn.trace_dir = Some(trace_dir.clone());
     let grace = std::sync::Arc::new(HeldGrace::default());
-    let mut running = super::scenario::start_with(turn, std::sync::Arc::<HeldGrace>::clone(&grace));
-    test_support::wait::eventually(
-        "the turn to stop Forge's input countdown",
-        test_support::wait::LIVENESS,
-        || {
-            std::future::ready(
-                std::fs::read_dir(&traces)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .any(|entry| {
-                        std::fs::read_to_string(entry.path()).is_ok_and(|trace| {
-                            trace.contains("a turn started while input was counting down")
-                        })
-                    }),
-            )
-        },
-    )
-    .await;
+    let mut parked =
+        super::scenario::start_with(turn.clone(), std::sync::Arc::<HeldGrace>::clone(&grace));
+    done(&mut parked, "the reply ends the run while the agent works").await;
+    woke(&mut parked, &turn).await;
     assert_eq!(
         grace.started.load(std::sync::atomic::Ordering::SeqCst),
         1,
-        "the agent's report started one input countdown"
+        "the agent's report started one close countdown"
     );
     assert_eq!(
         grace.alive.load(std::sync::atomic::Ordering::SeqCst),
         0,
-        "the countdown outlived the turn that stopped it, so it would close Claude's input mid-turn"
+        "the countdown outlived the turn Claude started, so it would close Claude's input mid-turn"
     );
+    let mut woken =
+        super::scenario::resume_with(turn.clone(), std::sync::Arc::<HeldGrace>::clone(&grace));
+    test_support::wait::eventually(
+        "the woken run to take over the session",
+        test_support::wait::LIVENESS,
+        || {
+            std::future::ready(
+                traces(&trace_dir).contains("a new run takes over the parked session"),
+            )
+        },
+    )
+    .await;
     gate.unlock().unwrap();
-    let outcome = running
-        .outcome(test_support::wait::LIVENESS)
-        .await
-        .expect("the run ends once the second agent reported");
-    assert_eq!(
-        outcome.run_outcome().status(),
-        artisan_api::RunStatus::Done,
-        "{outcome:?}"
-    );
+    done(
+        &mut woken,
+        "the woken turn ends when it launches the next agent",
+    )
+    .await;
+    woke(&mut woken, &turn).await;
+    let mut reported =
+        super::scenario::resume_with(turn.clone(), std::sync::Arc::<HeldGrace>::clone(&grace));
+    done(&mut reported, "the second agent's report ends the last run").await;
 }
 
 #[tokio::test]

@@ -493,6 +493,7 @@ impl Replayed {
                 inbox,
                 events,
                 cancel: tokio_util::sync::CancellationToken::new(),
+                residency: crate::Residency::channel().0,
             },
         ));
         (

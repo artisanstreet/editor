@@ -106,6 +106,7 @@ async fn a_form_reply_opencode_rejects_does_not_mark_the_question_answered() {
         inbox,
         events,
         cancel: tokio_util::sync::CancellationToken::new(),
+        residency: crate::Residency::channel().0,
     };
     let mut decoder = asked("integer");
     let answered = super::handle_input(

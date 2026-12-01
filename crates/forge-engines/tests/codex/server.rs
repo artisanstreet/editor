@@ -8,6 +8,7 @@ async fn run_steering(turn: Turn, steers: &[&str]) -> (crate::Outcome, Vec<Engin
         inbox,
         events,
         cancel: CancellationToken::new(),
+        residency: crate::Residency::channel().0,
     };
     let mut steers = steers.iter();
     let mut out = Vec::new();
@@ -129,6 +130,7 @@ async fn image_steers_during_a_stalled_turn_start_fill_the_queue_and_the_rest_wa
         inbox,
         events,
         cancel: CancellationToken::new(),
+        residency: crate::Residency::channel().0,
     };
     let harness = crate::codex::CodexHarness.run(fixture.turn("hello", None), io);
     let outcome = tokio::time::timeout(Duration::from_secs(20), harness)
@@ -196,6 +198,7 @@ async fn image_steers_while_codex_reads_nothing_stay_within_the_budget_and_the_r
             inbox,
             events,
             cancel: CancellationToken::new(),
+            residency: crate::Residency::channel().0,
         },
     ));
     let mut accepted = Vec::new();
@@ -305,6 +308,7 @@ async fn a_turn_whose_reader_falls_far_behind_codex_still_gets_its_whole_reply()
             inbox,
             events,
             cancel: CancellationToken::new(),
+            residency: crate::Residency::channel().0,
         },
     ));
     let mut streamed = loop {

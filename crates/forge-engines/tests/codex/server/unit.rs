@@ -119,6 +119,7 @@ async fn run_approving(turn: Turn, approve: Option<&str>) -> (crate::Outcome, Ve
         inbox,
         events,
         cancel: CancellationToken::new(),
+        residency: crate::Residency::channel().0,
     };
     let mut out = Vec::new();
     let driven = async {
@@ -162,7 +163,8 @@ fn session(events: &[EngineEvent]) -> String {
             | EngineEvent::Live { .. }
             | EngineEvent::Usage(_)
             | EngineEvent::Commands(_)
-            | EngineEvent::InputAccepted { .. } => None,
+            | EngineEvent::InputAccepted { .. }
+            | EngineEvent::Parked { .. } => None,
         })
         .expect("the run reports its Codex thread")
 }

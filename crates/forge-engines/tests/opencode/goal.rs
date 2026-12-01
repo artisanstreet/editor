@@ -154,6 +154,10 @@ fn only_a_leading_goal_command_is_intercepted() {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scripted server exchange from setting the goal to clearing it"
+)]
 #[tokio::test]
 async fn goal_commands_use_the_native_endpoint_and_clearing_reaches_the_server() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -232,6 +236,7 @@ async fn goal_commands_use_the_native_endpoint_and_clearing_reaches_the_server()
         inbox,
         events,
         cancel: tokio_util::sync::CancellationToken::new(),
+        residency: crate::Residency::channel().0,
     };
     let mut decoder = Decoder::new(Some("root".to_owned()));
     let input = UserInput {

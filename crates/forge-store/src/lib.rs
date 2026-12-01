@@ -60,21 +60,21 @@ pub use error::StorageError;
 pub use feed::Subscription;
 pub use items::{
     AcceptInputsError, Acceptance, AgentByAddressError, AnswerFailure, AnswerQuestionError,
-    AwaitingItemsError, BeginRunError, CancelInputsError, CancelledItemsError,
+    AwaitingItemsError, BeginRunError, CancelInputsError, CancelledItemsError, CarriedItemsError,
     ContinuationChainError, ContinuePendingError, InsertMessageError, ItemByNativeError,
     ItemsPageError, NativeIdError, NextParkedError, PendingInputsError, PendingThreadsError,
     ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError,
     ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
-    SetItemStatusError, SettleAgentError, SettleRunError, SpawnAgentError, SpawnFailure,
-    TakeContinueError, TranscriptPageError, TranscriptRowsError, TurnHoldersError, UnparkError,
-    UpsertItemError, ValidateAnswersError, WorkPageError,
+    SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
+    SpawnFailure, TakeContinueError, TranscriptPageError, TranscriptRowsError, TurnHoldersError,
+    UnparkError, UpsertItemError, ValidateAnswersError, WorkPageError,
 };
 pub use pairing::{
     AddDeviceError, AddPairCodeError, AuthorizeError, CertificateError, Device, DeviceCertificate,
     PairCodeHash, PairCodeState, PairDeviceError, RevokeDeviceError, TouchDeviceError,
 };
 pub use progress::Progress;
-pub use read::{MAX_SEARCH_BYTES, ThreadsPageFailure, WAITING_ITEMS};
+pub use read::{Carried, MAX_SEARCH_BYTES, ThreadsPageFailure, WAITING_ITEMS};
 pub use recall::{
     GrepCursor, GrepCursorError, GrepFailure, GrepField, GrepMatch, GrepPage, GrepQuery, Pacing,
     PrepareIndexError, RecallGrepError, RecallIndex, RecallKind, RecallScope, RecallSearchError,
@@ -152,7 +152,9 @@ const fn park_setting(continuation: artisan_api::Continuation) -> Option<&'stati
     match continuation {
         artisan_api::Continuation::Overloaded => Some(RETRY_WHEN_OVERLOADED_KEY),
         artisan_api::Continuation::UsageLimit => Some(CONTINUE_AFTER_USAGE_LIMIT_KEY),
-        artisan_api::Continuation::Requested | artisan_api::Continuation::Restart => None,
+        artisan_api::Continuation::Requested
+        | artisan_api::Continuation::Restart
+        | artisan_api::Continuation::Background => None,
     }
 }
 

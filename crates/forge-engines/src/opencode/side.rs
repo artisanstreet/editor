@@ -79,6 +79,10 @@ pub(super) async fn side_query(
     query(turn, cancel, false).await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one side query: fork, prompt, then read the stream to its end"
+)]
 async fn query(
     turn: Turn,
     cancel: CancellationToken,
@@ -143,7 +147,8 @@ async fn query(
                         | EngineEvent::Status { .. }
                         | EngineEvent::Live { .. }
                         | EngineEvent::Commands(_)
-                        | EngineEvent::InputAccepted { .. } => {}
+                        | EngineEvent::InputAccepted { .. }
+                        | EngineEvent::Parked { .. } => {}
                         }
                     }
                     if decoder.idle() {

@@ -278,6 +278,7 @@ pub enum Continuation {
     Restart,
     Overloaded,
     UsageLimit,
+    Background,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

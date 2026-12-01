@@ -64,7 +64,8 @@ impl Citations {
                     | EngineEvent::Live { .. }
                     | EngineEvent::Usage(_)
                     | EngineEvent::Commands(_)
-                    | EngineEvent::InputAccepted { .. } => {}
+                    | EngineEvent::InputAccepted { .. }
+                    | EngineEvent::Parked { .. } => {}
                 }
                 Some(event)
             })

@@ -30,24 +30,37 @@ async fn a_turn_ends_when_claude_replays_queued_messages_as_one() {
 }
 
 #[tokio::test]
-async fn a_steer_is_answered_while_a_monitor_outlives_the_reply() {
+async fn a_message_after_a_parked_reply_reaches_the_session_whose_monitor_still_runs() {
     let dir = tempfile::tempdir().unwrap();
-    let mut running = scenario::start_with(
-        scenario::turn(dir.path(), "claude-monitor-steer", &[]),
-        std::sync::Arc::new(scenario::Elapsed),
+    let turn = scenario::turn(dir.path(), "claude-monitor-steer", &[]);
+    let mut parked = scenario::start_with(turn.clone(), std::sync::Arc::new(scenario::Elapsed));
+    let outcome = parked
+        .outcome(Duration::from_secs(10))
+        .await
+        .expect("the reply ends the run although the monitor runs on");
+    assert_eq!(
+        outcome.run_outcome().status(),
+        RunStatus::Done,
+        "{:?}",
+        outcome.error()
     );
     let replied = dir.path().join("replied");
     test_support::wait::eventually(
-        "the first reply to be handled",
+        "the parked session to answer Claude's sync",
         test_support::wait::LIVENESS,
         || std::future::ready(replied.exists()),
     )
     .await;
-    running.steer("change course").await;
-    let outcome = running
+    let mut next = turn;
+    next.input = crate::UserInput {
+        text: "change course".to_owned(),
+        ..crate::UserInput::default()
+    };
+    let mut adopting = scenario::start_with(next, std::sync::Arc::new(scenario::Elapsed));
+    let outcome = adopting
         .outcome(Duration::from_secs(10))
         .await
-        .expect("the run ends once the steer is answered and the monitor is gone");
+        .expect("the next message's run ends at its reply");
     assert_eq!(
         outcome.run_outcome().status(),
         RunStatus::Done,
@@ -55,13 +68,17 @@ async fn a_steer_is_answered_while_a_monitor_outlives_the_reply() {
         outcome.error()
     );
     assert!(
+        std::fs::read_to_string(dir.path().join("steer"))
+            .unwrap()
+            .contains("change course"),
+        "the message reaches the session that still runs the monitor"
+    );
+    assert!(
         !dir.path().join("input_closed_under_the_monitor").exists(),
         "input must stay open while the monitor runs"
     );
     assert!(
-        std::fs::read_to_string(dir.path().join("steer"))
-            .unwrap()
-            .contains("change course"),
-        "the steer reaches the running session"
+        matches!(adopting.news().await, crate::ResidentNews::Closed { .. }),
+        "the session closes once the monitor is gone"
     );
 }

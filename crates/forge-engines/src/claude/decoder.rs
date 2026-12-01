@@ -252,18 +252,10 @@ impl ClaudeDecoder {
         {
             return Err(DecodeError::NoMessageId);
         }
-        let waited = self.waiting_on_background();
         let events = self.feed_raw(&frame)?;
         let events = self.reasoning_summary.normalize(events, true);
-        let mut events = crate::retained::settle(self, events);
+        let events = crate::retained::settle(self, events);
         self.retire_settled();
-        let waiting = self.waiting_on_background();
-        if waited != waiting {
-            events.push(EngineEvent::background_wait(
-                artisan_api::EngineId::Claude,
-                waiting,
-            ));
-        }
         Ok(events)
     }
 
@@ -468,8 +460,30 @@ impl ClaudeDecoder {
     }
 
     #[must_use]
-    pub(crate) fn awaiting_input(&self) -> bool {
-        !self.replays.is_empty() || matches!(self.title, Title::Requested)
+    pub(crate) fn steering(&self) -> bool {
+        !self.replays.is_empty()
+    }
+
+    #[must_use]
+    pub(crate) const fn titling(&self) -> bool {
+        matches!(self.title, Title::Requested)
+    }
+
+    #[must_use]
+    pub(crate) const fn result_arrived(&self) -> bool {
+        matches!(self.result, TurnResult::Arrived(_))
+    }
+
+    #[must_use]
+    pub(crate) fn live_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .tools
+            .values()
+            .filter(|tool| !tool.status.is_terminal())
+            .map(|tool| tool.key.clone())
+            .collect();
+        keys.sort();
+        keys
     }
 
     #[must_use]
@@ -505,10 +519,6 @@ impl ClaudeDecoder {
                 "request": { "subtype": "interrupt" },
             })
         })
-    }
-
-    const fn waiting_on_background(&self) -> bool {
-        !self.in_turn() && self.background > 0
     }
 
     pub(crate) fn take_result_seen(&mut self) -> bool {

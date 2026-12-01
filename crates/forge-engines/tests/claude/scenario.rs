@@ -1,5 +1,7 @@
 use super::{ClaudeHarness, InputGrace, WallClock};
-use crate::{Harness as _, Input, Outcome, RunIo, Turn, UserInput, fake_engine};
+use crate::{
+    Harness as _, Input, Outcome, Residency, ResidentNews, RunIo, Turn, UserInput, fake_engine,
+};
 use artisan_api::{EngineConfig, EngineId, ThreadId};
 use std::path::Path;
 use std::time::Duration;
@@ -9,7 +11,12 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) fn turn(dir: &Path, scenario: &str, env: &[(&str, &str)]) -> Turn {
     Turn {
-        thread_id: ThreadId::from("thread"),
+        thread_id: ThreadId::from(
+            dir.file_name()
+                .expect("a scenario runs in its own temporary folder")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         engine: EngineId::Claude,
         binary: fake_engine::binary(),
         home: dir.join("data/engines/claude/home"),
@@ -30,6 +37,7 @@ pub(super) struct Running {
     inputs: mpsc::Sender<Input>,
     cancel: CancellationToken,
     drained: JoinHandle<()>,
+    news: mpsc::UnboundedReceiver<ResidentNews>,
 }
 
 impl Running {
@@ -55,6 +63,13 @@ impl Running {
     pub(super) async fn drained(self) {
         self.drained.await.unwrap();
     }
+
+    pub(super) async fn news(&mut self) -> ResidentNews {
+        tokio::time::timeout(test_support::wait::LIVENESS, self.news.recv())
+            .await
+            .expect("the parked session reports within the liveness bound")
+            .expect("the parked session's news channel stays open")
+    }
 }
 
 #[derive(Debug)]
@@ -75,22 +90,36 @@ pub(super) fn start(turn: Turn) -> Running {
 }
 
 pub(super) fn start_with(turn: Turn, grace: std::sync::Arc<dyn InputGrace>) -> Running {
+    launch(turn, grace, false)
+}
+
+pub(super) fn resume_with(turn: Turn, grace: std::sync::Arc<dyn InputGrace>) -> Running {
+    launch(turn, grace, true)
+}
+
+fn launch(turn: Turn, grace: std::sync::Arc<dyn InputGrace>, woken: bool) -> Running {
     let (inputs, inbox) = mpsc::channel(8);
     let (events, mut received) = mpsc::channel(256);
+    let (residency, news) = Residency::channel();
     let cancel = CancellationToken::new();
-    let outcome = tokio::spawn(ClaudeHarness::new(grace).run(
-        turn,
-        RunIo {
-            inbox,
-            events,
-            cancel: cancel.clone(),
-        },
-    ));
+    let io = RunIo {
+        inbox,
+        events,
+        cancel: cancel.clone(),
+        residency,
+    };
+    let harness = ClaudeHarness::new(grace);
+    let outcome = tokio::spawn(if woken {
+        harness.resume(turn, io)
+    } else {
+        harness.run(turn, io)
+    });
     let drained = tokio::spawn(async move { while received.recv().await.is_some() {} });
     Running {
         outcome,
         inputs,
         cancel,
         drained,
+        news,
     }
 }

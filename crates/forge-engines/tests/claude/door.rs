@@ -1,9 +1,9 @@
-use super::door::{Door, Ending, Session};
+use super::door::{Awaiting, Door, Ending, Session};
 
 const IDLE: Session = Session {
     in_turn: false,
-    awaiting_input: false,
     background: false,
+    awaiting: Awaiting::Nothing,
 };
 const BACKGROUND: Session = Session {
     background: true,
@@ -11,6 +11,14 @@ const BACKGROUND: Session = Session {
 };
 const IN_TURN: Session = Session {
     in_turn: true,
+    ..IDLE
+};
+const STEERING: Session = Session {
+    awaiting: Awaiting::Steer,
+    ..IDLE
+};
+const TITLING: Session = Session {
+    awaiting: Awaiting::Title,
     ..IDLE
 };
 
@@ -33,83 +41,61 @@ fn a_plain_reply_closes_input_at_once() {
 }
 
 #[test]
-fn background_work_keeps_input_open_so_agents_live_and_steers_land() {
-    let waiting = Door::Open.after_result(BACKGROUND, Ending::Replied);
+fn a_reply_with_background_work_ends_the_turn_and_parks_the_session() {
+    let parked = Door::Open.after_result(BACKGROUND, Ending::Replied);
     assert_eq!(
-        waiting,
-        Door::HeldForBackground,
-        "a monitor, shell or agent outlives the reply"
+        parked,
+        Door::Parked,
+        "a monitor, shell or agent outlives the reply, so the session parks instead of holding the run"
     );
-    assert!(waiting.takes_input(), "a steer can still be written");
+    assert!(
+        !parked.takes_input(),
+        "a parked session takes its next message in the run that adopts it"
+    );
     assert_eq!(
-        waiting.after_frame(Session {
+        parked.after_frame(IN_TURN),
+        Door::Parked,
+        "parking is final for this run"
+    );
+}
+
+#[test]
+fn a_steer_already_written_is_answered_before_the_session_parks() {
+    let held = Door::Open.after_result(
+        Session {
+            background: true,
+            awaiting: Awaiting::Steer,
+            ..IDLE
+        },
+        Ending::Replied,
+    );
+    assert_eq!(
+        held,
+        Door::HeldForReply,
+        "the steer's turn belongs to this run"
+    );
+    assert_eq!(
+        held.after_frame(Session {
             in_turn: true,
-            ..BACKGROUND
+            background: true,
+            ..IDLE
         }),
-        Door::HeldForBackground,
-        "the steer's own turn runs with the job still alive"
-    );
-    assert_eq!(
-        waiting.after_result(BACKGROUND, Ending::Replied),
-        Door::HeldForBackground,
-        "the steer's reply does not end the wait"
-    );
-}
-
-#[test]
-fn the_last_job_ending_gives_its_report_time_to_start_a_turn() {
-    let settling = Door::HeldForBackground.after_frame(IDLE);
-    assert_eq!(settling, Door::Settling, "input stays open for the report");
-    assert_eq!(
-        settling.after_frame(IN_TURN),
         Door::Open,
-        "the report's turn decides at its own reply"
+        "the steer started its turn"
     );
     assert_eq!(
-        settling.after_frame(BACKGROUND),
-        Door::HeldForBackground,
-        "new work cancels the countdown"
-    );
-    assert_eq!(
-        settling.after_grace(IDLE),
-        Door::Closed,
-        "no report came: the session is over"
-    );
-}
-
-#[test]
-fn the_countdown_never_closes_input_under_a_running_turn() {
-    let long_turn = Door::Settling.after_frame(IN_TURN);
-    assert_eq!(
-        long_turn.after_grace(IN_TURN),
-        Door::Open,
-        "a turn that outlasts the countdown may still start an agent"
-    );
-    assert_eq!(
-        long_turn.after_result(BACKGROUND, Ending::Replied),
-        Door::HeldForBackground,
-        "the agent that turn started keeps input open"
-    );
-    assert_eq!(
-        Door::HeldForBackground.after_frame(IN_TURN),
-        Door::Open,
-        "work ending mid-turn leaves the decision to that turn's reply"
+        held.after_frame(BACKGROUND),
+        Door::Parked,
+        "a steer that started no turn leaves the jobs to the parked session"
     );
 }
 
 #[test]
 fn a_reply_waits_for_a_steer_or_title_already_on_its_way() {
-    let pending = Session {
-        awaiting_input: true,
-        ..IDLE
-    };
-    let held = Door::Open.after_result(pending, Ending::Replied);
+    let held = Door::Open.after_result(STEERING, Ending::Replied);
     assert_eq!(held, Door::HeldForReply, "the steer was already written");
     assert_eq!(
-        held.after_frame(Session {
-            awaiting_input: true,
-            ..IDLE
-        }),
+        held.after_frame(STEERING),
         Door::HeldForReply,
         "still unanswered"
     );
@@ -119,27 +105,40 @@ fn a_reply_waits_for_a_steer_or_title_already_on_its_way() {
         "the steer started a turn"
     );
     assert_eq!(
+        Door::Open.after_result(TITLING, Ending::Replied),
+        Door::HeldForReply,
+        "the title answer is waited for"
+    );
+    assert_eq!(
         held.after_frame(IDLE),
         Door::Closed,
         "a title answer starts no turn, so nothing else would close input"
     );
+}
+
+#[test]
+fn a_pending_title_does_not_hold_a_run_whose_jobs_outlive_it() {
     assert_eq!(
-        Door::Settling.after_grace(Session {
-            awaiting_input: true,
-            ..IDLE
-        }),
-        Door::HeldForReply,
-        "a steer written during the countdown is waited for"
+        Door::Open.after_result(
+            Session {
+                background: true,
+                awaiting: Awaiting::Title,
+                ..IDLE
+            },
+            Ending::Replied
+        ),
+        Door::Parked,
+        "the title answer reaches the parked session"
     );
 }
 
 #[test]
 fn a_cancelled_turn_closes_input_whatever_is_running() {
     assert_eq!(
-        Door::HeldForBackground.after_result(
+        Door::HeldForReply.after_result(
             Session {
-                awaiting_input: true,
                 background: true,
+                awaiting: Awaiting::Steer,
                 ..IDLE
             },
             Ending::Cancelled

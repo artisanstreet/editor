@@ -170,6 +170,49 @@ pub(crate) fn background_agent() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+pub(crate) fn background_shell() -> ExitCode {
+    read_line();
+    if read_line().is_some_and(|line| line.contains("generate_session_title")) {
+        emit(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"artisan-title","response":{"title":"Render"}}}"#,
+        );
+    }
+    emit(REPLAYED);
+    emit(INIT);
+    emit(
+        r#"{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"bash1","name":"Bash","input":{"command":"render --all","run_in_background":true}}]}}"#,
+    );
+    emit(
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"bash1","content":"Command running in background with ID: b1"}]}}"#,
+    );
+    emit(
+        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash"}]}"#,
+    );
+    emit(
+        r#"{"type":"assistant","message":{"id":"m2","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"The render runs in the background."}]}}"#,
+    );
+    emit(
+        r#"{"type":"result","subtype":"success","result":"The render runs in the background.","usage":{}}"#,
+    );
+    let input = follow_input();
+    let job_ends = std::env::var_os("ARTISAN_TEST_JOB_GATE")
+        .expect("a background shell waits at ARTISAN_TEST_JOB_GATE");
+    std::fs::File::open(job_ends)
+        .and_then(|gate| gate.lock_shared())
+        .expect("the test opens the job's gate when the job should end");
+    emit(
+        r#"{"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"bash1","status":"completed"}"#,
+    );
+    emit(NO_BACKGROUND);
+    emit(
+        r#"{"type":"assistant","message":{"id":"m3","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"The render finished."}]}}"#,
+    );
+    emit(r#"{"type":"result","subtype":"success","result":"The render finished.","usage":{}}"#);
+    while input.recv().is_ok() {}
+    touch("input_closed");
+    ExitCode::SUCCESS
+}
+
 pub(crate) fn long_turn() -> ExitCode {
     read_line();
     emit(REPLAYED);
