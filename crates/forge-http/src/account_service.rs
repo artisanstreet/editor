@@ -15,14 +15,6 @@ fn relay_url() -> Option<String> {
     )
 }
 
-fn core_issuer() -> String {
-    std::env::var("AST_CORE_ISSUER")
-        .ok()
-        .map(|issuer| issuer.trim().to_owned())
-        .filter(|issuer| !issuer.is_empty())
-        .unwrap_or_else(|| crate::core::core_base_url(None).trim().to_owned())
-}
-
 pub(crate) async fn run(
     data_dir: PathBuf,
     app: crate::routes::App,
@@ -72,23 +64,15 @@ pub(crate) async fn run(
 enum RelayLoopError {
     #[error(transparent)]
     Core(#[from] crate::core::BuildCoreClientError),
-    #[error(transparent)]
-    Verifier(#[from] crate::account_auth::BuildVerifierError),
 }
 
 #[derive(Debug, thiserror::Error)]
 enum RelayTurnError {
-    #[error("issue a Relay grant for machine {machine}")]
-    Grant {
+    #[error("issue a Relay ticket for machine {machine}")]
+    Ticket {
         machine: String,
         #[source]
         source: crate::core::CoreCallError,
-    },
-    #[error("read the id of machine {machine}'s Relay grant")]
-    GrantId {
-        machine: String,
-        #[source]
-        source: artisan_account::UnverifiedGrantError,
     },
     #[error(transparent)]
     Serve(#[from] crate::relay::ServeChannelError),
@@ -104,13 +88,6 @@ async fn relay_loop(
 ) -> Result<(), RelayLoopError> {
     let core_base_url = crate::core::core_base_url(None);
     let client = crate::core::CoreClient::new(&core_base_url)?;
-    let verifier = std::sync::Arc::new(crate::account_auth::GrantVerifier::new(
-        &format!(
-            "{}/.well-known/jwks.json",
-            core_base_url.trim_end_matches('/')
-        ),
-        &core_issuer(),
-    )?);
     let ws_url = format!(
         "{}/v1/route/{account_id}/{machine_id}",
         relay_base_url.trim_end_matches('/')
@@ -121,9 +98,7 @@ async fn relay_loop(
     let mut failing = false;
     while !shutdown.is_cancelled() {
         let started = tokio::time::Instant::now();
-        let turn = relay_turn(
-            &client, &ws_url, machine_id, account_id, secret, &verifier, &app,
-        );
+        let turn = relay_turn(&client, &ws_url, machine_id, account_id, secret, &app);
         let result = tokio::select! {
             result = turn => result,
             () = shutdown.cancelled() => return Ok(()),
@@ -163,40 +138,24 @@ async fn relay_turn(
     machine_id: &str,
     account_id: &str,
     secret: &[u8; 32],
-    verifier: &std::sync::Arc<crate::account_auth::GrantVerifier>,
     app: &crate::routes::App,
 ) -> Result<(), RelayTurnError> {
     let issued = client
-        .issue_machine_grant(
-            machine_id,
-            secret,
-            "ast-relay",
-            &["relay:connect"],
-            300,
-            Some(machine_id),
-        )
+        .issue_relay_ticket(machine_id, secret)
         .await
-        .map_err(|source| RelayTurnError::Grant {
+        .map_err(|source| RelayTurnError::Ticket {
             machine: machine_id.to_owned(),
             source,
         })?;
-    let jti = artisan_account::unverified_jti(&issued.token).map_err(|source| {
-        RelayTurnError::GrantId {
-            machine: machine_id.to_owned(),
-            source,
-        }
-    })?;
-    crate::relay::serve_channel(
-        ws_url.to_owned(),
-        issued.token,
-        jti,
-        *secret,
-        *secret,
-        account_id.to_owned(),
-        machine_id.to_owned(),
-        std::sync::Arc::clone(verifier),
-        app.clone(),
-    )
+    crate::relay::serve_channel(crate::relay::Tunnel {
+        ws_url: ws_url.to_owned(),
+        ticket: issued.ticket,
+        machine_secret: *secret,
+        account: account_id.to_owned(),
+        machine: machine_id.to_owned(),
+        core: client.clone(),
+        app: app.clone(),
+    })
     .await?;
     Ok(())
 }

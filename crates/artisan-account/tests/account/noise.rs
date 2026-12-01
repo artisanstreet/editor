@@ -22,7 +22,6 @@ const INIT_STATIC: [u8; 32] = [0x11; 32];
 const RESP_STATIC: [u8; 32] = [0x22; 32];
 const CNF_INIT: [u8; 32] = [0x33; 32];
 const CNF_RESP: [u8; 32] = [0x44; 32];
-const GRANT_JWT: &[u8] = b"test-grant.jwt.body";
 
 fn shake(init: &mut NoiseChannel, resp: &mut NoiseChannel) -> Result<(), NoiseError> {
     let mut m1 = Vec::new();
@@ -50,11 +49,14 @@ fn shaken() -> (NoiseChannel, NoiseChannel) {
 
 fn open_pair() -> (NoiseChannel, NoiseChannel) {
     let (mut init, mut resp) = shaken();
-    let c1 = init.emit_initiator_confirm(&CNF_INIT, GRANT_JWT).unwrap();
+    let c1 = init.emit_initiator_confirm(&CNF_INIT).unwrap();
     let parsed = resp.receive_initiator_confirm(&c1).unwrap();
-    assert_eq!(parsed.jwt(), GRANT_JWT, "grant travels in the confirm");
-    resp.accept_initiator_confirm(&cnf_public(&CNF_INIT), &parsed)
-        .unwrap();
+    assert_eq!(
+        parsed.client_key(),
+        &cnf_public(&CNF_INIT),
+        "client key travels in the confirm"
+    );
+    resp.accept_initiator_confirm(&parsed).unwrap();
     let c2 = resp.emit_responder_confirm(&CNF_RESP).unwrap();
     init.receive_responder_confirm(&c2, &cnf_public(&CNF_RESP))
         .unwrap();
@@ -102,7 +104,7 @@ fn replay_destroys_the_session() {
 #[test]
 fn tampered_confirm_is_rejected() {
     let (mut init, mut resp) = shaken();
-    let mut c1 = init.emit_initiator_confirm(&CNF_INIT, GRANT_JWT).unwrap();
+    let mut c1 = init.emit_initiator_confirm(&CNF_INIT).unwrap();
     let last = c1.len() - 1;
     c1[last] ^= 0x01;
     assert!(
@@ -113,13 +115,17 @@ fn tampered_confirm_is_rejected() {
 }
 
 #[test]
-fn wrong_binding_key_is_rejected() {
+fn a_confirm_naming_a_key_other_than_its_signer_is_rejected() {
     let (mut init, mut resp) = shaken();
-    let c1 = init.emit_initiator_confirm(&CNF_INIT, GRANT_JWT).unwrap();
+    let c1 = init.emit_initiator_confirm(&CNF_INIT).unwrap();
     let parsed = resp.receive_initiator_confirm(&c1).unwrap();
+    let impostor = InitiatorConfirm {
+        client_key: cnf_public(&[0x09; 32]),
+        signature: parsed.signature,
+    };
     assert!(
-        resp.accept_initiator_confirm(&[0x09; 32], &parsed).is_err(),
-        "wrong key accepted"
+        resp.accept_initiator_confirm(&impostor).is_err(),
+        "a confirm signed by another key was accepted"
     );
     assert_eq!(
         resp.phase(),
@@ -207,14 +213,8 @@ fn relay_vectors_reproduce_byte_exact() {
         Some(&[0x33; 32]),
     )
     .unwrap();
-    let mut resp = NoiseChannel::build(
-        false,
-        &RESP_STATIC,
-        Some(init_pub),
-        ctx.clone(),
-        Some(&[0x44; 32]),
-    )
-    .unwrap();
+    let mut resp =
+        NoiseChannel::build(false, &RESP_STATIC, Some(init_pub), ctx, Some(&[0x44; 32])).unwrap();
     let mut m1 = Vec::new();
     init.next_handshake_message(&mut m1).unwrap();
     assert_eq!(hex::encode(&m1), field("m1"), "m1");
@@ -228,41 +228,19 @@ fn relay_vectors_reproduce_byte_exact() {
     assert_eq!(hex::encode(&m3), field("m3"), "m3");
     resp.receive_handshake_message(&m3).unwrap();
 
-    let grant_jwt = field("grant_jwt");
-    let c1 = init
-        .emit_initiator_confirm(&[0x55; 32], grant_jwt.as_bytes())
-        .unwrap();
+    let c1 = init.emit_initiator_confirm(&[0x55; 32]).unwrap();
     assert_eq!(
         hex::encode(&c1),
         field("confirm_init_ct"),
         "initiator confirm"
     );
     let parsed = resp.receive_initiator_confirm(&c1).unwrap();
-    let issuer: [u8; 32] = {
-        use base64::Engine as _;
-        base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(fixture["jwks"]["keys"][0]["x"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap()
-    };
-    let params = crate::grant::VerifyParams {
-        expected_iss: "https://core.test/ast".into(),
-        expected_aud: crate::grant::AUD_RELAY.into(),
-        max_ttl_s: crate::GRANT_MAX_TTL_S,
-        expected_sub: ctx.account.clone(),
-        expected_mid: ctx.machine,
-        now_sec: 2_000_000_000,
-    };
-    let claims = crate::grant::parse_and_verify_jwt(
-        std::str::from_utf8(parsed.jwt()).unwrap(),
-        &issuer,
-        &params,
-    )
-    .unwrap();
-    let cnf = crate::grant::cnf_public_key(&claims).unwrap();
-    assert_eq!(hex::encode(cnf), field("init_cnf_pub"), "grant cnf");
-    resp.accept_initiator_confirm(&cnf, &parsed).unwrap();
+    assert_eq!(
+        hex::encode(parsed.client_key()),
+        field("init_cnf_pub"),
+        "client key"
+    );
+    resp.accept_initiator_confirm(&parsed).unwrap();
 
     let c2 = resp.emit_responder_confirm(&[0x66; 32]).unwrap();
     assert_eq!(

@@ -1,7 +1,7 @@
 pub mod browser;
 mod enrollment;
 mod frames;
-mod grant;
+mod ids;
 mod machine_file;
 mod machine_proof;
 pub mod network;
@@ -15,14 +15,8 @@ pub use enrollment::{
     normalise_code, sign_enrollment_proof, verify_enrollment_proof,
 };
 pub use frames::{
-    AckFrame, AuthenticateFrame, ChallengeFrame, ChannelClosedFrame, ChannelOpenedFrame,
-    ClientFrame, CloseFrame, DataFrame, ErrorFrame, HelloFrame, OpenFrame, PingFrame, PongFrame,
-    PresenceFrame, ReadyFrame, ServerFrame, read_server_frame,
-};
-pub use grant::{
-    AUD_RELAY, Aud, CnfHolder, CnfJwk, CnfKeyError, GrantClaims, GrantError, Role, Scope,
-    UnverifiedGrantError, VerifyParams, cnf_public_key, is_account_id, is_machine_id,
-    parse_and_verify_jwt, unverified_jti, unverified_kid,
+    AuthenticateFrame, ChannelId, Frame, FrameError, FrameKind, HelloFrame, RelayErrorCode,
+    RelayRole, ServerFrame,
 };
 pub use machine_file::{KeyProblem, MachineAccount, MachineFileError};
 pub use machine_proof::{
@@ -31,8 +25,6 @@ pub use machine_proof::{
 };
 pub use network::{AccountProfile, CoreSessionClient, SessionToken};
 pub use noise::{ChannelCtx, InitiatorConfirm, NoiseChannel, NoiseError, NoiseFailure, Phase};
-pub use pop::pop_sign;
+pub use pop::sign_relay_admission;
 
-const PROTOCOL_VERSION: u32 = 1;
-
-pub const GRANT_MAX_TTL_S: i64 = 300;
+pub const PROTOCOL_VERSION: u32 = 1;

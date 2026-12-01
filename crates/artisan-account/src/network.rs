@@ -151,6 +151,25 @@ impl RelayQuota {
     }
 }
 
+#[derive(Serialize)]
+struct RelayTicketRequest {
+    #[serde(rename = "machineId")]
+    machine_id: String,
+    #[serde(rename = "cnfPubX")]
+    cnf_pub_x: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct RelayTicket {
+    pub ticket: String,
+}
+
+impl std::fmt::Debug for RelayTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RelayTicket(redacted)")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProfile {
     pub account_id: String,
@@ -176,38 +195,6 @@ struct AccountDetails {
 #[serde(deny_unknown_fields)]
 pub struct ClaimRequest {
     code: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GrantIssueRequest {
-    pub audience: String,
-    pub scope: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "ttlSeconds"
-    )]
-    pub ttl_seconds: Option<u32>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "targetMachineId"
-    )]
-    pub target_machine_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cnf: Option<Jwk>,
-}
-
-#[derive(Clone, Deserialize)]
-pub struct GrantToken {
-    pub token: String,
-}
-
-impl std::fmt::Debug for GrantToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("GrantToken(redacted)")
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -466,27 +453,20 @@ impl CoreSessionClient {
         Ok(())
     }
 
-    pub async fn issue_editor_grant(
+    pub async fn issue_relay_ticket(
         &self,
         session: &SessionToken,
         target_machine_id: &str,
         cnf_x_b64u: &str,
-    ) -> Result<GrantToken, NetworkError> {
+    ) -> Result<RelayTicket, NetworkError> {
         self.post(
-            "/v1/grants/issue",
-            &GrantIssueRequest {
-                audience: "ast-relay".to_owned(),
-                scope: vec!["relay:connect".to_owned(), "forge:execute".to_owned()],
-                ttl_seconds: Some(300),
-                target_machine_id: Some(target_machine_id.to_owned()),
-                cnf: Some(Jwk {
-                    kty: "OKP".to_owned(),
-                    crv: "Ed25519".to_owned(),
-                    x: cnf_x_b64u.to_owned(),
-                }),
+            "/v1/relay/ticket",
+            &RelayTicketRequest {
+                machine_id: target_machine_id.to_owned(),
+                cnf_pub_x: cnf_x_b64u.to_owned(),
             },
             Some(session),
-            "prepare the Relay connection",
+            "issue the Relay admission ticket",
         )
         .await
     }

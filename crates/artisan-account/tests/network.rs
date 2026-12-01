@@ -1,8 +1,6 @@
 #![cfg(test)]
 
-use artisan_account::network::{
-    AccountProfile, CoreSessionClient, GrantIssueRequest, Jwk, PlanTier, SessionToken,
-};
+use artisan_account::network::{AccountProfile, CoreSessionClient, PlanTier, SessionToken};
 use axum::http::{HeaderMap, StatusCode, Uri, header::AUTHORIZATION};
 use axum::routing::get;
 use std::sync::{Arc, Mutex};
@@ -104,43 +102,52 @@ fn session_token_never_prints() {
     assert_eq!(token.as_str(), "STUB-SESSION-SECRET");
 }
 
-#[test]
-fn grant_issue_body_matches_core_shape() {
-    let request = GrantIssueRequest {
-        audience: "ast-relay".to_owned(),
-        scope: vec!["relay:connect".to_owned(), "forge:execute".to_owned()],
-        ttl_seconds: Some(300),
-        target_machine_id: Some("mch_11111111111111111111111111".to_owned()),
-        cnf: Some(Jwk {
-            kty: "OKP".to_owned(),
-            crv: "Ed25519".to_owned(),
-            x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
-        }),
-    };
-    let body = serde_json::to_value(&request).expect("encode");
-    assert_eq!(
-        body,
-        serde_json::json!({
-            "audience": "ast-relay",
-            "scope": ["relay:connect", "forge:execute"],
-            "ttlSeconds": 300,
-            "targetMachineId": "mch_11111111111111111111111111",
-            "cnf": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            },
-        })
-    );
-    assert!(body["cnf"].get("jwk").is_none(), "{body}");
-}
+type SeenTicketRequest = Arc<Mutex<Option<(bool, serde_json::Value)>>>;
 
-#[test]
-fn a_logged_grant_never_shows_its_token() {
-    let grant: artisan_account::network::GrantToken =
-        serde_json::from_value(serde_json::json!({ "token": "grant-secret-7f3a" })).unwrap();
-    let logged = format!("{grant:?}");
-    assert!(!logged.contains("grant-secret-7f3a"), "{logged}");
+#[tokio::test]
+async fn a_relay_ticket_is_asked_for_the_target_machine_and_key_and_never_logged() {
+    let seen: SeenTicketRequest = Arc::default();
+    let router = axum::Router::new()
+        .route(
+            "/v1/relay/ticket",
+            axum::routing::post(
+                move |axum::extract::State(seen): axum::extract::State<SeenTicketRequest>,
+                      headers: HeaderMap,
+                      axum::Json(body): axum::Json<serde_json::Value>| async move {
+                    *seen.lock().unwrap() = Some((authorized(&headers), body));
+                    axum::Json(serde_json::json!({
+                        "ticket": "rtk_secret-7f3a",
+                        "expires_at": "2026-11-30T12:00:30.000Z",
+                        "relay_url": "wss://relay.test",
+                        "quota": {"plan": "free"},
+                    }))
+                },
+            ),
+        )
+        .with_state(Arc::clone(&seen));
+    let server = StubServer::serve(router).await;
+    let ticket = CoreSessionClient::new(server.url())
+        .unwrap()
+        .issue_relay_ticket(
+            &SessionToken::new("session".into()),
+            "mch_11111111111111111111111111",
+            "client-key-x",
+        )
+        .await
+        .unwrap();
+    assert_eq!(ticket.ticket, "rtk_secret-7f3a");
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        Some((
+            true,
+            serde_json::json!({
+                "machineId": "mch_11111111111111111111111111",
+                "cnfPubX": "client-key-x",
+            })
+        ))
+    );
+    let logged = format!("{ticket:?}");
+    assert!(!logged.contains("rtk_secret-7f3a"), "{logged}");
 }
 
 #[tokio::test]

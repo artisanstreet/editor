@@ -1093,7 +1093,7 @@ impl ForgeClient {
             &ctx.relay_base_url,
             &request.account_id,
             &request.machine_id,
-            &request.grant_jwt,
+            &request.ticket,
             &request.cnf_secret,
             &request.forge_ed25519_b64u,
             ctx.core.clone(),

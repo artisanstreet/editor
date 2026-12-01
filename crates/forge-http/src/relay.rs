@@ -1,26 +1,34 @@
-use artisan_account::{ChannelCtx, ClientFrame, NoiseChannel, NoiseError, Phase, ServerFrame};
+use artisan_account::{
+    AuthenticateFrame, ChannelCtx, ChannelId, Frame, FrameKind, HelloFrame, InitiatorConfirm,
+    NoiseChannel, NoiseError, PROTOCOL_VERSION, Phase, RelayErrorCode, ServerFrame,
+};
+use artisan_api::Reassembly;
 use futures::{SinkExt as _, StreamExt as _};
 use std::collections::HashMap;
 use std::sync::Arc;
+use tokio_tungstenite::tungstenite::Message as Ws;
 
 type WsError = tokio_tungstenite::tungstenite::Error;
 
+type WsSink = futures::stream::SplitSink<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    Ws,
+>;
+
+const QUEUED_BYTES: usize = 64 * 1024 * 1024;
+const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(15);
+const RELAY_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
+const RELAY_PING: &str = "ping";
+const RELAY_PONG: &str = "pong";
+const CHANNEL_REQUESTS: usize = 16;
+
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum FrameError {
-    #[error("encode the Relay {frame} frame for channel {channel}")]
-    Encode {
-        channel: String,
-        frame: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("send the Relay {frame} frame for channel {channel}")]
-    Send {
-        channel: String,
-        frame: &'static str,
-        #[source]
-        source: Box<WsError>,
-    },
+#[error("send the Relay {frame:?} frame on channel {channel}")]
+pub(crate) struct SendFrameError {
+    channel: ChannelId,
+    frame: FrameKind,
+    #[source]
+    source: Box<WsError>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -45,148 +53,88 @@ pub(crate) enum ServeChannelError {
     },
     #[error("read a Relay frame")]
     Read(#[source] Box<WsError>),
-    #[error("read the Relay challenge nonce")]
-    ChallengeNonce(#[source] base64::DecodeError),
-    #[error("the Relay challenge nonce is {bytes} bytes, not 32")]
-    ChallengeLength { bytes: usize },
-    #[error("Relay refused the tunnel: {code} {message}")]
-    Refused { code: String, message: String },
+    #[error("read a Relay control frame")]
+    Control(#[source] serde_json::Error),
+    #[error("decode a binary Relay frame")]
+    Decode(#[source] artisan_account::FrameError),
+    #[error("Relay refused the tunnel: {code:?} {message}")]
+    Refused {
+        code: RelayErrorCode,
+        message: String,
+    },
     #[error("draw the static key of channel {channel}")]
     StaticKey {
-        channel: String,
+        channel: ChannelId,
         #[source]
         source: getrandom::Error,
     },
     #[error(transparent)]
     Noise(#[from] NoiseError),
     #[error(transparent)]
-    Frame(#[from] FrameError),
+    Frame(#[from] SendFrameError),
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ChannelError {
     #[error("channel {channel} is not open")]
-    Unknown { channel: String },
+    Unknown { channel: ChannelId },
     #[error(transparent)]
     Noise(#[from] NoiseError),
-    #[error("the grant on channel {channel} is not text")]
-    GrantText {
-        channel: String,
+    #[error("confirm the client of channel {channel} with Core")]
+    Peer {
+        channel: ChannelId,
         #[source]
-        source: std::str::Utf8Error,
+        source: crate::core::CoreCallError,
     },
-    #[error("verify the grant on channel {channel}")]
-    Grant {
-        channel: String,
-        #[source]
-        source: crate::account_auth::VerifyGrantError,
+    #[error("Core admitted the client of channel {channel} for account {admitted}, not {expected}")]
+    ForeignAccount {
+        channel: ChannelId,
+        admitted: String,
+        expected: String,
     },
-    #[error("read the cnf key of the grant on channel {channel}")]
-    Cnf {
-        channel: String,
-        #[source]
-        source: artisan_account::GrantError,
-    },
-    #[error("channel {channel} has no verified grant")]
-    Unverified { channel: String },
-    #[error("the grant on channel {channel} lacks the forge:execute scope")]
-    LacksExecuteScope { channel: String },
-    #[error("the grant on channel {channel} expired mid-channel")]
-    Expired { channel: String },
+    #[error("channel {channel} sent data before Core confirmed its client")]
+    Unverified { channel: ChannelId },
     #[error(transparent)]
     Reassembly(#[from] artisan_api::ReassemblyError),
     #[error("encode a {what} for channel {channel}")]
     Encode {
-        channel: String,
+        channel: ChannelId,
         what: &'static str,
         #[source]
         source: serde_json::Error,
     },
-    #[error("the send queue of channel {channel} is full")]
-    WindowFull { channel: String },
-    #[error("produce the next frame of channel {channel}")]
-    NextFrame {
-        channel: String,
-        #[source]
-        source: NextFrameError,
-    },
     #[error(transparent)]
-    Frame(#[from] FrameError),
+    Frame(#[from] SendFrameError),
 }
 
-fn encode_frame(
-    channel: &str,
-    frame: &'static str,
-    value: &ClientFrame,
-) -> Result<String, FrameError> {
-    serde_json::to_string(value).map_err(|source| FrameError::Encode {
-        channel: channel.to_owned(),
-        frame,
-        source,
-    })
+pub(crate) struct Tunnel {
+    pub(crate) ws_url: String,
+    pub(crate) ticket: String,
+    pub(crate) machine_secret: [u8; 32],
+    pub(crate) account: String,
+    pub(crate) machine: String,
+    pub(crate) core: crate::core::CoreClient,
+    pub(crate) app: crate::routes::App,
 }
 
-async fn send_text(
-    sink: &mut WsSink,
-    channel: &str,
-    frame: &'static str,
-    text: String,
-) -> Result<(), FrameError> {
-    sink.send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
-        .await
-        .map_err(|source| FrameError::Send {
-            channel: channel.to_owned(),
-            frame,
-            source: Box::new(source),
-        })
-}
-
-async fn send_connection_frame(
-    sink: &mut WsSink,
-    frame: &'static str,
-    value: &ClientFrame,
-) -> Result<(), ServeChannelError> {
-    let text = serde_json::to_string(value)
-        .map_err(|source| ServeChannelError::Encode { frame, source })?;
-    sink.send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
-        .await
-        .map_err(|source| ServeChannelError::Send {
-            frame,
-            source: Box::new(source),
-        })
+enum Client {
+    Awaiting,
+    Verifying,
+    Verified { account: String },
 }
 
 struct Channel {
     instance: u64,
     noise: NoiseChannel,
-    grant: Grant,
-    account: String,
-    machine: String,
-    next_receive: u64,
-    window: SendWindow,
+    client: Client,
     stream: Option<Stream>,
     requests: tokio::task::JoinSet<()>,
 }
 
-enum Grant {
-    Awaiting,
-    Verifying(artisan_account::InitiatorConfirm),
-    Verified(artisan_account::GrantClaims),
-}
-
-impl Grant {
-    const fn claims(&self) -> Option<&artisan_account::GrantClaims> {
-        match self {
-            Self::Verified(claims) => Some(claims),
-            Self::Awaiting | Self::Verifying(_) => None,
-        }
-    }
-}
-
 struct Admission {
-    channel: String,
+    channel: ChannelId,
     instance: u64,
-    verified: Result<artisan_account::GrantClaims, ChannelError>,
+    verified: Result<crate::core::RelayPeer, ChannelError>,
 }
 
 struct Charged {
@@ -197,16 +145,11 @@ struct Charged {
 enum StreamMsg {
     Frame(Charged),
     End { reason: &'static str },
-    Expired,
 }
-
-const QUEUED_BYTES: usize = 64 * 1024 * 1024;
-const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(15);
-const CHANNEL_REQUESTS: usize = 16;
 
 #[derive(Clone)]
 struct Outbound {
-    tx: tokio::sync::mpsc::Sender<(String, StreamMsg)>,
+    tx: tokio::sync::mpsc::Sender<(ChannelId, StreamMsg)>,
     budget: Arc<tokio::sync::Semaphore>,
 }
 
@@ -224,29 +167,33 @@ impl Outbound {
         }
     }
 
-    async fn send(&self, name: &str, bytes: Vec<u8>) -> bool {
+    async fn send(&self, channel: ChannelId, bytes: Vec<u8>) -> bool {
         let charged = self.charge(bytes).await;
         self.tx
-            .send((name.to_owned(), StreamMsg::Frame(charged)))
+            .send((channel, StreamMsg::Frame(charged)))
             .await
             .is_ok()
     }
 }
 
 struct TunnelSink {
-    name: String,
+    channel: ChannelId,
     outbound: Outbound,
 }
 
 impl TunnelSink {
+    fn name(&self) -> String {
+        self.channel.to_string()
+    }
+
     async fn beat(&self) {
-        let heartbeat = serde_json::to_vec(&serde_json::json!({"$event": {"stream": self.name}}))
+        let heartbeat = serde_json::to_vec(&serde_json::json!({"$event": {"stream": self.name()}}))
             .expect("invariant: a stream heartbeat encodes");
         let mut ticks = tokio::time::interval(STREAM_HEARTBEAT);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            if !self.outbound.send(&self.name, heartbeat.clone()).await {
+            if !self.outbound.send(self.channel, heartbeat.clone()).await {
                 return;
             }
         }
@@ -258,7 +205,7 @@ impl crate::events::EnvelopeSink for TunnelSink {
         let seq = envelope.seq;
         let frame = |envelope: &artisan_api::Envelope| {
             serde_json::to_vec(&serde_json::json!({
-                "$event": {"stream": self.name, "envelope": envelope},
+                "$event": {"stream": self.name(), "envelope": envelope},
             }))
             .map_err(|source| crate::events::SinkError::Encode { seq, source })
         };
@@ -270,7 +217,7 @@ impl crate::events::EnvelopeSink for TunnelSink {
                 event: artisan_api::Event::Reset,
             })?;
         }
-        if self.outbound.send(&self.name, bytes).await {
+        if self.outbound.send(self.channel, bytes).await {
             Ok(())
         } else {
             Err(crate::events::SinkError::Gone)
@@ -278,291 +225,47 @@ impl crate::events::EnvelopeSink for TunnelSink {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ChannelAuthorization {
-    Unverified,
-    LacksExecuteScope,
-    Expired,
-    Granted,
-}
-
-fn channel_authorization(
-    claims: Option<&artisan_account::GrantClaims>,
-    now: i64,
-) -> ChannelAuthorization {
-    match claims {
-        None => ChannelAuthorization::Unverified,
-        Some(claims) if !claims.scope.contains(&artisan_account::Scope::ForgeExecute) => {
-            ChannelAuthorization::LacksExecuteScope
-        }
-        Some(claims) if claims.exp <= now => ChannelAuthorization::Expired,
-        Some(_) => ChannelAuthorization::Granted,
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Outgoing {
-    Deliver,
-    Close { reason: &'static str },
-}
-
-fn outgoing(
-    name: &str,
-    msg: &StreamMsg,
-    channels: &HashMap<String, Channel>,
-    now: i64,
-) -> Outgoing {
-    let Some(channel) = channels.get(name) else {
-        return Outgoing::Deliver;
-    };
-    if matches!(msg, StreamMsg::Expired) {
-        return Outgoing::Close {
-            reason: "grant-expired",
-        };
-    }
-    match channel_authorization(channel.grant.claims(), now) {
-        ChannelAuthorization::Granted => Outgoing::Deliver,
-        ChannelAuthorization::Expired => Outgoing::Close {
-            reason: "grant-expired",
-        },
-        ChannelAuthorization::Unverified | ChannelAuthorization::LacksExecuteScope => {
-            Outgoing::Close {
-                reason: "unauthorized",
-            }
-        }
-    }
-}
-
-enum Pending {
-    Body(String),
-    Sealed(Vec<u8>),
-    Transfer {
-        id: String,
-        bytes: Vec<u8>,
-        next: usize,
-    },
-}
-
-impl Pending {
-    const fn queued_bytes(&self) -> usize {
-        match self {
-            Self::Body(body) => body.len(),
-            Self::Sealed(bytes) | Self::Transfer { bytes, .. } => bytes.len(),
-        }
-    }
-}
-
-struct SendWindow {
-    sent_high: Option<u64>,
-    acked_high: Option<u64>,
-    sizes: std::collections::VecDeque<usize>,
-    unacked_bytes: u64,
-    queue: std::collections::VecDeque<Pending>,
-}
-
-const SEND_WINDOW_FRAMES: u64 = 64;
-const SEND_WINDOW_BYTES: u64 = 1024 * 1024;
-const SEND_QUEUE_BYTES: u64 = artisan_api::REASSEMBLY_MAX_BYTES_PER_CONN;
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum NextFrameError {
-    #[error(transparent)]
-    Noise(#[from] NoiseError),
-    #[error("encode tunnel chunk {index} of transfer {transfer}")]
-    Chunk {
-        transfer: String,
-        index: usize,
-        #[source]
-        source: serde_json::Error,
-    },
-}
-
-impl SendWindow {
-    const fn new() -> Self {
-        Self {
-            sent_high: None,
-            acked_high: None,
-            sizes: std::collections::VecDeque::new(),
-            unacked_bytes: 0,
-            queue: std::collections::VecDeque::new(),
-        }
-    }
-
-    fn unacked_frames(&self) -> u64 {
-        match (self.sent_high, self.acked_high) {
-            (Some(sent), Some(acked)) => sent.saturating_sub(acked),
-            (Some(_), None) => self.sizes.len() as u64,
-            _ => 0,
-        }
-    }
-
-    fn has_space(&self, body_len: usize) -> bool {
-        self.unacked_frames() < SEND_WINDOW_FRAMES
-            && self.unacked_bytes.saturating_add(body_len as u64) <= SEND_WINDOW_BYTES
-    }
-
-    fn queued_bytes(&self) -> u64 {
-        self.queue
-            .iter()
-            .map(|pending| pending.queued_bytes() as u64)
-            .sum()
-    }
-
-    fn enqueue(&mut self, pending: Pending) -> bool {
-        if self
-            .queued_bytes()
-            .saturating_add(pending.queued_bytes() as u64)
-            > SEND_QUEUE_BYTES
-        {
-            return false;
-        }
-        self.queue.push_back(pending);
-        true
-    }
-
-    fn next_frame(
-        &mut self,
-        mut seal: impl FnMut(&[u8]) -> Result<Vec<u8>, NoiseError>,
-    ) -> Result<Option<(u64, String)>, NextFrameError> {
-        let Some(pending) = self.queue.pop_front() else {
-            return Ok(None);
-        };
-        let body = match pending {
-            Pending::Body(body) => body,
-            Pending::Sealed(plaintext) => b64u_encode(&seal(&plaintext)?),
-            Pending::Transfer { id, bytes, next } => {
-                let chunk = artisan_api::chunk_at(&id, &bytes, next);
-                let plaintext =
-                    serde_json::to_vec(&chunk).map_err(|source| NextFrameError::Chunk {
-                        transfer: id.clone(),
-                        index: next,
-                        source,
-                    })?;
-                if next + 1 < artisan_api::chunk_count(bytes.len()) {
-                    self.queue.push_front(Pending::Transfer {
-                        id,
-                        bytes,
-                        next: next + 1,
-                    });
-                }
-                b64u_encode(&seal(&plaintext)?)
-            }
-        };
-        if !self.has_space(body.len()) {
-            self.queue.push_front(Pending::Body(body));
-            return Ok(None);
-        }
-        let seq = self.sent_high.map_or(0, |sent| sent.saturating_add(1));
-        self.noted_sent(seq, body.len());
-        Ok(Some((seq, body)))
-    }
-
-    fn noted_sent(&mut self, seq: u64, body_len: usize) {
-        self.sent_high = Some(seq);
-        self.sizes.push_back(body_len);
-        self.unacked_bytes = self.unacked_bytes.saturating_add(body_len as u64);
-    }
-
-    fn on_ack(&mut self, ack_seq: u64) {
-        if self.acked_high.is_some_and(|acked| ack_seq <= acked) {
-            return;
-        }
-        if self.sent_high.is_none_or(|sent| ack_seq > sent) {
-            return;
-        }
-        let base = self.acked_high.map_or(0, |acked| acked.saturating_add(1));
-        if ack_seq < base {
-            return;
-        }
-        let mut to_release = ack_seq.saturating_sub(base).saturating_add(1);
-        to_release = to_release.min(self.sizes.len() as u64);
-        for _ in 0..to_release {
-            let Some(size) = self.sizes.pop_front() else {
-                break;
-            };
-            self.unacked_bytes = self.unacked_bytes.saturating_sub(size as u64);
-        }
-        if to_release > 0 {
-            self.acked_high = Some(base.saturating_add(to_release).saturating_sub(1));
-        }
-    }
-}
-
-use artisan_api::Reassembly;
-
 struct Stream {
     _pump: tokio_util::task::AbortOnDropHandle<()>,
 }
 
-type WsSink = futures::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    tokio_tungstenite::tungstenite::Message,
->;
-
-use crate::core::now_sec;
-
-fn b64u_encode(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn b64u_decode(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text.as_bytes())
-}
-
 struct Connection {
-    channels: HashMap<String, Channel>,
+    channels: HashMap<ChannelId, Channel>,
     reassembly: Reassembly,
     admissions: tokio::task::JoinSet<Admission>,
     outbound: Outbound,
-    verifier: Arc<crate::account_auth::GrantVerifier>,
-    forge_cnf_secret: [u8; 32],
+    machine_secret: [u8; 32],
     account: String,
     machine: String,
+    core: crate::core::CoreClient,
     app: crate::routes::App,
 }
 
 impl Connection {
-    fn forget(&mut self, name: &str) {
-        self.channels.remove(name);
-        self.reassembly.drop_channel(name);
+    fn forget(&mut self, channel: ChannelId) {
+        self.channels.remove(&channel);
+        self.reassembly.drop_channel(&channel.to_string());
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one connection turn needs all of these; callers pass a config struct next"
-)]
-pub(crate) async fn serve_channel(
-    ws_url: String,
-    grant_jwt: String,
-    grant_jti: String,
-    cnf_secret: [u8; 32],
-    forge_cnf_secret: [u8; 32],
-    account: String,
-    machine: String,
-    verifier: Arc<crate::account_auth::GrantVerifier>,
-    app: crate::routes::App,
-) -> Result<(), ServeChannelError> {
-    use tokio_tungstenite::tungstenite::Message as Ws;
-    let (stream, _) = tokio_tungstenite::connect_async(&ws_url)
+pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelError> {
+    let (stream, _) = tokio_tungstenite::connect_async(&tunnel.ws_url)
         .await
         .map_err(|source| ServeChannelError::Connect {
-            url: ws_url.clone(),
+            url: tunnel.ws_url.clone(),
             source: Box::new(source),
         })?;
     let (mut sink, mut source) = stream.split();
-    send_connection_frame(
+    send_control(
         &mut sink,
         "hello",
-        &ClientFrame::Hello(artisan_account::HelloFrame {
-            v: 1,
-            grant: grant_jwt,
-        }),
+        &HelloFrame {
+            v: PROTOCOL_VERSION,
+            ticket: tunnel.ticket,
+        },
     )
     .await?;
-    let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<(String, StreamMsg)>(256);
+    let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<(ChannelId, StreamMsg)>(256);
     let mut connection = Connection {
         channels: HashMap::new(),
         reassembly: Reassembly::new(),
@@ -571,46 +274,55 @@ pub(crate) async fn serve_channel(
             tx: stream_tx,
             budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
         },
-        verifier,
-        forge_cnf_secret,
-        account,
-        machine,
-        app,
+        machine_secret: tunnel.machine_secret,
+        account: tunnel.account,
+        machine: tunnel.machine,
+        core: tunnel.core,
+        app: tunnel.app,
     };
+    let mut pings = tokio::time::interval(RELAY_PING_INTERVAL);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    pings.tick().await;
 
     loop {
         tokio::select! {
             message = source.next() => {
                 let Some(message) = message else { break };
-                let message = message.map_err(|source| ServeChannelError::Read(Box::new(source)))?;
-                let text = match message {
-                    Ws::Text(text) => text.to_string(),
-                    Ws::Close(_) => break,
+                match message.map_err(|source| ServeChannelError::Read(Box::new(source)))? {
+                    Ws::Text(text) if text.as_str() == RELAY_PONG => {}
+                    Ws::Text(text) => handle_control(&text, &mut sink, &connection).await?,
+                    Ws::Binary(bytes) => {
+                        let frame = Frame::decode(&bytes).map_err(ServeChannelError::Decode)?;
+                        handle_frame(frame, &mut sink, &mut connection).await?;
+                    }
                     Ws::Ping(data) => {
                         sink.send(Ws::Pong(data)).await.map_err(|source| ServeChannelError::Send {
                             frame: "pong",
                             source: Box::new(source),
                         })?;
-                        continue;
                     }
-                    Ws::Binary(_) | Ws::Pong(_) | Ws::Frame(_) => continue,
-                };
-                handle_server_text(&text, &mut sink, &grant_jti, &cnf_secret, &mut connection).await?;
+                    Ws::Close(_) => break,
+                    Ws::Pong(_) | Ws::Frame(_) => {}
+                }
             }
-            Some((name, msg)) = stream_rx.recv() => {
-                if let Outgoing::Close { reason } = outgoing(&name, &msg, &connection.channels, now_sec()) {
-                    close_channel(&name, reason, &mut connection, &mut sink).await?;
-                } else if let Err(error) = handle_stream_msg(&name, msg, &mut connection.channels, &mut sink).await {
-                    tracing::debug!(channel = %name, error = diagnostics::chain(&error), "Relay channel failed");
-                    close_channel(&name, "channel-failed", &mut connection, &mut sink).await?;
+            _ = pings.tick() => {
+                sink.send(Ws::Text(RELAY_PING.into())).await.map_err(|source| ServeChannelError::Send {
+                    frame: "ping",
+                    source: Box::new(source),
+                })?;
+            }
+            Some((channel, msg)) = stream_rx.recv() => {
+                if let Err(error) = handle_stream_msg(channel, msg, &mut connection.channels, &mut sink).await {
+                    tracing::debug!(%channel, error = diagnostics::chain(&error), "Relay channel failed");
+                    close_channel(channel, "channel-failed", &mut connection, &mut sink).await?;
                 }
             }
             Some(admitted) = connection.admissions.join_next(), if !connection.admissions.is_empty() => {
-                let admission = admitted.expect("invariant: grant verification never panics and is only aborted with its connection");
-                let name = admission.channel.clone();
+                let admission = admitted.expect("invariant: client verification never panics and is only aborted with its connection");
+                let channel = admission.channel;
                 if let Err(error) = admit(admission, &mut connection, &mut sink).await {
-                    tracing::debug!(channel = %name, error = diagnostics::chain(&error), "Relay channel failed");
-                    close_channel(&name, "channel-failed", &mut connection, &mut sink).await?;
+                    tracing::warn!(%channel, error = diagnostics::chain(&error), "Relay channel refused");
+                    close_channel(channel, "unauthorized", &mut connection, &mut sink).await?;
                 }
             }
         }
@@ -618,117 +330,107 @@ pub(crate) async fn serve_channel(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one Relay frame dispatch with all cases"
-)]
-async fn handle_server_text(
+async fn send_control(
+    sink: &mut WsSink,
+    frame: &'static str,
+    value: &(impl serde::Serialize + Sync),
+) -> Result<(), ServeChannelError> {
+    let text = serde_json::to_string(value)
+        .map_err(|source| ServeChannelError::Encode { frame, source })?;
+    sink.send(Ws::Text(text.into()))
+        .await
+        .map_err(|source| ServeChannelError::Send {
+            frame,
+            source: Box::new(source),
+        })
+}
+
+async fn send_frame(
+    sink: &mut WsSink,
+    channel: ChannelId,
+    kind: FrameKind,
+    payload: Vec<u8>,
+) -> Result<(), SendFrameError> {
+    let frame = Frame {
+        kind,
+        channel,
+        payload,
+    };
+    sink.send(Ws::Binary(frame.encode().into()))
+        .await
+        .map_err(|source| SendFrameError {
+            channel,
+            frame: kind,
+            source: Box::new(source),
+        })
+}
+
+async fn handle_control(
     text: &str,
     sink: &mut WsSink,
-    grant_jti: &str,
-    cnf_secret: &[u8; 32],
-    connection: &mut Connection,
+    connection: &Connection,
 ) -> Result<(), ServeChannelError> {
-    let frame = match serde_json::from_str(text).and_then(artisan_account::read_server_frame) {
-        Ok(frame) => frame,
-        Err(error) => {
-            tracing::debug!(error = %error, "skipped a Relay frame");
-            return Ok(());
-        }
-    };
-    match frame {
-        ServerFrame::Challenge(challenge) => {
+    match ServerFrame::read(text).map_err(ServeChannelError::Control)? {
+        ServerFrame::Challenge { nonce } => {
             use base64::Engine as _;
-            let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(challenge.nonce.as_bytes())
-                .map_err(ServeChannelError::ChallengeNonce)?;
-            let nonce = <[u8; 32]>::try_from(nonce.as_slice())
-                .map_err(|_length| ServeChannelError::ChallengeLength { bytes: nonce.len() })?;
-            let signature = artisan_account::pop_sign(cnf_secret, &nonce, grant_jti);
-            send_connection_frame(
+            let signature = artisan_account::sign_relay_admission(
+                &connection.machine_secret,
+                &connection.account,
+                &connection.machine,
+                &nonce,
+            );
+            send_control(
                 sink,
                 "authenticate",
-                &ClientFrame::Authenticate(artisan_account::AuthenticateFrame {
-                    v: 1,
-                    jti: grant_jti.to_owned(),
-                    sig: b64u_encode(&signature),
-                }),
+                &AuthenticateFrame {
+                    v: PROTOCOL_VERSION,
+                    sig: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature),
+                },
             )
-            .await?;
+            .await
         }
-        ServerFrame::Ready(_) | ServerFrame::Presence(_) => {}
-        ServerFrame::Ping(ping) => {
-            send_connection_frame(
-                sink,
-                "pong",
-                &ClientFrame::Pong(artisan_account::PongFrame { v: 1, t: ping.t }),
-            )
-            .await?;
-        }
-        ServerFrame::Error(error) => {
-            return Err(ServeChannelError::Refused {
-                code: error.code,
-                message: error.message,
-            });
-        }
-        ServerFrame::ChannelOpened(opened) => {
-            let name = opened.channel;
+        ServerFrame::Ready { .. } | ServerFrame::Presence { .. } => Ok(()),
+        ServerFrame::Error { code, message } => Err(ServeChannelError::Refused { code, message }),
+    }
+}
+
+async fn handle_frame(
+    frame: Frame,
+    sink: &mut WsSink,
+    connection: &mut Connection,
+) -> Result<(), ServeChannelError> {
+    let channel = frame.channel;
+    match frame.kind {
+        FrameKind::Open => {
+            connection.forget(channel);
             let ctx = ChannelCtx {
                 account: connection.account.clone(),
                 machine: connection.machine.clone(),
-                channel: name.clone(),
+                channel: channel.to_string(),
             };
-            let static_secret = fresh_static(&name)?;
-            let noise = NoiseChannel::responder(&static_secret, None, ctx)?;
-            connection.reassembly.drop_channel(&name);
+            let noise = NoiseChannel::responder(&fresh_static(channel)?, None, ctx)?;
             connection.channels.insert(
-                name,
+                channel,
                 Channel {
                     instance: next_channel_instance(),
                     noise,
-                    grant: Grant::Awaiting,
-                    account: connection.account.clone(),
-                    machine: connection.machine.clone(),
-                    next_receive: 0,
-                    window: SendWindow::new(),
+                    client: Client::Awaiting,
                     stream: None,
                     requests: tokio::task::JoinSet::new(),
                 },
             );
         }
-        ServerFrame::Data(data) => {
-            let name = data.channel.clone();
-            send_ack(&name, data.seq, sink).await?;
-            let Some(channel) = connection.channels.get_mut(&name) else {
-                close_channel(&name, "unknown-channel", connection, sink).await?;
-                return Ok(());
-            };
-            if data.seq != channel.next_receive {
-                close_channel(&name, "out-of-order", connection, sink).await?;
+        FrameKind::Close => connection.forget(channel),
+        FrameKind::Noise => {
+            if !connection.channels.contains_key(&channel) {
+                close_channel(channel, "unknown-channel", connection, sink).await?;
                 return Ok(());
             }
-            channel.next_receive = channel.next_receive.saturating_add(1);
-            let raw = match b64u_decode(&data.body) {
-                Ok(raw) => raw,
-                Err(error) => {
-                    tracing::debug!(channel = %name, error = %error, "Relay data is not base64url");
-                    close_channel(&name, "bad-body", connection, sink).await?;
-                    return Ok(());
-                }
-            };
-            if let Err(error) = handle_channel_bytes(&name, &raw, connection, sink).await {
-                tracing::debug!(channel = %name, error = diagnostics::chain(&error), "Relay channel failed");
-                close_channel(&name, "channel-failed", connection, sink).await?;
-            }
-        }
-        ServerFrame::ChannelClosed(closed) => connection.forget(&closed.channel),
-        ServerFrame::Ack(ack) => {
-            if let Some(channel) = connection.channels.get_mut(&ack.channel) {
-                channel.window.on_ack(ack.seq);
-                if let Err(error) = pump(&ack.channel, channel, sink).await {
-                    tracing::debug!(channel = %ack.channel, error = diagnostics::chain(&error), "Relay channel failed");
-                    close_channel(&ack.channel, "channel-failed", connection, sink).await?;
-                }
+            if let Err(error) =
+                handle_channel_bytes(channel, &frame.payload, connection, sink).await
+            {
+                tracing::debug!(%channel, error = diagnostics::chain(&error), "Relay channel failed");
+                close_channel(channel, "channel-failed", connection, sink).await?;
             }
         }
     }
@@ -742,116 +444,84 @@ fn next_channel_instance() -> u64 {
 }
 
 async fn close_channel(
-    name: &str,
-    reason: &str,
+    channel: ChannelId,
+    reason: &'static str,
     connection: &mut Connection,
     sink: &mut WsSink,
-) -> Result<(), FrameError> {
-    connection.forget(name);
-    let close = encode_frame(
-        name,
-        "close",
-        &ClientFrame::Close(artisan_account::CloseFrame {
-            v: 1,
-            channel: name.to_owned(),
-            reason: Some(reason.to_owned()),
-        }),
-    )?;
-    send_text(sink, name, "close", close).await
+) -> Result<(), SendFrameError> {
+    tracing::debug!(%channel, reason, "closing Relay channel");
+    connection.forget(channel);
+    send_frame(sink, channel, FrameKind::Close, Vec::new()).await
 }
 
-fn fresh_static(channel: &str) -> Result<[u8; 32], ServeChannelError> {
+fn fresh_static(channel: ChannelId) -> Result<[u8; 32], ServeChannelError> {
     let mut secret = [0_u8; 32];
-    getrandom::fill(&mut secret).map_err(|source| ServeChannelError::StaticKey {
-        channel: channel.to_owned(),
-        source,
-    })?;
+    getrandom::fill(&mut secret)
+        .map_err(|source| ServeChannelError::StaticKey { channel, source })?;
     Ok(secret)
 }
 
 async fn handle_channel_bytes(
-    name: &str,
+    id: ChannelId,
     raw: &[u8],
     connection: &mut Connection,
     sink: &mut WsSink,
 ) -> Result<(), ChannelError> {
-    let Some(channel) = connection.channels.get_mut(name) else {
-        return Err(ChannelError::Unknown {
-            channel: name.to_owned(),
-        });
-    };
-    let channel_name = || name.to_owned();
+    let channel = connection
+        .channels
+        .get_mut(&id)
+        .ok_or(ChannelError::Unknown { channel: id })?;
     if channel.noise.phase() == Phase::Handshake {
         channel.noise.receive_handshake_message(raw)?;
-        let mut reply = Vec::new();
-        if channel.noise.next_handshake_message(&mut reply).is_ok() && !reply.is_empty() {
-            enqueue(name, channel, Pending::Body(b64u_encode(&reply)), sink).await?;
+        if channel.noise.phase() == Phase::Handshake {
+            let mut reply = Vec::new();
+            channel.noise.next_handshake_message(&mut reply)?;
+            send_frame(sink, id, FrameKind::Noise, reply).await?;
         }
         return Ok(());
     }
-    match &channel.grant {
-        Grant::Awaiting => {
+    match channel.client {
+        Client::Awaiting => {
             let confirm = channel.noise.receive_initiator_confirm(raw)?;
-            let jwt = String::from_utf8(confirm.jwt().to_vec()).map_err(|source| {
-                ChannelError::GrantText {
-                    channel: channel_name(),
-                    source: source.utf8_error(),
-                }
-            })?;
-            channel.grant = Grant::Verifying(confirm);
-            let grants = Arc::clone(&connection.verifier);
-            let (account, machine) = (channel.account.clone(), channel.machine.clone());
-            let instance = channel.instance;
-            let channel = channel_name();
-            connection.admissions.spawn(async move {
-                let verified = grants
-                    .verify_channel_grant(&jwt, &account, &machine, now_sec(), false)
-                    .await
-                    .map_err(|source| ChannelError::Grant {
-                        channel: channel.clone(),
-                        source,
-                    });
-                Admission {
-                    channel,
-                    instance,
-                    verified,
-                }
-            });
+            channel.noise.accept_initiator_confirm(&confirm)?;
+            channel.client = Client::Verifying;
+            spawn_admission(id, channel.instance, &confirm, connection);
             return Ok(());
         }
-        Grant::Verifying(_) => {
-            return Err(ChannelError::Unverified {
-                channel: channel_name(),
-            });
-        }
-        Grant::Verified(_) => {}
+        Client::Verifying => return Err(ChannelError::Unverified { channel: id }),
+        Client::Verified { .. } => {}
     }
     let plaintext = channel.noise.receive_data(raw)?;
-    match channel_authorization(channel.grant.claims(), now_sec()) {
-        ChannelAuthorization::Unverified => {
-            return Err(ChannelError::Unverified {
-                channel: channel_name(),
-            });
-        }
-        ChannelAuthorization::LacksExecuteScope => {
-            return Err(ChannelError::LacksExecuteScope {
-                channel: channel_name(),
-            });
-        }
-        ChannelAuthorization::Expired => {
-            return Err(ChannelError::Expired {
-                channel: channel_name(),
-            });
-        }
-        ChannelAuthorization::Granted => {}
-    }
     if let Ok(chunk) = serde_json::from_slice::<artisan_api::TunnelChunk>(&plaintext) {
-        if let Some(reassembled) = connection.reassembly.feed(name, &chunk)? {
-            dispatch_app_bytes(name, &reassembled, connection, sink).await?;
+        if let Some(reassembled) = connection.reassembly.feed(&id.to_string(), &chunk)? {
+            dispatch_app_bytes(id, &reassembled, connection, sink).await?;
         }
         return Ok(());
     }
-    dispatch_app_bytes(name, &plaintext, connection, sink).await
+    dispatch_app_bytes(id, &plaintext, connection, sink).await
+}
+
+fn spawn_admission(
+    channel: ChannelId,
+    instance: u64,
+    confirm: &InitiatorConfirm,
+    connection: &mut Connection,
+) {
+    let core = connection.core.clone();
+    let machine = connection.machine.clone();
+    let secret = connection.machine_secret;
+    let client_key = *confirm.client_key();
+    connection.admissions.spawn(async move {
+        let verified = core
+            .verify_relay_peer(&machine, &secret, &client_key)
+            .await
+            .map_err(|source| ChannelError::Peer { channel, source });
+        Admission {
+            channel,
+            instance,
+            verified,
+        }
+    });
 }
 
 async fn admit(
@@ -859,32 +529,35 @@ async fn admit(
     connection: &mut Connection,
     sink: &mut WsSink,
 ) -> Result<(), ChannelError> {
-    let name = admission.channel;
+    let id = admission.channel;
     let Some(channel) = connection
         .channels
-        .get_mut(&name)
+        .get_mut(&id)
         .filter(|channel| channel.instance == admission.instance)
     else {
+        tracing::debug!(channel = %id, "Relay channel closed while Core confirmed its client");
         return Ok(());
     };
-    let claims = admission.verified?;
-    let Grant::Verifying(confirm) = std::mem::replace(&mut channel.grant, Grant::Awaiting) else {
-        unreachable!("invariant: channel {name} verifies its grant once, in Verifying");
-    };
-    let cnf = artisan_account::cnf_public_key(&claims).map_err(|source| ChannelError::Cnf {
-        channel: name.clone(),
-        source,
-    })?;
-    channel.noise.accept_initiator_confirm(&cnf, &confirm)?;
-    channel.grant = Grant::Verified(claims);
+    let peer = admission.verified?;
+    if peer.account_id != connection.account {
+        return Err(ChannelError::ForeignAccount {
+            channel: id,
+            admitted: peer.account_id,
+            expected: connection.account.clone(),
+        });
+    }
     let reply = channel
         .noise
-        .emit_responder_confirm(&connection.forge_cnf_secret)?;
-    enqueue(&name, channel, Pending::Body(b64u_encode(&reply)), sink).await
+        .emit_responder_confirm(&connection.machine_secret)?;
+    channel.client = Client::Verified {
+        account: peer.account_id,
+    };
+    send_frame(sink, id, FrameKind::Noise, reply).await?;
+    Ok(())
 }
 
 async fn dispatch_app_bytes(
-    name: &str,
+    id: ChannelId,
     plaintext: &[u8],
     connection: &mut Connection,
     sink: &mut WsSink,
@@ -897,68 +570,59 @@ async fn dispatch_app_bytes(
                 400,
                 &format!("tunneled call is not a request: {error}"),
             );
-            send_response(name, &response, &mut connection.channels, sink).await?;
+            send_response(id, &response, &mut connection.channels, sink).await?;
             return Ok(());
         }
     };
     match request.method.as_str() {
-        artisan_api::METHOD_SUBSCRIBE => {
-            subscribe(name, &request, connection, sink).await?;
-        }
+        artisan_api::METHOD_SUBSCRIBE => subscribe(id, &request, connection, sink).await,
         artisan_api::METHOD_UNSUBSCRIBE => {
             let existed = connection
                 .channels
-                .get_mut(name)
+                .get_mut(&id)
                 .and_then(|channel| channel.stream.take())
                 .is_some();
             let response = artisan_api::TunnelResponse::ok(
                 &request.id,
                 serde_json::json!({"unsubscribed": existed}),
             );
-            send_response(name, &response, &mut connection.channels, sink).await?;
+            send_response(id, &response, &mut connection.channels, sink).await
         }
         _ => {
-            let Some(claims) = connection
-                .channels
-                .get(name)
-                .and_then(|channel| channel.grant.claims().cloned())
-            else {
-                let response = artisan_api::TunnelResponse::error(
-                    &request.id,
-                    401,
-                    "no verified grant on this channel",
-                );
-                send_response(name, &response, &mut connection.channels, sink).await?;
-                return Ok(());
-            };
             let channel = connection
                 .channels
-                .get_mut(name)
-                .expect("invariant: a channel with a verified grant is open");
+                .get_mut(&id)
+                .ok_or(ChannelError::Unknown { channel: id })?;
+            let Client::Verified { account } = &channel.client else {
+                unreachable!(
+                    "invariant: channel {id} dispatches calls only once Core confirmed its client"
+                )
+            };
+            let auth = crate::routes::TunnelAuth {
+                account: account.clone(),
+            };
             let router = crate::routes::router(connection.app.clone());
             let outbound = connection.outbound.clone();
-            let id = request.id.clone();
-            let owner = name.to_owned();
+            let request_id = request.id.clone();
             let started = start_request(channel, async move {
-                let name = owner;
-                let response = dispatch_request(&request, &router, &claims).await;
+                let response = dispatch_request(&request, &router, auth).await;
                 let bytes = serde_json::to_vec(&response)
                     .expect("invariant: a tunneled response is plain JSON");
-                if !outbound.send(&name, bytes).await {
-                    tracing::debug!(channel = %name, request = %request.id, "the Relay connection closed before the response");
+                if !outbound.send(id, bytes).await {
+                    tracing::debug!(channel = %id, request = %request.id, "the Relay connection closed before the response");
                 }
             });
-            if !started {
-                let response = artisan_api::TunnelResponse::error(
-                    &id,
-                    429,
-                    "too many requests in flight on this channel; wait for one to finish",
-                );
-                send_response(name, &response, &mut connection.channels, sink).await?;
+            if started {
+                return Ok(());
             }
+            let response = artisan_api::TunnelResponse::error(
+                &request_id,
+                429,
+                "too many requests in flight on this channel; wait for one to finish",
+            );
+            send_response(id, &response, &mut connection.channels, sink).await
         }
     }
-    Ok(())
 }
 
 fn start_request(
@@ -974,7 +638,7 @@ fn start_request(
 }
 
 async fn subscribe(
-    name: &str,
+    id: ChannelId,
     request: &artisan_api::TunnelRequest,
     connection: &mut Connection,
     sink: &mut WsSink,
@@ -982,11 +646,10 @@ async fn subscribe(
     let channels = &mut connection.channels;
     let Some(since) = crate::events::Since::from_events_path(&request.path) else {
         let response = artisan_api::TunnelResponse::error(&request.id, 400, "bad subscribe path");
-        send_response(name, &response, channels, sink).await?;
-        return Ok(());
+        return send_response(id, &response, channels, sink).await;
     };
     if channels
-        .get(name)
+        .get(&id)
         .is_some_and(|channel| channel.stream.is_some())
     {
         let response = artisan_api::TunnelResponse::error(
@@ -994,70 +657,43 @@ async fn subscribe(
             409,
             "one stream per channel; open another channel",
         );
-        send_response(name, &response, channels, sink).await?;
-        return Ok(());
+        return send_response(id, &response, channels, sink).await;
     }
-    let Some(expires_at) = channels
-        .get(name)
-        .and_then(|channel| channel.grant.claims())
-        .map(|claims| claims.exp)
-    else {
-        let response = artisan_api::TunnelResponse::error(
-            &request.id,
-            401,
-            "no verified grant on this channel",
-        );
-        send_response(name, &response, channels, sink).await?;
-        return Ok(());
-    };
-    let expiry = tokio::time::Instant::now()
-        + std::time::Duration::from_secs(
-            expires_at.saturating_sub(now_sec()).max(0).cast_unsigned(),
-        );
-    let stream_id = name.to_owned();
-    let pump_app = connection.app.clone();
     let response = artisan_api::TunnelResponse::ok(
         &request.id,
-        serde_json::json!({"$stream": {"stream": stream_id}}),
+        serde_json::json!({"$stream": {"stream": id.to_string()}}),
     );
-    send_response(name, &response, channels, sink).await?;
-    let sink = TunnelSink {
-        name: stream_id.clone(),
+    send_response(id, &response, channels, sink).await?;
+    let events = TunnelSink {
+        channel: id,
         outbound: connection.outbound.clone(),
     };
+    let app = connection.app.clone();
     let tx = connection.outbound.tx.clone();
-    let pump = tokio::spawn(until_expiry(stream_id, tx, expiry, async move {
+    let pump = tokio::spawn(async move {
         tokio::select! {
-            forwarded = crate::events::forward(&pump_app, &since, &sink) => {
+            forwarded = crate::events::forward(&app, &since, &events) => {
                 if let Err(error) = forwarded {
-                    tracing::debug!(channel = %sink.name, error = diagnostics::chain(&error), "tunneled event stream ended");
+                    tracing::debug!(channel = %id, error = diagnostics::chain(&error), "tunneled event stream ended");
                 }
             }
-            () = sink.beat() => {}
+            () = events.beat() => {}
         }
-    }));
+        if tx
+            .send((id, StreamMsg::End { reason: "closed" }))
+            .await
+            .is_err()
+        {
+            tracing::debug!(channel = %id, "the Relay connection closed before the stream's end");
+        }
+    });
     let channel = channels
-        .get_mut(name)
-        .expect("invariant: a channel answering its subscribe request is still open");
+        .get_mut(&id)
+        .ok_or(ChannelError::Unknown { channel: id })?;
     channel.stream = Some(Stream {
         _pump: tokio_util::task::AbortOnDropHandle::new(pump),
     });
     Ok(())
-}
-
-async fn until_expiry(
-    name: String,
-    tx: tokio::sync::mpsc::Sender<(String, StreamMsg)>,
-    expiry: tokio::time::Instant,
-    stream: impl Future<Output = ()>,
-) {
-    let end = tokio::select! {
-        () = tokio::time::sleep_until(expiry) => StreamMsg::Expired,
-        () = stream => StreamMsg::End { reason: "closed" },
-    };
-    if tx.send((name.clone(), end)).await.is_err() {
-        tracing::debug!(channel = %name, "the Relay connection closed before the stream's end");
-    }
 }
 
 fn next_transfer_id() -> u64 {
@@ -1067,129 +703,78 @@ fn next_transfer_id() -> u64 {
 }
 
 async fn handle_stream_msg(
-    name: &str,
+    id: ChannelId,
     msg: StreamMsg,
-    channels: &mut HashMap<String, Channel>,
+    channels: &mut HashMap<ChannelId, Channel>,
     sink: &mut WsSink,
 ) -> Result<(), ChannelError> {
-    let Some(channel) = channels.get_mut(name) else {
+    let Some(channel) = channels.get_mut(&id) else {
+        tracing::debug!(channel = %id, "dropped stream output for a closed Relay channel");
         return Ok(());
-    };
-    let encoded = |what| {
-        move |source| ChannelError::Encode {
-            channel: name.to_owned(),
-            what,
-            source,
-        }
     };
     let bytes = match msg {
         StreamMsg::Frame(Charged { bytes, .. }) => bytes,
         StreamMsg::End { reason } => {
             channel.stream = None;
-            serde_json::to_vec(&serde_json::json!({"$event": {"stream": name, "end": reason}}))
-                .map_err(encoded("stream end"))?
-        }
-        StreamMsg::Expired => {
-            unreachable!("invariant: channel {name} closes on expiry before delivery")
+            serde_json::to_vec(
+                &serde_json::json!({"$event": {"stream": id.to_string(), "end": reason}}),
+            )
+            .map_err(|source| ChannelError::Encode {
+                channel: id,
+                what: "stream end",
+                source,
+            })?
         }
     };
-    send_payload(name, bytes, channel, sink).await
+    send_payload(id, &bytes, channel, sink).await
 }
 
 async fn send_response(
-    name: &str,
+    id: ChannelId,
     response: &artisan_api::TunnelResponse,
-    channels: &mut HashMap<String, Channel>,
+    channels: &mut HashMap<ChannelId, Channel>,
     sink: &mut WsSink,
 ) -> Result<(), ChannelError> {
     let bytes = serde_json::to_vec(response).map_err(|source| ChannelError::Encode {
-        channel: name.to_owned(),
+        channel: id,
         what: "tunneled response",
         source,
     })?;
-    let Some(channel) = channels.get_mut(name) else {
-        return Err(ChannelError::Unknown {
-            channel: name.to_owned(),
-        });
-    };
-    send_payload(name, bytes, channel, sink).await
+    let channel = channels
+        .get_mut(&id)
+        .ok_or(ChannelError::Unknown { channel: id })?;
+    send_payload(id, &bytes, channel, sink).await
 }
 
 async fn send_payload(
-    name: &str,
-    bytes: Vec<u8>,
+    id: ChannelId,
+    bytes: &[u8],
     channel: &mut Channel,
     sink: &mut WsSink,
 ) -> Result<(), ChannelError> {
-    if channel.noise.phase() != Phase::Open {
-        return Ok(());
+    if bytes.len() <= artisan_api::TUNNEL_PLAINTEXT_BUDGET {
+        let sealed = channel.noise.seal(bytes)?;
+        return Ok(send_frame(sink, id, FrameKind::Noise, sealed).await?);
     }
-    let pending = if bytes.len() <= artisan_api::TUNNEL_PLAINTEXT_BUDGET {
-        Pending::Sealed(bytes)
-    } else {
-        Pending::Transfer {
-            id: format!("{name}:{}", next_transfer_id()),
-            bytes,
-            next: 0,
-        }
-    };
-    enqueue(name, channel, pending, sink).await
-}
-
-async fn enqueue(
-    name: &str,
-    channel: &mut Channel,
-    pending: Pending,
-    sink: &mut WsSink,
-) -> Result<(), ChannelError> {
-    if !channel.window.enqueue(pending) {
-        return Err(ChannelError::WindowFull {
-            channel: name.to_owned(),
-        });
-    }
-    pump(name, channel, sink).await
-}
-
-async fn pump(name: &str, channel: &mut Channel, sink: &mut WsSink) -> Result<(), ChannelError> {
-    let noise = &mut channel.noise;
-    while let Some((seq, body)) = channel
-        .window
-        .next_frame(|plaintext| noise.seal(plaintext))
-        .map_err(|source| ChannelError::NextFrame {
-            channel: name.to_owned(),
-            source,
-        })?
-    {
-        send_frame(name, seq, &body, sink).await?;
+    let transfer = format!("{id}:{}", next_transfer_id());
+    for index in 0..artisan_api::chunk_count(bytes.len()) {
+        let chunk = serde_json::to_vec(&artisan_api::chunk_at(&transfer, bytes, index)).map_err(
+            |source| ChannelError::Encode {
+                channel: id,
+                what: "tunnel chunk",
+                source,
+            },
+        )?;
+        let sealed = channel.noise.seal(&chunk)?;
+        send_frame(sink, id, FrameKind::Noise, sealed).await?;
     }
     Ok(())
-}
-
-async fn send_frame(name: &str, seq: u64, body: &str, sink: &mut WsSink) -> Result<(), FrameError> {
-    let frame = artisan_account::DataFrame {
-        v: 1,
-        channel: name.to_owned(),
-        seq,
-        body: body.to_owned(),
-    };
-    let text = encode_frame(name, "data", &ClientFrame::Data(frame))?;
-    send_text(sink, name, "data", text).await
-}
-
-async fn send_ack(name: &str, seq: u64, sink: &mut WsSink) -> Result<(), FrameError> {
-    let frame = artisan_account::AckFrame {
-        v: 1,
-        channel: name.to_owned(),
-        seq,
-    };
-    let text = encode_frame(name, "ack", &ClientFrame::Ack(frame))?;
-    send_text(sink, name, "ack", text).await
 }
 
 async fn dispatch_request(
     request: &artisan_api::TunnelRequest,
     app: &axum::Router,
-    claims: &artisan_account::GrantClaims,
+    auth: crate::routes::TunnelAuth,
 ) -> artisan_api::TunnelResponse {
     use tower::ServiceExt as _;
     let method = match request.method.as_str() {
@@ -1232,11 +817,7 @@ async fn dispatch_request(
             );
         }
     };
-    http_request
-        .extensions_mut()
-        .insert(crate::routes::TunnelAuth {
-            claims: claims.clone(),
-        });
+    http_request.extensions_mut().insert(auth);
     let Ok(response) = app.clone().oneshot(http_request).await;
     let status = response.status().as_u16();
     let mime = response
@@ -1272,7 +853,7 @@ async fn dispatch_request(
         status,
         body: serde_json::json!({"$bytes": {
             "content_type": mime,
-            "b64u": b64u_encode(&bytes),
+            "b64u": base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &bytes),
         }}),
         content_type: Some(mime),
     }
