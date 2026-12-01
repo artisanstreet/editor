@@ -11,7 +11,7 @@ use aqua_text::overflow::OverflowMode;
 use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
-use artisan_api::{EngineId, ItemId, Status, TextContent, ThreadId};
+use artisan_api::{EngineId, InspectorTerminal, ItemId, Status, TextContent, ThreadId};
 use editor_assets::AssetId;
 use std::rc::Rc;
 
@@ -19,6 +19,7 @@ const SURFACE: Surface = Surface::Inset;
 const WIDTH: f32 = 320.0;
 const DOT: f32 = 6.0;
 const PULSE_MS: u32 = 1_600;
+const BACKGROUND_HEADING: &str = "In the background";
 pub const AGENTS_KEY: &str = "artisan-overview-agents";
 pub const AGENTS_EDGE_TOP: &str = "artisan-overview-agents-edge-top";
 pub const AGENTS_EDGE_BOTTOM: &str = "artisan-overview-agents-edge-bottom";
@@ -46,6 +47,40 @@ impl std::fmt::Debug for Subagent {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    Command,
+    Watch,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackgroundShell {
+    pub id: ItemId,
+    pub command: String,
+    pub kind: ShellKind,
+}
+
+impl BackgroundShell {
+    fn of(terminal: &InspectorTerminal) -> Self {
+        Self {
+            id: terminal.id.clone(),
+            command: match &terminal.command {
+                TextContent::Inline(value) => value
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("Shell")
+                    .to_owned(),
+                TextContent::Stored(_) => "Stored shell command".to_owned(),
+            },
+            kind: if terminal.watch {
+                ShellKind::Watch
+            } else {
+                ShellKind::Command
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Overview {
     pub project: Option<String>,
@@ -53,6 +88,7 @@ pub struct Overview {
     pub branch: Option<String>,
     pub context: Option<ContextReading>,
     pub agents: Vec<Subagent>,
+    pub shells: Vec<BackgroundShell>,
 }
 
 impl Overview {
@@ -91,6 +127,13 @@ impl Overview {
                     card: agent_card(agent, host),
                 })
                 .collect(),
+            shells: inspector
+                .summary()
+                .terminals
+                .iter()
+                .filter(|terminal| terminal.background)
+                .map(BackgroundShell::of)
+                .collect(),
         }
     }
 
@@ -115,7 +158,8 @@ pub fn card(
     emit: &Rc<dyn Fn(InspectorAction)>,
     panel: &OverviewPanel<'_>,
 ) -> Option<Element> {
-    if !overview.has_facts() && overview.agents.is_empty() {
+    let listed = !overview.agents.is_empty() || !overview.shells.is_empty();
+    if !overview.has_facts() && !listed {
         return None;
     }
     let facts = [
@@ -139,15 +183,33 @@ pub fn card(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    let rule = (!facts.is_empty() && !overview.agents.is_empty())
-        .then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
-    let agents = (!overview.agents.is_empty()).then(|| {
-        let rows = Container::column().children(
-            overview
-                .agents
-                .iter()
-                .map(|agent| subagent(theme, agent, reduced, Rc::clone(emit))),
-        );
+    let rule =
+        (!facts.is_empty() && listed).then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
+    let agents = listed.then(|| {
+        let heading = (!overview.shells.is_empty()).then(|| {
+            RowItem::new(
+                "artisan-overview-background",
+                *theme,
+                Row::ListHeading,
+                SURFACE,
+                BACKGROUND_HEADING,
+            )
+            .build()
+        });
+        let rows = Container::column()
+            .children(
+                overview
+                    .agents
+                    .iter()
+                    .map(|agent| subagent(theme, agent, reduced, Rc::clone(emit))),
+            )
+            .children(heading)
+            .children(
+                overview
+                    .shells
+                    .iter()
+                    .map(|shell| background_shell(theme, shell, Rc::clone(emit))),
+            );
         let list = Scroll::new()
             .layout("column")
             .preserve_offset(true)
@@ -156,11 +218,7 @@ pub fn card(
             .build()
             .with_key(AGENTS_KEY)
             .role(Role::List)
-            .aria_label(editor_ui::locale::count(
-                overview.agents.len(),
-                "agent",
-                "agents",
-            ));
+            .aria_label(list_label(overview));
         let edge = agents_edge_color(theme);
         Container::column()
             .style(shrinking())
@@ -355,6 +413,57 @@ fn subagent(
     )
     .on_activate(move || emit(open.clone()))
     .hint(move || render_agent_card(&tooltip, &theme))
+    .build()
+}
+
+fn list_label(overview: &Overview) -> String {
+    let agents = editor_ui::locale::count(overview.agents.len(), "agent", "agents");
+    let shells = editor_ui::locale::count(
+        overview.shells.len(),
+        "background shell",
+        "background shells",
+    );
+    match (overview.agents.is_empty(), overview.shells.is_empty()) {
+        (false, true) => agents,
+        (true, false) => shells,
+        (false, false) | (true, true) => format!("{agents}, {shells}"),
+    }
+}
+
+fn background_shell(
+    theme: &ArtisanTheme,
+    shell: &BackgroundShell,
+    emit: Rc<dyn Fn(InspectorAction)>,
+) -> Element {
+    let icon = match shell.kind {
+        ShellKind::Command => AssetId::TABLER_TERMINAL_2,
+        ShellKind::Watch => AssetId::TABLER_EYE,
+    };
+    let item = shell.id.clone();
+    RowItem::new(
+        format!("artisan-overview-shell-{}", shell.id),
+        *theme,
+        Row::MenuItem,
+        SURFACE,
+        shell.command.clone(),
+    )
+    .role(Role::Button)
+    .leading(IconSize::Md.glyph(icon, theme.colors.text_muted.to_reference_paint()))
+    .body(
+        Container::row()
+            .style(body())
+            .child(
+                TextRole::Code
+                    .text(theme, shell.command.clone())
+                    .hsl_color(theme.colors.text.to_reference_text_color())
+                    .wrap(false)
+                    .overflow(OverflowMode::EndEllipsis)
+                    .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
+                    .build(),
+            )
+            .build(),
+    )
+    .on_activate(move || emit(InspectorAction::OpenTerminal(item.clone())))
     .build()
 }
 
