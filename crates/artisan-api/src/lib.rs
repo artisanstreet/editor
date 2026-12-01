@@ -66,7 +66,7 @@ pub use request::{
     DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode, InspectorAgent,
     InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow, ItemsPage, ItemsQuery,
     ModelGroup, OutlineEntry, PairRequest, PairResponse, PendingItem, ProjectRepository,
-    SendMessage, SettleThread, Skill, State, ThreadCursor, ThreadGoal, ThreadGoalState,
+    SendMessage, SettleThread, Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState,
     ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, WorkSpan,
     WriteDraft,
 };

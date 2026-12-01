@@ -10,8 +10,7 @@ impl ComposerOwner {
             || self
                 .primary_swap
                 .get()
-                .progress(std::time::Instant::now())
-                .is_some()
+                .is_animating(std::time::Instant::now())
             || self.controller.borrow().cleared.is_some()
             || self.note_ticker.borrow().is_animating()
             || (self.controller.borrow().picker.menu == Some(super::super::picker::Menu::Model)
@@ -92,10 +91,11 @@ impl ComposerOwner {
 
     pub fn advance_primary(&self, app: &mut aqua::UiApp, now: std::time::Instant) {
         let mut swap = self.primary_swap.get();
-        if let Some(frame) = swap.progress(now) {
-            super::super::swap::advance(app, Some(frame));
+        let solar = swap.solar_level(now);
+        if swap.is_animating(now) {
+            super::super::swap::advance(app, swap.progress(now), solar);
         } else if swap.settle(now) {
-            super::super::swap::advance(app, None);
+            super::super::swap::advance(app, None, solar);
         }
         self.primary_swap.set(swap);
         let cleared = self.controller.borrow().cleared;

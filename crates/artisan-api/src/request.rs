@@ -21,6 +21,8 @@ pub struct State {
     #[serde(default)]
     pub waiting: Vec<PendingItem>,
     #[serde(default)]
+    pub turn_holders: Vec<PendingItem>,
+    #[serde(default)]
     pub account: Option<Account>,
     #[serde(default)]
     pub database_rollback: Option<DatabaseRollback>,
@@ -234,6 +236,16 @@ pub struct SendMessage {
     pub config: Option<EngineConfig>,
     #[serde(default)]
     pub draft: Option<DraftRevision>,
+    #[serde(default)]
+    pub steer: Steer,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Steer {
+    #[default]
+    Queue,
+    Interrupt,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

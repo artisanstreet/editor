@@ -10,7 +10,7 @@ use super::{
 };
 use artisan_api::{
     BlobHash, CreateThread, EngineConfig, Item, ItemId, ItemKind, ProjectId, SendMessage,
-    SignInState, Status, ThreadId,
+    SignInState, Status, Steer, ThreadId,
 };
 use editor_core::{
     Core, HostData, HostId, HostInstance, LocalSend, NewThread, delivery::Delivery,
@@ -416,6 +416,7 @@ impl Composer {
                             images: Vec::new(),
                             config: None,
                             draft: None,
+                            steer: Steer::Queue,
                         },
                     )
                     .await
@@ -1276,8 +1277,21 @@ impl Composer {
             (super::view::Primary::Stop, self.cancelling)
         } else if !working && !ready && can_continue {
             (super::view::Primary::Continue, self.continuing)
+        } else if ready && self.steer(host) == Steer::Interrupt {
+            (super::view::Primary::InterruptSteer, false)
         } else {
             (super::view::Primary::Send, !ready)
+        }
+    }
+
+    fn steer(&self, host: &HostData) -> Steer {
+        match &self.target {
+            ComposerTarget::Thread { thread, .. }
+                if !self.questionnaire.writing_answer() && host.steer_interrupts(thread) =>
+            {
+                Steer::Interrupt
+            }
+            ComposerTarget::Thread { .. } | ComposerTarget::NewThread { .. } => Steer::Queue,
         }
     }
 
@@ -1423,6 +1437,7 @@ impl Composer {
             images,
             config: (settling || thread_config.as_ref() != Some(&config)).then_some(config),
             draft: None,
+            steer: self.steer(host),
         };
         self.save();
         let session = self.session.as_ref().ok_or(SendRefusal::NoDraft)?;

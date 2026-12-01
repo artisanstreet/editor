@@ -280,6 +280,7 @@ impl ComposerOwner {
         swap.observe(face, now, self.reduced_motion);
         self.primary_swap.set(swap);
         let outgoing = swap.progress(now);
+        let solar = swap.solar_level(now);
         let instance = controller.host_instance();
         let generation = controller.generation();
         let host_id = controller.target.host().clone();
@@ -337,7 +338,14 @@ impl ComposerOwner {
                     placeholder,
                     &self.prompt_edges(theme),
                 ),
-                primary: primary(theme, face, outgoing, disabled, Rc::clone(&self.dispatch)),
+                primary: primary(
+                    theme,
+                    face,
+                    outgoing,
+                    solar,
+                    disabled,
+                    Rc::clone(&self.dispatch),
+                ),
                 questionnaires,
                 attachments,
                 mention_overlay,

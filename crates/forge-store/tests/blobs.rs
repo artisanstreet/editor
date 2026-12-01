@@ -78,6 +78,7 @@ async fn collection_never_deletes_an_image_a_message_just_referenced() {
                     images: vec![hash.clone()],
                     config: None,
                     draft: None,
+                    steer: artisan_api::Steer::Queue,
                 },
                 forge_store::Acceptance::default(),
             )

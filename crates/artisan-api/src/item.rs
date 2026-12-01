@@ -473,6 +473,43 @@ pub enum ErrorKind {
 
 impl Item {
     #[must_use]
+    pub const fn holds_the_turn(&self) -> bool {
+        if self.parent_id.is_some() || !matches!(self.status, Status::Running) {
+            return false;
+        }
+        match &self.kind {
+            ItemKind::Tool {
+                tool: ToolKind::Shell { background, .. },
+                ..
+            }
+            | ItemKind::Agent { background, .. } => !*background,
+            ItemKind::Tool {
+                tool:
+                    ToolKind::Read { .. }
+                    | ToolKind::Edit { .. }
+                    | ToolKind::Search { .. }
+                    | ToolKind::WebFetch { .. }
+                    | ToolKind::WebSearch { .. }
+                    | ToolKind::Mcp { .. }
+                    | ToolKind::ViewImage { .. }
+                    | ToolKind::AgentMessage { .. }
+                    | ToolKind::Agents { .. }
+                    | ToolKind::Workflow { .. }
+                    | ToolKind::Other { .. },
+                ..
+            } => true,
+            ItemKind::UserMessage { .. }
+            | ItemKind::AssistantMessage { .. }
+            | ItemKind::Question { .. }
+            | ItemKind::Plan { .. }
+            | ItemKind::Image { .. }
+            | ItemKind::Compaction { .. }
+            | ItemKind::Notice { .. }
+            | ItemKind::Error { .. } => false,
+        }
+    }
+
+    #[must_use]
     pub const fn next_status(&self, next: Status) -> Status {
         if matches!(
             self.kind,

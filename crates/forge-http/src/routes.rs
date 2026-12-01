@@ -596,6 +596,7 @@ route_errors! {
     ReadResource(ReadResourceError) => |error| error.source.wire(&error.path),
     Authorize(forge_store::AuthorizeError) => internal,
     AwaitingItems(forge_store::AwaitingItemsError) => internal,
+    TurnHolders(forge_store::TurnHoldersError) => internal,
     DismissRollback(forge_store::DismissRollbackError) => internal,
     CreateProject(forge_store::CreateProjectError) => |error| wire::create_project(&error.cause),
     CreateThread(forge_store::CreateThreadError) => wire::create_thread,
@@ -739,8 +740,10 @@ async fn state(AppState(app): AppState<App>) -> Result<Json<State>> {
         .map(|engine| app.hub.engines().status(engine))
         .collect();
     let waiting = app.hub.store().items_awaiting_user().await?;
+    let turn_holders = app.hub.store().items_holding_the_turn().await?;
     Ok(Json(State {
         waiting,
+        turn_holders,
         account: Some(account()),
         head: snapshot.head,
         forge_version: app.forge_version.clone(),

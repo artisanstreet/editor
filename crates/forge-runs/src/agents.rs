@@ -571,6 +571,7 @@ impl Hub {
                     images: Vec::new(),
                     config: None,
                     draft: None,
+                    steer: artisan_api::Steer::Queue,
                 },
                 forge_store::Acceptance {
                     title: None,
@@ -644,6 +645,7 @@ impl Hub {
                     images: Vec::new(),
                     config: None,
                     draft: None,
+                    steer: artisan_api::Steer::Queue,
                 },
                 forge_store::Acceptance {
                     title: title
@@ -719,6 +721,7 @@ impl Hub {
                 images: Vec::new(),
                 config: None,
                 draft: None,
+                steer: artisan_api::Steer::Queue,
             },
             forge_store::Acceptance {
                 title: None,
@@ -1121,6 +1124,7 @@ impl Hub {
                         images: Vec::new(),
                         config: None,
                         draft: None,
+                        steer: artisan_api::Steer::Queue,
                     },
                     acceptance: forge_store::Acceptance {
                         title: None,
@@ -1132,7 +1136,7 @@ impl Hub {
             )
             .await?;
         self.agents_moved();
-        self.dispatch_accepted(&parent, &report, engine)
+        self.dispatch_accepted(&parent, &report, engine, artisan_api::Steer::Queue)
             .await
             .map_err(|source| SettleAgentError::Deliver {
                 agent: agent.clone(),

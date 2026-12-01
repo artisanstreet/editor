@@ -540,7 +540,7 @@ async fn handle_input(
     input: Input,
 ) -> Result<(), RunError> {
     match input {
-        Input::Steer(input) => {
+        Input::Steer(input) | Input::InterruptSteer(input) => {
             send_input(api, session, &input, decoder, io).await?;
         }
         Input::ClearGoal => {

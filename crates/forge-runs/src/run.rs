@@ -74,7 +74,7 @@ pub enum PrepareError {
 
 #[derive(Debug)]
 pub(crate) enum Inbound {
-    Steer(crate::images::Message),
+    Steer(crate::images::Message, artisan_api::Steer),
     Answer { key: String, answer: Answer },
     ClearGoal,
     SetPermissions(Permissions),
@@ -759,12 +759,16 @@ async fn execute(
         let forwarding = async {
             while let Some(inbound) = inbox.recv().await {
                 let input = match inbound {
-                    Inbound::Steer(message) => {
+                    Inbound::Steer(message, steer) => {
                         if delivered.contains(message.id()) {
                             continue;
                         }
                         delivered.insert(message.id().clone());
-                        Input::Steer(images.deliver(&message).await)
+                        let input = images.deliver(&message).await;
+                        match steer {
+                            artisan_api::Steer::Queue => Input::Steer(input),
+                            artisan_api::Steer::Interrupt => Input::InterruptSteer(input),
+                        }
                     }
                     Inbound::Answer { key, answer } => Input::Answer { key, answer },
                     Inbound::ClearGoal => Input::ClearGoal,
@@ -774,7 +778,10 @@ async fn execute(
                     Input::SetPermissions(permissions) => {
                         approvals_lock(&approvals).set(*permissions)
                     }
-                    Input::Steer(_) | Input::Answer { .. } | Input::ClearGoal => Vec::new(),
+                    Input::Steer(_)
+                    | Input::InterruptSteer(_)
+                    | Input::Answer { .. }
+                    | Input::ClearGoal => Vec::new(),
                 };
                 if forward.send(input).await.is_err() {
                     break;
@@ -970,10 +977,10 @@ async fn warn_disk_low(hub: &Hub, run: &Run, path: &std::path::Path, free: u64) 
     else {
         return false;
     };
-    let steer = Inbound::Steer(crate::images::Message::text_only(
-        ItemId::new(),
-        crate::disk::steer(path, free),
-    ));
+    let steer = Inbound::Steer(
+        crate::images::Message::text_only(ItemId::new(), crate::disk::steer(path, free)),
+        artisan_api::Steer::Queue,
+    );
     if inbox.try_send(steer).is_err() {
         return false;
     }

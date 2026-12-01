@@ -92,6 +92,7 @@ async fn forge() -> Forge {
             text: "use the browser".to_owned(),
             images: Vec::new(),
             config: None,
+            steer: artisan_api::Steer::Queue,
         },
     )
     .await

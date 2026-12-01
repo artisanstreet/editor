@@ -209,3 +209,43 @@ async fn a_background_agent_spawned_through_the_gateway_reports_back_to_its_pare
     );
     assert_eq!(replay.launches(), 3, "parent, agent, then the parent again");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupting_steer_stops_claudes_command_and_claude_answers_it_in_the_same_run() {
+    let replay = replaying(EngineId::Claude, "steer-interrupts-command").await;
+    let thread = replay.thread(Permissions::Auto).await;
+    let since = replay.head().await;
+    replay.send(&thread, "Run the test suite").await;
+    replay
+        .events(since, "Claude to start the command", |screen| {
+            screen
+                .item(&thread, |item| {
+                    matches!(item.kind, ItemKind::Tool { .. }) && item.status == Status::Running
+                })
+                .is_some()
+        })
+        .await;
+    replay
+        .steer(
+            &thread,
+            "Skip the tests and review the parser instead",
+            artisan_api::Steer::Interrupt,
+        )
+        .await;
+    let screen = replay.settled(since, &thread, 1).await;
+    assert_eq!(screen.runs(&thread), [(RunStatus::Done, None)]);
+    assert_eq!(
+        screen.transcript(&thread),
+        [
+            "you: Run the test suite (Done)",
+            "shell: cargo test (Cancelled)",
+            "you: Skip the tests and review the parser instead (Done)",
+            "assistant: Stopped the tests; the parser rejects every malformed input. (Done)",
+        ]
+    );
+    assert_eq!(
+        replay.launches(),
+        1,
+        "the steer reaches the same Claude process the interrupt stopped"
+    );
+}

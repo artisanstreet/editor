@@ -594,7 +594,9 @@ async fn input_arrived(
     input: Input,
 ) -> Result<(), RunError> {
     match input {
-        Input::Steer(input) => prompt(connection, session, state, decoder, io, &input).await?,
+        Input::Steer(input) | Input::InterruptSteer(input) => {
+            prompt(connection, session, state, decoder, io, &input).await?;
+        }
         Input::Answer { key, answer } => match decoder.answer(&key, &answer, Instant::now()) {
             Answered::Reply {
                 rpc,

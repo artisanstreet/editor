@@ -110,6 +110,7 @@ async fn only_accepted_activity_changes_thread_recency() {
         images: Vec::new(),
         config: None,
         draft: None,
+        steer: artisan_api::Steer::Queue,
     };
     let (item, accepted, _) = store
         .send_message(thread.id.clone(), input.clone(), Acceptance::default())

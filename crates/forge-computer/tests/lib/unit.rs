@@ -417,6 +417,7 @@ async fn live(desktop: Fake) -> Live {
         &thread.id,
         artisan_api::SendMessage {
             draft: None,
+            steer: artisan_api::Steer::Queue,
             id: artisan_api::ItemId::new(),
             text: "use the computer".to_owned(),
             images: Vec::new(),

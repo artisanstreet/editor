@@ -181,6 +181,7 @@ async fn an_image_only_the_set_aside_database_uses_survives_blob_collection() {
                 images: vec![hash.clone()],
                 config: None,
                 draft: None,
+                steer: artisan_api::Steer::Queue,
             },
             forge_store::Acceptance::default(),
         )

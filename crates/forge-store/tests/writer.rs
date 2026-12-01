@@ -293,6 +293,7 @@ fn large_message() -> artisan_api::SendMessage {
         images: Vec::new(),
         config: None,
         draft: None,
+        steer: artisan_api::Steer::Queue,
     }
 }
 

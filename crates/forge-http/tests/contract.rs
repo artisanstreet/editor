@@ -187,6 +187,7 @@ async fn answered(editor: &Editor, address: SocketAddr, engine: EngineId, root: 
                 &format!("/threads/{thread}/messages"),
                 &SendMessage {
                     draft: None,
+                    steer: artisan_api::Steer::Queue,
                     id: artisan_api::ItemId::new(),
                     text: PROMPT.into(),
                     images: Vec::new(),

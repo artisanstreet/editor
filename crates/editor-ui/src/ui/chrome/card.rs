@@ -181,6 +181,41 @@ pub const POLAR_SHADE: Oklch = Oklch::new(0.1727, 0.0635, 267.91);
 pub const POLAR_HIGHLIGHT: Oklch = Oklch::new(0.9369, 0.031, 252.69);
 pub const POLAR_INK: Oklch = Oklch::new(1.0, 0.0, 0.0);
 
+const SOLAR_HAZE: Oklch = Oklch::new(0.96, 0.08, 95.0);
+const SOLAR_LIGHT: Oklch = Oklch::new(0.86, 0.145, 88.0);
+const SOLAR_GOLD: Oklch = Oklch::new(0.73, 0.155, 78.0);
+const SOLAR_DEEP: Oklch = Oklch::new(0.56, 0.125, 68.0);
+const SOLAR_EDGE: Oklch = Oklch::new(0.36, 0.085, 62.0);
+const SOLAR_HIGHLIGHT: Oklch = Oklch::new(0.98, 0.05, 96.0);
+pub const SOLAR_INK: Oklch = Oklch::new(0.18, 0.03, 65.0);
+
+struct Gloss {
+    haze: Oklch,
+    light: Oklch,
+    mid: Oklch,
+    deep: Oklch,
+    edge: Oklch,
+    highlight: Oklch,
+}
+
+const POLAR: Gloss = Gloss {
+    haze: POLAR_HAZE,
+    light: POLAR_SKY,
+    mid: POLAR_BLUE,
+    deep: POLAR_NAVY,
+    edge: POLAR_EDGE,
+    highlight: POLAR_HIGHLIGHT,
+};
+
+const SOLAR: Gloss = Gloss {
+    haze: SOLAR_HAZE,
+    light: SOLAR_LIGHT,
+    mid: SOLAR_GOLD,
+    deep: SOLAR_DEEP,
+    edge: SOLAR_EDGE,
+    highlight: SOLAR_HIGHLIGHT,
+};
+
 #[must_use]
 pub fn polar_selection() -> BackgroundPaint {
     vertical(POLAR_NAVY, POLAR_SKY.animate_to(POLAR_HAZE, 0.28))
@@ -188,11 +223,20 @@ pub fn polar_selection() -> BackgroundPaint {
 
 #[must_use]
 pub(crate) fn polar_face(bounds: Rect, lift: f32, radius: f32) -> DisplayItem {
+    gloss_face(bounds, lift, radius, &POLAR)
+}
+
+#[must_use]
+pub(crate) fn solar_face(bounds: Rect, lift: f32, radius: f32) -> DisplayItem {
+    gloss_face(bounds, lift, radius, &SOLAR)
+}
+
+fn gloss_face(bounds: Rect, lift: f32, radius: f32, gloss: &Gloss) -> DisplayItem {
     let (w, h) = (bounds.w.max(2.0), bounds.h.max(2.0));
     let (face_w, face_h) = (w - 2.0, h - 2.0);
     let stop = |color: Oklch| hex(color.animate_to(POLAR_INK, lift));
     let source = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs><radialGradient id="p" gradientUnits="userSpaceOnUse" cx="{cx}" cy="{cy}" r="{rx}" gradientTransform="translate({cx} {cy}) scale(1 {ratio}) translate(-{cx} -{cy})"><stop offset="0" stop-color="{haze}"/><stop offset="0.25" stop-color="{sky}"/><stop offset="0.58" stop-color="{blue}"/><stop offset="0.92" stop-color="{navy}"/></radialGradient><linearGradient id="t" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="2.5"><stop offset="0" stop-color="{highlight}" stop-opacity="0.28"/><stop offset="1" stop-color="{highlight}" stop-opacity="0"/></linearGradient><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="{shade_top}" x2="0" y2="{shade_bottom}"><stop offset="0" stop-color="{shade}" stop-opacity="0"/><stop offset="1" stop-color="{shade}" stop-opacity="0.22"/></linearGradient></defs><rect width="{w}" height="{h}" rx="{radius}" fill="{edge}"/><rect x="1" y="1" width="{face_w}" height="{face_h}" rx="{inner}" fill="url(#p)"/><rect x="1" y="1" width="{face_w}" height="{face_h}" rx="{inner}" fill="url(#t)"/><rect x="1" y="1" width="{face_w}" height="{face_h}" rx="{inner}" fill="url(#b)"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs><radialGradient id="p" gradientUnits="userSpaceOnUse" cx="{cx}" cy="{cy}" r="{rx}" gradientTransform="translate({cx} {cy}) scale(1 {ratio}) translate(-{cx} -{cy})"><stop offset="0" stop-color="{haze}"/><stop offset="0.25" stop-color="{light}"/><stop offset="0.58" stop-color="{mid}"/><stop offset="0.92" stop-color="{deep}"/></radialGradient><linearGradient id="t" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="2.5"><stop offset="0" stop-color="{highlight}" stop-opacity="0.28"/><stop offset="1" stop-color="{highlight}" stop-opacity="0"/></linearGradient><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="{shade_top}" x2="0" y2="{shade_bottom}"><stop offset="0" stop-color="{shade}" stop-opacity="0"/><stop offset="1" stop-color="{shade}" stop-opacity="0.22"/></linearGradient></defs><rect width="{w}" height="{h}" rx="{radius}" fill="{edge}"/><rect x="1" y="1" width="{face_w}" height="{face_h}" rx="{inner}" fill="url(#p)"/><rect x="1" y="1" width="{face_w}" height="{face_h}" rx="{inner}" fill="url(#t)"/><rect x="1" y="1" width="{face_w}" height="{face_h}" rx="{inner}" fill="url(#b)"/></svg>"#,
         cx = w * 0.5,
         cy = face_h.mul_add(1.25, 1.0),
         rx = face_w * 1.3,
@@ -200,12 +244,12 @@ pub(crate) fn polar_face(bounds: Rect, lift: f32, radius: f32) -> DisplayItem {
         inner = (radius - 1.0).max(0.0),
         shade_top = h - 2.5,
         shade_bottom = h - 1.0,
-        haze = stop(POLAR_HAZE),
-        sky = stop(POLAR_SKY),
-        blue = stop(POLAR_BLUE),
-        navy = stop(POLAR_NAVY),
-        edge = hex(POLAR_EDGE),
-        highlight = hex(POLAR_HIGHLIGHT),
+        haze = stop(gloss.haze),
+        light = stop(gloss.light),
+        mid = stop(gloss.mid),
+        deep = stop(gloss.deep),
+        edge = hex(gloss.edge),
+        highlight = hex(gloss.highlight),
         shade = hex(Oklch::new(0.0, 0.0, 0.0)),
     );
     DisplayItem::SvgMask {

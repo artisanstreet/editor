@@ -488,12 +488,16 @@ impl Hub {
                 });
             }
         }
+        let steer = message.steer;
         let (item, created, saved_engine) = self
             .inner
             .store
             .send_message(thread_id.clone(), message, acceptance)
             .await?;
-        if created && let Err(error) = self.dispatch_accepted(thread_id, &item, saved_engine).await
+        if created
+            && let Err(error) = self
+                .dispatch_accepted(thread_id, &item, saved_engine, steer)
+                .await
         {
             tracing::warn!(thread = %thread_id, item = %item.id, "hand the saved message to the live run; it waits for the next turn: {}", diagnostics::chain(&error));
             self.resume_pending();
@@ -506,6 +510,7 @@ impl Hub {
         thread_id: &ThreadId,
         item: &Item,
         saved_engine: EngineId,
+        steer: artisan_api::Steer,
     ) -> Result<(), InputError> {
         let live = self
             .lock()
@@ -513,7 +518,7 @@ impl Hub {
             .map(|run| (run.inbox.clone(), run.engine.unwrap_or(saved_engine)));
         if let Some((inbox, engine)) = live {
             let input = self.user_input(item, engine).await?;
-            if inbox.send(Inbound::Steer(input)).await.is_err() {
+            if inbox.send(Inbound::Steer(input, steer)).await.is_err() {
                 self.resume_pending();
             }
         } else {
@@ -810,6 +815,7 @@ impl Hub {
                     images: Vec::new(),
                     config: None,
                     draft: None,
+                    steer: artisan_api::Steer::Queue,
                 };
                 self.send_message(thread_id, message)
                     .await
