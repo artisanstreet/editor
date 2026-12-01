@@ -1,6 +1,6 @@
 use editor_aqua::frame::overview::{
-    AGENTS_EDGE_BOTTOM, AGENTS_EDGE_TOP, AGENTS_KEY, Overview, OverviewPanel, Subagent,
-    agents_edge_color, card,
+    AGENTS_EDGE_BOTTOM, AGENTS_EDGE_TOP, AGENTS_KEY, BackgroundShell, Overview, OverviewPanel,
+    ShellKind, Subagent, agents_edge_color, card,
 };
 use editor_aqua::inspector::agent_card;
 use editor_aqua::ui::scroll_edge::{EdgePaint, EdgeSurface, ScrollEdges};
@@ -36,6 +36,7 @@ fn overview_of(count: usize) -> Overview {
         branch: Some("master".into()),
         context: None,
         agents,
+        shells: Vec::new(),
     }
 }
 
@@ -147,4 +148,55 @@ fn a_short_window_keeps_the_overview_inside_it_and_shades_the_agents_scrolled_ou
         "the top edge is shaded once agents are hidden above"
     );
     test_support::assert_near!(shade(&app, AGENTS_EDGE_BOTTOM), 0.0);
+}
+
+fn shell(id: &str, command: &str) -> BackgroundShell {
+    BackgroundShell {
+        id: serde_json::from_value(serde_json::json!(id)).expect("a shell item id"),
+        command: command.into(),
+        kind: ShellKind::Command,
+    }
+}
+
+fn position(texts: &[String], wanted: &str) -> usize {
+    texts
+        .iter()
+        .position(|text| text == wanted)
+        .unwrap_or_else(|| panic!("{wanted:?} is painted on the overview: {texts:?}"))
+}
+
+#[test]
+fn background_shells_list_under_the_agents_in_their_own_section() {
+    let mut overview = overview_of(2);
+    overview.shells = vec![
+        shell("shell-0", "pnpm dev"),
+        shell("shell-1", "cargo watch"),
+    ];
+    let edges = ScrollEdges::default();
+    let app = mounted_card(&overview, &edges, 400.0, 600.0);
+    let texts = test_support::editor::ui::painted_texts(&app);
+    let last_agent = position(&texts, "Agent 1");
+    let heading = position(&texts, "In the background");
+    let first_shell = position(&texts, "pnpm dev");
+    let second_shell = position(&texts, "cargo watch");
+    assert!(
+        last_agent < heading && heading < first_shell && first_shell < second_shell,
+        "agents, then the background heading, then the shells in order: {texts:?}"
+    );
+}
+
+#[test]
+fn a_thread_with_only_background_shells_still_shows_the_overview() {
+    let overview = Overview {
+        project: None,
+        machine: None,
+        branch: None,
+        context: None,
+        agents: Vec::new(),
+        shells: vec![shell("shell-0", "pnpm dev")],
+    };
+    let edges = ScrollEdges::default();
+    let app = mounted_card(&overview, &edges, 400.0, 600.0);
+    let texts = test_support::editor::ui::painted_texts(&app);
+    position(&texts, "pnpm dev");
 }
