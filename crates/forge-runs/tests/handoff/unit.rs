@@ -174,7 +174,6 @@ async fn summarized_on(
         },
         switched,
         &transcript,
-        true,
         CancellationToken::new(),
     )
     .await;

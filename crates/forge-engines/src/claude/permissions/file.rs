@@ -108,5 +108,5 @@ fn open(path: &Path) -> Result<std::fs::File, ReadFileError> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/claudeai/files.rs"]
+#[path = "../../../tests/claude/permissions/file.rs"]
 mod tests;

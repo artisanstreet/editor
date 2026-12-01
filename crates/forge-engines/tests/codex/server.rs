@@ -61,7 +61,7 @@ async fn a_codex_server_that_stops_reading_still_delivers_other_threads_replies(
         .expect("a stalled write for one thread must not stop replies to another")
         .unwrap();
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );
@@ -137,7 +137,7 @@ async fn image_steers_during_a_stalled_turn_start_fill_the_queue_and_the_rest_wa
     drop(inputs);
 
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );
@@ -230,7 +230,7 @@ async fn image_steers_while_codex_reads_nothing_stay_within_the_budget_and_the_r
     drop(inputs);
 
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );
@@ -272,7 +272,7 @@ async fn rejected_steers_start_the_next_turn_in_the_order_they_were_sent() {
         fixture.release_slow_once_read("second steer"),
     );
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );
@@ -357,7 +357,7 @@ async fn a_turn_whose_reader_falls_far_behind_codex_still_gets_its_whole_reply()
     }
     let outcome = harness.await.unwrap();
     assert_eq!(
-        outcome.status(),
+        outcome.run_outcome().status(),
         artisan_api::RunStatus::Done,
         "{outcome:?}"
     );

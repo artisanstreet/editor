@@ -1,6 +1,6 @@
 use artisan_api::{
-    Answer, EngineConfig, EngineId, ItemId, ItemKind, McpServer, RunOutcome, RunStatus, Status,
-    ThreadId, Timestamp, Usage,
+    Answer, EngineConfig, EngineId, ItemId, ItemKind, McpServer, RunOutcome, Status, ThreadId,
+    Timestamp, Usage,
 };
 use futures::future::BoxFuture;
 use std::path::PathBuf;
@@ -178,11 +178,6 @@ impl Outcome {
     }
 
     #[must_use]
-    pub(crate) const fn status(&self) -> RunStatus {
-        self.run_outcome().status()
-    }
-
-    #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.failure().map(|failure| failure.message.as_str())
     }
@@ -225,12 +220,6 @@ pub enum SideQueryError {
         #[source]
         source: Box<crate::opencode::SideQueryError>,
     },
-    #[error("claude.ai side query for thread {thread}")]
-    ClaudeAi {
-        thread: ThreadId,
-        #[source]
-        source: Box<crate::claudeai::SideQueryError>,
-    },
 }
 
 impl SideQueryError {
@@ -241,7 +230,6 @@ impl SideQueryError {
             Self::Claude { source, .. } => source.exceeds_context(),
             Self::Codex { source, .. } => source.exceeds_context(),
             Self::OpenCode { source, .. } => source.exceeds_context(),
-            Self::ClaudeAi { source, .. } => source.exceeds_context(),
         }
     }
 }
@@ -265,12 +253,6 @@ pub enum SetTitleError {
         thread: ThreadId,
         #[source]
         source: Box<crate::opencode::SetTitleError>,
-    },
-    #[error("name claude.ai thread {thread}")]
-    ClaudeAi {
-        thread: ThreadId,
-        #[source]
-        source: Box<crate::claudeai::SetTitleError>,
     },
 }
 

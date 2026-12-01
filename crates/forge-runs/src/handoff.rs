@@ -172,7 +172,6 @@ pub(crate) async fn context(
         &source,
         target(thread, compaction.run),
         &transcript,
-        source.thread.id == thread.id,
         compaction.cancel(),
     )
     .await?;
@@ -402,20 +401,11 @@ async fn summarize_or_fall_back(
     source: &Source,
     target: Thread,
     transcript: &Transcript,
-    native_branch_allowed: bool,
     cancel: CancellationToken,
 ) -> Result<String, ContextError> {
     let from = source.engine();
     let to = target.config.engine;
-    let failure = match summarize(
-        hub,
-        source,
-        transcript,
-        native_branch_allowed,
-        cancel.clone(),
-    )
-    .await
-    {
+    let failure = match summarize(hub, source, transcript, cancel.clone()).await {
         Ok(summary) => return Ok(summary),
         Err(failure) if from == to => return Err(failure),
         Err(failure @ ContextError::Cancelled { .. }) => return Err(failure),
@@ -442,7 +432,6 @@ async fn summarize_or_fall_back(
             session: None,
         },
         transcript,
-        false,
         cancel,
     )
     .await
@@ -464,7 +453,6 @@ async fn summarize(
     hub: &Hub,
     source: &Source,
     transcript: &Transcript,
-    native_branch_allowed: bool,
     cancel: CancellationToken,
 ) -> Result<String, ContextError> {
     let engine = source.engine();
@@ -488,18 +476,7 @@ async fn summarize(
         });
     thread.config.engine = engine;
     thread.config.model = model;
-    let branch = if native_branch_allowed {
-        crate::launch::Branch::Anywhere
-    } else {
-        crate::launch::Branch::OffClaudeAi
-    };
-    let launch = crate::launch::LaunchSession::native(hub, engine, source.session.as_ref(), branch)
-        .await
-        .map_err(|source| ContextError::Prepare {
-            thread: thread.id.clone(),
-            engine,
-            source: source.into(),
-        })?;
+    let launch = crate::launch::LaunchSession::current(engine, source.session.as_ref());
     let lease = hub.engines().lease(engine);
     let crate::run::Prepared {
         mut turn,

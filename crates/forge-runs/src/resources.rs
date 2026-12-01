@@ -2,7 +2,7 @@ use crate::Hub;
 use crate::beneath::{self, Directory, OpenBeneathError, OpenRootError, Placed, Relative};
 use crate::scratch::ThreadFolderError;
 use artisan_api::{EngineId, ItemId, Thread, ThreadId};
-use forge_engines::claudeai::{ReadRefusal, Rules};
+use forge_engines::claude::permissions::{ReadRefusal, Rules};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};

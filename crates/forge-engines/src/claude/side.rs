@@ -9,8 +9,6 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SideQueryError {
-    #[error("Claude Code can't resume claude.ai session {session}")]
-    ClaudeAiSession { session: String },
     #[error("start the Claude fork")]
     Spawn(#[source] SpawnError),
     #[error("{step} in the Claude fork")]
@@ -47,8 +45,7 @@ impl SideQueryError {
     pub(crate) const fn exceeds_context(&self) -> bool {
         match self {
             Self::ContextLimit { .. } => true,
-            Self::ClaudeAiSession { .. }
-            | Self::Spawn(_)
+            Self::Spawn(_)
             | Self::Send { .. }
             | Self::Read(_)
             | Self::Cancelled
@@ -83,14 +80,6 @@ async fn query(
     deadline: Duration,
 ) -> Result<SideReply, SideQueryError> {
     let session = turn.session_id.clone();
-    if let Some(session) = session
-        .as_deref()
-        .filter(|id| id.starts_with(artisan_api::CLAUDE_AI_SESSION_PREFIX))
-    {
-        return Err(SideQueryError::ClaudeAiSession {
-            session: session.to_owned(),
-        });
-    }
     apply_env(&mut turn);
     let mut engine = process::spawn(
         &turn,

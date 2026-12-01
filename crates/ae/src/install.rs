@@ -2476,7 +2476,9 @@ fn purges_claude_ai_browser(purge: bool, remaining: &[App]) -> bool {
 
 fn remove_claude_ai_browser() -> Result<(), RemoveBrowserProfileError> {
     Ok(sys::remove(
-        &claude_ai_browser::profile_dir().map_err(RemoveBrowserProfileError::Locate)?,
+        &artisan_paths::root()
+            .map_err(RemoveBrowserProfileError::Locate)?
+            .join("claude-ai-browser"),
     )?)
 }
 

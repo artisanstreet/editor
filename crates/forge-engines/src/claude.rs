@@ -1,5 +1,6 @@
 mod decoder;
 mod door;
+pub mod permissions;
 mod side;
 pub(crate) mod tools;
 
@@ -42,23 +43,13 @@ impl InputGrace for WallClock {
     }
 }
 
-pub(crate) fn retitle(
-    turn: Turn,
-    title: String,
-) -> BoxFuture<'static, Result<(), crate::SetTitleError>> {
+fn retitle(turn: Turn, title: String) -> BoxFuture<'static, Result<(), crate::SetTitleError>> {
     let thread = turn.thread_id.clone();
     Box::pin(async move {
-        match turn
-            .session_id
-            .as_deref()
-            .and_then(|session| session.strip_prefix(artisan_api::CLAUDE_AI_SESSION_PREFIX))
-        {
-            Some(native) => rename_on_claude_ai(&turn, native, &title).await,
-            None => set_title(&turn, &title).map_err(|source| crate::SetTitleError::Claude {
-                thread,
-                source: Box::new(source),
-            }),
-        }
+        set_title(&turn, &title).map_err(|source| crate::SetTitleError::Claude {
+            thread,
+            source: Box::new(source),
+        })
     })
 }
 
@@ -87,33 +78,15 @@ impl Harness for ClaudeHarness {
         turn: Turn,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<SideReply, crate::SideQueryError>> {
-        let native = turn.session_id.as_deref().map_or_else(
-            || {
-                turn.config.options.get("transport").and_then(Value::as_str)
-                    == Some(CLAUDE_AI_TRANSPORT)
-            },
-            |id| id.starts_with(artisan_api::CLAUDE_AI_SESSION_PREFIX),
-        );
         let thread = turn.thread_id.clone();
-        if native {
-            Box::pin(async move {
-                crate::claudeai::compact(turn, cancel)
-                    .await
-                    .map_err(|source| crate::SideQueryError::ClaudeAi {
-                        thread,
-                        source: Box::new(source),
-                    })
-            })
-        } else {
-            Box::pin(async move {
-                side::compact(turn, cancel)
-                    .await
-                    .map_err(|source| crate::SideQueryError::Claude {
-                        thread,
-                        source: Box::new(source),
-                    })
-            })
-        }
+        Box::pin(async move {
+            side::compact(turn, cancel)
+                .await
+                .map_err(|source| crate::SideQueryError::Claude {
+                    thread,
+                    source: Box::new(source),
+                })
+        })
     }
 
     fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
@@ -126,48 +99,15 @@ impl Harness for ClaudeHarness {
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<SideReply, crate::SideQueryError>> {
         let thread = turn.thread_id.clone();
-        if turn.session_id.as_deref().map_or_else(
-            || {
-                turn.config.options.get("transport").and_then(Value::as_str)
-                    == Some(CLAUDE_AI_TRANSPORT)
-            },
-            |id| id.starts_with(artisan_api::CLAUDE_AI_SESSION_PREFIX),
-        ) {
-            Box::pin(async move {
-                crate::claudeai::side_query(turn, cancel)
-                    .await
-                    .map_err(|source| crate::SideQueryError::ClaudeAi {
-                        thread,
-                        source: Box::new(source),
-                    })
-            })
-        } else {
-            Box::pin(async move {
-                side::side_query(turn, cancel).await.map_err(|source| {
-                    crate::SideQueryError::Claude {
-                        thread,
-                        source: Box::new(source),
-                    }
+        Box::pin(async move {
+            side::side_query(turn, cancel)
+                .await
+                .map_err(|source| crate::SideQueryError::Claude {
+                    thread,
+                    source: Box::new(source),
                 })
-            })
-        }
-    }
-}
-
-async fn rename_on_claude_ai(
-    turn: &Turn,
-    native: &str,
-    title: &str,
-) -> Result<(), crate::SetTitleError> {
-    let conversation = native
-        .split_once('/')
-        .map_or(native, |(conversation, _)| conversation);
-    crate::claudeai::set_title(&turn.home, conversation, title)
-        .await
-        .map_err(|source| crate::SetTitleError::ClaudeAi {
-            thread: turn.thread_id.clone(),
-            source: Box::new(source),
         })
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -253,27 +193,8 @@ fn apply_env(turn: &mut Turn) {
 }
 
 async fn run(turn: Turn, io: RunIo, grace: std::sync::Arc<dyn InputGrace>) -> Outcome {
-    match turn.config.options.get("transport").and_then(Value::as_str) {
-        Some(CLAUDE_AI_TRANSPORT) => return Box::pin(crate::claudeai::run(turn, io)).await,
-        Some(CLAUDE_AI_UNAVAILABLE) => {
-            io.emit(EngineEvent::Item {
-                key: "claude-ai-unavailable".to_owned(),
-                parent: None,
-                status: artisan_api::Status::Done,
-                kind: artisan_api::ItemKind::Notice {
-                    kind: artisan_api::NoticeKind::Info,
-                    text: "claude.ai mode is on, but claude.ai isn't signed in, so this turn runs on Claude Code. Sign in under Settings → Claude Code → claude.ai mode.".to_owned().into(),
-                },
-            })
-            .await;
-        }
-        _ => {}
-    }
     run_claude_code(turn, io, grace.as_ref()).await
 }
-
-pub const CLAUDE_AI_TRANSPORT: &str = "claude.ai";
-pub const CLAUDE_AI_UNAVAILABLE: &str = "claude.ai-unavailable";
 
 async fn run_claude_code(mut turn: Turn, mut io: RunIo, grace: &dyn InputGrace) -> Outcome {
     apply_env(&mut turn);

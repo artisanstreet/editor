@@ -209,11 +209,3 @@ level = "expect"
 target = "cfg(windows)"
 reason = "only the Linux-only Forge simulation test starts Forge in a simulated environment"
 
-[[override]]
-lint = "hawk::unnecessary_restricted_visibility"
-crate = "forge_engines"
-item = "claudeai::session::FILE_LOCK"
-kind = "static"
-level = "expect"
-target = "cfg(windows)"
-reason = "a Unix-only transport test holds the session file lock to stand in for a slow disk"

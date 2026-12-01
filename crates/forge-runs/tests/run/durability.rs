@@ -175,7 +175,7 @@ async fn a_run_that_cannot_start_fails_its_message_where_the_user_sees_it() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     rusqlite::Connection::open(fixture.dir.path().join("forge").join("forge.sqlite3"))
         .unwrap()
-        .execute_batch(include_str!("corrupt_transport.sql"))
+        .execute_batch(include_str!("corrupt_latest_run.sql"))
         .unwrap();
     let sent = message("hello");
     fixture

@@ -120,7 +120,6 @@ dependencies = [
  "base64 0.22.1",
  "build-info",
  "clap",
- "claude-ai-browser",
  "cliclack",
  "diagnostics",
  "ed25519-dalek",
@@ -1496,21 +1495,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
-name = "claude-ai-browser"
-version = "0.0.0"
-dependencies = [
- "artisan-api",
- "artisan-paths",
- "futures",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-tungstenite",
- "tracing",
-]
-
-[[package]]
 name = "cliclack"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2185,7 +2169,6 @@ dependencies = [
  "artisan-paths",
  "axum",
  "base64 0.22.1",
- "claude-ai-browser",
  "diagnostics",
  "divan",
  "futures",
@@ -2248,7 +2231,6 @@ dependencies = [
  "aqua-ui",
  "artisan-api",
  "artisan-payload",
- "claude-ai-browser",
  "diagnostics",
  "editor-core",
  "editor-ui",
@@ -2716,8 +2698,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "diagnostics",
- "divan",
- "encoding_rs",
  "flate2",
  "forge-content",
  "forge-isolation",
@@ -2726,11 +2706,9 @@ dependencies = [
  "getrandom 0.4.3",
  "globset",
  "hex",
- "ignore",
  "insta",
  "process-wrap",
  "pulldown-cmark",
- "regex",
  "reqwest",
  "rustix",
  "semver",
@@ -3728,22 +3706,6 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
-]
-
-[[package]]
-name = "ignore"
-version = "0.4.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00b69833ed729dc5aa7d19541d96d6cf8e9137194207a04916d658e43168402f"
-dependencies = [
- "crossbeam-deque",
- "globset",
- "log",
- "memchr",
- "regex-automata",
- "same-file",
- "walkdir",
- "winapi-util",
 ]
 
 [[package]]

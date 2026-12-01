@@ -562,7 +562,6 @@ fn antigravity_with_two_models() -> artisan_api::EngineStatus {
         usage: None,
         integrity: None,
         versions: std::sync::Arc::from([]),
-        claude_ai: None,
     }
 }
 

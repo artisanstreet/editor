@@ -48,7 +48,6 @@ pub enum SettingsSection {
     Archive,
     Installation(EngineId),
     Account(EngineId),
-    ClaudeAi,
     McpServers,
     Skills,
 }
@@ -62,7 +61,6 @@ impl SettingsSection {
             }
             Self::Automation | Self::Assistance | Self::Archive => SettingsPage::Threads,
             Self::Installation(engine) | Self::Account(engine) => SettingsPage::Engine(engine),
-            Self::ClaudeAi => SettingsPage::Engine(EngineId::Claude),
             Self::McpServers | Self::Skills => SettingsPage::Extensions,
         }
     }
@@ -79,7 +77,6 @@ impl SettingsSection {
             Self::Archive => "archive",
             Self::Installation(_) => "installation",
             Self::Account(_) => "account",
-            Self::ClaudeAi => "claude-ai",
             Self::McpServers => "mcp-servers",
             Self::Skills => "skills",
         }
@@ -97,7 +94,6 @@ impl SettingsSection {
             Self::Archive => "Archive",
             Self::Installation(_) => "Installation",
             Self::Account(_) => "Account",
-            Self::ClaudeAi => "claude.ai mode",
             Self::McpServers => "MCPs",
             Self::Skills => "Skills",
         }
@@ -131,11 +127,6 @@ impl SettingsPage {
                 S::Performance,
             ],
             Self::Threads => vec![S::Automation, S::Assistance, S::Archive],
-            Self::Engine(EngineId::Claude) => vec![
-                S::Installation(EngineId::Claude),
-                S::Account(EngineId::Claude),
-                S::ClaudeAi,
-            ],
             Self::Engine(engine) => vec![S::Installation(engine), S::Account(engine)],
             Self::Extensions => vec![S::McpServers, S::Skills],
             Self::Section(_) | Self::Hosts | Self::About | Self::GlobalPrompt | Self::Account => {

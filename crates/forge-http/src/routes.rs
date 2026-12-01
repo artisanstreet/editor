@@ -315,12 +315,6 @@ pub(crate) enum Rejected {
     ContentQuery { content: ContentId },
     #[error("invalid collection identity or range limit for {content}")]
     CollectionQuery { content: ContentId },
-    #[error(
-        "setting {key} is {} or {}",
-        artisan_api::CLAUDE_CODE,
-        artisan_api::CLAUDE_AI
-    )]
-    Transport { key: String },
     #[error(transparent)]
     SettingValue(#[from] artisan_api::SettingValueError),
     #[error("setting {key} is not one clients can change")]
@@ -333,8 +327,6 @@ pub(crate) enum Rejected {
     ConfigEngine { engine: EngineId, sent: EngineId },
     #[error("the {engine} config names no model")]
     ConfigWithoutModel { engine: EngineId },
-    #[error("only Claude signs in to claude.ai, not {engine}")]
-    ClaudeAiEngine { engine: EngineId },
     #[error("{engine} does not support API key sign-in")]
     ApiKeyUnsupported { engine: EngineId },
     #[error("invalid API key input for {engine}")]
@@ -358,10 +350,6 @@ impl Rejected {
                     content: content.clone(),
                 })
             }
-            Self::Transport { key } => Failure::Setting(SettingFailure::InvalidValue {
-                key: key.clone(),
-                detail: self.to_string(),
-            }),
             Self::SettingValue(
                 error @ (Value::NotBool { key }
                 | Value::NotSystemSwitch { key }
@@ -392,9 +380,6 @@ impl Rejected {
             }),
             Self::ConfigWithoutModel { engine } => {
                 Failure::Setting(SettingFailure::ConfigWithoutModel { engine: *engine })
-            }
-            Self::ClaudeAiEngine { engine } => {
-                Failure::Engine(EngineFailure::ClaudeAiEngine { engine: *engine })
             }
             Self::ApiKeyUnsupported { engine } => {
                 Failure::Engine(EngineFailure::ApiKeyUnsupported { engine: *engine })
@@ -564,22 +549,6 @@ fn submit_code(error: &forge_engines::SubmitCodeError) -> artisan_api::Failure {
     }
 }
 
-fn claude_ai_sign_in(error: &forge_engines::ClaudeAiSignInError) -> artisan_api::Failure {
-    use artisan_api::{EngineFailure, Failure};
-    use forge_engines::ClaudeAiSignInError as SignIn;
-    match error {
-        SignIn::NotSignedIn | SignIn::SignedOutMeanwhile => {
-            Failure::Engine(EngineFailure::ClaudeAiSignedOut)
-        }
-        SignIn::NoUserAgent => Failure::Engine(EngineFailure::ClaudeAiNoUserAgent),
-        SignIn::Bootstrap(source) => Failure::Engine(EngineFailure::ClaudeAiRefused {
-            detail: diagnostics::chain(source),
-        }),
-        SignIn::NoOrganization => Failure::Engine(EngineFailure::ClaudeAiNoOrganization),
-        SignIn::Client(_) | SignIn::Save(_) => Failure::Internal,
-    }
-}
-
 fn list_versions(error: &forge_engines::ListVersionsError) -> artisan_api::Failure {
     use forge_engines::ListVersionsError as List;
     match error {
@@ -690,8 +659,6 @@ route_errors! {
     ValidateVersion(VersionError) => |error| validate_version(&error.source, error.engine),
     NotInstalled(forge_engines::NotInstalled) => |error| engines_failure(error.engine, EngineKind::NotInstalled),
     SubmitCode(forge_engines::SubmitCodeError) => submit_code,
-    ClaudeAiSignIn(forge_engines::ClaudeAiSignInError) => claude_ai_sign_in,
-    ClaudeAiSignOut(forge_engines::claudeai::RemoveSessionError) => internal,
     ListVersions(forge_engines::ListVersionsError) => list_versions,
 }
 
@@ -1247,19 +1214,6 @@ async fn set_setting(
     Path(key): Path<String>,
     Json(value): Json<serde_json::Value>,
 ) -> Result<Json<artisan_api::SettingSaved>> {
-    if key == artisan_api::TRANSPORT_KEY {
-        let Some(transport) = value.as_str().filter(|transport| {
-            [artisan_api::CLAUDE_CODE, artisan_api::CLAUDE_AI].contains(transport)
-        }) else {
-            return Err(Rejected::Transport { key }.into());
-        };
-        let revision = app
-            .hub
-            .store()
-            .set_setting(key, serde_json::Value::String(transport.to_owned()))
-            .await?;
-        return Ok(Json(artisan_api::SettingSaved { revision }));
-    }
     if key == artisan_api::THREAD_RETENTION_DAYS_KEY {
         artisan_api::setting_decl(&key)
             .expect("invariant: thread retention is a declared setting")
@@ -1446,9 +1400,7 @@ async fn engine_action(
                         | Command::CancelLogin { .. }
                         | Command::Logout { .. }
                         | Command::Refresh { .. }
-                        | Command::Versions { .. }
-                        | Command::ClaudeAiSignIn { .. }
-                        | Command::ClaudeAiSignOut { .. } => {
+                        | Command::Versions { .. } => {
                             unreachable!("only installation commands spawn a worker")
                         }
                     } } => result,
@@ -1486,18 +1438,6 @@ async fn engine_action(
         Command::LoginCode { code } => engines.submit_login_code(engine, &code).await?,
         Command::CancelLogin {} => engines.cancel_login(engine),
         Command::Logout {} => engines.logout(engine)?,
-        Command::ClaudeAiSignIn { session } => {
-            if engine != EngineId::Claude {
-                return Err(Rejected::ClaudeAiEngine { engine }.into());
-            }
-            engines.claude_ai_sign_in(session).await?;
-        }
-        Command::ClaudeAiSignOut {} => {
-            if engine != EngineId::Claude {
-                return Err(Rejected::ClaudeAiEngine { engine }.into());
-            }
-            engines.claude_ai_sign_out()?;
-        }
         Command::Refresh {} => engines.refresh(engine).await,
         Command::Versions {} => {
             engines.list_versions(engine).await?;

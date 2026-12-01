@@ -297,10 +297,6 @@ impl Palette {
                 "Recovery and continuation",
                 SettingsPage::Section(SettingsSection::Automation),
             ),
-            (
-                "claude.ai mode",
-                SettingsPage::Section(SettingsSection::ClaudeAi),
-            ),
             ("Forges", SettingsPage::Hosts),
             ("Account", SettingsPage::Account),
             ("About", SettingsPage::About),

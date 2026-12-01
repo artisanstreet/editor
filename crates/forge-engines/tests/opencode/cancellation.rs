@@ -58,7 +58,7 @@ async fn cancellation_interrupts_the_session_and_reaps_the_server_even_during_a_
             .await
             .unwrap();
         assert_eq!(
-            outcome.status(),
+            outcome.run_outcome().status(),
             RunStatus::Cancelled,
             "{:?}",
             outcome.error()

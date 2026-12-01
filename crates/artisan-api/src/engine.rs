@@ -232,8 +232,6 @@ pub struct EngineStatus {
     pub integrity: Option<Integrity>,
     #[serde(default, skip_serializing_if = "<[PublishedVersion]>::is_empty")]
     pub versions: std::sync::Arc<[PublishedVersion]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_ai: Option<crate::ClaudeAiState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

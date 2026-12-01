@@ -40,7 +40,7 @@ async fn an_unreadable_stdout_line_fails_the_run_with_its_cause_not_as_an_exit()
     .await
     .unwrap();
     drain.await.unwrap();
-    assert_eq!(outcome.status(), RunStatus::Failed);
+    assert_eq!(outcome.run_outcome().status(), RunStatus::Failed);
     let error = outcome.error().unwrap();
     assert!(error.contains("read OpenCode's output"), "{error}");
     assert!(error.contains("wrote a line over"), "{error}");

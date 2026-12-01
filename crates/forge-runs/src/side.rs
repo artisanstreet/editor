@@ -480,9 +480,7 @@ impl Hub {
             engine,
             source,
         };
-        let launch = crate::launch::LaunchSession::fresh(self, engine)
-            .await
-            .map_err(|source| prepare_failed(source.into()))?;
+        let launch = crate::launch::LaunchSession::fresh();
         let lease = self.engines().lease(engine);
         let crate::run::Prepared {
             turn,
@@ -559,14 +557,7 @@ impl Hub {
                 thread: thread.id.clone(),
                 source,
             })?;
-        let launch = crate::launch::LaunchSession::native(
-            self,
-            engine,
-            latest.as_ref(),
-            crate::launch::Branch::Anywhere,
-        )
-        .await
-        .map_err(|source| prepare_failed(source.into()))?;
+        let launch = crate::launch::LaunchSession::current(engine, latest.as_ref());
         if launch.resume().is_none() {
             return Ok(());
         }
@@ -708,14 +699,7 @@ impl Hub {
                 thread: thread_id.clone(),
                 source,
             })?;
-        let launch = crate::launch::LaunchSession::native(
-            self,
-            engine,
-            latest.as_ref(),
-            crate::launch::Branch::Anywhere,
-        )
-        .await
-        .map_err(|source| prepare_failed(source.into()))?;
+        let launch = crate::launch::LaunchSession::current(engine, latest.as_ref());
         if launch.resume().is_none() {
             return Ok(None);
         }

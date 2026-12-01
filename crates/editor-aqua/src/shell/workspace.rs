@@ -43,8 +43,6 @@ impl SettingsPlatformEffect {
             | ViewAction::OpenApiKey
             | ViewAction::CancelApiKey
             | ViewAction::SaveApiKey
-            | ViewAction::ClaudeTransport(..)
-            | ViewAction::ClaudeSignIn
             | ViewAction::AccountEdited
             | ViewAction::AccountPresentationChanged
             | ViewAction::AccountRequestLink

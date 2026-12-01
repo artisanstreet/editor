@@ -216,8 +216,6 @@ pub enum EngineCommand {
     Logout {},
     Refresh {},
     Versions {},
-    ClaudeAiSignIn { session: crate::ClaudeAiSession },
-    ClaudeAiSignOut {},
 }
 impl EngineCommand {
     pub const fn as_str(&self) -> &'static str {
@@ -233,8 +231,6 @@ impl EngineCommand {
             Self::Logout {} => "logout",
             Self::Refresh {} => "refresh",
             Self::Versions {} => "versions",
-            Self::ClaudeAiSignIn { .. } => "claude-ai-sign-in",
-            Self::ClaudeAiSignOut {} => "claude-ai-sign-out",
         }
     }
 }

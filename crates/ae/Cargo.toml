@@ -24,7 +24,6 @@ diagnostics.workspace = true
 ed25519-dalek.workspace = true
 forge-engines.workspace = true
 forge-runs.workspace = true
-claude-ai-browser.workspace = true
 forge-http.workspace = true
 forge-store.workspace = true
 gethostname.workspace = true

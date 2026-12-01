@@ -859,9 +859,7 @@ impl Hub {
             source: Box::new(source),
         };
         let latest = self.store().latest_run(thread_id).await?;
-        let launch = launch::LaunchSession::current(self, engine, latest.as_ref())
-            .await
-            .map_err(|source| prepare_failed(source.into()))?;
+        let launch = launch::LaunchSession::current(engine, latest.as_ref());
         if launch.resume().is_none() {
             return Err(ClearGoalError::refused(
                 thread_id,

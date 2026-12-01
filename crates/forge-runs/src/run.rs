@@ -98,12 +98,6 @@ pub(crate) enum DriveError {
     Begin(#[from] forge_store::BeginRunError),
     #[error(transparent)]
     Restore(#[from] forge_store::RestoreInputsError),
-    #[error("read the Claude transport for thread {thread}")]
-    Transport {
-        thread: ThreadId,
-        #[source]
-        source: forge_store::ReadSettingError,
-    },
 }
 
 impl DriveError {
@@ -114,10 +108,7 @@ impl DriveError {
             | Self::ReadThread(_)
             | Self::Restore(_)
             | Self::Begin(_) => true,
-            Self::ThreadGone { .. }
-            | Self::LatestRun(_)
-            | Self::CancelledItems(_)
-            | Self::Transport { .. } => false,
+            Self::ThreadGone { .. } | Self::LatestRun(_) | Self::CancelledItems(_) => false,
         }
     }
 }
@@ -324,10 +315,6 @@ pub(crate) async fn drive(
     };
     hub.agent_attention(thread_id).await;
 
-    let claude_ai_home = launch.on_claude_ai().then(|| hub.engines().home(engine));
-    let claude_ai_before = claude_ai_home
-        .as_deref()
-        .map(forge_engines::claudeai::Session::state);
     let mut items = Work::new(hub, &thread, first_run, &pending);
     hub.inner
         .side
@@ -360,11 +347,6 @@ pub(crate) async fn drive(
     hub.inner.side.weigh(thread_id, &items.weighed);
     let attempted = pending.iter().map(|item| item.id.clone()).collect();
     let status = conclude(hub, &mut run, &items, ending, attempted).await;
-    if let Some(home) = &claude_ai_home
-        && claude_ai_before.as_ref() != Some(&forge_engines::claudeai::Session::state(home))
-    {
-        hub.engines().changed(engine);
-    }
     Ok(Drove::Concluded(status))
 }
 
@@ -407,12 +389,7 @@ async fn start(
     let store = hub.store();
     let previous = store.latest_run(&thread.id).await?;
     let first_run = previous.is_none();
-    let launch = LaunchSession::current(hub, run.engine, previous.as_ref())
-        .await
-        .map_err(|source| DriveError::Transport {
-            thread: thread.id.clone(),
-            source,
-        })?;
+    let launch = LaunchSession::current(run.engine, previous.as_ref());
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
     run.session_id = launch.resume().map(|session| session.as_str().to_owned());
@@ -1103,17 +1080,7 @@ pub(crate) async fn prepare(
     }
     launch.readable.extend(image_folder(hub, &thread.id).await?);
     let mut config = thread.config.clone();
-    match session.transport_option() {
-        Some(option) => {
-            config.options.insert(
-                "transport".to_owned(),
-                serde_json::Value::String(option.to_owned()),
-            );
-        }
-        None => {
-            config.options.remove("transport");
-        }
-    }
+    config.options.remove("transport");
     if let Some(id) = config.model.as_deref() {
         let status = engines.status(engine);
         if let Some(model) = status.models.iter().find(|model| model.id == id) {
@@ -1453,11 +1420,7 @@ async fn apply(
                 *run = store.upsert_run(run.clone()).await?;
             }
             if let Some(title) = items.early_title.take()
-                && (run.engine == EngineId::Codex
-                    || run
-                        .session_id
-                        .as_deref()
-                        .is_some_and(|id| id.starts_with(artisan_api::CLAUDE_AI_SESSION_PREFIX)))
+                && run.engine == EngineId::Codex
             {
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);

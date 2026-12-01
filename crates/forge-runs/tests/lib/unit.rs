@@ -25,8 +25,6 @@ mod extensions_tests;
 mod gateway_calls;
 #[path = "../images/copies.rs"]
 mod image_copies;
-#[path = "../launch/session.rs"]
-mod launch_session;
 #[path = "../live/snapshot.rs"]
 mod live_snapshot;
 #[path = "../run/mcp_auth.rs"]
@@ -531,203 +529,38 @@ async fn a_message_whose_sender_hangs_up_mid_send_is_still_delivered() {
     );
 }
 
-fn sign_in_to_claude_ai(fixture: &Fixture) {
-    let session = forge_engines::claudeai::Session::new(
-        artisan_api::ClaudeAiSession {
-            cookies: vec![("sessionKey".to_owned(), "key".to_owned())],
-            user_agent: "agent".to_owned(),
-        },
-        "org".to_owned(),
-        None,
-    );
-    session
-        .save(&fixture.hub.engines().home(EngineId::Claude))
-        .unwrap();
-}
-
-async fn turn_on_enhanced_claude(fixture: &Fixture) {
-    fixture
-        .hub
-        .store()
-        .set_setting(
-            artisan_api::TRANSPORT_KEY.to_owned(),
-            serde_json::json!(artisan_api::CLAUDE_AI),
-        )
-        .await
-        .unwrap();
-}
-
-fn transport_of(config: &EngineConfig) -> Option<&str> {
-    config
-        .options
-        .get("transport")
-        .and_then(serde_json::Value::as_str)
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn the_claude_transport_setting_reaches_every_claude_turn() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let asked = Arc::clone(&seen);
-    let fixture = fixture(Arc::new(move |turn, _io| {
-        let asked = Arc::clone(&asked);
-        Box::pin(async move {
-            asked.lock().unwrap().push(turn.config.clone());
-            Outcome::done()
-        })
-    }))
-    .await;
-    turn_on_enhanced_claude(&fixture).await;
-    sign_in_to_claude_ai(&fixture);
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("hello"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(
-        transport_of(&seen[0]),
-        Some(forge_engines::CLAUDE_AI_TRANSPORT),
-        "the setting names the transport for the turn"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn enhanced_claude_without_a_session_runs_on_claude_code_and_says_so() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let asked = Arc::clone(&seen);
-    let fixture = fixture(Arc::new(move |turn, _io| {
-        let asked = Arc::clone(&asked);
-        Box::pin(async move {
-            asked.lock().unwrap().push(turn.config.clone());
-            Outcome::done()
-        })
-    }))
-    .await;
-    turn_on_enhanced_claude(&fixture).await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("hello"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(
-        transport_of(&seen[0]),
-        Some(forge_engines::CLAUDE_AI_UNAVAILABLE)
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn turning_enhanced_claude_on_moves_a_thread_to_claude_ai() {
+async fn a_thread_that_ran_on_claude_ai_continues_on_a_fresh_claude_code_session() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let asked = Arc::clone(&seen);
     let fixture = fixture(Arc::new(move |turn, io| {
         let asked = Arc::clone(&asked);
         Box::pin(async move {
-            asked
-                .lock()
-                .unwrap()
-                .push((turn.config.clone(), turn.session_id.clone()));
+            asked.lock().unwrap().push(turn.session_id.clone());
             io.emit(EngineEvent::InputAccepted {
                 id: turn.input.id.clone(),
             })
             .await;
             io.emit(EngineEvent::Session {
-                id: "b301e08e-3ad7-47b8".into(),
+                id: "claude.ai:conversation/leaf".into(),
             })
             .await;
             Outcome::done()
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("first"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    turn_on_enhanced_claude(&fixture).await;
-    sign_in_to_claude_ai(&fixture);
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("second"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 2);
-    assert_eq!(transport_of(&seen[0].0), None);
+    for text in ["first", "second"] {
+        fixture
+            .hub
+            .send_message(&fixture.thread_id, message(text))
+            .await
+            .unwrap();
+        fixture.settled().await;
+    }
     assert_eq!(
-        transport_of(&seen[1].0),
-        Some(forge_engines::CLAUDE_AI_TRANSPORT)
-    );
-    assert_eq!(
-        seen[1].1, None,
-        "a Claude Code session does not carry on on claude.ai"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_transport_switch_during_preparation_never_mixes_session_and_transport() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let asked = Arc::clone(&seen);
-    let fixture = fixture(Arc::new(move |turn, _io| {
-        let asked = Arc::clone(&asked);
-        Box::pin(async move {
-            asked
-                .lock()
-                .unwrap()
-                .push((turn.config.clone(), turn.session_id.clone()));
-            Outcome::done()
-        })
-    }))
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("first"))
-        .await
-        .unwrap();
-    let first = fixture.settled().await;
-    let owner = fixture.hub.clone();
-    let (held, acquired) = tokio::sync::oneshot::channel();
-    let (release, released) = std::sync::mpsc::channel();
-    let guard = tokio::task::spawn_blocking(move || {
-        let _guard = owner.extensions().homes_lock().unwrap();
-        held.send(()).unwrap();
-        released.recv().unwrap();
-    });
-    acquired.await.unwrap();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("second"))
-        .await
-        .unwrap();
-    test_support::wait::eventually(
-        "the second run to begin",
-        test_support::wait::LIVENESS,
-        || async {
-            fixture
-                .hub
-                .store()
-                .latest_run(&fixture.thread_id)
-                .await
-                .unwrap()
-                .is_some_and(|run| run.id != first[0].id)
-        },
-    )
-    .await;
-    turn_on_enhanced_claude(&fixture).await;
-    sign_in_to_claude_ai(&fixture);
-    release.send(()).unwrap();
-    guard.await.unwrap();
-    fixture.settled().await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(
-        (transport_of(&seen[1].0), seen[1].1.as_deref()),
-        (None, Some("session")),
-        "the turn launches on the transport its session was chosen for"
+        *seen.lock().unwrap(),
+        [None, None],
+        "Claude Code cannot resume a claude.ai chat"
     );
 }
 
@@ -749,7 +582,7 @@ async fn a_cleared_session_runs_the_message_again_on_a_fresh_one() {
                 })
                 .await;
                 io.emit(EngineEvent::Session {
-                    id: "claude.ai:conv-1".into(),
+                    id: "conv-1".into(),
                 })
                 .await;
             } else if turn.session_id.is_some() {
@@ -760,7 +593,7 @@ async fn a_cleared_session_runs_the_message_again_on_a_fresh_one() {
                 })
                 .await;
                 io.emit(EngineEvent::Session {
-                    id: "claude.ai:conv-2".into(),
+                    id: "conv-2".into(),
                 })
                 .await;
             }
@@ -768,8 +601,6 @@ async fn a_cleared_session_runs_the_message_again_on_a_fresh_one() {
         })
     })));
     let fixture = fixture_with_harness(Arc::new(move |_| Arc::clone(&harness))).await;
-    turn_on_enhanced_claude(&fixture).await;
-    sign_in_to_claude_ai(&fixture);
     for text in ["first", "second"] {
         fixture
             .hub
@@ -781,36 +612,9 @@ async fn a_cleared_session_runs_the_message_again_on_a_fresh_one() {
     let seen = seen.lock().unwrap();
     assert_eq!(
         *seen,
-        vec![None, Some("claude.ai:conv-1".to_owned()), None],
+        vec![None, Some("conv-1".to_owned()), None],
         "the message ran again, on a fresh session"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_claude_turn_without_the_transport_setting_runs_claude_code() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let asked = Arc::clone(&seen);
-    let fixture = fixture(Arc::new(move |turn, _io| {
-        let asked = Arc::clone(&asked);
-        Box::pin(async move {
-            asked.lock().unwrap().push(turn.config.clone());
-            Outcome::done()
-        })
-    }))
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("hello"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    assert!(
-        seen[0].options.get("transport").is_none(),
-        "no setting, no transport: the official way"
-    );
-    drop(seen);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5976,85 +5780,76 @@ impl Harness for BackgroundTitle {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn background_titles_replace_the_prompt_and_reach_the_adapter_before_the_turn_ends() {
-    for engine in [EngineId::Codex, EngineId::Claude] {
-        for stopped in [false, true] {
-            let harness = Arc::new(BackgroundTitle {
-                session: if engine == EngineId::Claude {
-                    format!("{}conversation/leaf", artisan_api::CLAUDE_AI_SESSION_PREFIX)
-                } else {
-                    "codex-session".to_owned()
-                },
-                release_title: Arc::new(Notify::new()),
-                title_started: Arc::new(Notify::new()),
-                named: Arc::new(Notify::new()),
-                names: Arc::new(Mutex::new(Vec::new())),
-            });
-            let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
-            let fixture =
-                fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&adapter))).await;
-            if engine == EngineId::Claude {
-                sign_in_to_claude_ai(&fixture);
-                turn_on_enhanced_claude(&fixture).await;
-            }
+    let engine = EngineId::Codex;
+    for stopped in [false, true] {
+        let harness = Arc::new(BackgroundTitle {
+            session: "codex-session".to_owned(),
+            release_title: Arc::new(Notify::new()),
+            title_started: Arc::new(Notify::new()),
+            named: Arc::new(Notify::new()),
+            names: Arc::new(Mutex::new(Vec::new())),
+        });
+        let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
+        let fixture =
+            fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&adapter))).await;
+        fixture
+            .hub
+            .send_message(&fixture.thread_id, message("repair the sidebar"))
+            .await
+            .unwrap();
+        fixture.notified(&harness.title_started).await;
+        assert_eq!(
             fixture
                 .hub
-                .send_message(&fixture.thread_id, message("repair the sidebar"))
+                .store()
+                .thread(&fixture.thread_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("repair the sidebar")
+        );
+        if stopped {
+            fixture.hub.cancel(&fixture.thread_id).await.unwrap();
+            fixture.settled().await;
+            fixture
+                .hub
+                .send_message(&fixture.thread_id, message("keep working"))
                 .await
                 .unwrap();
-            fixture.notified(&harness.title_started).await;
-            assert_eq!(
-                fixture
-                    .hub
-                    .store()
-                    .thread(&fixture.thread_id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .title
-                    .as_deref(),
-                Some("repair the sidebar")
-            );
-            if stopped {
-                fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-                fixture.settled().await;
-                fixture
-                    .hub
-                    .send_message(&fixture.thread_id, message("keep working"))
-                    .await
-                    .unwrap();
-                fixture.wait_for(|items| items.iter().any(|item| {
+            fixture.wait_for(|items| items.iter().any(|item| {
                     item.status == Status::Done && matches!(&item.kind,
                         ItemKind::UserMessage { text, .. } if text.inline().is_some_and(|text| text == "keep working"))
                 })).await;
-            }
-            harness.release_title.notify_one();
-            fixture.notified(&harness.named).await;
-            assert_eq!(
-                fixture
-                    .hub
-                    .store()
-                    .thread(&fixture.thread_id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .title
-                    .as_deref(),
-                Some("Sidebar title generation")
-            );
-            assert_eq!(
-                *harness.names.lock().unwrap(),
-                [(
-                    harness.session.clone(),
-                    "Sidebar title generation".to_owned()
-                )]
-            );
-            assert!(
-                fixture.hub.is_live(&fixture.thread_id),
-                "title must be applied while work continues"
-            );
-            fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-            fixture.settled().await;
         }
+        harness.release_title.notify_one();
+        fixture.notified(&harness.named).await;
+        assert_eq!(
+            fixture
+                .hub
+                .store()
+                .thread(&fixture.thread_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .title
+                .as_deref(),
+            Some("Sidebar title generation")
+        );
+        assert_eq!(
+            *harness.names.lock().unwrap(),
+            [(
+                harness.session.clone(),
+                "Sidebar title generation".to_owned()
+            )]
+        );
+        assert!(
+            fixture.hub.is_live(&fixture.thread_id),
+            "title must be applied while work continues"
+        );
+        fixture.hub.cancel(&fixture.thread_id).await.unwrap();
+        fixture.settled().await;
     }
 }
 

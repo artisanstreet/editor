@@ -40,24 +40,6 @@ enum Completion {
     },
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ClaudeAiSignInError {
-    #[error("sign in through the browser")]
-    Browser(#[source] claude_ai_browser::SignInError),
-    #[error("hand the claude.ai session to {host}")]
-    Forward {
-        host: HostId,
-        #[source]
-        source: editor_core::client::CallError,
-    },
-    #[error("let {host} reuse the claude.ai browser profile")]
-    Authorize {
-        host: HostId,
-        #[source]
-        source: claude_ai_browser::AuthorizationError,
-    },
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gear {
     Computer(String),
@@ -706,59 +688,6 @@ impl SettingsController {
         ));
     }
 
-    pub(crate) fn sign_in_claude_ai(&mut self, core: &Core) {
-        if core.active_host().map(editor_core::HostData::instance) != self.active_instance {
-            return;
-        }
-        let Some(request) = self.engines.begin(EngineId::Claude) else {
-            return;
-        };
-        let Some(host) = core.host(&HostId(request.host.clone())) else {
-            return;
-        };
-        let id = host.id.clone();
-        let instance = host.instance();
-        let client = host.client.clone();
-        let sender = self.completion.sender();
-        self.tasks.retain(|task| !task.is_finished());
-        self.tasks.push(tokio_util::task::AbortOnDropHandle::new(
-            runtime::runtime().spawn(async move {
-                let result = async {
-                    let session = claude_ai_browser::sign_in()
-                        .await
-                        .map_err(ClaudeAiSignInError::Browser)?;
-                    client
-                        .engine_action(
-                            EngineId::Claude,
-                            &EngineCommand::ClaudeAiSignIn {
-                                session: session.clone(),
-                            },
-                        )
-                        .await
-                        .map_err(|source| ClaudeAiSignInError::Forward {
-                            host: id.clone(),
-                            source,
-                        })?;
-                    claude_ai_browser::authorize(&id.0, &session).map_err(|source| {
-                        ClaudeAiSignInError::Authorize {
-                            host: id.clone(),
-                            source,
-                        }
-                    })
-                }
-                .await
-                .map_err(|error| Problem::caused_by("Couldn't sign in to claude.ai.", &error));
-                sender
-                    .offer(HostCompletion {
-                        host: id,
-                        instance,
-                        result: Completion::Engine(request, result),
-                    })
-                    .await;
-            }),
-        ));
-    }
-
     fn mutate_mcp(&mut self, core: &Core, request: MutationRequest) {
         let Some(host) = core.host(&HostId(request.host.clone())) else {
             return;
@@ -805,9 +734,7 @@ impl SettingsController {
             | EngineCommand::LoginCode { .. }
             | EngineCommand::Logout {}
             | EngineCommand::Refresh {}
-            | EngineCommand::Versions {}
-            | EngineCommand::ClaudeAiSignIn { .. }
-            | EngineCommand::ClaudeAiSignOut {} => self.engines.begin(engine),
+            | EngineCommand::Versions {} => self.engines.begin(engine),
         };
         let Some(request) = request else {
             return;
@@ -1013,8 +940,6 @@ fn engine_verb(action: &EngineCommand) -> &'static str {
         EngineCommand::CancelLogin {} => "cancel signing in to",
         EngineCommand::Logout {} => "sign out of",
         EngineCommand::Refresh {} => "refresh",
-        EngineCommand::ClaudeAiSignIn { .. } => "sign in to claude.ai for",
-        EngineCommand::ClaudeAiSignOut {} => "sign out of claude.ai for",
     }
 }
 
