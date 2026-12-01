@@ -46,7 +46,7 @@ static ACCOUNTS: LazyLock<Accounts> = LazyLock::new(|| {
     let router = axum::Router::new()
         .route("/v1/me", get(me))
         .route("/v1/relay/quota", get(relay_quota))
-        .route("/v1/grants/issue", post(grant))
+        .route("/v1/relay/ticket", post(relay_ticket))
         .route("/v1/auth/magic/request", post(magic_request))
         .route("/v1/auth/magic/status", post(magic_status))
         .route("/v1/auth/magic/finalize", post(magic_finalize));
@@ -206,9 +206,9 @@ impl HeldSyncs {
     }
 }
 
-async fn grant(headers: HeaderMap) -> Response {
+async fn relay_ticket(headers: HeaderMap) -> Response {
     match bearer(&headers).filter(|token| sessions().contains_key(token)) {
-        Some(_) => axum::Json(serde_json::json!({"token": "stub-grant"})).into_response(),
+        Some(_) => axum::Json(serde_json::json!({"ticket": "rtk_stub"})).into_response(),
         None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }

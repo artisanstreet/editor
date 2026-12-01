@@ -106,7 +106,7 @@ impl PairLimiter {
 
 #[derive(Clone)]
 pub(crate) struct TunnelAuth {
-    pub claims: artisan_account::GrantClaims,
+    pub(crate) account: String,
 }
 
 const PAIR_BODY_BYTES: usize = 4 * 1024;
@@ -216,22 +216,10 @@ async fn authorize(
     next: Next,
 ) -> Response {
     if let Some(Extension(tunnel)) = tunnel {
-        let now_sec = artisan_api::now().div_euclid(1000);
-        let live = tunnel.claims.exp > now_sec
-            && tunnel
-                .claims
-                .scope
-                .contains(&artisan_account::Scope::ForgeExecute);
-        if live {
-            request
-                .extensions_mut()
-                .insert(artisan_api::DeviceId(format!(
-                    "tunnel-{}",
-                    tunnel.claims.sub
-                )));
-            return next.run(request).await;
-        }
-        return Failure::from(Unauthorized::Tunnel).into_response();
+        request
+            .extensions_mut()
+            .insert(artisan_api::DeviceId(format!("tunnel-{}", tunnel.account)));
+        return next.run(request).await;
     }
     let Some(Extension(client)) = client else {
         return Failure::from(Unauthorized::NoCertificate).into_response();
@@ -400,8 +388,6 @@ pub(crate) enum Unauthorized {
     NotPaired,
     #[error("that pairing code is wrong or expired")]
     PairCode,
-    #[error("this tunneled call is not authorized")]
-    Tunnel,
 }
 
 impl Unauthorized {
@@ -411,7 +397,6 @@ impl Unauthorized {
             Self::NoCertificate => AuthFailure::NoCertificate,
             Self::NotPaired => AuthFailure::NotPaired,
             Self::PairCode => AuthFailure::PairCode,
-            Self::Tunnel => AuthFailure::Tunnel,
         })
     }
 }

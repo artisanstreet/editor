@@ -1,4 +1,3 @@
-mod account_auth;
 mod account_service;
 pub mod core;
 mod events;

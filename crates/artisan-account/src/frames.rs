@@ -1,136 +1,159 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum ClientFrame {
-    Hello(HelloFrame),
-    Authenticate(AuthenticateFrame),
-    Open(OpenFrame),
-    Data(DataFrame),
-    Ack(AckFrame),
-    Close(CloseFrame),
-    Pong(PongFrame),
+const FRAME_VERSION: u8 = 1;
+const HEADER_BYTES: usize = 4;
+const MAX_FRAME_BYTES: usize = 262_144;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameKind {
+    Noise,
+    Open,
+    Close,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl FrameKind {
+    const fn wire(self) -> u8 {
+        match self {
+            Self::Noise => 0x01,
+            Self::Open => 0x02,
+            Self::Close => 0x03,
+        }
+    }
+
+    const fn from_wire(byte: u8) -> Option<Self> {
+        match byte {
+            0x01 => Some(Self::Noise),
+            0x02 => Some(Self::Open),
+            0x03 => Some(Self::Close),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ChannelId(u16);
+
+impl ChannelId {
+    #[must_use]
+    pub const fn new(raw: u16) -> Option<Self> {
+        if raw == 0 { None } else { Some(Self(raw)) }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for ChannelId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub kind: FrameKind,
+    pub channel: ChannelId,
+    pub payload: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FrameError {
+    #[error("the Relay frame has {bytes} bytes, fewer than its 4-byte header")]
+    TooShort { bytes: usize },
+    #[error("the Relay frame has {bytes} bytes, more than {MAX_FRAME_BYTES}")]
+    TooLarge { bytes: usize },
+    #[error("the Relay frame has version {version}, not {FRAME_VERSION}")]
+    UnsupportedVersion { version: u8 },
+    #[error("the Relay frame has unknown kind {kind}")]
+    UnknownKind { kind: u8 },
+    #[error("the Relay frame is on reserved channel 0")]
+    ReservedChannel,
+}
+
+impl Frame {
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER_BYTES + self.payload.len());
+        out.push(FRAME_VERSION);
+        out.push(self.kind.wire());
+        out.extend_from_slice(&self.channel.get().to_be_bytes());
+        out.extend_from_slice(&self.payload);
+        out
+    }
+
+    pub fn decode(raw: &[u8]) -> Result<Self, FrameError> {
+        let Some((&[version, kind, high, low], payload)) = raw.split_first_chunk::<HEADER_BYTES>()
+        else {
+            return Err(FrameError::TooShort { bytes: raw.len() });
+        };
+        if raw.len() > MAX_FRAME_BYTES {
+            return Err(FrameError::TooLarge { bytes: raw.len() });
+        }
+        if version != FRAME_VERSION {
+            return Err(FrameError::UnsupportedVersion { version });
+        }
+        let kind = FrameKind::from_wire(kind).ok_or(FrameError::UnknownKind { kind })?;
+        let channel =
+            ChannelId::new(u16::from_be_bytes([high, low])).ok_or(FrameError::ReservedChannel)?;
+        Ok(Self {
+            kind,
+            channel,
+            payload: payload.to_vec(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HelloFrame {
     pub v: u32,
-    pub grant: String,
+    pub ticket: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "t", rename = "authenticate")]
 pub struct AuthenticateFrame {
     pub v: u32,
-    pub jti: String,
     pub sig: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OpenFrame {
-    pub(crate) v: u32,
-    pub(crate) channel: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RelayRole {
+    Client,
+    Forge,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DataFrame {
-    pub v: u32,
-    pub channel: String,
-    pub seq: u64,
-    pub body: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayErrorCode {
+    ForgeOffline,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CloseFrame {
-    pub v: u32,
-    pub channel: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AckFrame {
-    pub v: u32,
-    pub channel: String,
-    pub seq: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PongFrame {
-    pub v: u32,
-    pub t: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
 pub enum ServerFrame {
-    Challenge(ChallengeFrame),
-    Ready(ReadyFrame),
-    ChannelOpened(ChannelOpenedFrame),
-    Data(DataFrame),
-    ChannelClosed(ChannelClosedFrame),
-    Ack(AckFrame),
-    Presence(PresenceFrame),
-    Error(ErrorFrame),
-    Ping(PingFrame),
+    Challenge {
+        nonce: String,
+    },
+    Ready {
+        role: RelayRole,
+        forge_online: bool,
+        quota_remaining_bytes: u64,
+    },
+    Presence {
+        forge_online: bool,
+    },
+    Error {
+        code: RelayErrorCode,
+        message: String,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChallengeFrame {
-    pub v: u32,
-    pub nonce: String,
-    pub timeout_ms: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadyFrame {
-    pub v: u32,
-    pub role: String,
-    pub account: String,
-    pub machine: String,
-    pub forge_online: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelOpenedFrame {
-    pub v: u32,
-    pub channel: String,
-    pub peer: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelClosedFrame {
-    pub v: u32,
-    pub channel: String,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PresenceFrame {
-    v: u32,
-    forge_online: bool,
-    clients: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErrorFrame {
-    pub v: u32,
-    pub code: String,
-    pub message: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PingFrame {
-    pub v: u32,
-    pub t: i64,
-}
-
-pub fn read_server_frame(value: serde_json::Value) -> Result<ServerFrame, serde_json::Error> {
-    serde_json::from_value(value)
+impl ServerFrame {
+    pub fn read(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
 }

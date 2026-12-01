@@ -102,18 +102,62 @@ async fn confirm(
     }))
 }
 
-async fn grants_issue(
-    State(_stub): State<Stub>,
+fn proven_by_the_machine(headers: &axum::http::HeaderMap, path: &str, body: &[u8]) {
+    let keypair = artisan_account::MachineKeypair::from_secret([0x21_u8; 32]).unwrap();
+    assert_eq!(headers["x-ast-machine"], "mch_11111111111111111111111111");
+    assert_eq!(headers["content-type"], "application/json");
+    artisan_account::verify_machine_proof(&artisan_account::MachineProof {
+        public: keypair.public(),
+        body,
+        timestamp_sec: headers["x-ast-timestamp"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+        nonce_b64u: headers["x-ast-nonce"].to_str().unwrap(),
+        method: "POST",
+        path_and_query: path,
+        signature_b64u: headers["authorization"]
+            .to_str()
+            .unwrap()
+            .strip_prefix("AST-Machine ")
+            .unwrap(),
+        now_sec: now_sec(),
+    })
+    .unwrap();
+}
+
+async fn relay_ticket(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> impl axum::response::IntoResponse {
-    assert!(headers.contains_key("authorization"));
-    let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(request["audience"], "ast-relay");
+    proven_by_the_machine(&headers, "/v1/relay/ticket", &body);
     axum::Json(serde_json::json!({
-        "token": "grant.jwt.token",
+        "ticket": "rtk_forge-ticket",
         "expires_at": "2026-10-26T20:05:00.000Z",
+        "relay_url": "wss://relay.test",
+        "quota": {"plan": "free"},
     }))
+}
+
+async fn relay_peer(
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    proven_by_the_machine(&headers, "/v1/relay/peer", &body);
+    let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let admitted = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0x07_u8; 32]);
+    if request["cnfPubX"] == admitted.as_str() {
+        axum::Json(serde_json::json!({"account_id": "acct_00000000000000000000000000"}))
+            .into_response()
+    } else {
+        (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({"error": {"code": "forbidden", "message": "unknown relay peer"}})),
+        )
+            .into_response()
+    }
 }
 
 fn stub_router() -> Router {
@@ -122,7 +166,8 @@ fn stub_router() -> Router {
         .route("/v1/machines/enrollments", post(enroll))
         .route("/v1/machines/enrollments/{id}/status", get(status))
         .route("/v1/machines/enrollments/confirm", post(confirm))
-        .route("/v1/grants/issue", post(grants_issue))
+        .route("/v1/relay/ticket", post(relay_ticket))
+        .route("/v1/relay/peer", post(relay_peer))
         .with_state(stub)
 }
 
@@ -156,28 +201,23 @@ async fn machine_journey_against_stub_core() {
         .await
         .unwrap();
     assert_eq!(confirmed.machine_id, "mch_11111111111111111111111111");
-    let grant = client
-        .issue_machine_grant(
-            &confirmed.machine_id,
-            &secret,
-            "ast-relay",
-            &["relay:connect"],
-            300,
-            Some(&confirmed.machine_id),
-        )
+    let ticket = client
+        .issue_relay_ticket(&confirmed.machine_id, &secret)
         .await
         .unwrap();
-    assert_eq!(grant.token, "grant.jwt.token");
-}
-
-#[test]
-fn a_logged_grant_never_shows_its_token() {
-    let grant: GrantToken = serde_json::from_value(serde_json::json!({
-        "token": "grant-secret-7f3a",
-        "expires_at": "2030-01-01T00:00:00Z",
-    }))
-    .unwrap();
-    let logged = format!("{grant:?}");
-    assert!(!logged.contains("grant-secret-7f3a"), "{logged}");
-    assert!(logged.contains("2030-01-01T00:00:00Z"), "{logged}");
+    assert_eq!(ticket.ticket, "rtk_forge-ticket");
+    assert!(!format!("{ticket:?}").contains("rtk_forge-ticket"));
+    let peer = client
+        .verify_relay_peer(&confirmed.machine_id, &secret, &[0x07; 32])
+        .await
+        .unwrap();
+    assert_eq!(peer.account_id, "acct_00000000000000000000000000");
+    let stranger = client
+        .verify_relay_peer(&confirmed.machine_id, &secret, &[0x08; 32])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(stranger, CoreCallError::Refused { status, .. } if status == reqwest::StatusCode::FORBIDDEN),
+        "{stranger:?}"
+    );
 }

@@ -100,9 +100,9 @@ pub(crate) const CHUNK_RAW_BYTES: usize = 40 * 1024;
 pub const TUNNEL_PLAINTEXT_BUDGET: usize = 60_000;
 pub const TUNNEL_BODY_MAX_BYTES: usize = 32 * 1024 * 1024;
 const MESSAGE_ENVELOPE_BYTES: u64 = 64 * 1024;
-pub const TRANSFER_MAX_BYTES: u64 =
+pub(crate) const TRANSFER_MAX_BYTES: u64 =
     (TUNNEL_BODY_MAX_BYTES as u64).div_ceil(3) * 4 + MESSAGE_ENVELOPE_BYTES;
-pub const REASSEMBLY_MAX_BYTES_PER_CONN: u64 = 64 * 1024 * 1024;
+pub(crate) const REASSEMBLY_MAX_BYTES_PER_CONN: u64 = 64 * 1024 * 1024;
 pub(crate) const TRANSFER_MAX_PARTS: u32 = 1094;
 const _: () = assert!(
     TRANSFER_MAX_PARTS as u64 == TRANSFER_MAX_BYTES.div_ceil(CHUNK_RAW_BYTES as u64),

@@ -95,7 +95,7 @@ pub struct RelayDialRequest {
     pub(crate) account_id: String,
     pub(crate) machine_id: String,
     pub(crate) forge_ed25519_b64u: String,
-    pub(crate) grant_jwt: String,
+    pub(crate) ticket: String,
     pub(crate) cnf_secret: [u8; 32],
 }
 
@@ -122,8 +122,8 @@ pub enum OpenRelayError {
         #[source]
         source: artisan_account::MachineKeyError,
     },
-    #[error("ask the account service for a Relay grant to {machine}")]
-    Grant {
+    #[error("ask the account service for a Relay ticket to {machine}")]
+    Ticket {
         machine: String,
         #[source]
         source: artisan_account::network::NetworkError,
@@ -155,15 +155,15 @@ pub(crate) async fn open_relay(
             source,
         })?;
     let public = keypair.public_b64u();
-    let grant = run_http({
+    let ticket = run_http({
         let (core, session, machine_id) = (core.clone(), session.clone(), machine.id.clone());
         async move {
-            core.issue_editor_grant(&session, &machine_id, &public)
+            core.issue_relay_ticket(&session, &machine_id, &public)
                 .await
         }
     })
     .await
-    .map_err(|source| OpenRelayError::Grant {
+    .map_err(|source| OpenRelayError::Ticket {
         machine: machine_id.clone(),
         source,
     })?;
@@ -171,7 +171,7 @@ pub(crate) async fn open_relay(
         account_id,
         machine_id: machine.id,
         forge_ed25519_b64u: machine.public_key.x,
-        grant_jwt: grant.token,
+        ticket: ticket.ticket,
         cnf_secret: *keypair.secret(),
     };
     let dialed = match route {

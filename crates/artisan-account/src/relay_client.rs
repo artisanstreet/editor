@@ -16,16 +16,18 @@ use tokio_tungstenite::tungstenite::{self, Message as Ws};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::grant::{UnverifiedGrantError, is_valid_id, unverified_jti, unverified_part};
+use crate::ids::is_valid_id;
 use crate::{
-    AckFrame, AuthenticateFrame, ChannelCtx, ClientFrame, CoreSessionClient, DataFrame, HelloFrame,
-    MachineKeyError, MachineKeypair, NoiseChannel, NoiseError, OpenFrame, PongFrame, ServerFrame,
-    SessionToken, network::NetworkError, pop_sign,
+    AuthenticateFrame, ChannelCtx, ChannelId, CoreSessionClient, Frame, FrameError, FrameKind,
+    HelloFrame, MachineKeyError, MachineKeypair, NoiseChannel, NoiseError, PROTOCOL_VERSION,
+    RelayErrorCode, ServerFrame, SessionToken, network::NetworkError, sign_relay_admission,
 };
 
 const OPEN_DEADLINE: Duration = Duration::from_secs(30);
 const EXCHANGE_DEADLINE: Duration = Duration::from_secs(30);
-const REFRESH_MARGIN_S: i64 = 60;
+const PING_INTERVAL: Duration = Duration::from_secs(25);
+const RELAY_PING: &str = "ping";
+const RELAY_PONG: &str = "pong";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectRelayError {
@@ -49,8 +51,8 @@ pub struct OpenChannelError {
 pub enum OpenFailure {
     #[error("make a connection key")]
     Key(#[source] MachineKeyError),
-    #[error("refresh the Relay grant")]
-    Grant(#[source] NetworkError),
+    #[error("get a Relay ticket")]
+    Ticket(#[source] NetworkError),
     #[error("the Relay did not open the channel within 30 seconds")]
     TimedOut,
     #[error("read random bytes")]
@@ -65,14 +67,10 @@ pub enum OpenFailure {
         #[source]
         source: tungstenite::Error,
     },
-    #[error("read the Relay grant")]
-    UnverifiedGrant(#[source] UnverifiedGrantError),
-    #[error("decode the Relay challenge")]
-    Challenge(#[source] base64::DecodeError),
-    #[error("the Relay challenge has {bytes} bytes, not 32")]
-    ChallengeLength { bytes: usize },
     #[error("talk to the Relay")]
     Socket(#[source] SocketError),
+    #[error("the Relay sent a frame for channel {channel} before admitting this socket")]
+    Admission { channel: ChannelId },
     #[error("start the Noise session")]
     Noise(#[source] NoiseError),
     #[error("shake hands with the Forge")]
@@ -146,10 +144,16 @@ pub enum ExchangeError {
     Socket(#[source] SocketError),
     #[error("secure the channel")]
     Noise(#[source] NoiseError),
-    #[error("the Relay delivered data {got} where {expected} was next")]
-    OutOfOrder { expected: u64, got: u64 },
-    #[error("decode a Relay data frame")]
-    FrameBody(#[source] base64::DecodeError),
+    #[error("the Relay sent a {kind:?} frame on channel {got} to the socket of channel {expected}")]
+    StrayFrame {
+        expected: ChannelId,
+        got: ChannelId,
+        kind: FrameKind,
+    },
+    #[error("the Relay sent an Open frame for channel {channel}, which this client opened")]
+    StrayOpen { channel: ChannelId },
+    #[error("the Relay sent a {frame} control frame on an admitted channel")]
+    StrayControl { frame: &'static str },
     #[error("reassemble a chunked answer")]
     Reassembly(#[source] ReassemblyError),
     #[error("encode the tunneled call")]
@@ -174,14 +178,21 @@ impl From<NoiseError> for ExchangeError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SocketError {
+    #[error("decode a binary Relay frame")]
+    Frame(#[source] FrameError),
+    #[error("read a Relay control frame")]
+    Control(#[source] serde_json::Error),
     #[error("encode a Relay frame")]
     Encode(#[source] serde_json::Error),
     #[error("the Relay connection ended")]
     Ended,
-    #[error("the Relay closed the channel: {reason}")]
-    ChannelClosed { reason: String },
-    #[error("the Relay refused: {code} {message}")]
-    Refused { code: String, message: String },
+    #[error("the Forge closed channel {channel}")]
+    ChannelClosed { channel: ChannelId },
+    #[error("the Relay refused: {code:?} {message}")]
+    Refused {
+        code: RelayErrorCode,
+        message: String,
+    },
     #[error("send to the Relay")]
     Send(#[source] tungstenite::Error),
     #[error("read from the Relay")]
@@ -214,7 +225,7 @@ impl RelayClient {
         relay_base_url: &str,
         account_id: &str,
         machine_id: &str,
-        grant_jwt: &str,
+        ticket: &str,
         cnf_secret: &[u8; 32],
         forge_ed25519_b64u: &str,
         core: CoreSessionClient,
@@ -236,7 +247,7 @@ impl RelayClient {
         });
         let cancel = CancellationToken::new();
         let conn = route
-            .open_with("unary", grant_jwt, cnf_secret, &cancel)
+            .open_with("unary", ticket, cnf_secret, &cancel)
             .await
             .map_err(ConnectRelayError::Open)?;
         Ok(Self {
@@ -490,74 +501,66 @@ impl Route {
         let opening = |failure| OpenChannelError { prefix, failure };
         let keypair =
             MachineKeypair::generate().map_err(|source| opening(OpenFailure::Key(source)))?;
-        let grant = self
+        let ticket = self
             .core
-            .issue_editor_grant(&self.session, &self.machine, &keypair.public_b64u())
+            .issue_relay_ticket(&self.session, &self.machine, &keypair.public_b64u())
             .await
-            .map_err(|source| opening(OpenFailure::Grant(source)))?;
-        self.open_with(prefix, &grant.token, keypair.secret(), parent)
+            .map_err(|source| opening(OpenFailure::Ticket(source)))?;
+        self.open_with(prefix, &ticket.ticket, keypair.secret(), parent)
             .await
     }
 
     async fn open_with(
         &self,
         prefix: &'static str,
-        grant_jwt: &str,
+        ticket: &str,
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
     ) -> Result<Conn, OpenChannelError> {
-        tokio::time::timeout(
-            OPEN_DEADLINE,
-            self.open_channel(prefix, grant_jwt, cnf_secret, parent),
-        )
-        .await
-        .map_err(|_elapsed| OpenFailure::TimedOut)
-        .flatten()
-        .map_err(|failure| OpenChannelError { prefix, failure })
+        tokio::time::timeout(OPEN_DEADLINE, self.open_channel(ticket, cnf_secret, parent))
+            .await
+            .map_err(|_elapsed| OpenFailure::TimedOut)
+            .flatten()
+            .map_err(|failure| OpenChannelError { prefix, failure })
     }
 
     async fn open_channel(
         &self,
-        prefix: &str,
-        grant_jwt: &str,
+        ticket: &str,
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
     ) -> Result<Conn, OpenFailure> {
-        let channel = format!("{prefix}-{}", hex::encode(random::<16>()?));
+        let channel = fresh_channel()?;
         let url = ws_url(&self.relay_base, &self.account, &self.machine)?;
         let mut socket = connect_socket(&url, parent.child_token()).await?;
-        admit(&mut socket, grant_jwt, cnf_secret).await?;
-        let expires_at = grant_expires_at(grant_jwt)?;
+        admit(
+            &mut socket,
+            &self.account,
+            &self.machine,
+            ticket,
+            cnf_secret,
+        )
+        .await?;
         socket
-            .send(&ClientFrame::Open(OpenFrame {
-                v: 1,
-                channel: channel.clone(),
-            }))
+            .send_frame(&Frame {
+                kind: FrameKind::Open,
+                channel,
+                payload: Vec::new(),
+            })
             .map_err(OpenFailure::Socket)?;
-        loop {
-            if let ServerFrame::ChannelOpened(opened) =
-                socket.recv().await.map_err(OpenFailure::Socket)?
-                && opened.channel == channel
-            {
-                break;
-            }
-        }
         let ctx = ChannelCtx {
             account: self.account.clone(),
             machine: self.machine.clone(),
-            channel: channel.clone(),
+            channel: channel.to_string(),
         };
         let mut conn = Conn {
             socket,
             channel,
             noise: NoiseChannel::initiator(&random()?, None, ctx).map_err(OpenFailure::Noise)?,
-            send_seq: 0,
-            recv_seq: 0,
             pending: VecDeque::new(),
             reassembly: Reassembly::new(),
-            expires_at,
         };
-        conn.handshake(grant_jwt, cnf_secret, &self.forge_pub)
+        conn.handshake(cnf_secret, &self.forge_pub)
             .await
             .map_err(OpenFailure::Handshake)?;
         Ok(conn)
@@ -566,44 +569,34 @@ impl Route {
 
 async fn admit(
     socket: &mut Socket,
-    grant_jwt: &str,
+    account: &str,
+    machine: &str,
+    ticket: &str,
     cnf_secret: &[u8; 32],
 ) -> Result<(), OpenFailure> {
-    let jti = unverified_jti(grant_jwt).map_err(OpenFailure::UnverifiedGrant)?;
     socket
-        .send(&ClientFrame::Hello(HelloFrame {
-            v: 1,
-            grant: grant_jwt.to_owned(),
-        }))
+        .send_json(&HelloFrame {
+            v: PROTOCOL_VERSION,
+            ticket: ticket.to_owned(),
+        })
         .map_err(OpenFailure::Socket)?;
     loop {
         match socket.recv().await.map_err(OpenFailure::Socket)? {
-            ServerFrame::Challenge(challenge) => {
-                let nonce = URL_SAFE_NO_PAD
-                    .decode(challenge.nonce)
-                    .map_err(OpenFailure::Challenge)?;
-                let nonce: [u8; 32] =
-                    nonce
-                        .try_into()
-                        .map_err(|nonce: Vec<u8>| OpenFailure::ChallengeLength {
-                            bytes: nonce.len(),
-                        })?;
+            Inbound::Challenge { nonce } => {
+                let sig = sign_relay_admission(cnf_secret, account, machine, &nonce);
                 socket
-                    .send(&ClientFrame::Authenticate(AuthenticateFrame {
-                        v: 1,
-                        jti: jti.clone(),
-                        sig: URL_SAFE_NO_PAD.encode(pop_sign(cnf_secret, &nonce, &jti)),
-                    }))
+                    .send_json(&AuthenticateFrame {
+                        v: PROTOCOL_VERSION,
+                        sig: URL_SAFE_NO_PAD.encode(sig),
+                    })
                     .map_err(OpenFailure::Socket)?;
             }
-            ServerFrame::Ready(_) => return Ok(()),
-            ServerFrame::ChannelOpened(_)
-            | ServerFrame::Data(_)
-            | ServerFrame::ChannelClosed(_)
-            | ServerFrame::Ack(_)
-            | ServerFrame::Presence(_)
-            | ServerFrame::Error(_)
-            | ServerFrame::Ping(_) => {}
+            Inbound::Ready => return Ok(()),
+            Inbound::Frame(frame) => {
+                return Err(OpenFailure::Admission {
+                    channel: frame.channel,
+                });
+            }
         }
     }
 }
@@ -611,28 +604,19 @@ async fn admit(
 #[derive(Debug)]
 struct Conn {
     socket: Socket,
-    channel: String,
+    channel: ChannelId,
     noise: NoiseChannel,
-    send_seq: u64,
-    recv_seq: u64,
     pending: VecDeque<Vec<u8>>,
     reassembly: Reassembly,
-    expires_at: i64,
-}
-
-enum Inbound {
-    Data(Vec<u8>),
-    Ack(u64),
 }
 
 impl Conn {
     fn usable(&self) -> bool {
-        !self.socket.token.is_cancelled() && self.expires_at - now_sec() > REFRESH_MARGIN_S
+        !self.socket.token.is_cancelled()
     }
 
     async fn handshake(
         &mut self,
-        grant_jwt: &str,
         cnf_secret: &[u8; 32],
         forge_pub: &[u8; 32],
     ) -> Result<(), ExchangeError> {
@@ -644,9 +628,7 @@ impl Conn {
         let mut third = Vec::new();
         self.noise.next_handshake_message(&mut third)?;
         self.send_raw(&third)?;
-        let confirm = self
-            .noise
-            .emit_initiator_confirm(cnf_secret, grant_jwt.as_bytes())?;
+        let confirm = self.noise.emit_initiator_confirm(cnf_secret)?;
         self.send_raw(&confirm)?;
         let reply = self.next_data().await?;
         self.noise.receive_responder_confirm(&reply, forge_pub)?;
@@ -657,11 +639,10 @@ impl Conn {
         let bytes = serde_json::to_vec(request).map_err(ExchangeError::Encode)?;
         if bytes.len() > artisan_api::TUNNEL_PLAINTEXT_BUDGET {
             for chunk in artisan_api::chunk_bytes(&request.id, &bytes) {
-                self.send(&serde_json::to_vec(&chunk).map_err(ExchangeError::Encode)?)
-                    .await?;
+                self.send(&serde_json::to_vec(&chunk).map_err(ExchangeError::Encode)?)?;
             }
         } else {
-            self.send(&bytes).await?;
+            self.send(&bytes)?;
         }
         loop {
             if let Message::Response(response) = read_message(&self.next_plaintext().await?)?
@@ -672,31 +653,18 @@ impl Conn {
         }
     }
 
-    async fn send(&mut self, plaintext: &[u8]) -> Result<(), ExchangeError> {
+    fn send(&mut self, plaintext: &[u8]) -> Result<(), ExchangeError> {
         let sealed = self.noise.seal(plaintext)?;
-        let seq = self.send_raw(&sealed)?;
-        loop {
-            match self.inbound().await? {
-                Inbound::Ack(acked) if acked >= seq => return Ok(()),
-                Inbound::Ack(_) => {}
-                Inbound::Data(raw) => {
-                    let plaintext = self.noise.receive_data(&raw)?;
-                    self.pending.push_back(plaintext);
-                }
-            }
-        }
+        self.send_raw(&sealed)?;
+        Ok(())
     }
 
-    fn send_raw(&mut self, bytes: &[u8]) -> Result<u64, SocketError> {
-        let seq = self.send_seq;
-        self.socket.send(&ClientFrame::Data(DataFrame {
-            v: 1,
-            channel: self.channel.clone(),
-            seq,
-            body: URL_SAFE_NO_PAD.encode(bytes),
-        }))?;
-        self.send_seq += 1;
-        Ok(seq)
+    fn send_raw(&self, bytes: &[u8]) -> Result<(), SocketError> {
+        self.socket.send_frame(&Frame {
+            kind: FrameKind::Noise,
+            channel: self.channel,
+            payload: bytes.to_vec(),
+        })
     }
 
     async fn next_plaintext(&mut self) -> Result<Vec<u8>, ExchangeError> {
@@ -713,7 +681,7 @@ impl Conn {
             };
             if let Some(whole) = self
                 .reassembly
-                .feed(&self.channel, &chunk)
+                .feed(&self.channel.to_string(), &chunk)
                 .map_err(ExchangeError::Reassembly)?
             {
                 return Ok(whole);
@@ -722,43 +690,33 @@ impl Conn {
     }
 
     async fn next_data(&mut self) -> Result<Vec<u8>, ExchangeError> {
-        loop {
-            if let Inbound::Data(raw) = self.inbound().await? {
-                return Ok(raw);
+        match self.socket.recv().await? {
+            Inbound::Frame(frame) if frame.channel != self.channel => {
+                Err(ExchangeError::StrayFrame {
+                    expected: self.channel,
+                    got: frame.channel,
+                    kind: frame.kind,
+                })
             }
-        }
-    }
-
-    async fn inbound(&mut self) -> Result<Inbound, ExchangeError> {
-        loop {
-            match self.socket.recv().await? {
-                ServerFrame::Data(DataFrame {
-                    channel, seq, body, ..
-                }) => {
-                    self.socket
-                        .send(&ClientFrame::Ack(AckFrame { v: 1, channel, seq }))?;
-                    if seq != self.recv_seq {
-                        return Err(ExchangeError::OutOfOrder {
-                            expected: self.recv_seq,
-                            got: seq,
-                        });
-                    }
-                    self.recv_seq += 1;
-                    return Ok(Inbound::Data(
-                        URL_SAFE_NO_PAD
-                            .decode(body)
-                            .map_err(ExchangeError::FrameBody)?,
-                    ));
-                }
-                ServerFrame::Ack(ack) => return Ok(Inbound::Ack(ack.seq)),
-                ServerFrame::Challenge(_)
-                | ServerFrame::Ready(_)
-                | ServerFrame::ChannelOpened(_)
-                | ServerFrame::ChannelClosed(_)
-                | ServerFrame::Presence(_)
-                | ServerFrame::Error(_)
-                | ServerFrame::Ping(_) => {}
-            }
+            Inbound::Frame(Frame {
+                kind: FrameKind::Noise,
+                payload,
+                ..
+            }) => Ok(payload),
+            Inbound::Frame(Frame {
+                kind: FrameKind::Close,
+                channel,
+                ..
+            }) => Err(ExchangeError::Socket(SocketError::ChannelClosed {
+                channel,
+            })),
+            Inbound::Frame(Frame {
+                kind: FrameKind::Open,
+                channel,
+                ..
+            }) => Err(ExchangeError::StrayOpen { channel }),
+            Inbound::Challenge { .. } => Err(ExchangeError::StrayControl { frame: "challenge" }),
+            Inbound::Ready => Err(ExchangeError::StrayControl { frame: "ready" }),
         }
     }
 }
@@ -766,37 +724,42 @@ impl Conn {
 type WsConnection =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+enum Outbound {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+#[derive(Debug)]
+enum Inbound {
+    Challenge { nonce: String },
+    Ready,
+    Frame(Frame),
+}
+
 #[derive(Debug)]
 struct Socket {
-    out: mpsc::UnboundedSender<String>,
-    frames: mpsc::UnboundedReceiver<Result<ServerFrame, SocketError>>,
+    out: mpsc::UnboundedSender<Outbound>,
+    frames: mpsc::UnboundedReceiver<Result<Inbound, SocketError>>,
     token: CancellationToken,
     _pump: AbortOnDropHandle<()>,
 }
 
 impl Socket {
-    fn send(&self, frame: &ClientFrame) -> Result<(), SocketError> {
+    fn send_json<T: serde::Serialize>(&self, frame: &T) -> Result<(), SocketError> {
         let text = serde_json::to_string(frame).map_err(SocketError::Encode)?;
-        self.out.send(text).map_err(|_closed| SocketError::Ended)
+        self.out
+            .send(Outbound::Text(text))
+            .map_err(|_closed| SocketError::Ended)
     }
 
-    async fn recv(&mut self) -> Result<ServerFrame, SocketError> {
-        match self.frames.recv().await.ok_or(SocketError::Ended)?? {
-            ServerFrame::ChannelClosed(closed) => Err(SocketError::ChannelClosed {
-                reason: closed.reason,
-            }),
-            ServerFrame::Error(error) => Err(SocketError::Refused {
-                code: error.code,
-                message: error.message,
-            }),
-            frame @ (ServerFrame::Challenge(_)
-            | ServerFrame::Ready(_)
-            | ServerFrame::ChannelOpened(_)
-            | ServerFrame::Data(_)
-            | ServerFrame::Ack(_)
-            | ServerFrame::Presence(_)
-            | ServerFrame::Ping(_)) => Ok(frame),
-        }
+    fn send_frame(&self, frame: &Frame) -> Result<(), SocketError> {
+        self.out
+            .send(Outbound::Binary(frame.encode()))
+            .map_err(|_closed| SocketError::Ended)
+    }
+
+    async fn recv(&mut self) -> Result<Inbound, SocketError> {
+        self.frames.recv().await.ok_or(SocketError::Ended)?
     }
 }
 
@@ -815,8 +778,10 @@ async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, O
             .run_until_cancelled(run_pump(ws, outgoing, &incoming))
             .await;
         pump_token.cancel();
-        if let Some(Err(error)) = outcome {
-            let _reader_gone = incoming.send(Err(error));
+        if let Some(Err(error)) = outcome
+            && let Err(mpsc::error::SendError(Err(error))) = incoming.send(Err(error))
+        {
+            tracing::debug!(%error, "the Relay socket failed after its reader left");
         }
     });
     Ok(Socket {
@@ -829,38 +794,51 @@ async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, O
 
 async fn run_pump(
     ws: WsConnection,
-    mut outgoing: mpsc::UnboundedReceiver<String>,
-    frames: &mpsc::UnboundedSender<Result<ServerFrame, SocketError>>,
+    mut outgoing: mpsc::UnboundedReceiver<Outbound>,
+    frames: &mpsc::UnboundedSender<Result<Inbound, SocketError>>,
 ) -> Result<(), SocketError> {
     let (mut sink, mut source) = ws.split();
+    let mut ping_ticks = tokio::time::interval(PING_INTERVAL);
+    ping_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping_ticks.tick().await;
     loop {
         tokio::select! {
-            text = outgoing.recv() => {
-                let Some(text) = text else { return Ok(()) };
-                sink.send(Ws::Text(text.into())).await.map_err(SocketError::Send)?;
+            _ = ping_ticks.tick() => {
+                sink.send(Ws::Text(RELAY_PING.into())).await.map_err(SocketError::Send)?;
+            }
+            item = outgoing.recv() => {
+                let Some(item) = item else { return Ok(()) };
+                let msg = match item {
+                    Outbound::Text(text) => Ws::Text(text.into()),
+                    Outbound::Binary(bytes) => Ws::Binary(bytes.into()),
+                };
+                sink.send(msg).await.map_err(SocketError::Send)?;
             }
             message = source.next() => {
                 match message.ok_or(SocketError::PeerClosed)?.map_err(SocketError::Read)? {
-                    Ws::Text(text) => match serde_json::from_str::<ServerFrame>(&text) {
-                        Ok(ServerFrame::Ping(ping)) => {
-                            let answer = serde_json::to_string(&ClientFrame::Pong(PongFrame { v: 1, t: ping.t }))
-                                .map_err(SocketError::Encode)?;
-                            sink.send(Ws::Text(answer.into())).await.map_err(SocketError::Send)?;
-                        }
-                        Ok(ServerFrame::Presence(_)) => {}
-                        Err(error) => {
-                            tracing::debug!(%error, bytes = text.len(), "skipped a relay frame this build cannot read");
-                        }
-                        Ok(frame) => {
-                            let terminal = matches!(frame, ServerFrame::ChannelClosed(_) | ServerFrame::Error(_));
-                            if frames.send(Ok(frame)).is_err() || terminal {
-                                return Ok(());
+                    Ws::Text(text) if text.as_str() == RELAY_PONG => {}
+                    Ws::Text(text) => {
+                        let inbound = match ServerFrame::read(&text).map_err(SocketError::Control)? {
+                            ServerFrame::Presence { .. } => continue,
+                            ServerFrame::Error { code, message } => {
+                                return Err(SocketError::Refused { code, message });
                             }
+                            ServerFrame::Challenge { nonce } => Inbound::Challenge { nonce },
+                            ServerFrame::Ready { .. } => Inbound::Ready,
+                        };
+                        if frames.send(Ok(inbound)).is_err() {
+                            return Ok(());
                         }
-                    },
+                    }
+                    Ws::Binary(bytes) => {
+                        let frame = Frame::decode(&bytes).map_err(SocketError::Frame)?;
+                        if frames.send(Ok(Inbound::Frame(frame))).is_err() {
+                            return Ok(());
+                        }
+                    }
                     Ws::Ping(data) => sink.send(Ws::Pong(data)).await.map_err(SocketError::Send)?,
                     Ws::Close(_) => return Err(SocketError::PeerClosed),
-                    Ws::Binary(_) | Ws::Pong(_) | Ws::Frame(_) => {}
+                    Ws::Pong(_) | Ws::Frame(_) => {}
                 }
             }
         }
@@ -960,17 +938,12 @@ fn ws_url(relay_base: &str, account: &str, machine: &str) -> Result<String, Open
     Ok(format!("{base}/v1/route/{account}/{machine}"))
 }
 
-fn grant_expires_at(grant_jwt: &str) -> Result<i64, OpenFailure> {
-    #[derive(Deserialize)]
-    struct Expiry {
-        exp: i64,
+fn fresh_channel() -> Result<ChannelId, OpenFailure> {
+    loop {
+        if let Some(channel) = ChannelId::new(u16::from_be_bytes(random()?)) {
+            return Ok(channel);
+        }
     }
-    let Expiry { exp } = unverified_part(grant_jwt, 1).map_err(OpenFailure::UnverifiedGrant)?;
-    Ok(exp)
-}
-
-fn now_sec() -> i64 {
-    artisan_api::now() / 1000
 }
 
 fn random<const N: usize>() -> Result<[u8; N], OpenFailure> {

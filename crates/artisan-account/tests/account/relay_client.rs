@@ -10,38 +10,23 @@ async fn listen() -> (TcpListener, String) {
 }
 
 #[tokio::test]
-async fn the_socket_answers_pings_skips_noise_and_ends_on_channel_close() {
+async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
     let (listener, url) = listen().await;
     let relay = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        ws.send(Ws::Text(r#"{"v":1,"type":"ping","t":1234}"#.into()))
-            .await
-            .unwrap();
-        let pong = tokio::time::timeout(WAIT, ws.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let pong: serde_json::Value = serde_json::from_str(pong.to_text().unwrap()).unwrap();
-        assert_eq!(
-            pong,
-            serde_json::json!({"v": 1, "type": "pong", "t": 1234}),
-            "an idle socket must answer the heartbeat"
-        );
         for frame in [
-            r#"{"v":1,"type":"presence","forge_online":true,"clients":2}"#,
-            r#"{"v":1,"type":"from-a-newer-relay"}"#,
-            "not json",
-            r#"{"v":1,"type":"ack","channel":"c","seq":3}"#,
-            r#"{"v":1,"type":"channel-closed","channel":"c","reason":"forge-offline"}"#,
+            r#"{"v":1,"t":"presence","forge_online":true}"#,
+            "pong",
+            r#"{"v":1,"t":"ready","role":"client","forge_online":true,"quota_remaining_bytes":1024}"#,
+            r#"{"v":1,"t":"error","code":"forge_offline","message":"forge is offline"}"#,
         ] {
             ws.send(Ws::Text(frame.into())).await.unwrap();
         }
         let ended = tokio::time::timeout(WAIT, ws.next()).await.unwrap();
         assert!(
             !matches!(ended, Some(Ok(Ws::Text(_)))),
-            "the socket kept talking after its channel closed"
+            "the socket kept talking after terminal error"
         );
     });
     let mut socket = connect_socket(&url, CancellationToken::new())
@@ -51,16 +36,44 @@ async fn the_socket_answers_pings_skips_noise_and_ends_on_channel_close() {
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        matches!(frame, ServerFrame::Ack(AckFrame { seq: 3, .. })),
-        "presence and unknown frames must not reach the reader: {frame:?}"
-    );
+    assert!(matches!(frame, Inbound::Ready), "{frame:?}");
     let error = socket.recv().await.unwrap_err();
-    assert!(format!("{error:#}").contains("forge-offline"), "{error:#}");
+    assert!(
+        matches!(
+            &error,
+            SocketError::Refused {
+                code: RelayErrorCode::ForgeOffline,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
     tokio::time::timeout(WAIT, socket.token.cancelled())
         .await
-        .expect("a closed channel marks the socket dead");
+        .expect("a terminal error marks the socket dead");
     relay.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_control_frame_ends_the_socket_with_its_parse_error() {
+    let (listener, url) = listen().await;
+    let relay = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.send(Ws::Text(r#"{"v":1,"t":"from-a-newer-relay"}"#.into()))
+            .await
+            .unwrap();
+        while let Some(Ok(_)) = ws.next().await {}
+    });
+    let mut socket = connect_socket(&url, CancellationToken::new())
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(WAIT, socket.recv())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(error, SocketError::Control(_)), "{error:?}");
+    relay.abort();
 }
 
 #[tokio::test]
@@ -131,32 +144,51 @@ async fn signing_out_during_subscribe_ends_it() {
 }
 
 #[tokio::test]
-async fn every_socket_opens_a_fresh_channel_name() {
+async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
     let (listener, url) = listen().await;
+    let client_key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
     let relay = tokio::spawn(async move {
-        let mut names = std::collections::HashSet::new();
+        let mut channels = std::collections::HashSet::new();
         for _ in 0..4 {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-            let hello = ws.next().await.unwrap().unwrap();
-            assert!(
-                hello.to_text().unwrap().contains("\"hello\""),
-                "hello first"
-            );
+            let hello: serde_json::Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(hello, serde_json::json!({"v": 1, "ticket": "rtk_ticket"}));
             ws.send(Ws::Text(
-                r#"{"v":1,"type":"ready","role":"client","account":"a","machine":"m","forge_online":true}"#
+                r#"{"v":1,"t":"challenge","nonce":"bm9uY2U","timeout_ms":15000}"#.into(),
+            ))
+            .await
+            .unwrap();
+            let authenticate: serde_json::Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(authenticate["t"], "authenticate");
+            let signature: [u8; 64] = URL_SAFE_NO_PAD
+                .decode(authenticate["sig"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            client_key
+                .verify_strict(
+                    b"relay-admit-v1\nacct_01\nmch_01\nbm9uY2U",
+                    &ed25519_dalek::Signature::from_bytes(&signature),
+                )
+                .expect("the relay accepts the admission signature");
+            ws.send(Ws::Text(
+                r#"{"v":1,"t":"ready","role":"client","forge_online":true,"quota_remaining_bytes":1000}"#
                     .into(),
             ))
             .await
             .unwrap();
-            let open = ws.next().await.unwrap().unwrap();
-            let open: serde_json::Value = serde_json::from_str(open.to_text().unwrap()).unwrap();
-            assert_eq!(open["type"], "open", "open after admission");
-            let name = open["channel"].as_str().unwrap().to_owned();
-            assert!(names.insert(name.clone()), "channel reused: {name}");
+            let open = Frame::decode(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
+            assert_eq!(open.kind, FrameKind::Open, "open after admission");
+            assert!(
+                channels.insert(open.channel),
+                "channel reused: {}",
+                open.channel
+            );
             ws.send(Ws::Text(
-                r#"{"v":1,"type":"error","code":"probe-complete","message":"open recorded"}"#
-                    .into(),
+                r#"{"v":1,"t":"error","code":"forge_offline","message":"open recorded"}"#.into(),
             ))
             .await
             .unwrap();
@@ -164,24 +196,25 @@ async fn every_socket_opens_a_fresh_channel_name() {
     });
     let route = Route {
         relay_base: url,
-        account: "a".to_owned(),
-        machine: "m".to_owned(),
+        account: "acct_01".to_owned(),
+        machine: "mch_01".to_owned(),
         forge_pub: [2; 32],
         core: CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
         session: SessionToken::new("session".to_owned()),
     };
-    let payload = URL_SAFE_NO_PAD.encode(br#"{"jti":"channel-test","exp":4000000000}"#);
-    let grant = format!("header.{payload}.signature");
     for prefix in ["unary", "unary", "events", "events"] {
         let error = route
-            .open_with(prefix, &grant, &[1; 32], &CancellationToken::new())
+            .open_with(prefix, "rtk_ticket", &[1; 32], &CancellationToken::new())
             .await
             .err()
             .unwrap();
         assert!(
             matches!(
                 &error.failure,
-                OpenFailure::Socket(SocketError::Refused { code, .. }) if code == "probe-complete"
+                OpenFailure::Handshake(ExchangeError::Socket(SocketError::Refused {
+                    code: RelayErrorCode::ForgeOffline,
+                    ..
+                }))
             ),
             "{error:?}"
         );
@@ -245,13 +278,9 @@ fn confirmed_ends(channel: &str) -> (NoiseChannel, NoiseChannel) {
             .verifying_key()
             .to_bytes()
     };
-    let confirm = editor
-        .emit_initiator_confirm(&cnf_secret, b"grant.jwt.body")
-        .unwrap();
+    let confirm = editor.emit_initiator_confirm(&cnf_secret).unwrap();
     let parsed = forge.receive_initiator_confirm(&confirm).unwrap();
-    forge
-        .accept_initiator_confirm(&public(&cnf_secret), &parsed)
-        .unwrap();
+    forge.accept_initiator_confirm(&parsed).unwrap();
     let reply = forge.emit_responder_confirm(&forge_secret).unwrap();
     editor
         .receive_responder_confirm(&reply, &public(&forge_secret))
@@ -265,31 +294,17 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
     let relay = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        while let Some(Ok(Ws::Text(text))) = ws.next().await {
-            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
-            if frame["type"] == "data" {
-                let ack = serde_json::json!({
-                    "v": 1,
-                    "type": "ack",
-                    "channel": frame["channel"],
-                    "seq": frame["seq"],
-                });
-                ws.send(Ws::Text(ack.to_string().into())).await.unwrap();
-            }
-        }
+        while let Some(Ok(_)) = ws.next().await {}
     });
-    let channel = "unary-silent";
+    let channel = ChannelId::new(7).unwrap();
     let conn = Conn {
         socket: connect_socket(&url, CancellationToken::new())
             .await
             .unwrap(),
-        channel: channel.to_owned(),
-        noise: confirmed_pair(channel),
-        send_seq: 0,
-        recv_seq: 0,
+        channel,
+        noise: confirmed_pair(&channel.to_string()),
         pending: VecDeque::new(),
         reassembly: Reassembly::new(),
-        expires_at: now_sec() + 3600,
     };
     let client = RelayClient {
         route: Arc::new(Route {
@@ -322,50 +337,46 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
 #[tokio::test(start_paused = true)]
 async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging() {
     let (listener, url) = listen().await;
-    let channel = "events-silent";
-    let (editor, mut forge) = confirmed_ends(channel);
-    let relay = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        let envelope = Envelope {
-            seq: Some(7),
-            live_revision: 0,
-            event: artisan_api::Event::Reset,
-        };
-        for (seq, event) in [
-            serde_json::json!({"$event": {"stream": channel, "envelope": envelope}}),
-            serde_json::json!({"$event": {"stream": channel}}),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let sealed = forge.seal(&serde_json::to_vec(&event).unwrap()).unwrap();
-            let frame = ServerFrame::Data(DataFrame {
-                v: 1,
-                channel: channel.to_owned(),
-                seq: u64::try_from(seq).unwrap(),
-                body: URL_SAFE_NO_PAD.encode(sealed),
-            });
-            ws.send(Ws::Text(serde_json::to_string(&frame).unwrap().into()))
-                .await
-                .unwrap();
+    let channel_id = ChannelId::new(9).unwrap();
+    let channel = channel_id.to_string();
+    let (editor, mut forge) = confirmed_ends(&channel);
+    let relay = tokio::spawn({
+        let channel = channel.clone();
+        async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let envelope = Envelope {
+                seq: Some(7),
+                live_revision: 0,
+                event: artisan_api::Event::Reset,
+            };
+            for event in [
+                serde_json::json!({"$event": {"stream": channel, "envelope": envelope}}),
+                serde_json::json!({"$event": {"stream": channel}}),
+            ] {
+                let sealed = forge.seal(&serde_json::to_vec(&event).unwrap()).unwrap();
+                let bytes = Frame {
+                    kind: FrameKind::Noise,
+                    channel: channel_id,
+                    payload: sealed,
+                }
+                .encode();
+                ws.send(Ws::Binary(bytes.into())).await.unwrap();
+            }
+            while let Some(Ok(_)) = ws.next().await {}
         }
-        while let Some(Ok(_)) = ws.next().await {}
     });
     let mut stream = RelayEventStream {
         conn: Conn {
             socket: connect_socket(&url, CancellationToken::new())
                 .await
                 .unwrap(),
-            channel: channel.to_owned(),
+            channel: channel_id,
             noise: editor,
-            send_seq: 0,
-            recv_seq: 0,
             pending: VecDeque::new(),
             reassembly: Reassembly::new(),
-            expires_at: now_sec() + 3600,
         },
-        stream_id: channel.to_owned(),
+        stream_id: channel.clone(),
         liveness: Liveness::Unproven,
         cancel: CancellationToken::new(),
     };
@@ -375,7 +386,7 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
     let started = tokio::time::Instant::now();
     let error = stream.next_event(silence).await.unwrap_err();
     assert!(
-        matches!(&error, EventStreamError::Silent { stream, silent_for } if stream == channel && *silent_for == silence),
+        matches!(&error, EventStreamError::Silent { stream, silent_for } if *stream == channel && *silent_for == silence),
         "{error:?}"
     );
     assert!(

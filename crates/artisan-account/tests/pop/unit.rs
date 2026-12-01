@@ -1,27 +1,12 @@
 use super::*;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 #[test]
-fn pop_signature_binds_nonce_and_jti() {
-    let secret = [5_u8; 32];
-    let public = ed25519_dalek::SigningKey::from_bytes(&secret).verifying_key();
-    let nonce = [6_u8; 32];
-    let signature = ed25519_dalek::Signature::from_bytes(&pop_sign(&secret, &nonce, "jti-1"));
-    assert!(
-        public
-            .verify_strict(&pop_message(&nonce, "jti-1"), &signature)
-            .is_ok(),
-        "own proof"
-    );
-    assert!(
-        public
-            .verify_strict(&pop_message(&nonce, "jti-2"), &signature)
-            .is_err(),
-        "other jti"
-    );
-    assert!(
-        public
-            .verify_strict(&pop_message(&[7_u8; 32], "jti-1"), &signature)
-            .is_err(),
-        "other nonce"
+fn admission_signature_matches_what_the_relay_verifies() {
+    let signature = sign_relay_admission(&[5_u8; 32], "acct_01", "mch_01", "bm9uY2U");
+    assert_eq!(
+        URL_SAFE_NO_PAD.encode(signature),
+        "M0CZvEFd2WpoiNsN-ImBTeQacxxV71A7bzypjDsLniMUa2k4vI-jQuuvpqtWRumjEtU1pLfKFZYKJr_DrT3CAw",
     );
 }

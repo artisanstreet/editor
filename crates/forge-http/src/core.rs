@@ -249,35 +249,56 @@ impl CoreClient {
         Self::answer(call, response).await
     }
 
-    pub(crate) async fn issue_machine_grant(
+    pub(crate) async fn issue_relay_ticket(
         &self,
         machine_id: &str,
         secret: &[u8; 32],
-        audience: &str,
-        scope: &[&str],
-        ttl_seconds: u32,
-        target_machine_id: Option<&str>,
-    ) -> Result<GrantToken, CoreCallError> {
-        let call = "grant issue";
-        let now = now_sec();
-        let path = "/v1/grants/issue";
-        let mut request = serde_json::json!({
-            "audience": audience,
-            "scope": scope,
-            "ttlSeconds": ttl_seconds,
-        });
-        if let Some(target) = target_machine_id {
-            request["targetMachineId"] = serde_json::Value::String(target.to_owned());
-        }
-        let body = serde_json::to_vec(&request)
-            .map_err(|source| CoreCallError::Encode { call, source })?;
-        let headers = Self::proof_headers(machine_id, secret, "POST", path, &body, now)
+    ) -> Result<RelayTicket, CoreCallError> {
+        self.machine_post(
+            "relay ticket",
+            "/v1/relay/ticket",
+            machine_id,
+            secret,
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    pub(crate) async fn verify_relay_peer(
+        &self,
+        machine_id: &str,
+        secret: &[u8; 32],
+        client_key: &[u8; 32],
+    ) -> Result<RelayPeer, CoreCallError> {
+        let client_key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(client_key);
+        self.machine_post(
+            "relay peer",
+            "/v1/relay/peer",
+            machine_id,
+            secret,
+            &serde_json::json!({ "cnfPubX": client_key }),
+        )
+        .await
+    }
+
+    async fn machine_post<T: serde::de::DeserializeOwned>(
+        &self,
+        call: &'static str,
+        path: &str,
+        machine_id: &str,
+        secret: &[u8; 32],
+        request: &serde_json::Value,
+    ) -> Result<T, CoreCallError> {
+        let body =
+            serde_json::to_vec(request).map_err(|source| CoreCallError::Encode { call, source })?;
+        let headers = Self::proof_headers(machine_id, secret, "POST", path, &body, now_sec())
             .map_err(|source| CoreCallError::Proof { call, source })?;
         let response = self
             .http
             .post(self.url(path))
             .headers(headers)
-            .json(&request)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
             .send()
             .await;
         Self::answer(call, response).await
@@ -300,39 +321,20 @@ pub struct ConfirmedMachine {
     pub account_id: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GrantToken {
-    pub(crate) token: String,
-    pub(crate) expires_at: String,
+#[derive(Deserialize)]
+pub(crate) struct RelayTicket {
+    pub(crate) ticket: String,
 }
 
-impl std::fmt::Debug for GrantToken {
+impl std::fmt::Debug for RelayTicket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GrantToken")
-            .field("token", &"redacted")
-            .field("expires_at", &self.expires_at)
-            .finish()
+        f.write_str("RelayTicket(redacted)")
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Jwk {
-    pub(crate) kty: String,
-    pub(crate) crv: String,
-    pub(crate) x: String,
-    pub(crate) kid: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) r#use: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) alg: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Jwks {
-    pub(crate) keys: Vec<Jwk>,
+#[derive(Debug, Deserialize)]
+pub(crate) struct RelayPeer {
+    pub(crate) account_id: String,
 }
 
 #[cfg(test)]

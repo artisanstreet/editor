@@ -1,156 +1,241 @@
-use super::tests::{ctx, editor_grant, machine_grant, test_app, test_issuer};
+use super::tests::{ACCOUNT, MACHINE, ctx, test_app};
 use super::*;
-use tokio_tungstenite::tungstenite::Message as Ws;
+use artisan_account::NoiseChannel;
+use base64::Engine as _;
 
 type StubSink =
     futures::stream::SplitSink<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>, Ws>;
 type StubSource =
     futures::stream::SplitStream<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>>;
 
-async fn recv(source: &mut StubSource, within: std::time::Duration) -> serde_json::Value {
-    let text = tokio::time::timeout(within, source.next())
-        .await
-        .expect("the relay stub waited too long for Forge")
-        .expect("Forge closed the relay connection")
-        .expect("reading Forge's relay frame")
-        .into_text()
-        .expect("Forge sent a non-text relay frame");
-    serde_json::from_str(&text).expect("Forge sent invalid JSON")
+const FORGE_SECRET: [u8; 32] = [0x44; 32];
+const ADMITTED_CLIENT: [u8; 32] = [0x33; 32];
+const UNKNOWN_CLIENT: [u8; 32] = [0x34; 32];
+const WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn public_key(secret: &[u8; 32]) -> [u8; 32] {
+    ed25519_dalek::SigningKey::from_bytes(secret)
+        .verifying_key()
+        .to_bytes()
 }
 
-async fn recv_frame(source: &mut StubSource, kind: &str) -> serde_json::Value {
-    loop {
-        let frame = recv(source, std::time::Duration::from_secs(15)).await;
-        if frame["type"] == kind {
-            return frame;
+fn b64u(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+#[derive(Clone, Copy)]
+enum PeerCheck {
+    Answers,
+    Hangs,
+}
+
+async fn stub_core(check: PeerCheck) -> test_support::http::StubServer {
+    let admitted = b64u(&public_key(&ADMITTED_CLIENT));
+    let peer = axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+        let admitted = admitted.clone();
+        async move {
+            if matches!(check, PeerCheck::Hangs) {
+                std::future::pending::<()>().await;
+            }
+            if body["cnfPubX"] == admitted.as_str() {
+                axum::response::IntoResponse::into_response(axum::Json(
+                    serde_json::json!({"account_id": ACCOUNT}),
+                ))
+            } else {
+                axum::response::IntoResponse::into_response((
+                    axum::http::StatusCode::FORBIDDEN,
+                    axum::Json(
+                        serde_json::json!({"error": {"code": "forbidden", "message": "unknown relay peer"}}),
+                    ),
+                ))
+            }
         }
+    });
+    test_support::http::StubServer::serve(axum::Router::new().route("/v1/relay/peer", peer)).await
+}
+
+struct StubRelay {
+    sink: StubSink,
+    source: StubSource,
+    serve: tokio::task::JoinHandle<Result<(), ServeChannelError>>,
+    _core: test_support::http::StubServer,
+}
+
+impl Drop for StubRelay {
+    fn drop(&mut self) {
+        self.serve.abort();
     }
 }
 
-async fn send(sink: &mut StubSink, frame: &ServerFrame) {
-    sink.send(Ws::Text(serde_json::to_string(frame).unwrap().into()))
-        .await
-        .unwrap();
-}
+impl StubRelay {
+    async fn admitted(check: PeerCheck) -> Self {
+        let core = stub_core(check).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serve = tokio::spawn(serve_channel(Tunnel {
+            ws_url: format!("ws://{address}/v1/route/{ACCOUNT}/{MACHINE}"),
+            ticket: "rtk_forge".into(),
+            machine_secret: FORGE_SECRET,
+            account: ACCOUNT.into(),
+            machine: MACHINE.into(),
+            core: crate::core::CoreClient::new(core.url()).unwrap(),
+            app: test_app(),
+        }));
+        let stream = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let (sink, source) = stream.split();
+        let mut relay = Self {
+            sink,
+            source,
+            serve,
+            _core: core,
+        };
+        let hello = relay.text().await;
+        assert_eq!(hello, serde_json::json!({"v": 1, "ticket": "rtk_forge"}));
+        relay
+            .control(serde_json::json!({"v": 1, "t": "challenge", "nonce": "bm9uY2U", "timeout_ms": 10_000}))
+            .await;
+        let authenticate = relay.text().await;
+        assert_eq!(authenticate["t"], "authenticate");
+        let signature: [u8; 64] = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(authenticate["sig"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        ed25519_dalek::VerifyingKey::from_bytes(&public_key(&FORGE_SECRET))
+            .unwrap()
+            .verify_strict(
+                format!("relay-admit-v1\n{ACCOUNT}\n{MACHINE}\nbm9uY2U").as_bytes(),
+                &ed25519_dalek::Signature::from_bytes(&signature),
+            )
+            .expect("Forge signs the Relay's challenge with its machine key");
+        relay
+            .control(serde_json::json!({"v": 1, "t": "ready", "role": "forge", "forge_online": true, "quota_remaining_bytes": 1_000_000}))
+            .await;
+        relay
+    }
 
-async fn send_data(sink: &mut StubSink, seq: u64, raw: &[u8]) {
-    let frame = ClientFrame::Data(artisan_account::DataFrame {
-        v: 1,
-        channel: "ch1".into(),
-        seq,
-        body: b64u_encode(raw),
-    });
-    sink.send(Ws::Text(serde_json::to_string(&frame).unwrap().into()))
-        .await
-        .unwrap();
-}
+    async fn control(&mut self, value: serde_json::Value) {
+        self.sink
+            .send(Ws::Text(value.to_string().into()))
+            .await
+            .unwrap();
+    }
 
-fn data_body(frame: &serde_json::Value) -> Vec<u8> {
-    b64u_decode(frame["body"].as_str().expect("a data frame carries a body")).unwrap()
+    async fn frame(&mut self, kind: FrameKind, channel: u16, payload: Vec<u8>) {
+        let frame = Frame {
+            kind,
+            channel: ChannelId::new(channel).unwrap(),
+            payload,
+        };
+        self.sink
+            .send(Ws::Binary(frame.encode().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn next(&mut self) -> Ws {
+        loop {
+            let message = tokio::time::timeout(WAIT, self.source.next())
+                .await
+                .expect("the relay stub waited too long for Forge")
+                .expect("Forge closed the relay connection")
+                .expect("reading Forge's relay frame");
+            if !matches!(&message, Ws::Text(text) if text.as_str() == RELAY_PING) {
+                return message;
+            }
+        }
+    }
+
+    async fn text(&mut self) -> serde_json::Value {
+        let Ws::Text(text) = self.next().await else {
+            panic!("Forge sent a binary frame where a control frame belongs");
+        };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn binary(&mut self) -> Frame {
+        let Ws::Binary(bytes) = self.next().await else {
+            panic!("Forge sent a control frame where a channel frame belongs");
+        };
+        Frame::decode(&bytes).unwrap()
+    }
+
+    async fn noise(&mut self, channel: u16) -> Vec<u8> {
+        let frame = self.binary().await;
+        assert_eq!(
+            (frame.kind, frame.channel.get()),
+            (FrameKind::Noise, channel)
+        );
+        frame.payload
+    }
+
+    async fn handshake(&mut self, channel: u16, client: &[u8; 32]) -> NoiseChannel {
+        self.frame(FrameKind::Open, channel, Vec::new()).await;
+        let mut editor = NoiseChannel::initiator(&[0x11_u8; 32], None, ctx(channel)).unwrap();
+        let mut first = Vec::new();
+        editor.next_handshake_message(&mut first).unwrap();
+        self.frame(FrameKind::Noise, channel, first).await;
+        let second = self.noise(channel).await;
+        editor.receive_handshake_message(&second).unwrap();
+        let mut third = Vec::new();
+        editor.next_handshake_message(&mut third).unwrap();
+        self.frame(FrameKind::Noise, channel, third).await;
+        let confirm = editor.emit_initiator_confirm(client).unwrap();
+        self.frame(FrameKind::Noise, channel, confirm).await;
+        editor
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_slow_grant_check_does_not_stop_the_relay_connection_answering_pings() {
-    let jwks = test_support::http::StubServer::serve(axum::Router::new().route(
-        "/.well-known/jwks.json",
-        axum::routing::get(std::future::pending::<String>),
-    ))
-    .await;
-    let verifier = crate::account_auth::GrantVerifier::new(
-        &format!("{}/.well-known/jwks.json", jwks.url()),
-        "https://core.example.invalid",
-    )
-    .unwrap();
-    let (issuer, _) = test_issuer();
-    let (grant_jwt, grant_jti) = machine_grant(&issuer, &[0x45_u8; 32]);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let serve = tokio::spawn(serve_channel(
-        format!("ws://{address}/v1/route/x/y"),
-        grant_jwt,
-        grant_jti,
-        [0x45_u8; 32],
-        [0x44_u8; 32],
-        tests::ACCOUNT.into(),
-        tests::MACHINE.into(),
-        Arc::new(verifier),
-        test_app(),
-    ));
-    let stream = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
-        .await
-        .unwrap();
-    let (mut sink, mut source) = stream.split();
-    recv_frame(&mut source, "hello").await;
-    send(
-        &mut sink,
-        &ServerFrame::Challenge(artisan_account::ChallengeFrame {
-            v: 1,
-            nonce: b64u_encode(&[0x66_u8; 32]),
-            timeout_ms: 60_000,
-        }),
-    )
-    .await;
-    recv_frame(&mut source, "authenticate").await;
-    send(
-        &mut sink,
-        &ServerFrame::ChannelOpened(artisan_account::ChannelOpenedFrame {
-            v: 1,
-            channel: "ch1".into(),
-            peer: "client".into(),
-        }),
-    )
-    .await;
-    let mut editor = NoiseChannel::initiator(&[0x11_u8; 32], None, ctx("ch1")).unwrap();
-    let mut first = Vec::new();
-    editor.next_handshake_message(&mut first).unwrap();
-    send_data(&mut sink, 0, &first).await;
-    let second = data_body(&recv_frame(&mut source, "data").await);
-    editor.receive_handshake_message(&second).unwrap();
-    let mut third = Vec::new();
-    editor.next_handshake_message(&mut third).unwrap();
-    send_data(&mut sink, 1, &third).await;
-    let grant = editor_grant(&issuer, &[0x33_u8; 32]);
-    let confirm = editor
-        .emit_initiator_confirm(&[0x33_u8; 32], grant.as_bytes())
-        .unwrap();
-    send_data(&mut sink, 2, &confirm).await;
-    send(
-        &mut sink,
-        &ServerFrame::Ping(artisan_account::PingFrame { v: 1, t: 7 }),
-    )
-    .await;
-    let pong = loop {
-        let frame = recv(&mut source, std::time::Duration::from_secs(2)).await;
-        if frame["type"] == "pong" {
-            break frame;
-        }
+async fn an_editor_core_vouches_for_gets_answers_through_the_relay() {
+    let mut relay = StubRelay::admitted(PeerCheck::Answers).await;
+    let mut editor = relay.handshake(7, &ADMITTED_CLIENT).await;
+    let confirm = relay.noise(7).await;
+    editor
+        .receive_responder_confirm(&confirm, &public_key(&FORGE_SECRET))
+        .expect("Forge proves it holds the enrolled machine key");
+    assert_eq!(editor.phase(), Phase::Open);
+
+    let request = artisan_api::TunnelRequest {
+        id: "r1".into(),
+        method: "GET".into(),
+        path: "/engines".into(),
+        body: None,
     };
-    assert_eq!(pong["t"], 7);
-    serve.abort();
+    let sealed = editor.seal(&serde_json::to_vec(&request).unwrap()).unwrap();
+    relay.frame(FrameKind::Noise, 7, sealed).await;
+    let answer = relay.noise(7).await;
+    let response: artisan_api::TunnelResponse =
+        serde_json::from_slice(&editor.receive_data(&answer).unwrap()).unwrap();
+    assert_eq!((response.id.as_str(), response.status), ("r1", 200));
+    assert!(response.body.is_array(), "{response:?}");
 }
 
-#[test]
-fn a_response_larger_than_one_send_window_reaches_the_editor_as_acks_arrive() {
-    let message: Vec<u8> = (0..artisan_api::TRANSFER_MAX_BYTES)
-        .map(|index| u8::try_from(index % 251).unwrap())
-        .collect();
-    let mut window = SendWindow::new();
-    assert!(window.enqueue(Pending::Transfer {
-        id: "ch1:1".into(),
-        bytes: message.clone(),
-        next: 0,
-    }));
-    let mut reassembly = Reassembly::new();
-    let mut reassembled = None;
-    while reassembled.is_none() {
-        let mut sent = None;
-        while let Some((seq, body)) = window.next_frame(|plain| Ok(plain.to_vec())).unwrap() {
-            sent = Some(seq);
-            let chunk: artisan_api::TunnelChunk =
-                serde_json::from_slice(&b64u_decode(&body).unwrap()).unwrap();
-            reassembled = reassembly.feed("ch1", &chunk).unwrap();
-        }
-        window.on_ack(sent.expect("acknowledgements free room for the next frames"));
-    }
-    assert_eq!(reassembled.unwrap(), message);
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_core_never_admitted_is_shut_out_before_any_call() {
+    let mut relay = StubRelay::admitted(PeerCheck::Answers).await;
+    let _editor = relay.handshake(9, &UNKNOWN_CLIENT).await;
+    let refused = relay.binary().await;
+    assert_eq!(
+        (refused.kind, refused.channel.get(), refused.payload.len()),
+        (FrameKind::Close, 9, 0),
+        "Forge closes the channel instead of confirming itself to an unknown client"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_core_check_does_not_stall_other_channels() {
+    let mut relay = StubRelay::admitted(PeerCheck::Hangs).await;
+    let _waiting = relay.handshake(3, &ADMITTED_CLIENT).await;
+    relay.frame(FrameKind::Open, 4, Vec::new()).await;
+    let mut other = NoiseChannel::initiator(&[0x12_u8; 32], None, ctx(4)).unwrap();
+    let mut first = Vec::new();
+    other.next_handshake_message(&mut first).unwrap();
+    relay.frame(FrameKind::Noise, 4, first).await;
+    let second = relay.noise(4).await;
+    other
+        .receive_handshake_message(&second)
+        .expect("Forge keeps handshaking on other channels while Core is slow");
 }

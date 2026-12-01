@@ -8,7 +8,6 @@ const APP_VERSION: u8 = 0x01;
 const KIND_CONFIRM: u8 = 0x00;
 const KIND_DATA: u8 = 0x01;
 const MAX_APP_PLAINTEXT: usize = 60_000;
-const MAX_GRANT_JWT: usize = 8192;
 const HASH_LEN: usize = 64;
 const MAX_MESSAGE: usize = 65_535;
 
@@ -52,8 +51,6 @@ pub enum NoiseFailure {
     NotOpen,
     #[error("the Noise session is not confirmed")]
     NotConfirmed,
-    #[error("the grant of {bytes} bytes is empty or too large for the confirm")]
-    GrantSize { bytes: usize },
     #[error("this side's confirm was already sent")]
     ConfirmAlreadySent,
     #[error("the peer already confirmed")]
@@ -64,9 +61,7 @@ pub enum NoiseFailure {
     ShortConfirm,
     #[error("the confirm is for another handshake")]
     ConfirmForAnotherHandshake,
-    #[error("the confirm names a grant of {bytes} bytes")]
-    ConfirmGrantSize { bytes: usize },
-    #[error("the initiator confirm is not signed by the grant key")]
+    #[error("the initiator confirm is not signed by the client key it names")]
     InitiatorSignature,
     #[error("the Forge confirm is not signed by its enrolled key")]
     ForgeSignature,
@@ -152,23 +147,16 @@ fn bind_verify(ed_public: &[u8; 32], role: u8, handshake_hash: &[u8], signature:
         .is_ok()
 }
 
+#[derive(Debug)]
 pub struct InitiatorConfirm {
-    jwt: Vec<u8>,
+    client_key: [u8; 32],
     signature: [u8; 64],
 }
 
 impl InitiatorConfirm {
     #[must_use]
-    pub fn jwt(&self) -> &[u8] {
-        &self.jwt
-    }
-}
-
-impl std::fmt::Debug for InitiatorConfirm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InitiatorConfirm")
-            .field("jwt_bytes", &self.jwt.len())
-            .finish_non_exhaustive()
+    pub const fn client_key(&self) -> &[u8; 32] {
+        &self.client_key
     }
 }
 
@@ -395,26 +383,16 @@ impl NoiseChannel {
     pub fn emit_initiator_confirm(
         &mut self,
         own_cnf_secret: &[u8; 32],
-        grant_jwt: &[u8],
     ) -> Result<Vec<u8>, NoiseError> {
         self.with_open(|open, channel| {
-            let jwt_len = u16::try_from(grant_jwt.len())
-                .ok()
-                .filter(|len| (1..=MAX_GRANT_JWT).contains(&usize::from(*len)))
-                .ok_or(NoiseFailure::GrantSize {
-                    bytes: grant_jwt.len(),
-                })?;
             if open.confirm_sent {
                 return Err(NoiseFailure::ConfirmAlreadySent);
             }
+            let client_key = ed25519_dalek::SigningKey::from_bytes(own_cnf_secret)
+                .verifying_key()
+                .to_bytes();
             let signature = bind_sign(own_cnf_secret, ROLE_INITIATOR, &open.handshake_hash);
-            let body = [
-                open.handshake_hash.as_slice(),
-                &jwt_len.to_be_bytes(),
-                grant_jwt,
-                &signature,
-            ]
-            .concat();
+            let body = [open.handshake_hash.as_slice(), &client_key, &signature].concat();
             let sealed = open.seal(channel, KIND_CONFIRM, &body)?;
             open.confirm_sent = true;
             Ok(sealed)
@@ -436,18 +414,11 @@ impl NoiseChannel {
             if hash != open.handshake_hash.as_slice() {
                 return Err(NoiseFailure::ConfirmForAnotherHandshake);
             }
-            let (len, rest) = rest
-                .split_first_chunk::<2>()
-                .ok_or(NoiseFailure::ShortConfirm)?;
-            let jwt_len = usize::from(u16::from_be_bytes(*len));
-            if !(1..=MAX_GRANT_JWT).contains(&jwt_len) {
-                return Err(NoiseFailure::ConfirmGrantSize { bytes: jwt_len });
-            }
-            let (jwt, signature) = rest
-                .split_at_checked(jwt_len)
+            let (client_key, signature) = rest
+                .split_first_chunk::<32>()
                 .ok_or(NoiseFailure::ShortConfirm)?;
             Ok(InitiatorConfirm {
-                jwt: jwt.to_vec(),
+                client_key: *client_key,
                 signature: signature
                     .try_into()
                     .map_err(|_short: std::array::TryFromSliceError| NoiseFailure::ShortConfirm)?,
@@ -457,7 +428,6 @@ impl NoiseChannel {
 
     pub fn accept_initiator_confirm(
         &mut self,
-        peer_cnf_public: &[u8; 32],
         confirm: &InitiatorConfirm,
     ) -> Result<(), NoiseError> {
         self.closing_on_error(|open, _| {
@@ -465,7 +435,7 @@ impl NoiseChannel {
                 return Err(NoiseFailure::ConfirmAlreadyReceived);
             }
             if !bind_verify(
-                peer_cnf_public,
+                &confirm.client_key,
                 ROLE_INITIATOR,
                 &open.handshake_hash,
                 &confirm.signature,

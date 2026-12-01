@@ -81,10 +81,10 @@ pub use thread::{
     Continuation, Project, Run, RunAlreadyFinished, RunOutcome, RunState, RunStatus, Thread, Usage,
 };
 pub use tunnel::{
-    BYTES_ENVELOPE_KEY, BodyDecodeError, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE,
-    REASSEMBLY_MAX_BYTES_PER_CONN, STREAM_EVENT_KEY, StreamEvent, StreamStart, TRANSFER_MAX_BYTES,
-    TUNNEL_BODY_MAX_BYTES, TUNNEL_PLAINTEXT_BUDGET, TunnelBytes, TunnelChunk, TunnelRequest,
-    TunnelResponse, chunk_at, chunk_bytes, chunk_count, request_body_bytes,
+    BYTES_ENVELOPE_KEY, BodyDecodeError, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE, STREAM_EVENT_KEY,
+    StreamEvent, StreamStart, TUNNEL_BODY_MAX_BYTES, TUNNEL_PLAINTEXT_BUDGET, TunnelBytes,
+    TunnelChunk, TunnelRequest, TunnelResponse, chunk_at, chunk_bytes, chunk_count,
+    request_body_bytes,
 };
 
 pub type Timestamp = i64;
