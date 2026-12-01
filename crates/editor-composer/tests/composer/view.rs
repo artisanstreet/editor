@@ -420,41 +420,65 @@ fn a_gated_engine_row_holds_its_reason_and_action_at_the_largest_text_size() {
     );
 }
 
+struct ProjectsHost {
+    directory: tempfile::TempDir,
+    core: editor_core::Core,
+    id: editor_core::HostId,
+    _forge: test_support::net::SilentListener,
+}
+
+impl ProjectsHost {
+    fn with_projects(count: i64) -> Self {
+        use artisan_api::tls::{Identity, fingerprint};
+        use editor_core::{ForgeClient, HostConfig, HostId, HostKind};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut core = test_support::editor::core::test_core(directory.path());
+        let forge = test_support::net::SilentListener::bind();
+        let identity = Identity::generate("projects").unwrap();
+        let config = HostConfig {
+            id: HostId("projects".into()),
+            name: "Forge".into(),
+            address: forge.address().to_string(),
+            fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()),
+            kind: HostKind::Local,
+        };
+        let client = ForgeClient::new(&config.address, &config.fingerprint, &identity).unwrap();
+        test_support::editor::core::connect_client(&mut core, &config, client);
+        let host = core.host_mut(&config.id).unwrap();
+        for index in 0..count {
+            let id = artisan_api::ProjectId(format!("project-{index}"));
+            host.projects.insert(
+                id.clone(),
+                artisan_api::Project {
+                    id,
+                    path: format!("/projects/{index}"),
+                    name: format!("project {index}"),
+                    seq: u64::try_from(index).unwrap(),
+                    created_at: 1_000 - index,
+                    removed: false,
+                },
+            );
+        }
+        Self {
+            directory,
+            core,
+            id: config.id,
+            _forge: forge,
+        }
+    }
+
+    fn host(&self) -> &editor_core::HostData {
+        self.core.host(&self.id).unwrap()
+    }
+}
+
 #[test]
 fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
     use crate::composer::picker::{Menu, PickerState};
-    use artisan_api::tls::{Identity, fingerprint};
-    use editor_core::{ForgeClient, HostConfig, HostId, HostKind};
 
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = test_support::net::SilentListener::bind();
-    let identity = Identity::generate("projects").unwrap();
-    let config = HostConfig {
-        id: HostId("projects".into()),
-        name: "Forge".into(),
-        address: forge.address().to_string(),
-        fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()),
-        kind: HostKind::Local,
-    };
-    let client = ForgeClient::new(&config.address, &config.fingerprint, &identity).unwrap();
-    test_support::editor::core::connect_client(&mut core, &config, client);
-    let host = core.host_mut(&config.id).unwrap();
-    for index in 0..14_i64 {
-        let id = artisan_api::ProjectId(format!("project-{index}"));
-        host.projects.insert(
-            id.clone(),
-            artisan_api::Project {
-                id,
-                path: format!("/projects/{index}"),
-                name: format!("project {index}"),
-                seq: u64::try_from(index).unwrap(),
-                created_at: 1_000 - index,
-                removed: false,
-            },
-        );
-    }
-    let host = core.host(&config.id).unwrap();
+    let projects = ProjectsHost::with_projects(14);
+    let host = projects.host();
     let mut picker = PickerState::default();
     picker.menu = Some(Menu::Project);
     picker.refresh(host, None);
@@ -751,4 +775,93 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
         typing,
         "the attachment strip appearing must not remount the prompt the user is typing in"
     );
+}
+
+#[test]
+fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
+    use crate::composer::{
+        controller::ComposerTarget,
+        persistence::DraftSessions,
+        picker::Menu,
+        spool::{DraftSpool, LocalDisk},
+    };
+    use editor_ui::scroll_edge::{Edge, Hidden, keyed};
+    use editor_ui::theme::ThemeMode;
+    use std::time::Instant;
+
+    let projects = ProjectsHost::with_projects(14);
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let theme = ArtisanTheme::for_mode(mode);
+        let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+            projects.directory.path(),
+            LocalDisk::shared(),
+        ));
+        let owner = super::ComposerOwner::new(
+            &projects.core,
+            &mut sessions,
+            ComposerTarget::NewThread {
+                host: projects.id.clone(),
+                project: None,
+            },
+            Rc::new(|_| {}),
+        );
+        {
+            let mut controller = owner.controller.borrow_mut();
+            controller.picker.menu = Some(Menu::Project);
+            controller.picker.refresh(projects.host(), None);
+            controller.picker.project_edges.restore(Hidden {
+                above: 0.0,
+                below: 100.0,
+            });
+        }
+        let mut mounted = Mounted::new(|dispatch| {
+            super::project_menu(
+                theme,
+                projects.host(),
+                &owner.controller.borrow().picker,
+                None,
+                aqua_core::Size::new(420.0, 600.0),
+                &dispatch,
+            )
+        });
+        let shade = |app: &aqua::UiApp, edge: Edge| {
+            let key = match edge {
+                Edge::Top => super::PROJECT_EDGE_TOP,
+                Edge::Bottom => super::PROJECT_EDGE_BOTTOM,
+            };
+            let node = keyed(app, key).unwrap();
+            let shadow = app.tree().paint(node).unwrap().gpui_shadows[0];
+            assert!(
+                shadow.inset,
+                "{mode:?}: the {edge:?} edge is an inset shadow"
+            );
+            shadow.color
+        };
+        let assert_glass_shade = |color: aqua_core::GpuiHsla, edge: Edge, when: &str| {
+            assert!(
+                color.a > 0.0 && color.a < 0.5 && color.l < 0.1,
+                "{mode:?}: {when}, the {edge:?} scroll edge must darken the glass translucently, not paint an opaque band over it, got {color:?}"
+            );
+        };
+        assert_glass_shade(shade(&mounted.app, Edge::Bottom), Edge::Bottom, "on open");
+        owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
+        assert_glass_shade(
+            shade(&mounted.app, Edge::Bottom),
+            Edge::Bottom,
+            "once settled",
+        );
+        let scroller = keyed(&mounted.app, super::PROJECT_SCROLL).unwrap();
+        let bounds = mounted.app.tree().rect(scroller).unwrap();
+        mounted.app.handle_input(&InputEvent::Scroll {
+            at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
+            delta: aqua_core::ScrollDelta { x: 0.0, y: 120.0 },
+        });
+        mounted.app.build_frame().unwrap();
+        owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
+        assert_glass_shade(
+            shade(&mounted.app, Edge::Top),
+            Edge::Top,
+            "after scrolling down",
+        );
+    }
 }
