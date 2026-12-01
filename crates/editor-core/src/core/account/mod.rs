@@ -18,7 +18,7 @@ use std::{num::NonZeroUsize, time::Duration};
 
 const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
-pub const AUTH_ORIGIN: &str = "https://auth.artisan.st";
+pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccountLink {

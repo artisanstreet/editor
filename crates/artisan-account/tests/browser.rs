@@ -33,11 +33,11 @@ fn the_challenge_is_the_pkce_s256_of_the_verifier() {
 #[test]
 fn the_browser_starts_on_the_desktop_page_without_the_verifier() {
     let handoff = handoff();
-    let url = handoff.start_url("https://auth.artisan.st/", Provider::GitHub, 51234);
+    let url = handoff.start_url("https://artisan.st/auth/", Provider::GitHub, 51234);
     assert_eq!(
         url,
         format!(
-            "https://auth.artisan.st/desktop?provider=github&port=51234&challenge={}&state={}",
+            "https://artisan.st/auth/desktop?provider=github&port=51234&challenge={}&state={}",
             handoff.challenge(),
             handoff.state()
         )
@@ -76,14 +76,14 @@ fn only_callbacks_carrying_our_state_are_answers() {
 
 #[test]
 fn the_browser_is_sent_back_to_a_done_page_that_names_the_problem() {
-    let origin = "https://auth.artisan.st";
+    let origin = "https://artisan.st/auth";
     assert_eq!(
         done_location(origin, &Callback::Code("abc".to_owned())),
-        "https://auth.artisan.st/desktop/done"
+        "https://artisan.st/auth/desktop/done"
     );
     assert_eq!(
         done_location(origin, &Callback::Problem(Problem::Denied)),
-        "https://auth.artisan.st/desktop/done?problem=denied"
+        "https://artisan.st/auth/desktop/done?problem=denied"
     );
     assert_eq!(
         request_target("GET /callback?x=1 HTTP/1.1\r\nHost: a\r\n\r\n"),
@@ -114,7 +114,7 @@ async fn the_loopback_ignores_strays_and_answers_the_real_callback() {
         receive(
             listener,
             &state,
-            "https://auth.artisan.st",
+            "https://artisan.st/auth",
             Duration::from_secs(60),
         )
         .await
@@ -129,7 +129,7 @@ async fn the_loopback_ignores_strays_and_answers_the_real_callback() {
     )
     .await;
     assert!(answer.starts_with("HTTP/1.1 303"));
-    assert!(answer.contains("Location: https://auth.artisan.st/desktop/done\r\n"));
+    assert!(answer.contains("Location: https://artisan.st/auth/desktop/done\r\n"));
     assert_eq!(
         waiting.await.unwrap().unwrap(),
         Callback::Code("granted".to_owned())
@@ -143,7 +143,7 @@ async fn a_browser_that_never_calls_back_ends_the_wait_with_the_reason() {
     let ended = receive(
         listener,
         handoff().state(),
-        "https://auth.artisan.st",
+        "https://artisan.st/auth",
         within,
     )
     .await;
