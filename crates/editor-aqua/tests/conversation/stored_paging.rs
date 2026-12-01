@@ -14,6 +14,7 @@ fn paint_serial_advances_at_callback_and_survives_observation_clear() {
     let snapshot = RowSnapshot {
         row: Row::Gap,
         version: 1,
+        end: 0.0,
         item_seq: None,
         source: None,
         active: Rc::new(Cell::new(true)),

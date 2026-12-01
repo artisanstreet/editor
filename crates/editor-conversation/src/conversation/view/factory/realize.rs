@@ -927,7 +927,7 @@ impl RowFactory {
             let item = row
                 .model
                 .row
-                .anchor()
+                .last_anchor()
                 .and_then(|id| row.model.items.get(id));
             let snapshot_live = row
                 .model
@@ -937,6 +937,7 @@ impl RowFactory {
             let snapshot = super::super::transcript::RowSnapshot {
                 row: row.model.row.clone(),
                 version: row.model.version,
+                end: row.model.end,
                 item_seq: item.map(|item| item.seq),
                 source: snapshot_live
                     .as_ref()

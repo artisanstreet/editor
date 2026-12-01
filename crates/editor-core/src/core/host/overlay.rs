@@ -889,6 +889,12 @@ impl HostData {
                 "a failing read acknowledgement gave way to marking the thread unread"
             ),
             (Pending::Read(seq), Err(error)) => {
+                if super::read_ack_failure(&error).is_transient()
+                    && self.observed.borrow().as_ref() == Some(id)
+                    && self.read_observed.is_some_and(|observed| observed <= seq)
+                {
+                    self.read_observed = None;
+                }
                 tracing::warn!(
                     host = %self.id,
                     thread = %id,

@@ -123,3 +123,33 @@ fn a_read_thread_shows_read_at_once_and_unread_again_when_forge_refuses() {
             .is_some_and(artisan_api::Thread::is_unread)
     });
 }
+
+#[test]
+fn a_transiently_failed_read_can_be_retried_without_leaving_the_thread() {
+    let mut forge = forge();
+    read(&mut forge, "chat");
+    for _ in 0..5 {
+        acknowledgement(&mut forge, "chat").fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "database busy",
+        );
+    }
+    forge.settle("the failed read rolls back", |core, host| {
+        core.host(host)
+            .is_some_and(|data| !data.has_requests_in_flight())
+            && core
+                .host(host)
+                .and_then(|data| data.threads.get(&ThreadId("chat".into())))
+                .is_some_and(artisan_api::Thread::is_unread)
+    });
+    forge
+        .host_mut()
+        .acknowledge_read(&ThreadId("chat".into()), 5);
+    acknowledgement(&mut forge, "chat").respond(read_thread("chat"));
+    forge.settle("the retried read settles", |core, host| {
+        core.host(host)
+            .and_then(|data| data.threads.get(&ThreadId("chat".into())))
+            .is_some_and(|thread| !thread.is_unread() && thread.seq == 4)
+    });
+}
