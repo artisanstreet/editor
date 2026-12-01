@@ -25,6 +25,8 @@ mod extensions_tests;
 mod gateway_calls;
 #[path = "../images/copies.rs"]
 mod image_copies;
+#[path = "../images/unkeepable.rs"]
+mod image_unkeepable;
 #[path = "../live/snapshot.rs"]
 mod live_snapshot;
 #[path = "../run/mcp_auth.rs"]
@@ -2093,7 +2095,7 @@ async fn at_most_eight_harnesses_execute_at_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_coordinator_event_error_settles_the_run_and_open_outputs() {
-    let fixture = fixture(Arc::new(|turn, io| {
+    let fixture = fixture(Arc::new(|_, io| {
         Box::pin(async move {
             io.emit(EngineEvent::Item {
                 key: "open".into(),
@@ -2105,11 +2107,16 @@ async fn a_coordinator_event_error_settles_the_run_and_open_outputs() {
                 },
             })
             .await;
-            io.emit(EngineEvent::Image {
-                key: "image".into(),
+            io.emit(EngineEvent::Item {
+                key: "oversized".into(),
                 parent: None,
-                path: turn.home.join("does-not-exist.png"),
-                caption: None,
+                status: Status::Running,
+                kind: ItemKind::AssistantMessage {
+                    text: "x"
+                        .repeat(usize::try_from(forge_store::MAX_SOURCE_BYTES).unwrap() + 1)
+                        .into(),
+                    phase: Phase::Commentary,
+                },
             })
             .await;
             Outcome::done()
