@@ -240,16 +240,31 @@ enum ApplyError {
     ByNative(#[from] forge_store::ItemByNativeError),
     #[error(transparent)]
     Reopen(#[from] forge_store::ReopenAgentError),
-    #[error("read generated image {path}")]
-    ReadImage {
+    #[error(transparent)]
+    StoreImage(forge_store::PutImageError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum UnkeepableImage {
+    #[error("Forge couldn't read the image at {path}")]
+    Read {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("generated image {path} is over the {limit} byte limit")]
-    ImageTooLarge { path: PathBuf, limit: usize },
-    #[error(transparent)]
-    StoreImage(#[from] forge_store::PutImageError),
+    #[error("the image at {path} is over the {limit} byte limit")]
+    TooLarge { path: PathBuf, limit: usize },
+    #[error("Forge couldn't keep the image at {path}")]
+    Refused {
+        path: PathBuf,
+        #[source]
+        source: forge_store::PutImageError,
+    },
+}
+
+enum ImageFailure {
+    Unkeepable(UnkeepableImage),
+    Store(forge_store::PutImageError),
 }
 
 fn carried_usage(carried: Option<&Run>, config: &EngineConfig) -> Usage {
@@ -1468,20 +1483,29 @@ async fn apply(
             path,
             caption,
         } => {
-            let blob = store_image(hub, &path).await?;
-            apply_item(
-                hub,
-                run,
-                items,
-                key,
-                parent,
-                Status::Done,
-                ItemKind::Image {
-                    blob,
-                    caption: caption.map(Into::into),
-                },
-            )
-            .await?;
+            let (status, kind) = match store_image(hub, &path).await {
+                Ok(blob) => (
+                    Status::Done,
+                    ItemKind::Image {
+                        blob,
+                        caption: caption.map(Into::into),
+                    },
+                ),
+                Err(ImageFailure::Unkeepable(unkeepable)) => {
+                    let reason = diagnostics::chain(&unkeepable);
+                    tracing::warn!(thread = %run.thread_id, run = %run.id, key, "the engine's image can't be shown: {reason}");
+                    (
+                        Status::Done,
+                        ItemKind::Notice {
+                            kind: artisan_api::NoticeKind::Info,
+                            text: format!("The engine made an image that can't be shown: {reason}")
+                                .into(),
+                        },
+                    )
+                }
+                Err(ImageFailure::Store(error)) => return Err(ApplyError::StoreImage(error)),
+            };
+            apply_item(hub, run, items, key, parent, status, kind).await?;
         }
         EngineEvent::Status { key, status } => {
             if items.hidden.contains(&key) {
@@ -1567,11 +1591,13 @@ async fn apply(
 async fn store_image(
     hub: &Hub,
     path: &std::path::Path,
-) -> Result<artisan_api::BlobHash, ApplyError> {
+) -> Result<artisan_api::BlobHash, ImageFailure> {
     use tokio::io::AsyncReadExt as _;
-    let read = |source| ApplyError::ReadImage {
-        path: path.to_owned(),
-        source,
+    let read = |source| {
+        ImageFailure::Unkeepable(UnkeepableImage::Read {
+            path: path.to_owned(),
+            source,
+        })
     };
     let file = tokio::fs::File::open(path).await.map_err(read)?;
     let mut bytes = Vec::new();
@@ -1580,12 +1606,35 @@ async fn store_image(
         .await
         .map_err(read)?;
     if bytes.len() > forge_store::MAX_BLOB_BYTES {
-        return Err(ApplyError::ImageTooLarge {
+        return Err(ImageFailure::Unkeepable(UnkeepableImage::TooLarge {
             path: path.to_owned(),
             limit: forge_store::MAX_BLOB_BYTES,
-        });
+        }));
     }
-    Ok(hub.store().put_image(bytes).await?.hash)
+    match hub.store().put_image(bytes).await {
+        Ok(blob) => Ok(blob.hash),
+        Err(error) => {
+            let image_fault = match &*error.cause {
+                forge_store::BlobFailure::Rejected(_)
+                | forge_store::BlobFailure::TooManyPixels { .. }
+                | forge_store::BlobFailure::Undecodable { .. }
+                | forge_store::BlobFailure::Image(_)
+                | forge_store::BlobFailure::WebPEncode { .. } => true,
+                forge_store::BlobFailure::WebPEncoder
+                | forge_store::BlobFailure::Io { .. }
+                | forge_store::BlobFailure::KeptImages(_)
+                | forge_store::BlobFailure::Storage(_) => false,
+            };
+            Err(if image_fault {
+                ImageFailure::Unkeepable(UnkeepableImage::Refused {
+                    path: path.to_owned(),
+                    source: error,
+                })
+            } else {
+                ImageFailure::Store(error)
+            })
+        }
+    }
 }
 
 #[expect(
