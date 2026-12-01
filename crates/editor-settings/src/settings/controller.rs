@@ -45,6 +45,7 @@ pub enum Gear {
     Computer(String),
     Mcp(artisan_api::McpServer),
     Skill(String),
+    Browser(artisan_api::BrowserId),
     Account(EngineId),
     AddAccount(EngineId),
 }
@@ -56,6 +57,7 @@ impl Gear {
             Self::Computer(id) => format!("settings-gear-computer-{id}"),
             Self::Mcp(server) => format!("settings-gear-mcp-{}", server.name),
             Self::Skill(id) => format!("settings-gear-skill-{id}"),
+            Self::Browser(id) => format!("settings-gear-browser-{id}"),
             Self::Account(engine) => format!("settings-gear-account-{engine}"),
             Self::AddAccount(engine) => format!("settings-add-account-{engine}"),
         }

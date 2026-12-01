@@ -4,6 +4,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use forge_browser::{Broker, BrowserMcp};
 use forge_computer::ComputerMcp;
 use forge_mcp::{ArtisanMcp, ToolSet};
 use forge_runs::Hub;
@@ -23,6 +24,7 @@ pub enum StartGatewayError {
 
 pub(crate) async fn start(
     hub: &Hub,
+    browsers: &Broker,
     shutdown: CancellationToken,
     tasks: &TaskTracker,
 ) -> Result<(), StartGatewayError> {
@@ -42,6 +44,17 @@ pub(crate) async fn start(
             post(serve::<ArtisanMcp>).get(no_stream).delete(no_stream),
         )
         .with_state(artisan);
+    app = app.merge(
+        Router::new()
+            .route(
+                "/mcp/browser/{token}",
+                post(serve::<BrowserMcp>).get(no_stream).delete(no_stream),
+            )
+            .with_state(Served {
+                hub: hub.clone(),
+                set: BrowserMcp::new(hub.clone(), browsers.clone()),
+            }),
+    );
     if let Some(set) = computer {
         app = app.merge(
             Router::new()

@@ -64,6 +64,9 @@ pub enum Event {
         id: String,
         call: crate::EditorCall,
     },
+    Browsers {
+        browsers: crate::Browsers,
+    },
     Reset,
 }
 
@@ -107,6 +110,7 @@ impl Event {
             | Self::Engine { .. }
             | Self::EngineInstall { .. }
             | Self::EditorCall { .. }
+            | Self::Browsers { .. }
             | Self::Reset => None,
         }
     }

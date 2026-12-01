@@ -66,6 +66,7 @@ async fn generation(data: &std::path::Path, registry: &forge_runs::runtime::Regi
             listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
         },
         registry.clone(),
+        std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
     )
     .await
     .expect("the generation starts");

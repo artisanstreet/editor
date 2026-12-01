@@ -94,3 +94,61 @@ fn a_relayed_append_covered_by_the_snapshot_is_dropped() {
     let queued = [live(" world", true, 11, 6), live("!", true, 12, 7)];
     assert_eq!(render(&snapshot, &queued, &mut cursor), "hello world!");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_editors_that_ask_for_browsers_are_sent_them() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "laptop").await;
+    let last_engine = *artisan_api::EngineId::ALL
+        .last()
+        .expect("invariant: Forge knows at least one engine");
+    let is_last_engine = |envelope: &Envelope| matches!(&envelope.event, Event::Engine { status } if status.engine == last_engine);
+    let released = editor
+        .http()
+        .get(editor.url("/events?since=0"))
+        .send()
+        .await
+        .unwrap();
+    let sentinel = |envelope: &Envelope| matches!(&envelope.event, Event::Setting { key, .. } if key == "after_browsers");
+    let publish_after_hello = |envelope: &Envelope| {
+        if matches!(envelope.event, Event::Hello { .. }) {
+            store.publish_live(Event::Browsers {
+                browsers: artisan_api::Browsers::Starting {
+                    address: "127.0.0.1:1".to_owned(),
+                },
+            });
+            store.publish_live(Event::Setting {
+                key: "after_browsers".to_owned(),
+                value: serde_json::Value::Null,
+            });
+        }
+        sentinel(envelope)
+    };
+    let released = read_events(
+        released,
+        "the event after the browsers",
+        publish_after_hello,
+    )
+    .await;
+    assert!(
+        released.iter().any(is_last_engine),
+        "the released Editor read the whole stream"
+    );
+    assert!(
+        !released
+            .iter()
+            .any(|envelope| matches!(envelope.event, Event::Browsers { .. })),
+        "an Editor released before browsers existed can't read them"
+    );
+
+    let current = editor
+        .http()
+        .get(editor.url("/events?since=0&browsers=true"))
+        .send()
+        .await
+        .unwrap();
+    read_events(current, "the browsers", |envelope| {
+        matches!(envelope.event, Event::Browsers { .. })
+    })
+    .await;
+}

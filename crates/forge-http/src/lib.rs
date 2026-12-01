@@ -283,25 +283,28 @@ async fn start_with_harness(
     harness_for: forge_runs::HarnessFor,
     environment: forge_store::Environment,
 ) -> Result<Server, StartError> {
-    start_mode(config, harness_for, None, environment).await
+    start_mode(config, harness_for, None, None, environment).await
 }
 
 pub async fn start_generation(
     config: ServeConfig,
     registry: forge_runs::runtime::Registry,
+    public: SocketAddr,
 ) -> Result<Server, StartError> {
-    start_generation_with_harness(config, registry, Arc::new(forge_engines::harness)).await
+    start_generation_with_harness(config, registry, public, Arc::new(forge_engines::harness)).await
 }
 
 async fn start_generation_with_harness(
     config: ServeConfig,
     registry: forge_runs::runtime::Registry,
+    public: SocketAddr,
     harness_for: forge_runs::HarnessFor,
 ) -> Result<Server, StartError> {
     start_mode(
         config,
         harness_for,
         Some(registry),
+        Some(public),
         forge_store::Environment::system(),
     )
     .await
@@ -315,6 +318,7 @@ async fn start_mode(
     config: ServeConfig,
     harness_for: forge_runs::HarnessFor,
     registry: Option<forge_runs::runtime::Registry>,
+    public: Option<SocketAddr>,
     environment: forge_store::Environment,
 ) -> Result<Server, StartError> {
     std::fs::create_dir_all(&config.data_dir).map_err(|source| StartError::CreateDataFolder {
@@ -400,8 +404,22 @@ async fn start_mode(
             None => TcpListener::bind(config.listen).await.map_err(bind)?,
         };
         let address = listener.local_addr().map_err(StartError::LocalAddr)?;
-        let app =
-            start_services(&hub, &config.data_dir, control, &shutdown, &drain, &tasks).await?;
+        let public = public.unwrap_or(address);
+        let browsers = forge_browser::Broker::new(
+            hub.clone(),
+            forge_browser::address_for(public),
+            env!("CARGO_PKG_VERSION").to_owned(),
+        );
+        let app = start_services(
+            &hub,
+            &config.data_dir,
+            control,
+            browsers,
+            &shutdown,
+            &drain,
+            &tasks,
+        )
+        .await?;
         Ok::<_, StartError>((listener, address, app))
     }
     .await;
@@ -474,6 +492,7 @@ async fn start_services(
     hub: &Hub,
     data_dir: &Path,
     control: Option<TcpListener>,
+    browsers: forge_browser::Broker,
     shutdown: &CancellationToken,
     drain: &CancellationToken,
     tasks: &TaskTracker,
@@ -486,9 +505,35 @@ async fn start_services(
         repositories: Arc::new(repository::Repositories::new().map_err(StartError::Repositories)?),
         icons: Arc::default(),
         pair_limiter: Arc::default(),
+        browsers: browsers.clone(),
     };
     let app = routes::router(routes_app.clone());
-    gateway::start(hub, shutdown.clone(), tasks).await?;
+    gateway::start(hub, &browsers, shutdown.clone(), tasks).await?;
+    tasks.spawn({
+        let generation = hub.generation().cloned();
+        let drain = drain.clone();
+        let tasks = tasks.clone();
+        async move {
+            let serve = || {
+                let browsers = browsers.clone();
+                let drain = drain.clone();
+                let tasks = tasks.clone();
+                async move {
+                    if let Err(error) = browsers.load().await {
+                        tracing::warn!(
+                            "serve browsers without the paired list; browser tools retry reading it: {}",
+                            diagnostics::chain(&error)
+                        );
+                    }
+                    forge_browser::serve(browsers, drain, tasks).await;
+                }
+            };
+            match generation {
+                Some(generation) => generation::while_active(&generation, serve).await,
+                None => serve().await,
+            }
+        }
+    });
     if let Some(control) = control {
         generation::start(hub, control, shutdown, drain, tasks);
     }

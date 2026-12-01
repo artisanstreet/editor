@@ -34,7 +34,7 @@ const INSET: f32 = 16.0;
 const SLIDE_MS: f32 = 250.0;
 const LABEL: Type = Type::sans(14.4, 20.0, 400);
 
-const TOOLS: [(SettingsPage, Icon); 8] = [
+const TOOLS: [(SettingsPage, Icon); 9] = [
     (SettingsPage::General, Icon::Gear),
     (SettingsPage::Account, Icon::User),
     (SettingsPage::About, Icon::Info),
@@ -46,6 +46,7 @@ const TOOLS: [(SettingsPage, Icon); 8] = [
         Icon::Plug,
     ),
     (SettingsPage::Section(SettingsSection::Skills), Icon::Tool),
+    (SettingsPage::Section(SettingsSection::Browser), Icon::World),
 ];
 
 #[derive(Debug, Default)]

@@ -17,6 +17,8 @@ pub struct State {
     pub settings: serde_json::Map<String, serde_json::Value>,
     pub engines: Vec<EngineStatus>,
     #[serde(default)]
+    pub browsers: Option<crate::Browsers>,
+    #[serde(default)]
     pub waiting: Vec<PendingItem>,
     #[serde(default)]
     pub account: Option<Account>,

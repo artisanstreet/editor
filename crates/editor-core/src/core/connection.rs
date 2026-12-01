@@ -525,7 +525,7 @@ async fn relay_session(
             .expect("invariant: a relay session runs only for a Relay client"),
     );
     let observation = observed.borrow_and_update().clone();
-    let mut path = format!("/events?since={head}&summary=true");
+    let mut path = format!("/events?since={head}&summary=true&browsers=true");
     if let Some(thread) = observation {
         path.push_str("&thread=");
         path.push_str(&thread.to_string());

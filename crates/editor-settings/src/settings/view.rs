@@ -78,6 +78,8 @@ pub enum ViewAction {
     McpSignIn(String),
     McpCancelSignIn(String),
     McpSignOut(String),
+    PairBrowser(editor_core::HostInstance),
+    RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
     OpenUrl(String),
     ToggleLicence(usize),
     ExportDiagnostics,
@@ -287,6 +289,20 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::McpSignIn(server) => controller.sign_in_mcp(core, &server),
         ViewAction::McpCancelSignIn(server) => controller.cancel_mcp_sign_in(core, &server),
         ViewAction::McpSignOut(server) => controller.sign_out_mcp(core, server),
+        ViewAction::PairBrowser(instance) => {
+            if let Some(id) = core.active_host().map(|host| host.id.clone())
+                && let Some(host) = core.host_mut_if_instance(&id, instance)
+            {
+                host.pair_browser();
+            }
+        }
+        ViewAction::RemoveBrowser(instance, browser) => {
+            if let Some(id) = core.active_host().map(|host| host.id.clone())
+                && let Some(host) = core.host_mut_if_instance(&id, instance)
+            {
+                host.remove_browser(&browser);
+            }
+        }
         ViewAction::SavePrompt => controller.save_prompt(core),
         ViewAction::LoadLatestPrompt => controller.load_latest_prompt(core),
         ViewAction::ResolvePrompt(resolution) => controller.resolve_prompt(core, resolution),
@@ -517,7 +533,14 @@ pub fn build_with_account(
                 Rc::clone(&emit),
             ));
             if page == SettingsPage::Extensions {
-                content = content.child(skills_section(controller, host, theme, &emit));
+                content = content
+                    .child(skills_section(controller, host, theme, &emit))
+                    .child(super::browser_view::section(
+                        host,
+                        theme,
+                        core.clock().timestamp(),
+                        &emit,
+                    ));
             }
             content.build()
         }
@@ -525,6 +548,11 @@ pub fn build_with_account(
             if page == SettingsPage::Section(SettingsSection::Skills) =>
         {
             skills_section(controller, host, theme, &emit)
+        }
+        (SettingsPage::Extensions, Some(host))
+            if page == SettingsPage::Section(SettingsSection::Browser) =>
+        {
+            super::browser_view::section(host, theme, core.clock().timestamp(), &emit)
         }
         (SettingsPage::Engine(engine), Some(host)) => {
             super::engine_view::page(controller, host, engine, page, theme, &emit)
@@ -707,6 +735,11 @@ fn settings_search(
             "skills extensions marketplace",
             "Skills",
             SettingsPage::Section(SettingsSection::Skills),
+        ),
+        (
+            "browser extension chrome helium edge brave chromium pair tabs",
+            "Browser",
+            SettingsPage::Section(SettingsSection::Browser),
         ),
         (
             "about build version diagnostics licences licenses",
@@ -2128,12 +2161,19 @@ struct ViewSnapshot {
     mcp_sign_ins: Vec<(String, editor_core::McpSignInPhase, Option<String>)>,
     mcp_error: Option<Problem>,
     mcp_fields: Vec<String>,
+    browsers: Option<BrowserSnapshot>,
     prompt: (bool, bool, bool, bool, Option<Problem>),
     forge_code: String,
     second_factor: String,
     menus: OpenMenus,
     gear: Option<Gear>,
 }
+
+type BrowserSnapshot = (
+    Option<artisan_api::Browsers>,
+    editor_core::BrowserPairing,
+    Vec<editor_core::BrowserRemoval>,
+);
 
 type ShownPreferences = (
     [bool; 6],
@@ -2270,6 +2310,15 @@ impl ViewSnapshot {
                 .iter()
                 .map(|editor| editor.borrow().text().to_owned())
                 .collect(),
+            browsers: host.map(|host| {
+                let removals = host
+                    .browsers()
+                    .map_or(&[][..], artisan_api::Browsers::paired)
+                    .iter()
+                    .map(|browser| host.browser_removal(&browser.id))
+                    .collect();
+                (host.browsers().cloned(), host.browser_pairing(), removals)
+            }),
             prompt: (
                 controller.prompt.loaded,
                 controller.prompt.pending,
@@ -2351,6 +2400,20 @@ pub fn gear_menu(
             "Open Marketplace",
             Icon::FileText,
         ))],
+        Gear::Browser(browser) => core
+            .active_host()
+            .map(|host| {
+                Entry::Item(
+                    MenuItem::new(
+                        ViewAction::RemoveBrowser(host.instance(), browser.clone()),
+                        "Remove browser",
+                        Icon::Trash,
+                    )
+                    .danger(),
+                )
+            })
+            .into_iter()
+            .collect(),
         Gear::Account(_) | Gear::AddAccount(_) => super::engine_view::gear_entries(&gear),
     };
     let pick = Rc::clone(&emit);

@@ -682,6 +682,8 @@ pub const ARTISAN_MCP: &str = "artisan";
 
 pub const COMPUTER_MCP: &str = "computer";
 
+pub const BROWSER_MCP: &str = "browser";
+
 pub fn with_gateway_mcp(engine: EngineId, launch: &mut Launch, name: &str, url: &str) {
     launch.mcp_servers.push(McpServer {
         name: name.to_owned(),

@@ -159,6 +159,8 @@ pub(super) fn test_app() -> crate::routes::App {
     let store = forge_store::Store::open(&dir).unwrap();
     let engines = forge_engines::Engines::new(&dir);
     let hub = forge_runs::Hub::new(store, engines, dir);
+    let browsers =
+        forge_browser::Broker::new(hub.clone(), "127.0.0.1:0".parse().unwrap(), "test".into());
     crate::routes::App {
         hub,
         forge_version: "test".into(),
@@ -167,5 +169,6 @@ pub(super) fn test_app() -> crate::routes::App {
         repositories: Arc::new(crate::repository::Repositories::new().unwrap()),
         icons: Arc::default(),
         pair_limiter: Arc::default(),
+        browsers,
     }
 }

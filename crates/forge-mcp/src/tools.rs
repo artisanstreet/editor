@@ -94,7 +94,7 @@ fn forge<E: Into<ForgeError>>(step: &'static str) -> impl FnOnce(E) -> CallToolE
     }
 }
 
-const OWN_SERVERS: [&str; 2] = ["artisan", "computer"];
+const OWN_SERVERS: [&str; 3] = ["artisan", "computer", "browser"];
 
 const HARNESS: &str = "claude, codex, opencode or antigravity";
 

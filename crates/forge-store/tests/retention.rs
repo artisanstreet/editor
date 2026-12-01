@@ -142,6 +142,7 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
         | Event::Suggestion { .. }
         | Event::Engine { .. }
         | Event::EngineInstall { .. }
+        | Event::Browsers { .. }
         | Event::EditorCall { .. }
         | Event::Reset => true,
     }));

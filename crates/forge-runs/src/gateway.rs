@@ -180,6 +180,7 @@ struct Credential {
 struct Routes {
     base: Option<String>,
     computer: bool,
+    browser: bool,
     holders: HashMap<String, ThreadId>,
     credentials: HashMap<ThreadId, Credential>,
     next_pass: u64,
@@ -224,9 +225,16 @@ impl Gateway {
         routes.computer = computer;
     }
 
-    fn address(&self) -> Option<(String, bool)> {
+    fn offer_browser(&self, offered: bool) {
+        self.routes().browser = offered;
+    }
+
+    fn address(&self) -> Option<(String, bool, bool)> {
         let routes = self.routes();
-        routes.base.clone().map(|base| (base, routes.computer))
+        routes
+            .base
+            .clone()
+            .map(|base| (base, routes.computer, routes.browser))
     }
 
     fn caller(&self, token: &str) -> Result<(ThreadId, CancellationToken), GatewayRefusal> {
@@ -309,6 +317,10 @@ impl Hub {
         self.inner.gateway.set(base, computer);
     }
 
+    pub fn offer_browser(&self, offered: bool) {
+        self.inner.gateway.offer_browser(offered);
+    }
+
     pub fn gateway_caller(&self, token: &str) -> Result<GatewayCaller, GatewayRefusal> {
         let (thread, ended) = self.inner.gateway.caller(token)?;
         let acting = self
@@ -334,7 +346,7 @@ impl Hub {
         &self,
         thread: &ThreadId,
     ) -> Result<GatewayPass, GatewayError> {
-        let Some((base, computer)) = self.inner.gateway.address() else {
+        let Some((base, computer, browser)) = self.inner.gateway.address() else {
             return Ok(GatewayPass {
                 hub: self.clone(),
                 held: None,
@@ -351,6 +363,12 @@ impl Hub {
             servers.push((
                 forge_engines::COMPUTER_MCP.to_owned(),
                 format!("{base}{}/{}", forge_engines::COMPUTER_MCP, token.expose()),
+            ));
+        }
+        if browser {
+            servers.push((
+                forge_engines::BROWSER_MCP.to_owned(),
+                format!("{base}{}/{}", forge_engines::BROWSER_MCP, token.expose()),
             ));
         }
         Ok(GatewayPass {

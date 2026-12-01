@@ -33,6 +33,7 @@ pub(crate) struct App {
     pub repositories: Arc<crate::repository::Repositories>,
     pub icons: Arc<crate::repository::Icons>,
     pub pair_limiter: Arc<PairLimiter>,
+    pub browsers: forge_browser::Broker,
 }
 
 #[derive(Clone)]
@@ -143,6 +144,8 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
         .route("/mcp", patch(mutate_mcp))
+        .route("/browsers/pair", post(pair_browser))
+        .route("/browsers/{id}", delete(remove_browser))
         .route(
             "/mcp/sign-in/start",
             post(crate::extensions::mcp_sign_in_start),
@@ -645,6 +648,19 @@ route_errors! {
     NotInstalled(forge_engines::NotInstalled) => |error| engines_failure(error.engine, EngineKind::NotInstalled),
     SubmitCode(forge_engines::SubmitCodeError) => submit_code,
     ListVersions(forge_engines::ListVersionsError) => list_versions,
+    PairBrowser(forge_browser::PairCodeError) => internal,
+    RemoveBrowser(forge_browser::RemoveBrowserError) => remove_browser_failure,
+}
+
+fn remove_browser_failure(error: &forge_browser::RemoveBrowserError) -> artisan_api::Failure {
+    match error {
+        forge_browser::RemoveBrowserError::Unknown { browser } => {
+            artisan_api::Failure::Extension(artisan_api::ExtensionFailure::UnknownBrowser {
+                browser: browser.clone(),
+            })
+        }
+        forge_browser::RemoveBrowserError::Save { .. } => artisan_api::Failure::Internal,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -735,8 +751,23 @@ async fn state(AppState(app): AppState<App>) -> Result<Json<State>> {
         runs: snapshot.runs,
         settings: snapshot.settings,
         engines,
+        browsers: Some(app.browsers.browsers()),
         database_rollback: snapshot.database_rollback,
     }))
+}
+
+async fn pair_browser(AppState(app): AppState<App>) -> Result<Json<artisan_api::BrowserPairCode>> {
+    Ok(Json(app.browsers.pair_code()?))
+}
+
+async fn remove_browser(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    app.browsers
+        .remove(&artisan_api::BrowserId::from(id.as_str()))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn dismiss_database_rollback(AppState(app): AppState<App>) -> Result<StatusCode> {
