@@ -47,7 +47,7 @@ pub(crate) async fn start(
     app = app.merge(
         Router::new()
             .route(
-                "/mcp/browser/{token}",
+                &format!("/mcp/{}/{{token}}", forge_engines::BROWSER_MCP),
                 post(serve::<BrowserMcp>).get(no_stream).delete(no_stream),
             )
             .with_state(Served {
