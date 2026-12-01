@@ -147,10 +147,10 @@ impl TerminalPalette {
             font.strikethrough = style.strikethrough;
             let mut span = StyledSpan::new(slice(&line.text, run.range.clone()), font);
             if let Some(color) = fg {
-                span = span.gpui_source_color(color);
+                span = span.hsl_color(color);
             }
             if let Some(color) = bg {
-                span = span.gpui_background([
+                span = span.background_paint([
                     color[0].rem_euclid(360.0) / 360.0,
                     color[1],
                     color[2],

@@ -1,6 +1,6 @@
 use aqua_core::Transform2D;
 use aqua_ui::{
-    element::{Box as UiBox, Element, Key, Text},
+    element::{Container, Element, Key, Text},
     style::{Length, Style},
     tree::hash_key,
 };
@@ -49,7 +49,7 @@ impl Marquee {
             )
             .build()
             .with_key(format!("{}-second", self.id));
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .height(line_height)
             .style(

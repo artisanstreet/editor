@@ -1,4 +1,3 @@
-use aqua::render::link::ExternalUpdate;
 use aqua::render::lower::Lowering;
 use aqua_gpu_d3d11::scene::{AdapterPreference, OffscreenBackend};
 use aqua_gpu_ref::conformance::render as render_plan;
@@ -151,16 +150,7 @@ impl Surface {
         now: aqua::Instant,
     ) {
         for update in aqua::run_headless_externals(app, window, now) {
-            match update {
-                ExternalUpdate::Image {
-                    layer,
-                    width,
-                    height,
-                    rgba,
-                } => self.lowering.register_image(layer, width, height, &rgba),
-                ExternalUpdate::Release { layer } => self.lowering.release_image(layer),
-                ExternalUpdate::Transition(_) | ExternalUpdate::TextRaster(_) => {}
-            }
+            self.lowering.apply_external(update);
         }
     }
 

@@ -6,7 +6,7 @@ use std::{
 
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element, Key},
+    element::{Container, Element, Key},
     style::Style,
 };
 use editor_assets::AssetId;
@@ -124,7 +124,7 @@ impl CodeCopyButton {
 
     pub fn build(self, now: Instant) -> Element {
         let progress = self.controller.frame(now, self.reduced_motion).progress;
-        let mut icon = UiBox::new().width(16.0).height(16.0);
+        let mut icon = Container::new().width(16.0).height(16.0);
         let tint = self.theme.colors.text_muted.to_reference_paint();
         let face = |asset, opacity: f32| {
             let mut style = Style::new()
@@ -135,7 +135,7 @@ impl CodeCopyButton {
             if opacity < 1.0 {
                 style = style.content_blur(2.0 * (1.0 - opacity));
             }
-            UiBox::new()
+            Container::new()
                 .width(16.0)
                 .height(16.0)
                 .style(style)

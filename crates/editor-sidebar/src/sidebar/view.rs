@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use aqua_core::{Point, Size};
 use aqua_ui::{
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     popup::PopupOptions,
     style::{Length, Style},
 };
@@ -478,9 +478,7 @@ pub(crate) fn thread_menu(
         )
         .find(|row| row.id == menu.thread)?;
     let actions = menu_actions(row, thread);
-    let mut content = UiBox::new()
-        .layout("column")
-        .style(Style::new().width(Length::Px(THREAD_MENU_WIDTH)));
+    let mut content = Container::column().style(Style::new().width(Length::Px(THREAD_MENU_WIDTH)));
     for action in actions {
         if action == MenuAction::Archive {
             content = content.child(Divider::Rule.build(theme, Surface::Menu.padding_px()));
@@ -727,14 +725,13 @@ pub(crate) fn project_picker_dialog(
         .listing
         .as_ref()
         .map_or("Loading…", |listing| listing.path.as_str());
-    let mut content = UiBox::new()
-        .layout("column")
+    let mut content = Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S12)
         .child(
             TextRole::Label
                 .text(&theme, path.to_owned())
-                .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .build(),
         )
         .child(Surface::Inset.build(&theme, vec![list]));
@@ -760,7 +757,7 @@ pub(crate) fn project_picker_dialog(
     .on_activate(move |_| add(ViewAction::CreateProject(add_picker.clone())))
     .build();
     content = content.child(
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .style(Style::new().justify(JustifyContent::END))
             .child(add_button)
@@ -880,10 +877,9 @@ fn thread_entries(
 
 fn led(lead: f32, row: Element) -> Element {
     if lead > 0.0 {
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .width(Length::Pct(100.0))
-            .child(UiBox::new().height(lead).build().aria_hidden())
+            .child(Container::new().height(lead).build().aria_hidden())
             .child(row)
             .build()
     } else {
@@ -1027,7 +1023,7 @@ pub fn thread_entries_view(
                     None => row.build(),
                 }
             }
-            Entry::Gap(_) | Entry::Spacer => UiBox::new().build().aria_hidden(),
+            Entry::Gap(_) | Entry::Spacer => Container::new().build().aria_hidden(),
             Entry::Heading(label) => RowItem::new(
                 format!("sidebar-heading-{label}"),
                 *theme,
@@ -1039,11 +1035,11 @@ pub fn thread_entries_view(
             Entry::History => history_toggle(theme, fraction, &row_emit),
         };
         if history_index.is_some_and(|history| index > history) {
-            UiBox::new()
+            Container::new()
                 .height(entry.height(theme))
                 .clip(true)
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .height(entry.height(theme))
                         .opacity(fraction)
                         .style(Style::new().transform(Transform2D::translate(
@@ -1081,8 +1077,7 @@ pub fn history_toggle(
         IconSize::Sm.px(),
         theme.colors.text_muted.to_reference_paint(),
     );
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .child(Divider::Rule.build(theme, 0.0))
         .child(
@@ -1134,8 +1129,7 @@ pub fn build(
         );
     }
     let rail = super::rail::build(sidebar, core, theme, now, emit);
-    let mut column = UiBox::new()
-        .layout("column")
+    let mut column = Container::column()
         .height(Length::Pct(100.0))
         .spaced(COLUMN_GAP)
         .style(
@@ -1148,9 +1142,9 @@ pub fn build(
         let list_height =
             (viewport.h - editor_ui::chrome::TITLEBAR_HEIGHT - COLUMN_GAP.px()).max(0.0);
         let list = thread_list_view(sidebar, core, theme, list_height, visuals, Rc::clone(emit))
-            .unwrap_or_else(|| UiBox::new().style(Style::new().flex_grow(1.0)).build());
+            .unwrap_or_else(|| Container::new().style(Style::new().flex_grow(1.0)).build());
         column = column.child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
                 .child(list)
                 .child(sidebar.threads_edges.band(
@@ -1204,7 +1198,7 @@ pub fn build(
             ));
         }
     }
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .child(rail)

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use aqua_core::GpuiHsla;
+use aqua::style::Hsla;
 use editor_assets::AssetId;
 use editor_ui::markdown::MarkdownEngine;
 use editor_ui::markdown::presenter::BodyServices;
@@ -278,7 +278,7 @@ pub struct MarkdownRender<'a> {
     pub theme: &'a ArtisanTheme,
     pub tone: BodyTone,
     pub order: &'a [u64],
-    pub glyph: Rc<dyn Fn(AssetId, f32, GpuiHsla) -> Element>,
+    pub glyph: Rc<dyn Fn(AssetId, f32, Hsla) -> Element>,
     pub invalidate: Rc<dyn Fn()>,
     pub on_link: Rc<dyn Fn(LinkAction)>,
     pub on_color: Rc<dyn Fn(editor_ui::rich::actions::ShowCopyMenu)>,

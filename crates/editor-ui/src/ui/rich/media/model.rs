@@ -139,7 +139,7 @@ pub(crate) fn services(
     invalidate: Rc<dyn Fn()>,
 ) -> ModelServices {
     use crate::ui::kit::{Button, ButtonTone, Media, Space, Spaced, Surface};
-    use aqua_core::GpuiBackground;
+    use aqua::style::BackgroundPaint;
     use aqua_ui::{
         element::{Element, ui},
         style::{Length, Style},
@@ -166,7 +166,7 @@ pub(crate) fn services(
                 .exclude_from_hit_testing();
                 let inset = Space::S8.px();
                 layers.push(
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(Style::new().absolute_at(Some(inset), None, None, Some(inset)))
                         .child(hint)
                         .build()
@@ -189,8 +189,7 @@ pub(crate) fn services(
     );
     let placeholder_id = id.to_owned();
     let placeholder = Rc::new(move |problem: Option<&editor_core::Problem>| {
-        let content = ui::Box::new()
-            .layout("column")
+        let content = ui::Container::column()
             .spaced(Space::S4)
             .padded(Space::S12)
             .width(Length::Pct(100.0))
@@ -199,7 +198,7 @@ pub(crate) fn services(
                 Style::new()
                     .align(aqua_ui::AlignItems::CENTER)
                     .justify(aqua_ui::JustifyContent::CENTER)
-                    .gpui_background(GpuiBackground::Solid(
+                    .background_paint(BackgroundPaint::Solid(
                         theme.colors.surface.to_reference_paint(),
                     )),
             );
@@ -218,7 +217,7 @@ pub(crate) fn services(
                 .child(
                     ui::Text::new("Loading model…".to_owned())
                         .text_style(TextRole::Label.style(&theme))
-                        .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
                         .wrap(false)
                         .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                         .build(),
@@ -248,8 +247,7 @@ pub(crate) fn services(
             }))
             .on_change(move |value| change(value))
             .build();
-            let mut controls = ui::Box::new()
-                .layout("row")
+            let mut controls = ui::Container::row()
                 .spaced(Space::S2)
                 .style(Style::new().align(aqua_ui::AlignItems::CENTER))
                 .child(selection);
@@ -265,8 +263,7 @@ pub(crate) fn services(
                     .build(),
                 );
             }
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .width(Length::Pct(100.0))
                 .spaced(Space::S8)
                 .style(

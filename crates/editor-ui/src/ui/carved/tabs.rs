@@ -71,7 +71,7 @@ pub(crate) fn tab(
         .justify(JustifyContent::CENTER)
         .radius(Length::Px(radius));
     style.merge(&width);
-    let mut button = Button::new().height(HEIGHT).style(style);
+    let mut button = Button::builder().height(HEIGHT).style(style);
     if tab.chosen {
         let mut shadows = carve.rest();
         shadows.extend(carve.press());

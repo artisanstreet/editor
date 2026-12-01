@@ -147,7 +147,7 @@ pub(super) fn render(
     let theme = body.theme;
     let mut rows = Vec::new();
     visit_items(ordered, start.unwrap_or(1), items, 0, &mut rows);
-    let mut list = ui::Box::new().layout("column").width(Length::Pct(100.0));
+    let mut list = ui::Container::column().width(Length::Pct(100.0));
     for (ordinal, row) in rows.into_iter().enumerate() {
         let mut order = prefix.to_vec();
         order.push(ordinal as u64);
@@ -181,8 +181,7 @@ pub(super) fn render(
             Some(Block::List { .. }) => return Err(PresenterError::Unavailable("list flow")),
         };
         sources.collected.push(leaf.source);
-        let mut frame = ui::Box::new()
-            .layout("column")
+        let mut frame = ui::Container::column()
             .width(Length::Pct(100.0))
             .style(Style::new().padding_insets(Insets {
                 left: super::super::rich::charts::scale::f32_of_count(row.indent)
@@ -218,14 +217,14 @@ pub(super) fn render(
             };
             let mut marker = ui::Text::new(glyph)
                 .text_style(style)
-                .gpui_source_color(color)
+                .hsl_color(color)
                 .wrap(false)
                 .build();
             if task.is_some() {
                 marker = marker.aria_hidden();
             }
             frame = frame.child(
-                ui::Box::new()
+                ui::Container::new()
                     .style(Style::new().absolute_at(
                         Some(
                             super::super::rich::charts::scale::f32_of_count(indent)

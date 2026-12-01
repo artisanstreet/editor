@@ -4,7 +4,7 @@ use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems, JustifyContent,
     collection::List,
-    element::{Box as UiBox, Element, Text},
+    element::{Container, Element, Text},
     style::{Length, Style},
 };
 use artisan_api::{Collection, Status, StepStatus, TextContent};
@@ -51,11 +51,11 @@ fn fit(text: Text) -> Element {
 
 fn inked(theme: &ArtisanTheme, role: TextRole, words: impl Into<String>, ink: Oklch) -> Text {
     role.text(theme, words.into())
-        .gpui_source_color(ink.to_reference_text_color())
+        .hsl_color(ink.to_reference_text_color())
 }
 
 fn static_row(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(ROW.height(theme))
         .padded(ROW.pad().x)
@@ -74,17 +74,18 @@ fn static_row(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
     reason = "the agent status dot is a painted status mark, not chrome"
 )]
 fn status_dot(color: Oklch, pulse: Option<u32>) -> Element {
-    let mut style =
-        Style::new().gpui_background(aqua_core::GpuiBackground::Solid(color.to_reference_paint()));
+    let mut style = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
+        color.to_reference_paint(),
+    ));
     if let Some(start_ms) = pulse {
-        style = style.gpui_quad_pulse(aqua_core::scene::GpuiQuadPulse {
+        style = style.quad_pulse(aqua_core::scene::QuadPulse {
             start_ms,
             period_ms: PULSE_MS,
             min_opacity: PULSE_FLOOR,
         });
     }
     let edge = IconSize::Md.px();
-    UiBox::new()
+    Container::new()
         .width(edge)
         .height(edge)
         .style(
@@ -94,7 +95,7 @@ fn status_dot(color: Oklch, pulse: Option<u32>) -> Element {
                 .justify(JustifyContent::CENTER),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .width(DOT)
                 .height(DOT)
                 .radius(DOT / 2.0)
@@ -219,8 +220,8 @@ pub fn render_agent_card(card: &AgentCard, theme: &ArtisanTheme) -> Element {
         .clone()
         .or_else(|| card.engine.map(|engine| engine.display_name().to_owned()))
         .unwrap_or_else(|| "Agent".into());
-    let mut content = UiBox::new().layout("column").spaced(Space::S12).child(
-        UiBox::new()
+    let mut content = Container::column().spaced(Space::S12).child(
+        Container::new()
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::CENTER))
             .child(IconSize::Md.glyph(icon, theme.colors.text.to_reference_paint()))
@@ -228,10 +229,10 @@ pub fn render_agent_card(card: &AgentCard, theme: &ArtisanTheme) -> Element {
             .build(),
     );
     if !card.settings.is_empty() {
-        let mut settings = UiBox::new().layout("column").spaced(Space::S4);
+        let mut settings = Container::column().spaced(Space::S4);
         for (icon, value) in &card.settings {
             settings = settings.child(
-                UiBox::new()
+                Container::new()
                     .spaced(Space::S8)
                     .style(Style::new().align(AlignItems::CENTER))
                     .child(
@@ -282,7 +283,7 @@ fn fact_row(
     };
     let mut children = vec![
         muted_glyph(theme, icon),
-        UiBox::new()
+        Container::new()
             .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
             .child(fit(TextRole::Label.text(theme, title)))
             .build(),
@@ -310,7 +311,7 @@ fn fact_row(
         }
         (Fact::Edits, None) => {}
         (Fact::Project | Fact::Machine | Fact::Branch | Fact::Worktree, _) => children.push(
-            UiBox::new()
+            Container::new()
                 .clip(true)
                 .style(
                     Style::new()
@@ -347,13 +348,13 @@ fn agent_row(
     let icon = agent.engine.map_or(AssetId::TABLER_BOT_ID, |engine| {
         editor_ui::engine::engine_icon(&theme, engine)
     });
-    let body = UiBox::new()
+    let body = Container::new()
         .width(Length::Pct(100.0))
         .spaced(ROW.gap())
         .style(Style::new().align(AlignItems::CENTER))
         .child(fit(TextRole::Label.text(&theme, agent.label.clone())))
         .child(
-            UiBox::new()
+            Container::new()
                 .clip(true)
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(fit(inked(
@@ -513,8 +514,7 @@ pub(crate) fn inspector_view(
     let rows = entries.clone();
     let summary = Arc::clone(&inspector.summary);
     let bleed = LIST.padding_px();
-    let frame = UiBox::new()
-        .layout("column")
+    let frame = Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0));
     let mut root = LIST
@@ -524,7 +524,7 @@ pub(crate) fn inspector_view(
         .style(
             Style::new()
                 .min_height(Length::Pct(0.0))
-                .gpui_source_text_color(theme.colors.text.to_reference_text_color()),
+                .hsl_text_color(theme.colors.text.to_reference_text_color()),
         );
     if let Some(error) = &inspector.error {
         let retry = Rc::clone(action);
@@ -612,8 +612,7 @@ pub(crate) fn inspector_view(
                 .get(index + 1)
                 .is_none_or(|entry| matches!(entry, Entry::Heading(_)));
             if closes {
-                UiBox::new()
-                    .layout("column")
+                Container::column()
                     .width(Length::Pct(100.0))
                     .child(content)
                     .child(Divider::Rule.build(&theme, bleed))
@@ -629,7 +628,7 @@ pub(crate) fn inspector_view(
     for panel in [source, plan].into_iter().flatten() {
         root = root
             .child(
-                UiBox::new()
+                Container::new()
                     .width(Length::Pct(100.0))
                     .padded(ROW.pad().x)
                     .child(panel)

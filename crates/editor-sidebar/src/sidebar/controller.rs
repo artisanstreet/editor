@@ -159,7 +159,7 @@ impl Sidebar {
         let truncate: super::row::TruncatedText = std::rc::Rc::new(
             move |text, role: editor_ui::kit::TextRole, color, selector| {
                 role.text(&theme, text)
-                    .gpui_source_color(color)
+                    .hsl_color(color)
                     .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                     .style(
                         aqua_ui::style::Style::new()

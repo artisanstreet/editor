@@ -41,7 +41,7 @@ fn the_keyboard_explorable_plot_is_a_named_focusable_group_for_assistive_tech() 
     let value = serde_json::from_str(r#"{"series":[{"name":"latency","values":[1,2,3]}]}"#)
         .expect("the fixture is JSON");
     let (spec, model) = prepare(&value).expect("the fixture is a chart");
-    let blank = || ui::Box::new().build();
+    let blank = || ui::Container::new().build();
     let services = Services {
         press: Rc::new(|plot, _| plot),
         frame: Rc::new(|plot, _, _, _, _, _| plot),

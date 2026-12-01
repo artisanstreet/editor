@@ -6,7 +6,7 @@ use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::{CursorIcon, Insets, Role};
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Box as UiBox, Button, Element, Key, Text};
+use aqua_ui::element::{Button, Container, Element, Key, Text};
 use aqua_ui::style::{Length, Style};
 
 const HINT_DELAY: f64 = 0.5;
@@ -294,7 +294,7 @@ impl RowItem {
     ) -> Element {
         let text = Text::new(words)
             .text_style(role.style(theme))
-            .gpui_source_color(color.to_reference_text_color());
+            .hsl_color(color.to_reference_text_color());
         if wraps {
             text.wrap(true).build()
         } else {
@@ -324,7 +324,7 @@ impl RowItem {
 
     fn leading_slot(leading: Element) -> Element {
         let edge = IconSize::Md.px();
-        UiBox::new()
+        Container::new()
             .width(edge)
             .height(edge)
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
@@ -343,7 +343,7 @@ impl RowItem {
     fn label(&mut self) -> Element {
         let grow = Style::new().flex_grow(1.0).min_width(Length::Px(0.0));
         if let Some(body) = self.body.take() {
-            return UiBox::new().style(grow).child(body).build();
+            return Container::new().style(grow).child(body).build();
         }
         let wraps = self.row.wraps();
         let title = Self::text(
@@ -354,8 +354,7 @@ impl RowItem {
             wraps,
         );
         match self.detail.clone() {
-            Some(detail) => UiBox::new()
-                .layout("column")
+            Some(detail) => Container::column()
                 .style(grow)
                 .child(title)
                 .child(Self::text(
@@ -366,13 +365,13 @@ impl RowItem {
                     wraps,
                 ))
                 .build(),
-            None => UiBox::new().style(grow).child(title).build(),
+            None => Container::new().style(grow).child(title).build(),
         }
     }
 
     fn build_static(mut self) -> Element {
         let gap = self.row.gap().px();
-        let mut row = UiBox::new().gap(gap).style(self.style());
+        let mut row = Container::new().gap(gap).style(self.style());
         if let Some(leading) = self.leading.take() {
             row = row.child(Self::leading_slot(leading));
         }
@@ -382,7 +381,7 @@ impl RowItem {
         }
         if let Some(trailing) = self.trailing {
             row = row.child(
-                UiBox::new()
+                Container::new()
                     .style(Style::new().flex_shrink(0.0))
                     .child(trailing)
                     .build(),
@@ -401,8 +400,7 @@ impl RowItem {
             self.build_static()
         };
         match hint {
-            Some(content) => UiBox::new()
-                .layout("column")
+            Some(content) => Container::column()
                 .width(Length::Pct(100.0))
                 .child(row)
                 .build()
@@ -414,7 +412,9 @@ impl RowItem {
     }
 
     fn build_interactive(mut self) -> Element {
-        let mut button = Button::new().gap(self.row.gap().px()).style(self.style());
+        let mut button = Button::builder()
+            .gap(self.row.gap().px())
+            .style(self.style());
         if let Some(face) = self.face.take() {
             button = button.child(face);
         }

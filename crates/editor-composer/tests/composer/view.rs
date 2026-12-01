@@ -5,7 +5,7 @@ use crate::composer::picker::gate;
 use crate::composer::questionnaire::{ComposerQuestionnaire, QuestionnairePanel};
 use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use artisan_api::{Collection, ItemId, Question, QuestionAnswer, QuestionOption};
 use editor_ui::theme::ArtisanTheme;
 use std::{cell::RefCell, rc::Rc};
@@ -23,13 +23,12 @@ impl Mounted {
         let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
         app.set_viewport(420.0, 600.0, 1.0);
         app.mount(|_| {
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .width(420.0)
                 .height(600.0)
                 .child(element)
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .width(420.0)
                         .height(48.0)
                         .build()
@@ -392,8 +391,7 @@ fn a_gated_engine_row_holds_its_reason_and_action_at_the_largest_text_size() {
         r#"{"state":"fresh","observed_at":0}"#,
     );
     let mounted = Mounted::new(|dispatch| {
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .width(340.0)
             .child(
                 model_gate_row(
@@ -730,12 +728,18 @@ fn assert_locked_axis_and_plain_model_tab(
 }
 
 fn card_with(attachments: Option<Element>) -> Element {
-    let block = |key: &str| UiBox::new().width(40.0).height(20.0).build().with_key(key);
+    let block = |key: &str| {
+        Container::new()
+            .width(40.0)
+            .height(20.0)
+            .build()
+            .with_key(key)
+    };
     super::composer_card(
         &ArtisanTheme::resolved(),
         false,
         super::CardParts {
-            prompt: UiBox::new()
+            prompt: Container::new()
                 .width(200.0)
                 .height(24.0)
                 .build()
@@ -761,7 +765,7 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
     let typing = app.tree().focused();
 
     app.refresh(vec![card_with(Some(
-        UiBox::new()
+        Container::new()
             .width(64.0)
             .height(64.0)
             .build()
@@ -830,14 +834,14 @@ fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
                 Edge::Bottom => super::PROJECT_EDGE_BOTTOM,
             };
             let node = keyed(app, key).unwrap();
-            let shadow = app.tree().paint(node).unwrap().gpui_shadows[0];
+            let shadow = app.tree().paint(node).unwrap().hsla_shadows[0];
             assert!(
                 shadow.inset,
                 "{mode:?}: the {edge:?} edge is an inset shadow"
             );
             shadow.color
         };
-        let assert_glass_shade = |color: aqua_core::GpuiHsla, edge: Edge, when: &str| {
+        let assert_glass_shade = |color: aqua::style::Hsla, edge: Edge, when: &str| {
             assert!(
                 color.a > 0.0 && color.a < 0.5 && color.l < 0.1,
                 "{mode:?}: {when}, the {edge:?} scroll edge must darken the glass translucently, not paint an opaque band over it, got {color:?}"

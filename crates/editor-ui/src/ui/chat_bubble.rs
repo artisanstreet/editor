@@ -1,6 +1,6 @@
-use aqua_core::{CornerRadii, GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, Insets};
+use aqua_core::{BackgroundPaint, BackgroundStop, CornerRadii, GradientColorSpace, Insets};
 use aqua_ui::{
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 
@@ -123,38 +123,38 @@ impl ChatBubbleSegment {
                 top: if first { pad } else { 0.0 },
                 bottom: if last { pad } else { 0.0 },
             })
-            .gpui_background(GpuiBackground::LinearGradient {
+            .background_paint(BackgroundPaint::LinearGradient {
                 angle: 180.0,
-                color_space: GpuiGradientColorSpace::Oklab,
+                color_space: GradientColorSpace::Oklab,
                 stops: [
-                    GpuiGradientStop {
+                    BackgroundStop {
                         percentage: 0.0,
                         color: top.to_reference_paint(),
                     },
-                    GpuiGradientStop {
+                    BackgroundStop {
                         percentage: 1.0,
                         color: bottom.to_reference_paint(),
                     },
                 ],
             })
             .text_style(TextRole::Prose.style(&self.theme))
-            .gpui_source_text_color(self.theme.colors.text.to_reference_text_color())
+            .hsl_text_color(self.theme.colors.text.to_reference_text_color())
             .text_wrap(true);
         let shadows = match self.position {
             SegmentPosition::Single => card_shadows(&self.theme)
                 .into_iter()
-                .map(aqua_ui::style::GpuiShadowLayer::from)
+                .map(aqua_ui::style::HslaShadowLayer::from)
                 .collect(),
             SegmentPosition::Head | SegmentPosition::Body | SegmentPosition::Tail => Vec::new(),
         };
         if !shadows.is_empty() {
-            style = style.gpui_shadows(shadows);
+            style = style.hsla_shadows(shadows);
         }
         if self.position != SegmentPosition::Single {
             style = style.width(Length::Pct(100.0));
         }
         if let Some(tint) = self.tint {
-            style = style.gpui_border(
+            style = style.hsla_border(
                 Insets {
                     left: 1.0,
                     right: 1.0,
@@ -169,21 +169,21 @@ impl ChatBubbleSegment {
             style = style
                 .width(Length::Pct(100.0))
                 .min_width(Length::Px(0.0))
-                .gpui_border(
+                .hsla_border(
                     Insets::uniform(1.0),
                     self.theme.colors.gray.step(8).to_reference_paint(),
                     true,
                 );
         }
-        let mut frame = UiBox::new().style(style);
+        let mut frame = Container::new().style(style);
         if let Some(tint) = self.tint {
             frame = frame.child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                             .corners(corners)
-                            .gpui_background(GpuiBackground::Solid(
+                            .background_paint(BackgroundPaint::Solid(
                                 tint.at(Opacity::EngineLean).to_reference_paint(),
                             )),
                     )

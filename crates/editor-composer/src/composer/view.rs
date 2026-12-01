@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -218,7 +218,7 @@ pub(crate) fn model_trigger(
     if let Some(config) = config {
         trigger = trigger.lead(Lead::Glyph(engine_icon(theme, config.engine)));
     }
-    UiBox::new()
+    Container::new()
         .style(
             Style::new()
                 .min_width(Length::Pct(0.0))
@@ -284,7 +284,7 @@ fn model_details(
 }
 
 fn controls(primary: Element) -> Element {
-    UiBox::new()
+    Container::new()
         .height(KeySize::Md.edge())
         .spaced(Space::S8)
         .style(
@@ -330,8 +330,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
     .collect();
     let extras = (!extras.is_empty()).then(|| {
         let inset = if nested { Inset::Frame.px() } else { 0.0 };
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .width(Length::Pct(100.0))
             .style(Style::new().padding_insets(aqua_core::Insets {
                 left: inset,
@@ -344,7 +343,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
             .with_key("composer-extras")
     });
     let gutter = if nested { PROMPT_GUTTER } else { 0.0 };
-    let entry = UiBox::new()
+    let entry = Container::new()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
@@ -355,8 +354,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
                 .justify(JustifyContent::END),
         )
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .style(
                     Style::new()
                         .flex_grow(1.0)
@@ -377,8 +375,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
         .child(controls(parts.primary))
         .build()
         .with_key("composer-entry");
-    let card = UiBox::new()
-        .layout("column")
+    let card = Container::column()
         .width(Length::Pct(100.0))
         .children(extras)
         .child(entry)
@@ -463,8 +460,7 @@ pub(crate) fn draft_error(
         editor_ui::kit::ProblemNotice::new("composer-problem", *theme, problem),
         editor_ui::kit::ProblemNotice::action,
     );
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .padded(Space::S8)
         .child(notice.build())
         .build()
@@ -520,7 +516,7 @@ pub(crate) fn goal_label(
     if blur > 0.0 {
         style = style.content_blur(blur);
     }
-    let mut row = UiBox::new()
+    let mut row = Container::new()
         .height(Length::Pct(100.0))
         .padded(Space::S6)
         .spaced(Space::S6)
@@ -528,7 +524,7 @@ pub(crate) fn goal_label(
         .child(IconSize::Md.glyph(icon, tone.to_reference_paint()));
     if note {
         row = row.child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(ticker)
                 .build(),
@@ -536,12 +532,12 @@ pub(crate) fn goal_label(
     } else {
         let headline = if safety { tone } else { theme.colors.text };
         row = row.child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().min_width(Length::Pct(0.0)))
                 .child(
                     TextRole::Label
                         .text(theme, goal.objective.clone())
-                        .gpui_source_color(headline.to_reference_text_color())
+                        .hsl_color(headline.to_reference_text_color())
                         .wrap(false)
                         .build(),
                 )
@@ -555,7 +551,7 @@ pub(crate) fn goal_label(
             row = row.child(
                 TextRole::Label
                     .text(theme, detail.clone())
-                    .gpui_source_color(muted)
+                    .hsl_color(muted)
                     .wrap(false)
                     .build(),
             );
@@ -577,12 +573,12 @@ pub(crate) fn goal_label(
             row = row.child(
                 TextRole::Caption
                     .text(theme, text)
-                    .gpui_source_color(tone.to_reference_text_color())
+                    .hsl_color(tone.to_reference_text_color())
                     .wrap(false)
                     .build(),
             );
         }
-        row = row.child(UiBox::new().style(Style::new().flex_grow(1.0)).build());
+        row = row.child(Container::new().style(Style::new().flex_grow(1.0)).build());
     }
     if !safety {
         let (id, label, action) = if note {
@@ -1016,7 +1012,7 @@ pub fn attachments(
         .session
         .as_ref()
         .is_some_and(|session| session.read(|state| !state.sending()));
-    let mut row = UiBox::new()
+    let mut row = Container::new()
         .padded(Space::S4)
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER));

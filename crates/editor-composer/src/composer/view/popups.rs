@@ -27,14 +27,12 @@ fn picker_tooltip_surface(
             theme.colors.destructive_text
         }
         .to_reference_text_color();
-        spans.push(
-            StyledSpan::new(advisory.clone(), style.clone()).gpui_source_color([
-                color.hue_degrees,
-                color.saturation,
-                color.lightness,
-                color.alpha,
-            ]),
-        );
+        spans.push(StyledSpan::new(advisory.clone(), style.clone()).hsl_color([
+            color.hue_degrees,
+            color.saturation,
+            color.lightness,
+            color.alpha,
+        ]));
         if !tooltip.text.is_empty() {
             spans.push(StyledSpan::new(" ", style.clone()));
         }
@@ -52,7 +50,7 @@ fn picker_tooltip_surface(
             vec![
                 TextRole::Caption
                     .text(theme, "")
-                    .gpui_source_color(theme.colors.text_muted_glass.to_reference_text_color())
+                    .hsl_color(theme.colors.text_muted_glass.to_reference_text_color())
                     .spans(spans)
                     .wrap(true)
                     .build(),

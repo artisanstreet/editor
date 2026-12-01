@@ -112,7 +112,7 @@ fn render_leaf(
     slot_start: usize,
 ) -> Result<StoredProjectedMarkdown, PresenterError> {
     let glyph: crate::ui::rich::narrative::callout::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     presenter.render_stored_leaf(
         owner,
@@ -654,7 +654,7 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
                 let node = app.tree().get(id)?;
                 match &node.kind {
                     aqua_ui::tree::NodeKind::Text(text) if text.text() == "abc" => {
-                        Some(Arc::clone(&text.gpui_text_opacity))
+                        Some(Arc::clone(&text.text_opacity))
                     }
                     aqua_ui::tree::NodeKind::Box(_)
                     | aqua_ui::tree::NodeKind::Text(_)

@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowSetting {
+    Appearance,
     TextRaster,
     FrameRate,
     Vsync,
@@ -138,6 +139,12 @@ impl Preferences {
         window: AquaWindowId,
     ) -> Result<(), ApplyWindowError> {
         let failed = |setting| move |source| ApplyWindowError { setting, source };
+        let appearance = aqua::theme::Theme::appearance(&self.theme());
+        ctx.request_window(WindowRequest::SetAppearance(
+            window,
+            appearance.preference(),
+        ))
+        .map_err(failed(WindowSetting::Appearance))?;
         ctx.request_window(WindowRequest::SetTextRasterMode(
             window,
             if self.outline_text {

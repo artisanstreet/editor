@@ -6,7 +6,7 @@ use super::{
 use aqua_core::{CursorIcon, Insets, Oklch, Role};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Button as UiButton, Element, Key},
+    element::{Button as UiButton, Container, Element, Key},
     style::Style,
     tree::ActionEvent,
 };
@@ -55,7 +55,7 @@ impl Button {
         let style = Style::new()
             .align(AlignItems::CENTER)
             .justify(JustifyContent::CENTER)
-            .gpui_source_text_color(icon_foreground.to_reference_text_color())
+            .hsl_text_color(icon_foreground.to_reference_text_color())
             .flex_shrink(0.0)
             .padding_insets(Insets {
                 left: 0.0,
@@ -64,7 +64,7 @@ impl Button {
                 bottom: 0.0,
             });
         let icon = self.icon;
-        let mut root = UiButton::new()
+        let mut root = UiButton::builder()
             .height(height)
             .width(height)
             .gap(4.0)
@@ -74,7 +74,7 @@ impl Button {
             .style(style)
             .child(live::layer(Hover::Neutral, &t, radius, false))
             .child(
-                UiBox::new()
+                Container::new()
                     .width(16.0)
                     .height(16.0)
                     .style(Style::new().flex_shrink(0.0))
@@ -92,7 +92,7 @@ impl Button {
             .with_key(self.id)
             .role(Role::Button)
             .aria_label(self.label)
-            .gpui_keyboard_activation()
+            .keyboard_activation()
             .disabled(false)
             .focusable(true);
         let focus = Style::new()

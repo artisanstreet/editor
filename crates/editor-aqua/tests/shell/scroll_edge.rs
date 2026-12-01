@@ -45,7 +45,7 @@ fn reduced_motion_jumps_straight_to_the_target() {
 fn an_unscrolled_entrance_reveals_edges_from_clear() {
     use aqua::UiApp;
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use editor_aqua::ui::{
         scroll_edge::{Edge, EdgePaint, ScrollEdges, keyed},
         theme::ArtisanTheme,
@@ -53,7 +53,7 @@ fn an_unscrolled_entrance_reveals_edges_from_clear() {
     let edges = ScrollEdges::default();
     let color = ArtisanTheme::resolved().colors.background;
     let render = || {
-        UiBox::new()
+        Container::new()
             .width(200.0)
             .height(100.0)
             .child(edges.inset_band("top", Edge::Top, color, 0.0))
@@ -88,7 +88,7 @@ fn an_unscrolled_entrance_reveals_edges_from_clear() {
                     ),
                     expected_moving
                 );
-                alphas.push(app.tree().paint(node).unwrap().gpui_shadows[0].color.a);
+                alphas.push(app.tree().paint(node).unwrap().hsla_shadows[0].color.a);
             }
             test_support::assert_near!(alphas[0], alphas[1]);
             match millis {
@@ -112,7 +112,7 @@ fn an_unscrolled_entrance_reveals_edges_from_clear() {
             true,
             start
         ));
-        test_support::assert_near!(app.tree().paint(node).unwrap().gpui_shadows[0].color.a, 1.0);
+        test_support::assert_near!(app.tree().paint(node).unwrap().hsla_shadows[0].color.a, 1.0);
     }
 }
 
@@ -120,7 +120,7 @@ fn an_unscrolled_entrance_reveals_edges_from_clear() {
 fn restored_edges_are_immediate_and_later_scroll_changes_still_animate() {
     use aqua::UiApp;
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use editor_aqua::ui::{
         scroll_edge::{Edge, EdgePaint, Hidden, ScrollEdges, keyed},
         theme::ArtisanTheme,
@@ -134,7 +134,7 @@ fn restored_edges_are_immediate_and_later_scroll_changes_still_animate() {
     let color = ArtisanTheme::resolved().colors.background;
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(200.0)
             .height(100.0)
             .child(edges.inset_band("top", Edge::Top, color, 0.0))
@@ -146,9 +146,9 @@ fn restored_edges_are_immediate_and_later_scroll_changes_still_animate() {
     app.build_frame().unwrap();
     let top = keyed(&app, "top").unwrap();
     let bottom = keyed(&app, "bottom").unwrap();
-    test_support::assert_near!(app.tree().paint(top).unwrap().gpui_shadows[0].color.a, 1.0);
+    test_support::assert_near!(app.tree().paint(top).unwrap().hsla_shadows[0].color.a, 1.0);
     test_support::assert_near!(
-        app.tree().paint(bottom).unwrap().gpui_shadows[0].color.a,
+        app.tree().paint(bottom).unwrap().hsla_shadows[0].color.a,
         0.5
     );
     let start = Instant::now();
@@ -192,6 +192,6 @@ fn restored_edges_are_immediate_and_later_scroll_changes_still_animate() {
         false,
         start + Duration::from_millis(16)
     ));
-    let alpha = app.tree().paint(top).unwrap().gpui_shadows[0].color.a;
+    let alpha = app.tree().paint(top).unwrap().hsla_shadows[0].color.a;
     assert!(alpha > 0.0 && alpha < 1.0);
 }

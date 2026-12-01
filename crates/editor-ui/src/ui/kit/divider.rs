@@ -1,8 +1,8 @@
 use crate::ui::kit::tokens::{Space, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::{GpuiBackground, Insets};
+use aqua_core::{BackgroundPaint, Insets};
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Box as UiBox, Element, Text};
+use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::{Length, Style};
 
 const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
@@ -26,24 +26,21 @@ fn shades(theme: &ArtisanTheme) -> (Oklch, Oklch) {
 }
 
 fn line(color: Oklch) -> Element {
-    UiBox::new()
+    Container::new()
         .height(LINE)
-        .style(Style::new().gpui_background(GpuiBackground::Solid(color.to_reference_paint())))
+        .style(Style::new().background_paint(BackgroundPaint::Solid(color.to_reference_paint())))
         .build()
 }
 
-fn rule(theme: &ArtisanTheme) -> UiBox {
+fn rule(theme: &ArtisanTheme) -> Container {
     let (shade, light) = shades(theme);
-    UiBox::new()
-        .layout("column")
-        .child(line(shade))
-        .child(line(light))
+    Container::column().child(line(shade)).child(line(light))
 }
 
 impl Divider {
     #[must_use]
     pub fn guide(theme: &ArtisanTheme) -> Style {
-        Style::new().gpui_background(GpuiBackground::Solid(
+        Style::new().background_paint(BackgroundPaint::Solid(
             theme.colors.line.to_reference_paint(),
         ))
     }
@@ -75,7 +72,7 @@ impl Divider {
                         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                         .build()
                 };
-                UiBox::new()
+                Container::new()
                     .gap(Space::S12.px())
                     .style(
                         Style::new()
@@ -87,7 +84,7 @@ impl Divider {
                     .child(
                         Text::new(label)
                             .text_style(TextRole::Caption.style(theme))
-                            .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
                             .build(),
                     )
                     .child(grow())

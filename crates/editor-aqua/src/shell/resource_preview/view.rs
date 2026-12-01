@@ -5,7 +5,7 @@ use aqua_text::document::{
 };
 use aqua_ui::{
     collection::List,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 
@@ -141,7 +141,7 @@ impl ViewState {
         let generation = self.generation;
         let path = preview.path.clone();
         let copy_path = Rc::clone(emit);
-        let mut body = UiBox::new().layout("column").spaced(Space::S12).child(
+        let mut body = Container::column().spaced(Space::S12).child(
             Button::text(
                 "resource-copy-path",
                 *theme,
@@ -261,7 +261,7 @@ fn lines_view(
                 .get(..text.floor_char_boundary(text.len().min(16 * 1024)))
                 .expect("invariant: floor_char_boundary returns a char boundary");
             let target = line == prepared.target_line;
-            let mut row = UiBox::new()
+            let mut row = Container::new()
                 .width(Length::Pct(100.0))
                 .height(line_height)
                 .spaced(Space::S12);
@@ -273,13 +273,13 @@ fn lines_view(
                     ));
             }
             row.child(
-                UiBox::new()
+                Container::new()
                     .width(GUTTER)
                     .style(Style::new().flex_shrink(0.0))
                     .child(
                         TextRole::Code
                             .text(&theme, (line + 1).to_string())
-                            .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
                             .build(),
                     )
                     .build(),

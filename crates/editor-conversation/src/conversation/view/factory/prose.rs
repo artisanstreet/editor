@@ -215,7 +215,7 @@ impl RowFactory {
                 &self.theme,
             )
         } else if let Some(notice) = preview_notice {
-            aqua_ui::element::Box::new()
+            aqua_ui::element::Container::new()
                 .width(aqua_ui::style::Length::Pct(100.0))
                 .layout("column")
                 .child(element)
@@ -443,9 +443,9 @@ impl RowFactory {
         reveal: Option<&RevealHandle>,
     ) -> Element {
         let element = if let Some((alpha, rise, height)) = entrance {
-            use aqua_ui::element::Box as UiBox;
+            use aqua_ui::element::Container;
             use aqua_ui::style::{Length, Style};
-            let inner = UiBox::new()
+            let inner = Container::new()
                 .width(Length::Pct(100.0))
                 .style(
                     Style::new()
@@ -455,8 +455,7 @@ impl RowFactory {
                 )
                 .child(element)
                 .build();
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .width(Length::Pct(100.0))
                 .style(Style::new().height(Length::Px(height)).clip(true))
                 .child(inner)
@@ -467,10 +466,9 @@ impl RowFactory {
         if let Some((owner, _, _)) = reveal {
             owner.mark_presented();
             if !owner.fully_visible() && !self.reduced_motion {
-                use aqua_ui::element::Box as UiBox;
+                use aqua_ui::element::Container;
                 use aqua_ui::style::{Length, Style};
-                UiBox::new()
-                    .layout("column")
+                Container::column()
                     .width(Length::Pct(100.0))
                     .style(
                         Style::new()
@@ -478,7 +476,7 @@ impl RowFactory {
                             .clip(true),
                     )
                     .child(
-                        UiBox::new()
+                        Container::new()
                             .width(Length::Pct(100.0))
                             .style(Style::new().flex_shrink(0.0))
                             .child(element)

@@ -196,7 +196,7 @@ impl Button {
                 Canvas::new().on_paint(move |bounds| vec![polar_face(bounds, 0.0, radius)])
             }
             ButtonTone::Special => Canvas::new().on_paint(move |bounds| {
-                vec![DisplayItem::GpuiSvg {
+                vec![DisplayItem::SvgMask {
                     bounds,
                     source: Arc::<str>::from(special::svg(bounds.w, bounds.h, radius, 0.0)),
                     tint: None,
@@ -218,7 +218,7 @@ impl Button {
         let ink = self.ink();
         let mut text = Text::new(self.label.words().to_owned())
             .text_style(TextRole::LabelStrong.style(&self.theme))
-            .gpui_source_color(ink.to_reference_text_color());
+            .hsl_color(ink.to_reference_text_color());
         if let Some(ellipsis) = self.ellipsis {
             text = text
                 .overflow(match ellipsis {
@@ -265,7 +265,7 @@ impl Button {
             ButtonTone::Special => Elevation::Rest.shadows(&theme),
             ButtonTone::Neutral | ButtonTone::Quiet => Vec::new(),
         };
-        let mut root = UiButton::new()
+        let mut root = UiButton::builder()
             .gap(Space::S6.px())
             .style(style.shadows(shadows));
         if self.tone == ButtonTone::Neutral {

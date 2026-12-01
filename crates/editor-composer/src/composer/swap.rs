@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use aqua_core::Transform2D;
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::Style;
 use editor_assets::AssetId;
 use editor_ui::chrome::card::POLAR_INK;
@@ -129,7 +129,7 @@ impl PrimarySwap {
 
 fn glyph(icon: AssetId, key: &'static str, layer: Layer) -> Element {
     let edge = EDGE.px();
-    UiBox::new()
+    Container::new()
         .width(edge)
         .height(edge)
         .style(
@@ -145,7 +145,7 @@ fn glyph(icon: AssetId, key: &'static str, layer: Layer) -> Element {
 #[must_use]
 pub(crate) fn face(icon: AssetId, outgoing: Option<(AssetId, SwapFrame)>) -> Element {
     let edge = EDGE.px();
-    let mut stack = UiBox::new().width(edge).height(edge);
+    let mut stack = Container::new().width(edge).height(edge);
     let incoming = match outgoing {
         Some((previous, frame)) => {
             stack = stack.child(glyph(previous, OUTGOING, frame.outgoing()));

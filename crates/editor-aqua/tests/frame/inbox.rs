@@ -141,8 +141,7 @@ fn rendered(
     let app = test_support::editor::ui::mounted(
         280.0,
         600.0,
-        aqua_ui::element::Box::new()
-            .layout("column")
+        aqua_ui::element::Container::column()
             .width(280.0)
             .children(states)
             .build(),

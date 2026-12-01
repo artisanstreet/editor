@@ -15,7 +15,7 @@ fn answer(source: &str, on_link: impl Fn(LinkAction) + 'static) -> aqua::UiApp {
     let mut presenter = MarkdownPresenter::default();
     presenter.prepare(&engine, source).unwrap();
     presenter.prepare_document(&engine).unwrap();
-    let glyph: crate::ui::markdown::GlyphFactory = Rc::new(|_, _, _| ui::Box::new().build());
+    let glyph: crate::ui::markdown::GlyphFactory = Rc::new(|_, _, _| ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let on_color: Rc<dyn Fn(ShowCopyMenu)> = Rc::new(|_| {});
     let rendered = presenter

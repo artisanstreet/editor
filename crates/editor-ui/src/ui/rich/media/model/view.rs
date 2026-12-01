@@ -9,7 +9,7 @@ use crate::ui::media::{
     source::MediaFetcher,
 };
 use aqua::images::{ImageAssets, ImageHandle};
-use aqua_core::gpui_mesh::GpuiMeshStyle;
+use aqua_core::triangle_mesh::MeshStyle;
 use aqua_core::{
     CornerRadii, DisplayItem, InputEvent, Key, Modifiers, NamedKey, PointerButton, Rect,
 };
@@ -398,7 +398,7 @@ fn entry_view(state: &ModelState, id: &str) -> EntryView {
 }
 
 fn mesh_canvas(
-    mesh: &Arc<aqua_core::gpui_mesh::GpuiMesh>,
+    mesh: &Arc<aqua_core::triangle_mesh::TriangleMesh>,
     entry: &EntryView,
     look: Look,
     size: CanvasSize,
@@ -414,14 +414,14 @@ fn mesh_canvas(
         )
         .on_paint(move |bounds| {
             measured.set(Some(bounds));
-            vec![DisplayItem::GpuiMesh {
+            vec![DisplayItem::TriangleMesh {
                 bounds,
                 corners: CornerRadii::uniform(
                     (crate::ui::theme::RadiusTokens::value(crate::ui::theme::RadiusStep::Lg) - 1.0)
                         .max(0.0),
                 ),
                 mesh: Arc::clone(&mesh),
-                style: GpuiMeshStyle {
+                style: MeshStyle {
                     view: camera.view_matrix(),
                     projection: Camera::projection_matrix(bounds.w.max(1.0), bounds.h.max(1.0)),
                     base_color: look.base.to_array(),
@@ -480,7 +480,10 @@ fn software_canvas(
             Vec::new()
         })
         .build();
-    let mut layer = ui::Box::new().width(width).height(height).child(probe);
+    let mut layer = ui::Container::new()
+        .width(width)
+        .height(height)
+        .child(probe);
     if let Some(image) = entry.shown.clone() {
         layer = layer.child(
             Media::new(image)
@@ -570,8 +573,7 @@ impl ModelBlock {
             Some(entry.dragging),
         );
         let toolbar = (services.toolbar)(entry.shading, entry.moved, &facts, change_shading, reset);
-        ui::Box::new()
-            .layout("column")
+        ui::Container::column()
             .width(width)
             .gap(8.0)
             .child(frame)

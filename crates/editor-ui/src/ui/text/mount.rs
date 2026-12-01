@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use aqua_core::{ImeEvent, InputEvent, Key, Modifiers, NamedKey};
 use aqua_text::input_service::{InputChange, TextInputService};
-use aqua_ui::element::{Box as UiBox, Element, Scroll, Text};
+use aqua_ui::element::{Container, Element, Scroll, Text};
 use aqua_ui::input::{
     EventPhase, InputKind, InputResponse, RoutedEvent, RoutedInput, TextEdit, TextPointerPhase,
 };
@@ -575,7 +575,7 @@ impl EditorController {
         let leaf = self
             .named_leaf(mode, theme, name, placeholder, bare, inset)
             .with_key(key);
-        let mut root = UiBox::new()
+        let mut root = Container::new()
             .style(Style::new().axis(Axis::Column).min_width(px(0.0)))
             .child(wrap_prompt_scroll(
                 leaf,
@@ -658,15 +658,15 @@ impl EditorController {
         if inset && mode != Mode::Prompt && !bare {
             let gradient = crate::ui::glass::glass_control_fill(theme);
             style = style
-                .gpui_background(aqua::GpuiBackground::LinearGradient {
+                .background_paint(aqua::style::BackgroundPaint::LinearGradient {
                     angle: gradient.angle_degrees,
-                    color_space: aqua::GpuiGradientColorSpace::Oklab,
+                    color_space: aqua::style::GradientColorSpace::Oklab,
                     stops: [
-                        aqua::GpuiGradientStop {
+                        aqua::style::BackgroundStop {
                             percentage: 0.0,
                             color: gradient.start.to_reference_paint(),
                         },
-                        aqua::GpuiGradientStop {
+                        aqua::style::BackgroundStop {
                             percentage: gradient.end_position,
                             color: gradient.end.to_reference_paint(),
                         },
@@ -706,13 +706,13 @@ impl EditorController {
             .text_style(metrics.text_style.clone())
             .style(style)
             .color(metrics.foreground)
-            .gpui_source_color(theme.colors.text.to_reference_text_color())
+            .hsl_color(theme.colors.text.to_reference_text_color())
             .text_appearance(metrics.text_appearance())
-            .gpui_text_appearance(EditorMetrics::gpui_text_appearance(theme))
+            .hsl_text_appearance(EditorMetrics::hsl_text_appearance(theme))
             .selection_auto_scroll(false)
             .placeholder(if has_suggestion { "" } else { placeholder })
             .placeholder_color(metrics.placeholder)
-            .gpui_source_placeholder_color(if mode == Mode::Prompt {
+            .hsl_placeholder_color(if mode == Mode::Prompt {
                 theme.colors.text_muted.to_reference_text_color()
             } else {
                 theme.colors.text_faint.to_reference_text_color()
@@ -825,13 +825,13 @@ fn wrap_prompt_scroll(
         Some(edges) => scroll.with_key(edges.scroll),
         None => scroll,
     };
-    let wrapper = UiBox::new().style(
+    let wrapper = Container::new().style(
         Style::new()
             .axis(Axis::Column)
             .width(pct(100.0))
             .min_width(px(0.0)),
     );
-    let mut hint = UiBox::new().style(
+    let mut hint = Container::new().style(
         Style::new()
             .absolute(aqua_ui::style::Absolute {
                 left: Some(metrics.padding_x),
@@ -849,7 +849,7 @@ fn wrap_prompt_scroll(
                 Text::new(suggestion)
                     .text_style(metrics.text_style.clone())
                     .color(metrics.placeholder)
-                    .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
                     .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                     .build(),
             )

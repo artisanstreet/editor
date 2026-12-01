@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use aqua_ui::{
     JustifyContent,
-    element::{Box as UiBox, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 
@@ -622,7 +622,7 @@ fn frame(
         .height(Length::Pct(100.0))
         .style(Style::new().column())
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .style(
                     Style::new()
@@ -636,11 +636,11 @@ fn frame(
         .with_key("settings-main-scroll")
         .debug_selector("settings-main-scroll");
     let edges = &controller.scroll_edges;
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0))
                 .child(scroll)
@@ -1550,7 +1550,7 @@ fn prompt(
         theme,
         vec![
             body,
-            ui::row_of(theme, UiBox::new().build(), Some(actions.build()), true),
+            ui::row_of(theme, Container::new().build(), Some(actions.build()), true),
         ],
     );
     page.child(ui::section(theme, "Global Prompt", None, card))
@@ -1608,7 +1608,7 @@ fn prompt_reconciliation(
                 ))
                 .child(prompt_preview(theme, candidate.text.clone()))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .child(ui::button(
                             theme,
                             format!("settings-prompt-candidate-{}", candidate.id),
@@ -1647,7 +1647,7 @@ fn prompt_reconciliation(
                 }
                 controls = controls.child(
                     row.child(
-                        UiBox::new()
+                        Container::new()
                             .spaced(Space::S8)
                             .child(ui::button(
                                 theme,

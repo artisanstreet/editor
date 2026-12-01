@@ -1,4 +1,4 @@
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 
@@ -39,7 +39,7 @@ pub fn avatar(
             Carve::of(theme).ink.with_alpha(0.12),
         )]);
     }
-    UiBox::new()
+    Container::new()
         .width(shape.edge)
         .height(shape.edge)
         .clip(true)

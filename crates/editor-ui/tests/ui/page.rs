@@ -13,9 +13,9 @@ fn semantics(element: Element) -> Vec<SemanticNode> {
 #[test]
 fn page_and_section_titles_are_headings() {
     let theme = ArtisanTheme::resolved();
-    let page = UiBox::new()
+    let page = Container::new()
         .child(header(&theme, "Settings", "Tune the editor").build())
-        .child(section_shell(&theme, "Appearance", None, None, UiBox::new().build()).build())
+        .child(section_shell(&theme, "Appearance", None, None, Container::new().build()).build())
         .build();
     let headings: Vec<_> = semantics(page)
         .into_iter()

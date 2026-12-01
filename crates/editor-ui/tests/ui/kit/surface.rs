@@ -79,11 +79,11 @@ fn a_banded_card_keeps_the_card_padding_outside_and_none_at_its_seams() {
 
 fn blurs_what_is_behind(surface: Surface) -> bool {
     use aqua_core::DisplayItem;
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use aqua_ui::style::Length;
     use editor_ui::theme::{ArtisanTheme, ThemeMode};
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
-    let content = UiBox::new()
+    let content = Container::new()
         .width(Length::Px(160.0))
         .height(Length::Px(80.0))
         .build();

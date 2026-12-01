@@ -8,7 +8,7 @@ use editor_aqua::ui::theme::ArtisanTheme;
 const SENT: &str = "Work is his work skill: do the entire feature request, not one step and not half of it.\n\nAnd review spawns two reviewers that look for footguns and bad state handling.";
 
 fn card(owner: &ComposerOwner, core: &Core, host: &HostId) -> aqua_ui::element::Element {
-    aqua_ui::element::Box::new()
+    aqua_ui::element::Container::new()
         .width(700.0)
         .height(500.0)
         .child(owner.card(

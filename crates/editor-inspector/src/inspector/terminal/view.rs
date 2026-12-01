@@ -5,7 +5,7 @@ use aqua_ui::{
         CollectionDescriptor, CollectionError, CollectionLayout, CollectionRole, CollectionSource,
         CollectionViewport,
     },
-    element::{Box as UiBox, Element, Key},
+    element::{Container, Element, Key},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -64,10 +64,10 @@ impl CollectionSource for Rows {
         let state = self.dialog.borrow();
         let theme = self.theme;
         let Some(job) = &state.job else {
-            return UiBox::new().height(line_height(&theme)).build();
+            return Container::new().height(line_height(&theme)).build();
         };
         let font = TYPE.style(&theme);
-        let mut row = UiBox::new()
+        let mut row = Container::new()
             .width(Length::Pct(100.0))
             .style(Style::new().min_height(Length::Px(line_height(&theme))));
         match self.layout.row(index) {
@@ -96,7 +96,7 @@ impl CollectionSource for Rows {
                 if !highlighted.is_empty() {
                     spans.push(
                         StyledSpan::new(highlighted, TerminalPalette::bold(&font))
-                            .gpui_source_color(TerminalPalette::for_theme(&theme).base[12]),
+                            .hsl_color(TerminalPalette::for_theme(&theme).base[12]),
                     );
                 }
                 spans.push(StyledSpan::new(format!("{rest}{command}"), font));
@@ -112,7 +112,7 @@ impl CollectionSource for Rows {
                             "Earlier output is not kept; showing the newest."
                         },
                     )
-                    .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
                     .build(),
                 );
             }
@@ -132,7 +132,7 @@ impl CollectionSource for Rows {
                 if job.status == artisan_api::Status::Running {
                     row = row.child(
                         TYPE.text(&theme, CARET)
-                            .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
                             .build(),
                     );
                 } else {
@@ -181,7 +181,7 @@ pub(crate) fn terminal_view(
     let height = (viewport_height * 0.62)
         .min(640.0)
         .min((viewport_height - 160.0).max(32.0));
-    let mut content = UiBox::new().layout("column").width(Length::Pct(100.0));
+    let mut content = Container::column().width(Length::Pct(100.0));
     if let Some(error) = state.error() {
         let retry = Rc::clone(action);
         content = content.child(
@@ -232,7 +232,7 @@ pub(crate) fn terminal_view(
     let edge = WELL.padding_px();
     let copy = Rc::clone(action);
     well.push(
-        UiBox::new()
+        Container::new()
             .opacity(if hovered { 1.0 } else { 0.0 })
             .style(Style::new().absolute_at(None, Some(edge), Some(edge), None))
             .child(
@@ -258,7 +258,7 @@ pub(crate) fn terminal_view(
     if !following {
         let latest = Rc::clone(action);
         well.push(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().absolute_at(None, None, Some(edge), Some(edge)))
                 .child(
                     IconButton::new(

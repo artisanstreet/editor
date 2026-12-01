@@ -4,7 +4,7 @@ use crate::ui::media::{
     resource_cache::{Load, ResourceLoader},
     source::{self, MediaFetcher, MediaLoadError, MediaSource, Owned, Parsed},
 };
-use aqua_core::gpui_mesh::{GpuiMesh, GpuiMeshVertex};
+use aqua_core::triangle_mesh::{MeshVertex, TriangleMesh};
 use editor_core::media_http;
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ struct Request {
 
 #[derive(Debug)]
 pub enum Geometry {
-    Mesh(Arc<GpuiMesh>),
+    Mesh(Arc<TriangleMesh>),
     Software(super::Mesh),
 }
 
@@ -61,15 +61,15 @@ impl LoadedModel {
                     .zip(&mesh.normals)
                     .enumerate()
                     .map(|(index, (position, normal))| {
-                        GpuiMeshVertex::new(
+                        MeshVertex::new(
                             position.to_array(),
                             normal.to_array(),
                             mesh.colors.as_ref().map(|colors| colors[index].to_array()),
                         )
                     })
                     .collect();
-                let bytes = vertices.capacity() * size_of::<GpuiMeshVertex>();
-                (Geometry::Mesh(Arc::new(GpuiMesh::new(vertices))), bytes)
+                let bytes = vertices.capacity() * size_of::<MeshVertex>();
+                (Geometry::Mesh(Arc::new(TriangleMesh::new(vertices))), bytes)
             }
         };
         Self {

@@ -90,7 +90,7 @@ fn limit_rejects_whole_edit_and_truncates_programmatic_text_at_utf8_boundary() {
 }
 
 #[test]
-fn non_prompt_file_paste_matches_gpui_text_fallback() {
+fn non_prompt_file_paste_matches_encoded_text_fallback() {
     let mut editor = Editor::new("", Mode::Document);
     let item = aqua_ui::input::ClipboardPaste {
         text: None,
@@ -388,7 +388,7 @@ fn mounted_tab_leaves_a_single_line_field() {
     let mut runtime = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            aqua_ui::element::Box::new()
+            aqua_ui::element::Container::new()
                 .child(first.element(Mode::SingleLine, &theme, ""))
                 .child(second.element(Mode::SingleLine, &theme, ""))
                 .build()
@@ -864,7 +864,7 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
         runtime
             .scene()
             .ordered()
-            .filter(|(_, item)| matches!(item, DisplayItem::GpuiSvg { .. }))
+            .filter(|(_, item)| matches!(item, DisplayItem::SvgMask { .. }))
             .count(),
         1
     );
@@ -872,7 +872,7 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
         .scene()
         .ordered()
         .find_map(|(_, item)| {
-            if let DisplayItem::GpuiSvg { bounds, .. } = item {
+            if let DisplayItem::SvgMask { bounds, .. } = item {
                 Some(*bounds)
             } else {
                 None
@@ -884,7 +884,7 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
         .mention_connector
         .at(editor_aqua::ui::theme::Opacity::MentionGlyph)
         .to_reference_paint();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::GpuiSvg { tint: Some(tint), .. } if *tint == expected_tint)));
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::SvgMask { tint: Some(tint), .. } if *tint == expected_tint)));
     let slot = runtime.text_position_rect(node, 0).unwrap();
     assert!((glyph.x - slot.x).abs() < 0.01);
     runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
@@ -898,7 +898,7 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
         runtime
             .scene()
             .ordered()
-            .filter(|(_, item)| matches!(item, DisplayItem::GpuiSvg { .. }))
+            .filter(|(_, item)| matches!(item, DisplayItem::SvgMask { .. }))
             .count(),
         0
     );
@@ -913,7 +913,7 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
         runtime
             .scene()
             .ordered()
-            .filter(|(_, item)| matches!(item, DisplayItem::GpuiSvg { .. }))
+            .filter(|(_, item)| matches!(item, DisplayItem::SvgMask { .. }))
             .count(),
         1
     );
@@ -1131,12 +1131,12 @@ fn native_text_service_queries_live_selection_and_invalidates_after_edit() {
 
 #[test]
 fn inline_source_paints_follow_shaped_slot_and_preserve_layer_order() {
-    use aqua_core::{DisplayItem, GpuiHsla};
+    use aqua_core::{DisplayItem, Hsla};
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::element::Text;
     use aqua_ui::tree::{TextInlinePaint, TextInlinePaintContent};
 
-    let color = GpuiHsla {
+    let color = Hsla {
         h: 0.2,
         s: 0.5,
         l: 0.4,
@@ -1168,17 +1168,17 @@ fn inline_source_paints_follow_shaped_slot_and_preserve_layer_order() {
         .unwrap();
     let fill = items
         .iter()
-        .position(|item| matches!(item, DisplayItem::GpuiBackground { .. }))
+        .position(|item| matches!(item, DisplayItem::BackgroundPaint { .. }))
         .unwrap();
     let border = items
         .iter()
-        .position(|item| matches!(item, DisplayItem::GpuiBorder { .. }))
+        .position(|item| matches!(item, DisplayItem::HslaBorder { .. }))
         .unwrap();
     assert!(text < fill && fill < border);
     match (items[fill], items[border]) {
         (
-            DisplayItem::GpuiBackground { bounds: a, .. },
-            DisplayItem::GpuiBorder {
+            DisplayItem::BackgroundPaint { bounds: a, .. },
+            DisplayItem::HslaBorder {
                 bounds: b, widths, ..
             },
         ) => {
@@ -1247,7 +1247,7 @@ fn prompt_switches_raw_placeholder_paint_to_raw_input_paint() {
         .unwrap();
     runtime.set_viewport(400.0, 200.0, 1.0);
     runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushGpuiSourceTextColor(color) if *color == theme.colors.text_muted.to_reference_text_color())));
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushSourceHslTextColor(color) if *color == theme.colors.text_muted.to_reference_text_color())));
     let leaf = runtime
         .tree()
         .traverse()
@@ -1257,7 +1257,7 @@ fn prompt_switches_raw_placeholder_paint_to_raw_input_paint() {
     runtime.tree_mut().set_focused(Some(leaf));
     runtime.handle_input(&InputEvent::TextInput { text: "a".into() });
     runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushGpuiSourceTextColor(color) if *color == theme.colors.text.to_reference_text_color())));
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushSourceHslTextColor(color) if *color == theme.colors.text.to_reference_text_color())));
 }
 
 #[test]

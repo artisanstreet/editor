@@ -1,5 +1,5 @@
 use super::RootViews;
-use aqua_ui::element::Box as UiBox;
+use aqua_ui::element::Container;
 
 #[test]
 fn preview_focus_wraps_within_the_overlay_and_recovers_from_outside_focus() {
@@ -7,12 +7,17 @@ fn preview_focus_wraps_within_the_overlay_and_recovers_from_outside_focus() {
     let ui = &mut resources.ui;
     ui.set_viewport(600.0, 400.0, 1.0);
     ui.mount(|_| {
-        UiBox::new()
-            .child(UiBox::new().build().with_key("outside").focusable(true))
+        Container::new()
+            .child(Container::new().build().with_key("outside").focusable(true))
             .child(
-                UiBox::new()
-                    .child(UiBox::new().build().with_key("previous").focusable(true))
-                    .child(UiBox::new().build().with_key("next").focusable(true))
+                Container::new()
+                    .child(
+                        Container::new()
+                            .build()
+                            .with_key("previous")
+                            .focusable(true),
+                    )
+                    .child(Container::new().build().with_key("next").focusable(true))
                     .build()
                     .with_key("image-preview")
                     .focusable(true),
@@ -49,17 +54,17 @@ fn preview_root_is_found_while_mounted_and_gone_once_a_rebuild_drops_it() {
     let ui = &mut resources.ui;
     ui.set_viewport(600.0, 400.0, 1.0);
     let with_preview = || {
-        UiBox::new()
-            .child(UiBox::new().build().with_key("content"))
-            .child(UiBox::new().build().with_key("image-preview"))
+        Container::new()
+            .child(Container::new().build().with_key("content"))
+            .child(Container::new().build().with_key("image-preview"))
             .build()
     };
     ui.mount(|_| with_preview()).unwrap();
     ui.build_frame().unwrap();
     assert!(RootViews::preview_root(ui).is_some());
     ui.refresh(vec![
-        UiBox::new()
-            .child(UiBox::new().build().with_key("content"))
+        Container::new()
+            .child(Container::new().build().with_key("content"))
             .build(),
     ])
     .unwrap();

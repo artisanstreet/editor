@@ -4,7 +4,7 @@ use crate::ui::kit::{Corners, Radius, Space, Spaced, TextRole, concentric};
 use crate::ui::theme::ArtisanTheme;
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 
@@ -26,8 +26,7 @@ pub(crate) fn workspace(
     theme: &ArtisanTheme,
     elements: WorkspaceElements,
 ) -> Element {
-    let mut root = UiBox::new()
-        .layout("column")
+    let mut root = Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .style(frame(theme))
@@ -160,13 +159,12 @@ fn measured_composer(
         })
         .build()
         .exclude_from_hit_testing();
-    let card = UiBox::new()
+    let card = Container::new()
         .width(Length::Pct(100.0))
         .child(card)
         .child(measure)
         .build();
-    let mut column = UiBox::new()
-        .layout("column")
+    let mut column = Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().transform(aqua_core::Transform2D::translate(0.0, shift)));
@@ -204,8 +202,7 @@ pub(crate) fn conversation_body(
 }
 
 pub(crate) fn centered_body(content: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .style(
@@ -233,7 +230,7 @@ pub(crate) fn conversation_notice(theme: &ArtisanTheme, text: String) -> Element
     centered_body(
         TextRole::Label
             .text(theme, text)
-            .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+            .hsl_color(theme.colors.text_muted.to_reference_text_color())
             .build(),
     )
 }
@@ -274,7 +271,7 @@ pub(crate) fn new_conversation(
     let card = measured_composer(workspace, core, theme, parts)?;
     let body = match docked {
         Some(width) => crate::conversation::view::thread_frame(
-            UiBox::new().build(),
+            Container::new().build(),
             Vec::new(),
             Some(card),
             None,
@@ -283,7 +280,7 @@ pub(crate) fn new_conversation(
         ),
         None => centered_conversation(card),
     };
-    Ok(UiBox::new()
+    Ok(Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .clip(true)
@@ -300,13 +297,13 @@ pub(crate) fn under_setting_sky(
     look: Option<&Sky>,
     content: Element,
 ) -> Element {
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .clip(true)
         .children(look.map(|look| sky(theme, composer_measurement, reduced_motion, look)))
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0))
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
@@ -318,8 +315,7 @@ pub(crate) fn under_setting_sky(
 }
 
 pub(crate) fn centered_conversation(content: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .padded(Space::S24)
@@ -329,7 +325,7 @@ pub(crate) fn centered_conversation(content: Element) -> Element {
                 .justify(JustifyContent::CENTER),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().max_width(Length::Px(CONVERSATION_WIDTH)))
                 .child(content)
@@ -339,8 +335,7 @@ pub(crate) fn centered_conversation(content: Element) -> Element {
 }
 
 pub(crate) fn home(theme: &ArtisanTheme, forges: Element) -> Element {
-    let content = UiBox::new()
-        .layout("column")
+    let content = Container::column()
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
         .child(
@@ -350,15 +345,14 @@ pub(crate) fn home(theme: &ArtisanTheme, forges: Element) -> Element {
                 .role(aqua_core::Role::Heading(1)),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().max_width(Length::Px(FORGES_WIDTH)))
                 .child(forges)
                 .build(),
         )
         .build();
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .style(

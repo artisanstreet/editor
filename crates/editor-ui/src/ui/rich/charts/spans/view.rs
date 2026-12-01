@@ -6,8 +6,8 @@ use crate::ui::rich::charts::scale::{
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::geometry::CornerRadii;
-use aqua_core::scene::GpuiShadowLayer;
-use aqua_core::{DisplayItem, GpuiBackground, GpuiHsla, InputEvent, NamedKey, Rect};
+use aqua_core::scene::HslaShadowLayer;
+use aqua_core::{BackgroundPaint, DisplayItem, Hsla, InputEvent, NamedKey, Rect};
 use aqua_ui::collection::List;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
@@ -31,12 +31,12 @@ pub(crate) struct BarLabel {
 }
 pub(crate) type TextFactory = Rc<dyn Fn(&str, f32, Oklch) -> Element>;
 pub(crate) type BarLabelFactory = Rc<dyn Fn(BarLabel) -> Element>;
-pub(crate) type MarkerFactory = Rc<dyn Fn(f32, &str, GpuiHsla) -> Element>;
+pub(crate) type MarkerFactory = Rc<dyn Fn(f32, &str, Hsla) -> Element>;
 pub(crate) type TickStripFactory = Rc<dyn Fn(Vec<Tick>) -> Element>;
 pub(crate) type ReadoutFactory =
-    Rc<dyn Fn(f32, Option<&str>, Vec<(Option<GpuiHsla>, String, String)>) -> Element>;
+    Rc<dyn Fn(f32, Option<&str>, Vec<(Option<Hsla>, String, String)>) -> Element>;
 pub(crate) type EmptyFactory = Rc<dyn Fn(&str) -> Element>;
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, GpuiHsla) -> Element>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, Hsla) -> Element>;
 pub(crate) struct Services {
     pub text: TextFactory,
     pub bar_label: BarLabelFactory,
@@ -243,16 +243,16 @@ fn row_items(
             })
             .to_reference_paint();
         let corners = CornerRadii::uniform(4.0);
-        items.push(DisplayItem::GpuiBackground {
+        items.push(DisplayItem::BackgroundPaint {
             bounds: rect,
             corners,
-            background: GpuiBackground::Solid(color),
+            background: BackgroundPaint::Solid(color),
         });
         if selected {
-            items.push(DisplayItem::GpuiShadow {
+            items.push(DisplayItem::HslaShadow {
                 bounds: rect,
                 corners,
-                layer: GpuiShadowLayer {
+                layer: HslaShadowLayer {
                     dx: 0.0,
                     dy: 0.0,
                     blur: 0.0,
@@ -344,7 +344,7 @@ pub(crate) fn view(
                     .map(|lane| lane.name.clone())
                     .unwrap_or_default()
             };
-            let name = ui::Box::new()
+            let name = ui::Container::new()
                 .style(
                     Style::new()
                         .width(Length::Px(96.0))
@@ -381,7 +381,7 @@ pub(crate) fn view(
                     row_scene.paint(bounds)
                 })
                 .build();
-            let mut content = ui::Box::new()
+            let mut content = ui::Container::new()
                 .style(
                     Style::new()
                         .flex_grow(1.0)
@@ -452,8 +452,7 @@ pub(crate) fn view(
                         leaving_invalidate();
                     }
                 });
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .style(
                     Style::new()
                         .width(Length::Pct(100.0))
@@ -466,10 +465,10 @@ pub(crate) fn view(
         })
         .build()
         .with_key(format!("{id}-rows-{reset}"));
-    let mut plot = ui::Box::new().layout("column").width(Length::Pct(100.0));
+    let mut plot = ui::Container::column().width(Length::Pct(100.0));
     if !layout.markers.is_empty() {
         let mut header =
-            ui::Box::new().style(Style::new().height(Length::Px(20.0)).padding_insets(
+            ui::Container::new().style(Style::new().height(Length::Px(20.0)).padding_insets(
                 aqua_core::Insets {
                     left: 96.0,
                     ..aqua_core::Insets::default()
@@ -487,7 +486,7 @@ pub(crate) fn view(
         plot = plot.child(header.build());
     }
     plot = plot.child(rows).child(
-        ui::Box::new()
+        ui::Container::new()
             .style(Style::new().padding_insets(aqua_core::Insets {
                 left: 96.0,
                 ..aqua_core::Insets::default()

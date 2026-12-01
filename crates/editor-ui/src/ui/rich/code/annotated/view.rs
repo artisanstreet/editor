@@ -1,10 +1,10 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use aqua_core::{GpuiBackground, Insets};
+use aqua_core::{BackgroundPaint, Insets};
 use aqua_ui::{
     AlignItems, JustifyContent,
     collection::List,
-    element::{Box as UiBox, Element, Scroll, Text},
+    element::{Container, Element, Scroll, Text},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -97,8 +97,7 @@ impl AnnotatedCode {
         state.borrow_mut().update_model(self);
         let model = Arc::clone(&self.0);
         let active = state.borrow().active();
-        let mut body = UiBox::new()
-            .layout("column")
+        let mut body = Container::column()
             .spaced(Space::S8)
             .width(Length::Pct(100.0))
             .style(Style::new().min_width(Length::Px(0.0)));
@@ -231,7 +230,7 @@ impl AnnotatedCode {
 
 fn badge(theme: &ArtisanTheme, number: usize, active: bool) -> Element {
     let accent = theme.colors.link;
-    UiBox::new()
+    Container::new()
         .width(BADGE)
         .height(BADGE)
         .radius(Corner::Full.resolve(BADGE))
@@ -240,7 +239,7 @@ fn badge(theme: &ArtisanTheme, number: usize, active: bool) -> Element {
                 .flex_shrink(0.0)
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER)
-                .gpui_background(GpuiBackground::Solid(
+                .background_paint(BackgroundPaint::Solid(
                     accent
                         .at(if active {
                             Opacity::BadgeActive
@@ -253,7 +252,7 @@ fn badge(theme: &ArtisanTheme, number: usize, active: bool) -> Element {
         .child(
             Text::new(number.to_string())
                 .text_style(TextRole::Caption.style(theme))
-                .gpui_source_color(
+                .hsl_color(
                     if active {
                         theme.colors.background
                     } else {
@@ -309,7 +308,7 @@ fn code_row(
     } else {
         accent.at(Opacity::Clear)
     };
-    let mut style = Style::new().min_width(Length::Px(0.0)).gpui_border(
+    let mut style = Style::new().min_width(Length::Px(0.0)).hsla_border(
         Insets {
             left: EDGE,
             ..Insets::default()
@@ -318,18 +317,18 @@ fn code_row(
         false,
     );
     if lit {
-        style = style.gpui_background(GpuiBackground::Solid(
+        style = style.background_paint(BackgroundPaint::Solid(
             accent.at(Opacity::ToneTint).to_reference_paint(),
         ));
     }
-    let mut row = UiBox::new()
+    let mut row = Container::new()
         .width(Length::Pct(100.0))
         .height(line)
         .spaced(Space::S12)
         .clip(true)
         .style(style);
     if !model.notes.is_empty() {
-        let mut marker = UiBox::new().width(MARKER).style(
+        let mut marker = Container::new().width(MARKER).style(
             Style::new()
                 .flex_shrink(0.0)
                 .align(AlignItems::CENTER)
@@ -343,20 +342,20 @@ fn code_row(
     let style = TextRole::Code.style(theme);
     row = row
         .child(
-            UiBox::new()
+            Container::new()
                 .width(gutter)
                 .style(Style::new().flex_shrink(0.0).justify(JustifyContent::END))
                 .child(
                     Text::new(model.number(index).to_string())
                         .text_style(style.clone())
-                        .gpui_source_color(theme.colors.text_faint.to_reference_text_color())
+                        .hsl_color(theme.colors.text_faint.to_reference_text_color())
                         .wrap(false)
                         .build(),
                 )
                 .build(),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .flex_grow(1.0)
@@ -366,7 +365,7 @@ fn code_row(
                 .child(
                     Text::new(model.lines[index].clone())
                         .text_style(style)
-                        .gpui_source_color(theme.colors.text.to_reference_text_color())
+                        .hsl_color(theme.colors.text.to_reference_text_color())
                         .wrap(false)
                         .build(),
                 )
@@ -405,7 +404,7 @@ fn note_row(
     } else {
         format!("L{}–{}", note.span.start, note.span.end)
     };
-    let mut row = UiBox::new()
+    let mut row = Container::new()
         .spaced(NOTE.gap())
         .padded(NOTE.pad().y)
         .radius(Row::radius_in(Surface::Card))
@@ -414,7 +413,7 @@ fn note_row(
         row = row.style(Hover::Neutral.style(theme));
     }
     row = row.child(
-        UiBox::new()
+        Container::new()
             .height(TextRole::Label.line_px(theme))
             .style(Style::new().align(AlignItems::CENTER))
             .child(badge(theme, index + 1, on))
@@ -451,17 +450,17 @@ fn note_row(
         row = row.child(
             Text::new(label)
                 .text_style(TextRole::Caption.style(theme))
-                .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .build(),
         );
     }
     row = row.child(
-        UiBox::new()
+        Container::new()
             .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
             .child(
                 Text::new(note.text.clone())
                     .text_style(TextRole::Label.style(theme))
-                    .gpui_source_color(theme.colors.text.to_reference_text_color())
+                    .hsl_color(theme.colors.text.to_reference_text_color())
                     .wrap(true)
                     .build(),
             )

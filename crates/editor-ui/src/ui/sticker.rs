@@ -1,15 +1,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aqua_core::vector::{FillRule, GpuiPath, GpuiPathStyle, PathCommand};
+use aqua_core::vector::{FillRule, PathCommand, PathPaint, VectorPath};
 use aqua_core::{
-    CornerRadii, DisplayItem, GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, Point,
-    Rect, Transform2D,
+    BackgroundPaint, BackgroundStop, CornerRadii, DisplayItem, GradientColorSpace, Point, Rect,
+    Transform2D,
 };
-use aqua_ui::element::{Box as UiBox, Canvas, Element};
+use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::motion::Easing;
 use aqua_ui::style::timeline::{Key, Timeline};
-use aqua_ui::style::{GpuiShadowLayer, Style};
+use aqua_ui::style::{HslaShadowLayer, Style};
 
 use super::motion::MotionCurve;
 use super::theme::{ArtisanTheme, Oklch};
@@ -81,9 +81,9 @@ fn keys<T>(value: impl Fn(StickerFrame) -> T) -> Vec<Key<T>> {
         .collect()
 }
 
-fn lift_shadow(glue: f32) -> GpuiShadowLayer {
+fn lift_shadow(glue: f32) -> HslaShadowLayer {
     let lift = 1.0 - glue;
-    GpuiShadowLayer {
+    HslaShadowLayer {
         dx: -6.0 * lift,
         dy: 12.0 * lift,
         blur: 28.0 * lift,
@@ -138,18 +138,18 @@ impl Sticker {
     }
 }
 
-fn sheen_background(air: Oklch, glue: f32) -> GpuiBackground {
+fn sheen_background(air: Oklch, glue: f32) -> BackgroundPaint {
     let edge = 1.0 - glue;
     let alpha = if glue < 1.0 { SHEEN_ALPHA } else { 0.0 };
-    GpuiBackground::LinearGradient {
+    BackgroundPaint::LinearGradient {
         angle: 45.0,
-        color_space: GpuiGradientColorSpace::Oklab,
+        color_space: GradientColorSpace::Oklab,
         stops: [
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: (edge - SHEEN_EDGE).max(0.0),
                 color: air.with_alpha(alpha).to_reference_paint(),
             },
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: edge,
                 color: air.with_alpha(0.0).to_reference_paint(),
             },
@@ -158,23 +158,23 @@ fn sheen_background(air: Oklch, glue: f32) -> GpuiBackground {
 }
 
 fn sheen(corners: CornerRadii, air: Oklch, sweep: Timeline) -> Element {
-    UiBox::new()
+    Container::new()
         .style(
             Style::new()
                 .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .corners(corners)
-                .gpui_background(sheen_background(air, 1.0))
+                .background_paint(sheen_background(air, 1.0))
                 .timeline(sweep),
         )
         .build()
         .exclude_from_hit_testing()
 }
 
-fn triangle(bounds: Rect, points: [Point; 3], background: GpuiBackground) -> DisplayItem {
+fn triangle(bounds: Rect, points: [Point; 3], background: BackgroundPaint) -> DisplayItem {
     let [first, second, third] = points;
-    DisplayItem::GpuiPath {
+    DisplayItem::VectorPath {
         transformed_window_logical_bounds: bounds,
-        path: Arc::new(GpuiPath {
+        path: Arc::new(VectorPath {
             commands_local: vec![
                 PathCommand::Move(first),
                 PathCommand::Line(second),
@@ -183,7 +183,7 @@ fn triangle(bounds: Rect, points: [Point; 3], background: GpuiBackground) -> Dis
             ],
             origin_window_logical: bounds.origin(),
             element_transform: Transform2D::IDENTITY,
-            style: GpuiPathStyle::Fill {
+            style: PathPaint::Fill {
                 rule: FillRule::NonZero,
             },
             background,
@@ -226,20 +226,20 @@ fn dog_ear(theme: &ArtisanTheme, curl: Timeline) -> Element {
                 triangle(
                     bounds,
                     corner,
-                    GpuiBackground::Solid(page.to_reference_paint()),
+                    BackgroundPaint::Solid(page.to_reference_paint()),
                 ),
                 triangle(
                     bounds,
                     flap,
-                    GpuiBackground::LinearGradient {
+                    BackgroundPaint::LinearGradient {
                         angle: 45.0,
-                        color_space: GpuiGradientColorSpace::Oklab,
+                        color_space: GradientColorSpace::Oklab,
                         stops: [
-                            GpuiGradientStop {
+                            BackgroundStop {
                                 percentage: 0.0,
                                 color: fold.to_reference_paint(),
                             },
-                            GpuiGradientStop {
+                            BackgroundStop {
                                 percentage: 1.0,
                                 color: face.to_reference_paint(),
                             },

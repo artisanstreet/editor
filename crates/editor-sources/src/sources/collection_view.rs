@@ -7,7 +7,7 @@ use aqua_ui::{
         CollectionDescriptor, CollectionError, CollectionLayout, CollectionRole, CollectionSource,
         CollectionViewport,
     },
-    element::{Box as UiBox, Element, Key},
+    element::{Container, Element, Key},
     style::{Length, Style},
 };
 use artisan_api::CollectionRange;
@@ -143,7 +143,7 @@ impl<T: serde::de::DeserializeOwned + Send + 'static> CollectionSource for Rows<
                 .build(),
             );
         }
-        UiBox::new()
+        Container::new()
             .height(entry_height(&self.theme))
             .clip(true)
             .child(row.build())

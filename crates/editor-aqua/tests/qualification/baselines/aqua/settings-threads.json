@@ -11,8 +11,8 @@
   "adapter": "WARP",
   "pixel_format": "rgba8-unorm",
   "alpha": "opaque",
-  "color_profile": "gpui-windows-encoded",
+  "color_profile": "encoded-srgb",
   "surface": "offscreen-client-area-no-native-chrome",
   "repeat_identical": true,
-  "sha256": "6b8ef5916669c2a9177e927ee6790e33a0b515fe006a8d6e97f01b9e2512c9c2"
+  "sha256": "7fd285fee77230a505765cc730da190ea712a75f42a3781cec618bdbfb16d9b4"
 }

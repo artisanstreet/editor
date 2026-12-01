@@ -1,7 +1,7 @@
 use aqua::UiApp;
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
-    element::{Box as UiBox, Key},
+    element::{Container, Key},
     tree::hash_key,
 };
 use editor_aqua::ui::marquee::Marquee;
@@ -13,7 +13,7 @@ fn overflow_waits_then_scrolls_and_reduced_motion_stops() {
     editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
     let mut app = UiApp::new(fonts, SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(60.0)
             .height(20.0)
             .child(marquee.build(20.0))

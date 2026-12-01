@@ -45,7 +45,7 @@ fn an_unreachable_track_offers_retry_that_fetches_it_again() {
     let render = || {
         let count = Rc::clone(&invalidated);
         let glyph: GlyphFactory =
-            Rc::new(|_, size, _| ui::Box::new().width(size).height(size).build());
+            Rc::new(|_, size, _| ui::Container::new().width(size).height(size).build());
         let invalidate: Rc<dyn Fn()> = Rc::new(move || count.set(count.get() + 1));
         block.view(
             "audio",
@@ -167,7 +167,7 @@ fn the_play_button_is_named_and_toggles_from_keyboard_and_assistive_tech() {
     let toggles = Rc::new(Cell::new(0));
     let count = Rc::clone(&toggles);
     let glyphs: GlyphFactory =
-        Rc::new(|_, size, _| ui::Box::new().width(size).height(size).build());
+        Rc::new(|_, size, _| ui::Container::new().width(size).height(size).build());
     let button = |shown: &Shown| {
         let count = Rc::clone(&count);
         play_button(

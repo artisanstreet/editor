@@ -6,7 +6,7 @@ use aqua_core::{DisplayItem, LiveRegion, Rect, Role};
 use aqua_text::StyledSpan;
 use aqua_ui::{
     AlignItems,
-    element::{Box as UiBox, Canvas, Element, Text},
+    element::{Canvas, Container, Element, Text},
     style::{Length, Style},
 };
 use std::{
@@ -53,7 +53,7 @@ impl WordmarkLoader {
             .width(width)
             .height(height)
             .on_paint(move |bounds| {
-                let vector = |color| DisplayItem::GpuiSvg {
+                let vector = |color| DisplayItem::SvgMask {
                     bounds,
                     source: std::sync::Arc::clone(&source),
                     tint: Some(color),
@@ -76,7 +76,7 @@ impl WordmarkLoader {
                     let left = slice_width.mul_add(f32::from(slice), leading);
                     let position = (f32::from(slice) + 0.5) / 9.0;
                     let strength = (position * std::f32::consts::TAU).cos().mul_add(-0.5, 0.5);
-                    items.push(DisplayItem::PushGpuiContentMask {
+                    items.push(DisplayItem::PushContentMask {
                         bounds: Rect {
                             x: bounds.x + left,
                             y: bounds.y,
@@ -119,7 +119,7 @@ pub(crate) fn lost(status: &ConnectionStatus) -> Option<Element> {
     match status {
         ConnectionStatus::Live | ConnectionStatus::Connecting => None,
         ConnectionStatus::Reconnecting { .. } | ConnectionStatus::Offline { .. } => Some(
-            UiBox::new()
+            Container::new()
                 .width(0.0)
                 .height(0.0)
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
@@ -313,8 +313,7 @@ impl ConnectionPresenter {
         if let Some((title, detail)) = failure {
             self.phase = None;
             self.mark.reset();
-            let content = UiBox::new()
-                .layout("column")
+            let content = Container::column()
                 .style(Style::new().align(AlignItems::CENTER))
                 .spaced(Space::S8)
                 .child(
@@ -324,7 +323,7 @@ impl ConnectionPresenter {
                         .role(Role::Heading(1)),
                 )
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().max_width(Length::Px(TEXT_WIDTH)))
                         .child(label(theme, detail, theme.colors.text_muted))
                         .build(),
@@ -355,8 +354,7 @@ impl ConnectionPresenter {
         let mark = self
             .mark
             .build(theme, clock, reduced_motion, "forge-connecting");
-        let mut section = UiBox::new()
-            .layout("column")
+        let mut section = Container::column()
             .spaced(Space::S32)
             .style(Style::new().align(AlignItems::CENTER))
             .child(mark);
@@ -447,11 +445,10 @@ impl ConnectionPresenter {
                 color.alpha,
             ];
             let spans = vec![
-                StyledSpan::new(first, TextRole::LabelStrong.style(theme)).gpui_source_color(color),
-                StyledSpan::new(format!(" {detail}"), typography).gpui_source_color(color),
+                StyledSpan::new(first, TextRole::LabelStrong.style(theme)).hsl_color(color),
+                StyledSpan::new(format!(" {detail}"), typography).hsl_color(color),
             ];
-            let mut line = UiBox::new()
-                .layout("column")
+            let mut line = Container::column()
                 .spaced(Space::S12)
                 .style(
                     Style::new()
@@ -474,13 +471,7 @@ impl ConnectionPresenter {
                 ));
             }
             if !action.is_empty() {
-                line = line.child(
-                    UiBox::new()
-                        .layout("row")
-                        .spaced(Space::S8)
-                        .children(action)
-                        .build(),
-                );
+                line = line.child(Container::row().spaced(Space::S8).children(action).build());
             }
             let elapsed = now
                 .saturating_duration_since(since + REASSURANCE_DELAY)
@@ -523,7 +514,7 @@ impl ConnectionPresenter {
 fn label(theme: &ArtisanTheme, value: &str, ink: crate::ui::theme::Oklch) -> Element {
     TextRole::Label
         .text(theme, value.to_owned())
-        .gpui_source_color(ink.to_reference_text_color())
+        .hsl_color(ink.to_reference_text_color())
         .wrap(true)
         .build()
 }

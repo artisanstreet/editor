@@ -1,7 +1,7 @@
 use super::{Highlight, Hover};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{NodeId, Transform2D};
-use aqua_ui::element::{Box as UiBox, Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::{KeyHash, hash_key};
@@ -50,7 +50,7 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
     } else {
         pose(Highlight::default(), Instant::now(), 0.0)
     };
-    UiBox::new()
+    Container::new()
         .style(hover.style(theme))
         .style(
             Style::new()

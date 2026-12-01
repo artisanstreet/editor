@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use aqua_core::{InputEvent, Key as InputKey, NamedKey, NodeId, Role};
-use aqua_ui::element::{Box as UiBox, Canvas, Element, Key};
+use aqua_ui::element::{Canvas, Container, Element, Key};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::Style;
 use aqua_ui::tree::UiCommand;
@@ -56,7 +56,7 @@ pub struct TabList {
     key: Key,
     label: String,
     orientation: Orientation,
-    container: UiBox,
+    container: Container,
     tabs: Vec<Element>,
     selected: Option<usize>,
     select: Rc<dyn Fn(usize)>,
@@ -78,7 +78,7 @@ impl TabList {
         key: impl Into<Key>,
         label: impl Into<String>,
         orientation: Orientation,
-        container: UiBox,
+        container: Container,
         select: impl Fn(usize) + 'static,
     ) -> Self {
         Self {

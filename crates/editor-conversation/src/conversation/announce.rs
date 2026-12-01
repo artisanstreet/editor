@@ -2,7 +2,7 @@ use crate::conversation::controller::Conversation;
 use crate::conversation::phase::Phase;
 use crate::conversation::thread::ThreadView;
 use aqua_core::{LiveRegion, Role};
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::Style;
 use artisan_api::{
     ContentId, ContentRange, ContentRef, ItemId, ItemKind, LiveTarget, Run, RunId, RunOutcome,
@@ -412,7 +412,7 @@ pub(crate) fn announced(transcript: Element, announcement: &Announcement) -> Ele
 
 #[must_use]
 pub fn announcer(announcement: &Announcement) -> Element {
-    let region = UiBox::new()
+    let region = Container::new()
         .width(0.0)
         .height(0.0)
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))

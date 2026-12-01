@@ -18,7 +18,7 @@ struct Host {
 fn production_thread_visuals_ellipsize_and_scope_working_pulse() {
     use aqua::{UiApp, prelude::DisplayItem};
     use aqua_text::{RunId, SharedFonts, SharedRuns};
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use editor_aqua::sidebar::{controller::Sidebar, list::RowData};
     use editor_aqua::ui::theme::ArtisanTheme;
 
@@ -40,7 +40,7 @@ fn production_thread_visuals_ellipsize_and_scope_working_pulse() {
     editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
     let mut app = UiApp::new(fonts, runs.clone());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(90.0)
             .layout("column")
             .child(visuals.title)
@@ -73,12 +73,12 @@ fn production_thread_visuals_ellipsize_and_scope_working_pulse() {
     assert!(
         scene
             .iter()
-            .any(|(_, item)| matches!(item, DisplayItem::PushGpuiQuadPulse(_)))
+            .any(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_)))
     );
     assert!(
         scene
             .iter()
-            .any(|(_, item)| matches!(item, DisplayItem::PopGpuiQuadPulse))
+            .any(|(_, item)| matches!(item, DisplayItem::PopQuadPulse))
     );
 
     let reduced = sidebar.thread_visual_factory(&ArtisanTheme::resolved(), true)(
@@ -88,7 +88,7 @@ fn production_thread_visuals_ellipsize_and_scope_working_pulse() {
     );
     let mut reduced_app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     reduced_app
-        .mount(|_| UiBox::new().child(reduced.dot.unwrap()).build())
+        .mount(|_| Container::new().child(reduced.dot.unwrap()).build())
         .unwrap();
     reduced_app.set_viewport(90.0, 100.0, 1.0);
     reduced_app.build_frame().unwrap();
@@ -99,7 +99,7 @@ fn production_thread_visuals_ellipsize_and_scope_working_pulse() {
             .iter()
             .any(|(_, item)| matches!(
                 item,
-                DisplayItem::PushGpuiQuadPulse(_) | DisplayItem::PopGpuiQuadPulse
+                DisplayItem::PushQuadPulse(_) | DisplayItem::PopQuadPulse
             ))
     );
 }
@@ -942,7 +942,7 @@ fn add_this_folder(
     sidebar: &editor_aqua::sidebar::controller::Sidebar,
     core: &editor_aqua::core::Core,
 ) -> editor_aqua::sidebar::view::ViewAction {
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use editor_aqua::sidebar::overlay::SidebarOverlays;
     use editor_aqua::sidebar::view::ViewAction;
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -956,7 +956,7 @@ fn add_this_folder(
     let mut app = aqua::UiApp::new(fonts, aqua_text::SharedRuns::new());
     app.set_viewport(800.0, 600.0, 1.0);
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(800.0)
             .height(600.0)
             .build()

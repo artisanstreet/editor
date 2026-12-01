@@ -1,5 +1,5 @@
 use crate::ui::asset::source_asset_glyph;
-use aqua_core::GpuiHsla;
+use aqua::style::Hsla;
 use aqua_ui::element::Element;
 use editor_assets::AssetId;
 
@@ -21,7 +21,7 @@ impl IconSize {
     }
 
     #[must_use]
-    pub fn glyph(self, icon: AssetId, tint: GpuiHsla) -> Element {
+    pub fn glyph(self, icon: AssetId, tint: Hsla) -> Element {
         source_asset_glyph(icon, self.px(), tint)
     }
 }

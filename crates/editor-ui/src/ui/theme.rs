@@ -273,9 +273,9 @@ impl Oklch {
         }
     }
     #[must_use]
-    pub fn to_reference_paint(self) -> aqua::GpuiHsla {
+    pub fn to_reference_paint(self) -> aqua::style::Hsla {
         let hsla = self.to_palette_paint();
-        aqua::GpuiHsla {
+        aqua::style::Hsla {
             h: hsla.hue.into_positive_degrees() / 360.0,
             s: hsla.saturation,
             l: hsla.lightness,
@@ -284,9 +284,9 @@ impl Oklch {
     }
 
     #[must_use]
-    pub fn to_reference_text_color(self) -> aqua::GpuiTextColor {
+    pub fn to_reference_text_color(self) -> aqua::style::HslTextColor {
         let paint = self.to_palette_paint();
-        aqua::GpuiTextColor {
+        aqua::style::HslTextColor {
             hue_degrees: paint.hue.into_raw_degrees(),
             saturation: paint.saturation,
             lightness: paint.lightness,
@@ -987,7 +987,7 @@ impl From<ShadowLayer> for aqua::ShadowLayer {
     }
 }
 
-impl From<ShadowLayer> for aqua_ui::style::GpuiShadowLayer {
+impl From<ShadowLayer> for aqua_ui::style::HslaShadowLayer {
     fn from(layer: ShadowLayer) -> Self {
         Self {
             dx: layer.offset_x,
@@ -1136,6 +1136,15 @@ pub struct ArtisanTheme {
     pub elevation: ElevationTokens,
     pub density: DensityTokens,
     pub interaction: InteractionTokens,
+}
+
+impl aqua::theme::Theme for ArtisanTheme {
+    fn appearance(&self) -> aqua::Appearance {
+        match self.colors.mode {
+            ThemeMode::Light => aqua::Appearance::Light,
+            ThemeMode::Dark => aqua::Appearance::Dark,
+        }
+    }
 }
 
 impl TypographyTokens {

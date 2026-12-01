@@ -4,7 +4,7 @@ use super::{
 };
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use artisan_api::{
@@ -40,10 +40,14 @@ pub fn dispatch(page: &mut UsagePage, core: &Core, action: Action) -> bool {
     }
 }
 
-fn text(theme: &ArtisanTheme, value: impl Into<String>, color: aqua::GpuiTextColor) -> Element {
+fn text(
+    theme: &ArtisanTheme,
+    value: impl Into<String>,
+    color: aqua::style::HslTextColor,
+) -> Element {
     TextRole::Caption
         .text(theme, value.into())
-        .gpui_source_color(color)
+        .hsl_color(color)
         .build()
 }
 
@@ -51,10 +55,10 @@ fn truncated(
     theme: &ArtisanTheme,
     role: TextRole,
     value: impl Into<String>,
-    color: aqua::GpuiTextColor,
+    color: aqua::style::HslTextColor,
 ) -> Element {
     role.text(theme, value.into())
-        .gpui_source_color(color)
+        .hsl_color(color)
         .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
         .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
         .build()
@@ -64,14 +68,14 @@ fn truncated(
     clippy::disallowed_methods,
     reason = "meter segments are painted data marks, not chrome"
 )]
-fn segment(paint: aqua::GpuiHsla) -> Element {
-    UiBox::new()
+fn segment(paint: aqua::style::Hsla) -> Element {
+    Container::new()
         .height(METER_HEIGHT)
         .style(
             Style::new()
                 .flex_grow(1.0)
                 .min_width(Length::Pct(0.0))
-                .gpui_background(aqua_core::GpuiBackground::Solid(paint)),
+                .background_paint(aqua::style::BackgroundPaint::Solid(paint)),
         )
         .build()
 }
@@ -84,7 +88,7 @@ fn meter_bar(theme: &ArtisanTheme, engine: EngineId, used_percent: f64) -> Eleme
         .text
         .at(Opacity::MeterTrack)
         .to_reference_paint();
-    UiBox::new()
+    Container::new()
         .width(METER_WIDTH)
         .height(METER_HEIGHT)
         .spaced(Space::S2)
@@ -96,7 +100,7 @@ fn meter_bar(theme: &ArtisanTheme, engine: EngineId, used_percent: f64) -> Eleme
 }
 
 fn trailing(content: Element) -> Element {
-    UiBox::new()
+    Container::new()
         .width(TRAILING_WIDTH)
         .style(Style::new().justify(JustifyContent::END).flex_shrink(0.0))
         .child(content)
@@ -104,11 +108,11 @@ fn trailing(content: Element) -> Element {
 }
 
 fn line(label: Element, rest: Vec<Element>) -> Element {
-    UiBox::new()
+    Container::new()
         .spaced(Space::S16)
         .style(Style::new().align(AlignItems::CENTER))
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(label)
                 .build(),
@@ -117,8 +121,8 @@ fn line(label: Element, rest: Vec<Element>) -> Element {
         .build()
 }
 
-fn group(theme: &ArtisanTheme, title: impl Into<String>) -> UiBox {
-    UiBox::new().layout("column").spaced(Space::S6).child(text(
+fn group(theme: &ArtisanTheme, title: impl Into<String>) -> Container {
+    Container::column().spaced(Space::S6).child(text(
         theme,
         title,
         theme.colors.text.to_reference_text_color(),
@@ -265,7 +269,7 @@ fn band(theme: &ArtisanTheme, status: &EngineStatus, now: Timestamp) -> Element 
                 .unwrap_or(value)
         },
     );
-    let mut title = UiBox::new()
+    let mut title = Container::new()
         .spaced(Space::S8)
         .style(
             Style::new()
@@ -277,7 +281,7 @@ fn band(theme: &ArtisanTheme, status: &EngineStatus, now: Timestamp) -> Element 
             theme.colors.text.to_reference_paint(),
         ))
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_shrink(0.0))
                 .child(truncated(
                     theme,
@@ -295,12 +299,11 @@ fn band(theme: &ArtisanTheme, status: &EngineStatus, now: Timestamp) -> Element 
             theme.colors.text_muted.to_reference_text_color(),
         ));
     }
-    let mut body = UiBox::new()
-        .layout("column")
+    let mut body = Container::column()
         .spaced(Space::S12)
         .width(Length::Pct(100.0))
         .child(
-            UiBox::new()
+            Container::new()
                 .spaced(Space::S16)
                 .style(
                     Style::new()
@@ -327,14 +330,13 @@ fn band(theme: &ArtisanTheme, status: &EngineStatus, now: Timestamp) -> Element 
 fn note(theme: &ArtisanTheme, words: &'static str) -> Element {
     TextRole::Label
         .text(theme, words)
-        .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
         .build()
 }
 
 fn bands(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
     let last = blocks.len().saturating_sub(1);
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .children(
             blocks.into_iter().enumerate().map(|(index, block)| {
@@ -381,8 +383,7 @@ pub fn build(
     now: Timestamp,
     emit: &Rc<dyn Fn(Action)>,
 ) -> Element {
-    let mut content = UiBox::new()
-        .layout("column")
+    let mut content = Container::column()
         .width(Length::Pct(100.0))
         .padded(Space::S24)
         .style(Style::new().max_width(Length::Px(page::CONTENT_MAX_WIDTH)))
@@ -465,7 +466,7 @@ pub fn build(
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().justify(JustifyContent::CENTER))
                 .child(content.build())

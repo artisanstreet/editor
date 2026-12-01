@@ -358,7 +358,7 @@ impl CompareState {
         use crate::ui::segmented_control::{Segment, SegmentedControl};
         use aqua_ui::{
             AlignItems,
-            element::Box as UiBox,
+            element::Container,
             style::{Length, Style},
         };
         if !available_width.is_finite() || available_width <= 0.0 {
@@ -379,7 +379,7 @@ impl CompareState {
             });
             let width = available_width.min(max_width.mul_add(2.0, 8.0));
             let half = ((width - 8.0) / 2.0).max(0.0);
-            UiBox::new()
+            Container::new()
                 .width(width)
                 .spaced(Space::S8)
                 .child(frame(
@@ -416,7 +416,7 @@ impl CompareState {
                 Mode::Slider => {
                     layers.push(self.layer(Side::After, theme, id, width, height, &emit));
                     layers.push(
-                        UiBox::new()
+                        Container::new()
                             .width(width * self.split)
                             .height(height)
                             .clip(true)
@@ -440,7 +440,7 @@ impl CompareState {
                 Mode::Blend => {
                     layers.push(self.layer(Side::Before, theme, id, width, height, &emit));
                     layers.push(
-                        UiBox::new()
+                        Container::new()
                             .width(width)
                             .height(height)
                             .opacity(self.split)
@@ -456,7 +456,7 @@ impl CompareState {
                         self.split * 100.0
                     );
                     layers.push(
-                        UiBox::new()
+                        Container::new()
                             .width(width)
                             .style(
                                 Style::new()
@@ -475,7 +475,7 @@ impl CompareState {
                 theme,
                 width,
                 aspect,
-                UiBox::new().build(),
+                Container::new().build(),
                 layers,
                 Some(interaction),
             );
@@ -501,8 +501,7 @@ impl CompareState {
         )
         .on_change(move |index| switch_emit(Action::Mode(index)))
         .build();
-        Ok(UiBox::new()
-            .layout("column")
+        Ok(Container::column()
             .width(Length::Pct(100.0))
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::CENTER))
@@ -557,7 +556,7 @@ impl CompareState {
         let retry = self.failure(side).filter(Failure::retryable).map(|_| {
             let retry = Rc::clone(emit);
             let part = Self::part(side);
-            aqua_ui::element::Box::new()
+            aqua_ui::element::Container::new()
                 .child(
                     Button::text(
                         format!("{id}-retry-{part}"),
@@ -608,7 +607,7 @@ fn image_layer(
 ) -> aqua_ui::element::Element {
     use aqua_ui::{
         AlignItems, JustifyContent,
-        element::{Box as UiBox, Media, Text},
+        element::{Container, Media, Text},
         style::{Length, Style},
     };
     let status = match image {
@@ -627,8 +626,7 @@ fn image_layer(
             ImageStatus::Failed(_) | ImageStatus::Cancelled => Some(Failure::Undecodable),
         },
     };
-    let mut panel = UiBox::new()
-        .layout("column")
+    let mut panel = Container::column()
         .width(width)
         .height(height)
         .spaced(Space::S4)
@@ -638,14 +636,14 @@ fn image_layer(
                 .absolute_at(Some(0.0), Some(0.0), None, None)
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER)
-                .gpui_background(aqua_core::GpuiBackground::Solid(
+                .background_paint(aqua::style::BackgroundPaint::Solid(
                     theme.colors.surface.to_reference_paint(),
                 )),
         );
     let text = |value: String, color: crate::ui::theme::Oklch| {
         Text::new(value)
             .text_style(TextRole::Label.style(theme))
-            .gpui_source_color(color.to_reference_text_color())
+            .hsl_color(color.to_reference_text_color())
             .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
             .style(
                 Style::new()
@@ -696,8 +694,8 @@ fn corner(
     hidden: bool,
     _width: f32,
 ) -> aqua_ui::element::Element {
-    use aqua_ui::{element::Box as UiBox, style::Style};
-    UiBox::new()
+    use aqua_ui::{element::Container, style::Style};
+    Container::new()
         .opacity(if hidden { 0.0 } else { 1.0 })
         .style(Style::new().absolute_at(
             left.then(|| Space::S8.px()),
@@ -716,15 +714,15 @@ fn divider(
     height: f32,
 ) -> Vec<aqua_ui::element::Element> {
     use crate::ui::theme::Opacity;
-    use aqua_ui::{AlignItems, JustifyContent, element::Box as UiBox, style::Style};
+    use aqua_ui::{AlignItems, JustifyContent, element::Container, style::Style};
     let x = split * width;
-    let line = UiBox::new()
+    let line = Container::new()
         .width(1.0)
         .height(height)
         .style(
             Style::new()
                 .absolute_at(Some(x - 0.5), Some(0.0), None, None)
-                .gpui_background(aqua_core::GpuiBackground::Solid(
+                .background_paint(aqua::style::BackgroundPaint::Solid(
                     theme
                         .colors
                         .background
@@ -738,8 +736,7 @@ fn divider(
         .build(
             theme,
             vec![
-                UiBox::new()
-                    .layout("row")
+                Container::row()
                     .style(
                         Style::new()
                             .align(AlignItems::CENTER)

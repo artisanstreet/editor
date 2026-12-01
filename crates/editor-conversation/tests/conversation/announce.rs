@@ -89,11 +89,11 @@ fn work_before_the_reply_is_announced_once_for_the_whole_stretch() {
 
 fn semantics(turn: &Turn) -> Vec<SemanticNode> {
     let announcement = announcement(turn);
-    let transcript = UiBox::new()
+    let transcript = Container::new()
         .build()
         .with_key("conversation-transcript")
         .aria_label("Transcript");
-    let view = UiBox::new()
+    let view = Container::new()
         .child(announced(transcript, &announcement))
         .child(announcer(&announcement))
         .build();

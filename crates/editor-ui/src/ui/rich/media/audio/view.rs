@@ -12,7 +12,7 @@ use crate::ui::media::{
 use crate::ui::rich::narrative::callout::GlyphFactory;
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::{
-    GpuiBackground, InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Rect, Role,
+    BackgroundPaint, InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Rect, Role,
 };
 use aqua_text::{FontFamily, overflow::OverflowMode};
 use aqua_ui::element::{Element, ui};
@@ -222,13 +222,13 @@ fn text(theme: &ArtisanTheme, value: &str, role: TextRole, color: Oklch, mono: b
     }
     ui::Text::new(value.to_owned())
         .text_style(style)
-        .gpui_color(color.to_reference_paint())
+        .hsla_color(color.to_reference_paint())
         .wrap(false)
         .overflow(OverflowMode::EndEllipsis)
         .build()
 }
-fn row() -> ui::Box {
-    ui::Box::new().layout("row").style(
+fn row() -> ui::Container {
+    ui::Container::row().style(
         Style::new()
             .width(Length::Pct(100.0))
             .min_width(Length::Px(0.0))
@@ -325,7 +325,7 @@ fn play_button(
     } else {
         (AssetId::TABLER_PLAYER_PLAY_FILLED, "Play")
     };
-    ui::Button::new()
+    ui::Button::builder()
         .style(
             Style::new()
                 .width(Length::Px(PLAY))
@@ -333,7 +333,7 @@ fn play_button(
                 .flex_shrink(0.0)
                 .align(aqua_ui::AlignItems::CENTER)
                 .justify(aqua_ui::JustifyContent::CENTER)
-                .gpui_background(GpuiBackground::Solid(button_color.to_reference_paint())),
+                .background_paint(BackgroundPaint::Solid(button_color.to_reference_paint())),
         )
         .radius(Corner::Full.resolve(PLAY))
         .child(glyph(
@@ -354,7 +354,7 @@ fn play_button(
         .with_key(format!("{row_id}-button"))
         .role(Role::Button)
         .aria_label(format!("{action} {name}"))
-        .gpui_keyboard_activation()
+        .keyboard_activation()
         .focusable(true)
         .focus_visible_style(focus_ring(theme))
         .cursor(aqua_core::CursorIcon::Pointer)
@@ -387,7 +387,7 @@ fn transcript_view(
     })
     .build()
     .aria_expanded(open);
-    let mut column = ui::Box::new().layout("column").style(
+    let mut column = ui::Container::column().style(
         Style::new()
             .width(Length::Pct(100.0))
             .min_width(Length::Px(0.0))
@@ -425,7 +425,7 @@ impl AudioBlock {
     ) -> Element {
         let theme = *theme;
         state.retain_rows(id, self.tracks.len());
-        let mut root = ui::Box::new().layout("column").style(
+        let mut root = ui::Container::column().style(
             Style::new()
                 .width(Length::Pct(100.0))
                 .min_width(Length::Px(0.0))
@@ -480,7 +480,7 @@ impl AudioBlock {
                             theme.colors.text_muted.to_reference_paint(),
                         ))
                         .child(
-                            ui::Box::new()
+                            ui::Container::new()
                                 .style(Style::new().flex_shrink(0.0))
                                 .child(crate::ui::rich::narrative::callout::text(
                                     &theme,
@@ -573,7 +573,7 @@ impl AudioBlock {
                     toggle_invalidate();
                 }),
             );
-            let title = ui::Box::new()
+            let title = ui::Container::new()
                 .style(Style::new().flex_shrink(0.0).max_width(Length::Pct(40.0)))
                 .clip(true)
                 .child(text(
@@ -585,7 +585,7 @@ impl AudioBlock {
                 ))
                 .build();
             let detail = match &shown {
-                Shown::Failed(message) => ui::Box::new()
+                Shown::Failed(message) => ui::Container::new()
                     .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                     .clip(true)
                     .child(text(
@@ -618,7 +618,7 @@ impl AudioBlock {
             let mut result = row().child(button).child(title).child(detail);
             if let Some(time) = time {
                 result = result.child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(Style::new().flex_shrink(0.0))
                         .child(text(
                             &theme,
@@ -665,12 +665,12 @@ fn progress_line(
         .on_paint(move |bounds| {
             draw_line.set(Some(bounds));
             vec![
-                aqua_core::DisplayItem::GpuiBackground {
+                aqua_core::DisplayItem::BackgroundPaint {
                     bounds,
                     corners: aqua_core::CornerRadii::uniform(2.0),
-                    background: GpuiBackground::Solid(background),
+                    background: BackgroundPaint::Solid(background),
                 },
-                aqua_core::DisplayItem::GpuiBackground {
+                aqua_core::DisplayItem::BackgroundPaint {
                     bounds: Rect {
                         x: bounds.x,
                         y: bounds.y,
@@ -678,12 +678,12 @@ fn progress_line(
                         h: bounds.h,
                     },
                     corners: aqua_core::CornerRadii::uniform(2.0),
-                    background: GpuiBackground::Solid(foreground),
+                    background: BackgroundPaint::Solid(foreground),
                 },
             ]
         })
         .build();
-    let mut element = ui::Box::new()
+    let mut element = ui::Container::new()
         .style(
             Style::new()
                 .flex_grow(1.0)

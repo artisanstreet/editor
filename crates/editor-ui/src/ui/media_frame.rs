@@ -1,7 +1,7 @@
 use aqua::ImageHandle;
-use aqua_core::{CursorIcon, GpuiBackground, Insets, Role, image::ImageFit};
+use aqua_core::{BackgroundPaint, CursorIcon, Insets, Role, image::ImageFit};
 use aqua_ui::{
-    element::{Box as UiBox, Button, Canvas, Element, Key, Media},
+    element::{Button, Canvas, Container, Element, Key, Media},
     style::{Length, Style},
     tree::ActionEvent,
 };
@@ -110,7 +110,7 @@ impl MediaFrame {
     }
 
     pub fn image_content(image: ImageHandle) -> Element {
-        let background = UiBox::new()
+        let background = Container::new()
             .style(
                 Style::new()
                     .absolute_at(Some(-48.0), Some(-48.0), Some(-48.0), Some(-48.0))
@@ -129,7 +129,7 @@ impl MediaFrame {
             .height(Length::Pct(100.0))
             .fit(ImageFit::Contain)
             .build();
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0))
             .clip(true)
@@ -180,10 +180,10 @@ impl MediaFrame {
     }
 
     pub fn placeholder(theme: &ArtisanTheme) -> Element {
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0))
-            .style(Style::new().gpui_background(GpuiBackground::Solid(
+            .style(Style::new().background_paint(BackgroundPaint::Solid(
                 theme.colors.raised.to_reference_paint(),
             )))
             .build()
@@ -212,8 +212,8 @@ impl MediaFrame {
         if let Some(color) = border {
             style = style
                 .flex_shrink(0.0)
-                .gpui_border(Insets::uniform(EDGE), color.to_reference_paint(), false)
-                .gpui_background(GpuiBackground::Solid(
+                .hsla_border(Insets::uniform(EDGE), color.to_reference_paint(), false)
+                .background_paint(BackgroundPaint::Solid(
                     self.theme.colors.surface.to_reference_paint(),
                 ));
         }
@@ -235,12 +235,12 @@ impl MediaFrame {
             );
         }
         let mut element = if let Some((label, action)) = self.activation {
-            let focus = Style::new().gpui_border(
+            let focus = Style::new().hsla_border(
                 Insets::uniform(if border.is_some() { EDGE } else { 0.0 }),
                 self.theme.colors.ring.to_reference_paint(),
                 false,
             );
-            Button::new()
+            Button::builder()
                 .style(style)
                 .clip(true)
                 .children(children)
@@ -252,7 +252,7 @@ impl MediaFrame {
                 .cursor(CursorIcon::Pointer)
                 .focus_visible_style(focus)
         } else {
-            UiBox::new()
+            Container::new()
                 .style(style)
                 .clip(true)
                 .children(children)

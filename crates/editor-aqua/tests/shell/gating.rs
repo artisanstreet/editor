@@ -3,7 +3,7 @@ use aqua::prelude::{
 };
 use aqua::{AppCtx, Aqua, AquaConfig, UiApp};
 use aqua_core::PointerKind;
-use aqua_ui::element::{Box as UiBox, Element, Text};
+use aqua_ui::element::{Container, Element, Text};
 use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::{
     application::{SectionViews, ShellApplication},
@@ -76,7 +76,7 @@ impl SectionViews for RefreshFixture {
         _: &ObservedWindowState,
     ) -> Result<Element, editor_aqua::shell::application::BuildError> {
         self.builds += 1;
-        Ok(UiBox::new().build())
+        Ok(Container::new().build())
     }
 
     fn refresh_sidebar(&self, _: &Shell, _: &mut UiApp, _: &ObservedWindowState) -> bool {
@@ -205,7 +205,7 @@ impl SectionViews for Fixture {
         _: &ObservedWindowState,
     ) -> Result<Element, editor_aqua::shell::application::BuildError> {
         self.builds.set(self.builds.get() + 1);
-        Ok(UiBox::new()
+        Ok(Container::new()
             .child(
                 Text::new("Search")
                     .build()
@@ -425,7 +425,7 @@ struct HoverFixture {
 fn hover_row(theme: &editor_aqua::ui::theme::ArtisanTheme, key: &str) -> Element {
     use editor_aqua::ui::kit::{Hover, live};
     live::track(
-        UiBox::new()
+        Container::new()
             .width(200.0)
             .height(40.0)
             .child(live::layer(Hover::Neutral, theme, 8.0, false))
@@ -442,7 +442,7 @@ impl SectionViews for HoverFixture {
         _: &ObservedWindowState,
     ) -> Result<Element, editor_aqua::shell::application::BuildError> {
         let theme = shell.preferences.theme();
-        Ok(UiBox::new()
+        Ok(Container::new()
             .width(200.0)
             .height(200.0)
             .layout("column")

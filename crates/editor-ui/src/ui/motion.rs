@@ -30,13 +30,11 @@ impl WorkingPulse {
                 if reduced_motion {
                     Vec::new()
                 } else {
-                    vec![DisplayItem::PushGpuiQuadPulse(
-                        aqua_core::scene::GpuiQuadPulse {
-                            start_ms: started.get().unwrap_or(0),
-                            period_ms: 1_600,
-                            min_opacity: 0.4,
-                        },
-                    )]
+                    vec![DisplayItem::PushQuadPulse(aqua_core::scene::QuadPulse {
+                        start_ms: started.get().unwrap_or(0),
+                        period_ms: 1_600,
+                        min_opacity: 0.4,
+                    })]
                 }
             })
             .build()
@@ -47,7 +45,7 @@ impl WorkingPulse {
                 if reduced_motion {
                     Vec::new()
                 } else {
-                    vec![DisplayItem::PopGpuiQuadPulse]
+                    vec![DisplayItem::PopQuadPulse]
                 }
             })
             .build()
@@ -58,7 +56,7 @@ impl WorkingPulse {
 
 pub(crate) fn pulsing(
     child: aqua_ui::element::Element,
-    pulse: aqua_core::scene::GpuiQuadPulse,
+    pulse: aqua_core::scene::QuadPulse,
     reduced_motion: bool,
 ) -> aqua_ui::element::Element {
     use aqua_core::DisplayItem;
@@ -72,12 +70,12 @@ pub(crate) fn pulsing(
     let edge = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let before = Canvas::new()
         .style(edge())
-        .on_paint(move |_| vec![DisplayItem::PushGpuiQuadPulse(pulse)])
+        .on_paint(move |_| vec![DisplayItem::PushQuadPulse(pulse)])
         .build()
         .exclude_from_hit_testing();
     let after = Canvas::new()
         .style(edge())
-        .on_paint(|_| vec![DisplayItem::PopGpuiQuadPulse])
+        .on_paint(|_| vec![DisplayItem::PopQuadPulse])
         .build()
         .exclude_from_hit_testing();
     Element::fragment(vec![before, child, after])

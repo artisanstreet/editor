@@ -1,7 +1,7 @@
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::geometry::{CornerRadii, Rect};
-use aqua_core::scene::GpuiShadowLayer;
-use aqua_core::{DisplayItem, GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop};
+use aqua_core::scene::HslaShadowLayer;
+use aqua_core::{BackgroundPaint, BackgroundStop, DisplayItem, GradientColorSpace};
 use aqua_ui::element::{Canvas, Element};
 use aqua_ui::style::Style;
 
@@ -59,26 +59,26 @@ impl Glass {
     }
 }
 
-fn stop(percentage: f32, color: Oklch) -> GpuiGradientStop {
-    GpuiGradientStop {
+fn stop(percentage: f32, color: Oklch) -> BackgroundStop {
+    BackgroundStop {
         percentage,
         color: color.to_reference_paint(),
     }
 }
 
-fn gradient(angle: f32, from: Oklch, to: Oklch, end: f32) -> GpuiBackground {
-    GpuiBackground::LinearGradient {
+fn gradient(angle: f32, from: Oklch, to: Oklch, end: f32) -> BackgroundPaint {
+    BackgroundPaint::LinearGradient {
         angle,
-        color_space: GpuiGradientColorSpace::Oklab,
+        color_space: GradientColorSpace::Oklab,
         stops: [stop(0.0, from), stop(end, to)],
     }
 }
 
 #[must_use]
-pub(crate) fn fills(theme: &ArtisanTheme, shade: Shade) -> [GpuiBackground; 3] {
+pub(crate) fn fills(theme: &ArtisanTheme, shade: Shade) -> [BackgroundPaint; 3] {
     let glass = Glass::of(theme, shade);
     [
-        GpuiBackground::Solid(glass.base.to_reference_paint()),
+        BackgroundPaint::Solid(glass.base.to_reference_paint()),
         gradient(145.0, glass.near, glass.far, 1.0),
         gradient(
             180.0,
@@ -98,10 +98,10 @@ pub(crate) fn rims(theme: &ArtisanTheme, shade: Shade) -> [(f32, Oklch); 2] {
 }
 
 fn rim(bounds: Rect, corners: CornerRadii, dy: f32, color: Oklch, inset: bool) -> DisplayItem {
-    DisplayItem::GpuiShadow {
+    DisplayItem::HslaShadow {
         bounds,
         corners,
-        layer: GpuiShadowLayer {
+        layer: HslaShadowLayer {
             dx: 0.0,
             dy,
             blur: 0.0,
@@ -126,7 +126,7 @@ pub(crate) fn paint(theme: &ArtisanTheme, shade: Shade, radius: f32) -> Element 
                 radius: BLUR,
                 corners,
             })
-            .chain(fills.iter().map(|background| DisplayItem::GpuiBackground {
+            .chain(fills.iter().map(|background| DisplayItem::BackgroundPaint {
                 bounds,
                 corners,
                 background: *background,

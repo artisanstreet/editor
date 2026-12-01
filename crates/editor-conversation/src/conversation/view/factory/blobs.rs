@@ -8,13 +8,12 @@ pub(crate) fn image_caption(
     theme: &editor_ui::theme::ArtisanTheme,
 ) -> aqua_ui::element::Element {
     use aqua_ui::style::Length;
-    aqua_ui::element::Box::new()
-        .layout("column")
+    aqua_ui::element::Container::column()
         .width(Length::Pct(100.0))
         .child(
             TextRole::Label
                 .text(theme, text.to_owned())
-                .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .wrap(true)
                 .build(),
         )
@@ -27,7 +26,7 @@ impl RowFactory {
         owner: &super::super::row_cache::RowOwner,
         item: &artisan_api::Item,
     ) -> Option<aqua_ui::element::Element> {
-        use aqua_ui::element::Box as UiBox;
+        use aqua_ui::element::Container;
         use aqua_ui::style::{Length, Style};
         let ItemKind::UserMessage { images, .. } = &item.kind else {
             return None;
@@ -35,7 +34,7 @@ impl RowFactory {
         if images.is_empty() {
             return None;
         }
-        let mut row = UiBox::new().layout("row").spaced(Space::S8).style(
+        let mut row = Container::row().spaced(Space::S8).style(
             Style::new()
                 .wrap(true)
                 .max_width(Length::Px(
@@ -62,7 +61,7 @@ impl RowFactory {
         width: f32,
     ) -> aqua_ui::element::Element {
         use aqua_core::image::ImageFit;
-        use aqua_ui::element::{Box as UiBox, Media};
+        use aqua_ui::element::{Container, Media};
         use aqua_ui::style::{Length, Style};
         use editor_core::host::BlobImage;
         use editor_ui::media_frame::MediaFrame;
@@ -114,8 +113,7 @@ impl RowFactory {
                         }
                     })
                     .build();
-                let column = UiBox::new()
-                    .layout("column")
+                let column = Container::column()
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0))
                     .style(
@@ -129,9 +127,7 @@ impl RowFactory {
                         .child(
                             TextRole::Caption
                                 .text(&self.theme, "Couldn't load".to_owned())
-                                .gpui_source_color(
-                                    self.theme.colors.text_muted.to_reference_text_color(),
-                                )
+                                .hsl_color(self.theme.colors.text_muted.to_reference_text_color())
                                 .build(),
                         )
                         .child(retry)
@@ -154,7 +150,7 @@ impl RowFactory {
                 }
             }
             _ if attachment.is_none() => MediaFrame::placeholder(&self.theme),
-            _ => UiBox::new()
+            _ => Container::new()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0))
                 .build(),
@@ -239,7 +235,7 @@ impl RowFactory {
         if attachment.is_some() {
             frame
         } else {
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().max_width(Length::Px(
                     editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,

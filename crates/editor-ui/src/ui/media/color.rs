@@ -48,14 +48,14 @@ const GAMUT_EPSILON: f64 = 1e-4;
 impl Color {
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "GPUI converts the clipped channels to f32 before HSL conversion"
+        reason = "HSL conversion uses single-precision clipped channels"
     )]
-    pub(crate) fn reference_paint(self) -> aqua_core::GpuiHsla {
+    pub(crate) fn reference_paint(self) -> aqua::style::Hsla {
         use palette::IntoColor;
         let c = self.clipped();
         let hsla: palette::Hsla =
             palette::Srgba::new(c.r as f32, c.g as f32, c.b as f32, c.alpha as f32).into_color();
-        aqua_core::GpuiHsla {
+        aqua::style::Hsla {
             h: hsla.hue.into_positive_degrees() / 360.0,
             s: hsla.saturation,
             l: hsla.lightness,

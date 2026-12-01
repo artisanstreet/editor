@@ -78,8 +78,9 @@ pub struct RowVisuals {
     pub dot: Option<aqua_ui::element::Element>,
 }
 
-pub(crate) type TruncatedText =
-    std::rc::Rc<dyn Fn(String, TextRole, aqua::GpuiTextColor, String) -> aqua_ui::element::Element>;
+pub(crate) type TruncatedText = std::rc::Rc<
+    dyn Fn(String, TextRole, aqua::style::HslTextColor, String) -> aqua_ui::element::Element,
+>;
 pub(crate) type WorkingPulse =
     std::rc::Rc<dyn Fn(aqua_ui::element::Element) -> aqua_ui::element::Element>;
 
@@ -88,14 +89,16 @@ pub(crate) type WorkingPulse =
     reason = "the thread state dot is a painted status mark, not chrome"
 )]
 fn state_dot(color: editor_ui::theme::Oklch) -> aqua_ui::element::Element {
-    aqua_ui::element::Box::new()
+    aqua_ui::element::Container::new()
         .width(STATE_DOT)
         .height(STATE_DOT)
         .radius(STATE_DOT / 2.0)
         .style(
             aqua_ui::style::Style::new()
                 .flex_shrink(0.0)
-                .gpui_background(aqua_core::GpuiBackground::Solid(color.to_reference_paint())),
+                .background_paint(aqua::style::BackgroundPaint::Solid(
+                    color.to_reference_paint(),
+                )),
         )
         .build()
 }
@@ -119,9 +122,8 @@ fn marked_text(
             color.alpha,
         ]
     };
-    let plain = |text: &str| {
-        aqua_text::StyledSpan::new(text, style.clone()).gpui_source_color(channels(color))
-    };
+    let plain =
+        |text: &str| aqua_text::StyledSpan::new(text, style.clone()).hsl_color(channels(color));
     let mut spans = Vec::new();
     let mut at = 0;
     for range in matched {
@@ -136,7 +138,7 @@ fn marked_text(
         }
         spans.push(
             aqua_text::StyledSpan::new(marked, style.clone())
-                .gpui_source_color(channels(POLAR_INK))
+                .hsl_color(channels(POLAR_INK))
                 .selection_background(),
         );
         at = range.end;
@@ -161,12 +163,11 @@ pub(crate) fn hit(
     data: &super::list::HitRow,
     activate: impl Fn() + 'static,
 ) -> aqua_ui::element::Element {
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use aqua_ui::style::{Length, Style};
     use editor_ui::kit::RowItem;
     let selector = format!("sidebar-hit-{}", data.item);
-    let body = UiBox::new()
-        .layout("column")
+    let body = Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(marked_text(
             theme,
@@ -179,7 +180,7 @@ pub(crate) fn hit(
         .child(
             TextRole::Caption
                 .text(theme, data.title.clone())
-                .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                 .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
                 .build(),
@@ -203,7 +204,7 @@ pub(crate) fn visual_factory(
     truncate: TruncatedText,
     pulse: WorkingPulse,
 ) -> super::view::ThreadVisualFactory {
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     let theme = *theme;
     std::rc::Rc::new(move |data, image, forge| {
         let title_color = if data.selected {
@@ -258,11 +259,11 @@ pub(crate) fn visual_factory(
             }
         });
         RowVisuals {
-            title: UiBox::new()
+            title: Container::new()
                 .width(aqua_ui::style::Length::Pct(100.0))
                 .child(title)
                 .build(),
-            subtitle: UiBox::new()
+            subtitle: Container::new()
                 .style(
                     aqua_ui::style::Style::new()
                         .flex_grow(1.0)
@@ -295,7 +296,7 @@ pub(crate) fn build(
     use aqua_core::{InputEvent, PointerButton};
     use aqua_ui::{
         AlignItems,
-        element::Box as UiBox,
+        element::Container,
         input::{
             CaptureRequest, DragPayload, DragRequest, EventPhase, InputKind, InputResponse,
             RoutedInput,
@@ -307,14 +308,13 @@ pub(crate) fn build(
     let open_host = host.clone();
     let open_thread = data.id.clone();
     let open = std::rc::Rc::clone(emit);
-    let body = UiBox::new()
-        .layout("column")
+    let body = Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(visuals.title)
         .children(match layout {
             super::geometry::ThreadLayout::Grouped => None,
             super::geometry::ThreadLayout::Standalone => Some(
-                UiBox::new()
+                Container::new()
                     .width(Length::Pct(100.0))
                     .spaced(Space::S4)
                     .style(
@@ -480,12 +480,12 @@ pub(crate) fn drag_preview(
 ) -> aqua_ui::element::Element {
     use aqua_ui::{
         AlignItems,
-        element::Box as UiBox,
+        element::Container,
         style::{Length, Style},
     };
     use editor_assets::AssetId;
     use editor_ui::kit::{Space, Spaced, Surface, TextRole, Tooltip};
-    let content = UiBox::new()
+    let content = Container::new()
         .spaced(Space::S8)
         .style(
             Style::new()
@@ -493,7 +493,7 @@ pub(crate) fn drag_preview(
                 .min_width(Length::Pct(0.0)),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_shrink(0.0))
                 .child(IconSize::Md.glyph(
                     AssetId::TABLER_MESSAGE_CIRCLE,

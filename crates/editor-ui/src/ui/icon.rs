@@ -2,7 +2,7 @@ use aqua_ui::element::Element;
 use editor_assets::AssetId;
 use std::sync::Arc;
 
-pub fn disclosure_chevron(fraction: f32, edge: f32, color: aqua_core::GpuiHsla) -> Element {
+pub fn disclosure_chevron(fraction: f32, edge: f32, color: aqua::style::Hsla) -> Element {
     let source: Arc<str> = editor_assets::get(AssetId::TABLER_CHEVRON_RIGHT)
         .source
         .into();
@@ -12,12 +12,12 @@ pub fn disclosure_chevron(fraction: f32, edge: f32, color: aqua_core::GpuiHsla) 
         .style(aqua_ui::style::Style::new().flex_shrink(0.0))
         .scroll_stable()
         .on_paint(move |bounds| {
-            vec![aqua_core::DisplayItem::GpuiTransformedSvg {
+            vec![aqua_core::DisplayItem::TransformedSvg {
                 bounds,
                 source: Arc::clone(&source),
                 tint: color,
                 opacity: 1.0,
-                transform: aqua_core::scene::GpuiSvgTransform {
+                transform: aqua_core::scene::SvgTransform {
                     rotation_radians: fraction * std::f32::consts::FRAC_PI_2,
                     ..Default::default()
                 },

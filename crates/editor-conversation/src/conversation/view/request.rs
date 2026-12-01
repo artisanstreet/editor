@@ -1,6 +1,6 @@
 use crate::conversation::adapter::Action;
 use crate::conversation::content::SourceField;
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{
     Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, ToolKind,
@@ -29,13 +29,12 @@ fn body(text: impl Into<String>, theme: &ArtisanTheme, muted: bool, mono: bool) 
     };
     field_role(mono)
         .text(theme, text.into())
-        .gpui_source_color(ink.to_reference_text_color())
+        .hsl_color(ink.to_reference_text_color())
         .build()
 }
 
 fn card(theme: &ArtisanTheme, title: &str, details: Element) -> Element {
-    let block = UiBox::new()
-        .layout("column")
+    let block = Container::column()
         .width(Length::Pct(100.0))
         .padded(RowKind::Form.pad().y)
         .spaced(Space::S8)
@@ -109,14 +108,12 @@ pub(crate) fn approval<E>(
     let Some(approval) = approval else {
         return Ok(None);
     };
-    let mut details = UiBox::new()
-        .layout("column")
+    let mut details = Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S8);
     match &approval.request {
         ApprovalRequest::Command { cwd, .. } => {
-            let command = UiBox::new()
-                .layout("row")
+            let command = Container::row()
                 .child(body("$ ", theme, false, true))
                 .child(source(SourceField::ApprovalCommand)?)
                 .build();
@@ -139,8 +136,7 @@ pub(crate) fn approval<E>(
         details = details.child(source(SourceField::ApprovalReason)?);
     }
     if item.status == Status::AwaitingUser {
-        let mut actions = UiBox::new()
-            .layout("row")
+        let mut actions = Container::row()
             .width(Length::Pct(100.0))
             .spaced(Space::S8)
             .style(Style::new().wrap(true));
@@ -218,8 +214,7 @@ pub(crate) fn question<E>(
     if answer_text.is_some() {
         return answered(item, questions).map(Some);
     }
-    let mut details = UiBox::new()
-        .layout("column")
+    let mut details = Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S8);
     match questions {
@@ -253,14 +248,13 @@ pub(crate) fn answered<E>(
     stored: impl FnOnce(&artisan_api::CollectionRef) -> Result<Element, E>,
     answer: impl FnOnce() -> Result<Element, E>,
 ) -> Result<Element, E> {
-    let mut asked = UiBox::new()
-        .layout("column")
+    let mut asked = Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S4)
         .style(
             Style::new()
                 .min_width(Length::Pct(0.0))
-                .gpui_source_text_color(theme.colors.text_muted.to_reference_text_color()),
+                .hsl_text_color(theme.colors.text_muted.to_reference_text_color()),
         );
     match questions {
         Collection::Inline(questions) => {
@@ -270,8 +264,7 @@ pub(crate) fn answered<E>(
         }
         Collection::Stored(reference) => asked = asked.child(stored(reference)?),
     }
-    let content = UiBox::new()
-        .layout("column")
+    let content = Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Pct(0.0)))
         .spaced(Space::S8)
@@ -285,8 +278,7 @@ pub(crate) fn answered<E>(
     )
     .answer()
     .build();
-    Ok(UiBox::new()
-        .layout("column")
+    Ok(Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().align(aqua_ui::AlignItems::END))
         .child(bubble)

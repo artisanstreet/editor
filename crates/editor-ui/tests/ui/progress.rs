@@ -5,7 +5,7 @@ use aqua_text::{SharedFonts, SharedRuns};
 fn the_progress_bar_exposes_its_numeric_progress() {
     let bar = bar(&ArtisanTheme::resolved(), 142.0, HEIGHT);
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| UiBox::new().child(bar).build()).unwrap();
+    app.mount(|_| Container::new().child(bar).build()).unwrap();
     app.set_viewport(200.0, 50.0, 1.0);
     app.build_frame().unwrap();
     let progress = app

@@ -7,7 +7,7 @@ use crate::ui::kit::{
 };
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::DisplayItem;
-use aqua_ui::element::{Box as UiBox, Canvas, Element, Scroll, Text};
+use aqua_ui::element::{Canvas, Container, Element, Scroll, Text};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use std::rc::Rc;
@@ -48,8 +48,7 @@ pub fn screen(theme: &ArtisanTheme, props: &Props<'_>) -> Element {
             )]
         }
     };
-    let card = UiBox::new()
-        .layout("column")
+    let card = Container::column()
         .width(WIDTH)
         .child(framed(
             theme,
@@ -61,8 +60,7 @@ pub fn screen(theme: &ArtisanTheme, props: &Props<'_>) -> Element {
         ))
         .build()
         .with_key("artisan-setup-card");
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .style(
             surface::frame(theme)
                 .width(Length::Pct(100.0))
@@ -88,8 +86,7 @@ fn heading(theme: &ArtisanTheme, setup: &Setup) -> Element {
             Job::Update { from } => ("Update Artisan Editor", format!("{from} to {version}")),
         },
     };
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .spaced(Space::S4)
         .style(
             Style::new()
@@ -105,15 +102,13 @@ fn heading(theme: &ArtisanTheme, setup: &Setup) -> Element {
 fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<Element> {
     let change = Rc::clone(&props.emit);
     let begin = Rc::clone(&props.emit);
-    let folder = UiBox::new()
-        .layout("column")
+    let folder = Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(wrapped(
             TextRole::Label.text(theme, choices.location().path().display().to_string()),
         ))
         .build();
-    let location = UiBox::new()
-        .layout("row")
+    let location = Container::row()
         .spaced(Space::S12)
         .style(Style::new().align(AlignItems::CENTER))
         .child(folder)
@@ -132,8 +127,7 @@ fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<E
         .build();
     let roomy = choices.machines().len() <= ROOMY_ROWS;
     let gap = if roomy { Space::S8 } else { Space::S4 };
-    let rows = UiBox::new()
-        .layout("column")
+    let rows = Container::column()
         .spaced(gap)
         .children(
             choices
@@ -167,8 +161,7 @@ fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<E
         .child(rows)
         .build()
         .with_key("artisan-setup-machines");
-    let install = UiBox::new()
-        .layout("row")
+    let install = Container::row()
         .style(Style::new().justify(JustifyContent::END))
         .child(
             Button::text(
@@ -181,8 +174,7 @@ fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<E
             .build(),
         )
         .build();
-    let machines = UiBox::new()
-        .layout("column")
+    let machines = Container::column()
         .spaced(Space::S8)
         .child(machines)
         .children(discovery(theme, props, choices.discovery()))
@@ -230,8 +222,7 @@ fn discovery(theme: &ArtisanTheme, props: &Props<'_>, discovery: &Discovery) -> 
 }
 
 fn section(theme: &ArtisanTheme, label: &str, content: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .spaced(Space::S8)
         .child(muted(theme, TextRole::Caption, label))
         .child(content)
@@ -253,7 +244,7 @@ fn machine_row(
         Row::ListItem(Density::Regular)
     };
     let radius = Radius::Field.px();
-    let face = UiBox::new()
+    let face = Container::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .child(key_face(theme, radius, row.height(theme)))
         .build()
@@ -320,7 +311,7 @@ fn picture(svg: String, size: IconSize) -> Element {
                 .flex_shrink(0.0),
         )
         .on_paint(move |bounds| {
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds,
                 source: Arc::clone(&source),
                 tint: None,
@@ -354,14 +345,12 @@ fn stopping(theme: &ArtisanTheme, props: &Props<'_>) -> Element {
 }
 
 fn progress(theme: &ArtisanTheme, props: &Props<'_>, title: &str, detail: &str) -> Element {
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .spaced(Space::S12)
         .style(Style::new().align(AlignItems::START))
         .child(spinner(theme, props.reduced_motion))
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .spaced(Space::S4)
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(wrapped(TextRole::LabelStrong.text(theme, title)))
@@ -408,7 +397,7 @@ fn muted(theme: &ArtisanTheme, role: TextRole, words: &str) -> Element {
 }
 
 fn colored(text: Text, color: Oklch) -> Element {
-    wrapped(text.gpui_source_color(color.to_reference_text_color()))
+    wrapped(text.hsl_color(color.to_reference_text_color()))
 }
 
 fn wrapped(text: Text) -> Element {

@@ -86,16 +86,14 @@ impl MountedBody {
     fn render(&mut self) {
         self.invalidated.set(false);
         let theme = &self.theme;
-        let glyph: GlyphFactory = Rc::new(|_, _, _| ui::Box::new().build());
+        let glyph: GlyphFactory = Rc::new(|_, _, _| ui::Container::new().build());
         let flag = Rc::clone(&self.invalidated);
         let invalidate: Rc<dyn Fn()> = Rc::new(move || flag.set(true));
         let rows = self
             .presenter
             .projected_count()
             .expect("invariant: the body was prepared before it renders");
-        let mut column = ui::Box::new()
-            .layout("column")
-            .style(Style::new().width(Length::Pct(100.0)));
+        let mut column = ui::Container::column().style(Style::new().width(Length::Pct(100.0)));
         for row in 0..rows {
             let drawn = self
                 .presenter

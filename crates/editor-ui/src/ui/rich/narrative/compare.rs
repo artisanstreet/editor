@@ -70,7 +70,7 @@ impl CompareState {
     }
 }
 
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, aqua_core::GpuiHsla) -> Element>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, aqua::style::Hsla) -> Element>;
 
 #[expect(
     clippy::too_many_arguments,
@@ -92,7 +92,7 @@ fn cell(
         reason = "comparison is limited to sixteen options"
     )]
     let width = 76.0 / count as f32;
-    let mut cell = ui::Box::new().padded(Space::S8).style(
+    let mut cell = ui::Container::new().padded(Space::S8).style(
         Style::new()
             .width(Length::Pct(width))
             .min_width(Length::Px(0.0)),
@@ -118,7 +118,7 @@ fn cell(
 }
 
 fn criterion(theme: &ArtisanTheme, label: &str) -> Element {
-    ui::Box::new()
+    ui::Container::new()
         .padded(Space::S8)
         .style(Style::new().width(Length::Pct(24.0)).flex_shrink(0.0))
         .child(text(theme, label, TextRole::Label, theme.colors.text_muted))
@@ -155,8 +155,7 @@ impl Compare {
             reason = "comparison is limited to sixteen options"
         )]
         let minimum = (count as f32).mul_add(96.0, 128.0);
-        let mut header = ui::Box::new()
-            .layout("row")
+        let mut header = ui::Container::row()
             .style(Style::new().align(aqua_ui::AlignItems::END))
             .child(criterion(&theme, ""));
         for (column, option) in self.0.options.iter().enumerate() {
@@ -166,7 +165,7 @@ impl Compare {
             } else {
                 theme.colors.text
             };
-            let mut content = ui::Box::new().layout("column");
+            let mut content = ui::Container::column();
             if recommended {
                 content = content.child(text(&theme, "Recommended", TextRole::Caption, color));
             }
@@ -211,7 +210,7 @@ impl Compare {
                             .min_width(Length::Px(minimum)),
                     )
                     .on_paint(move |bounds| {
-                        vec![DisplayItem::GpuiBorder {
+                        vec![DisplayItem::HslaBorder {
                             bounds,
                             corners: CornerRadii::uniform(0.0),
                             widths: Insets {
@@ -251,8 +250,7 @@ impl Compare {
         let table = ui::Scroll::new()
             .width(Length::Pct(100.0))
             .child(
-                ui::Box::new()
-                    .layout("column")
+                ui::Container::column()
                     .style(
                         Style::new()
                             .width(Length::Pct(100.0))
@@ -271,7 +269,7 @@ impl Compare {
         }
         let state = states;
         let key = id.to_owned();
-        let mut root = ui::Box::new()
+        let mut root = ui::Container::new()
             .width(Length::Pct(100.0))
             .child(table)
             .build()

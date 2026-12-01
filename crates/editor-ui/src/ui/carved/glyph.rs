@@ -90,7 +90,7 @@ pub fn glyph(icon: Icon, edge: f32, color: Oklch) -> Element {
         .style(Style::new().flex_shrink(0.0))
         .scroll_stable()
         .on_paint(move |bounds| {
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds,
                 source: Arc::clone(&source),
                 tint: Some(tint),

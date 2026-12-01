@@ -64,7 +64,7 @@ impl EditorMetrics {
                 } else {
                     theme.typography.tracking_em
                 }),
-                gpui_source_color: Some([
+                hsl_color: Some([
                     source_color.hue_degrees,
                     source_color.saturation,
                     source_color.lightness,
@@ -107,9 +107,9 @@ impl EditorMetrics {
         }
     }
 
-    pub(crate) fn gpui_text_appearance(theme: &ArtisanTheme) -> aqua_ui::tree::GpuiTextAppearance {
+    pub(crate) fn hsl_text_appearance(theme: &ArtisanTheme) -> aqua_ui::tree::HslTextAppearance {
         let foreground = theme.colors.text.to_reference_paint();
-        aqua_ui::tree::GpuiTextAppearance {
+        aqua_ui::tree::HslTextAppearance {
             selection: crate::ui::chrome::card::polar_selection(),
             caret: theme.colors.text_muted.to_reference_paint(),
             caret_width: 1.0,

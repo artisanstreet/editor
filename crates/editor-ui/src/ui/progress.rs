@@ -1,9 +1,7 @@
 use crate::ui::theme::{ArtisanTheme, Opacity, RadiusStep, RadiusTokens};
-use aqua_core::{
-    GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, NumericRangeSemantics, Role,
-};
-use aqua_ui::element::{Box as UiBox, Element};
-use aqua_ui::style::{GpuiShadowLayer, Length, Style};
+use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace, NumericRangeSemantics, Role};
+use aqua_ui::element::{Container, Element};
+use aqua_ui::style::{HslaShadowLayer, Length, Style};
 
 pub const HEIGHT: f32 = 6.0;
 
@@ -35,27 +33,27 @@ impl Tone {
 pub fn bar(theme: &ArtisanTheme, percent: f64, height: f32) -> Element {
     let percent = percent.clamp(0.0, 100.0);
     let fill = match Tone::of(percent) {
-        Tone::Normal => GpuiBackground::LinearGradient {
+        Tone::Normal => BackgroundPaint::LinearGradient {
             angle: 90.0,
-            color_space: GpuiGradientColorSpace::Srgb,
+            color_space: GradientColorSpace::Srgb,
             stops: [
-                GpuiGradientStop {
+                BackgroundStop {
                     percentage: 0.0,
                     color: theme.colors.action_bottom.to_reference_paint(),
                 },
-                GpuiGradientStop {
+                BackgroundStop {
                     percentage: 1.0,
                     color: theme.colors.action_top.to_reference_paint(),
                 },
             ],
         },
         Tone::Warning => {
-            GpuiBackground::Solid(theme.colors.banner_warning.text.to_reference_paint())
+            BackgroundPaint::Solid(theme.colors.banner_warning.text.to_reference_paint())
         }
-        Tone::Danger => GpuiBackground::Solid(theme.colors.banner_error.text.to_reference_paint()),
+        Tone::Danger => BackgroundPaint::Solid(theme.colors.banner_error.text.to_reference_paint()),
     };
     let radius = RadiusTokens::value(RadiusStep::Xs);
-    let hairline = |color: crate::ui::theme::Oklch| GpuiShadowLayer {
+    let hairline = |color: crate::ui::theme::Oklch| HslaShadowLayer {
         dx: 0.0,
         dy: 0.0,
         blur: 0.0,
@@ -63,31 +61,31 @@ pub fn bar(theme: &ArtisanTheme, percent: f64, height: f32) -> Element {
         inset: true,
         color: color.to_reference_paint(),
     };
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(height)
         .radius(radius)
         .clip(true)
         .style(
             Style::new()
-                .gpui_background(GpuiBackground::Solid(
+                .background_paint(BackgroundPaint::Solid(
                     theme
                         .colors
                         .text
                         .at(Opacity::MeterTrack)
                         .to_reference_paint(),
                 ))
-                .gpui_shadows(vec![hairline(theme.colors.text.at(Opacity::GlassBorder))]),
+                .hsla_shadows(vec![hairline(theme.colors.text.at(Opacity::GlassBorder))]),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(percent as f32))
                 .height(Length::Pct(100.0))
                 .radius(radius)
                 .style(
                     Style::new()
-                        .gpui_background(fill)
-                        .gpui_shadows(vec![hairline(theme.colors.text.at(Opacity::GlassBorder))]),
+                        .background_paint(fill)
+                        .hsla_shadows(vec![hairline(theme.colors.text.at(Opacity::GlassBorder))]),
                 )
                 .build(),
         )

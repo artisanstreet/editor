@@ -158,10 +158,10 @@ fn a_horizontal_gesture_still_cancels_the_glide() {
 }
 
 fn model_list(scroll: f32) -> aqua_ui::element::Element {
-    let mut rows = aqua_ui::element::Box::new().layout("column").gap(3.0);
+    let mut rows = aqua_ui::element::Container::column().gap(3.0);
     for _ in 0..30 {
         rows = rows.child(
-            aqua_ui::element::Box::new()
+            aqua_ui::element::Container::new()
                 .style(
                     aqua_ui::style::Style::new()
                         .height(aqua_ui::style::px(36.0))
@@ -206,17 +206,17 @@ fn a_model_list_keeps_its_wheel_position_when_the_menu_rebuilds() {
 
 #[test]
 fn repainting_a_keyed_loader_advances_it_without_touching_its_ancestors() {
-    use aqua_ui::element::{Box as UiBox, Canvas};
+    use aqua_ui::element::{Canvas, Container};
     use std::{cell::Cell, rc::Rc};
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     let paints = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&paints);
     app.mount(move |_| {
-        UiBox::new()
+        Container::new()
             .width(200.0)
             .height(200.0)
             .child(
-                UiBox::new()
+                Container::new()
                     .child(
                         Canvas::new()
                             .width(50.0)

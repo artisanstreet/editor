@@ -1,8 +1,8 @@
 use crate::ui::kit::{IconSize, Radius};
 use crate::ui::theme::Oklch;
 use aqua::images::ImageHandle;
-use aqua_core::{GpuiHsla, ImageRef, image::ImageFit};
-use aqua_ui::element::{Box as UiBox, Element, Media};
+use aqua_core::{Hsla, ImageRef, image::ImageFit};
+use aqua_ui::element::{Container, Element, Media};
 use aqua_ui::style::Style;
 use artisan_api::{ProjectId, ProjectRepository};
 use editor_assets::AssetId;
@@ -47,7 +47,7 @@ pub fn project_mark(
     image: Option<Arc<ImageHandle>>,
     forge: &Forge,
     size: IconSize,
-    tint: GpuiHsla,
+    tint: Hsla,
 ) -> Element {
     if let Some(image) = image {
         return Media::new(ImageRef::with_lease(image.id(), image))
@@ -78,7 +78,7 @@ impl Mark {
     }
 
     pub fn view(&self, tint: Oklch) -> Element {
-        UiBox::new()
+        Container::new()
             .width(ICON.px())
             .height(ICON.px())
             .style(Style::new().flex_shrink(0.0))

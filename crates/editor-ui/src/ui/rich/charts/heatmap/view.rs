@@ -5,7 +5,7 @@ use crate::ui::rich::charts::scale::{f32_of, f32_of_count, f64_of, reading};
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
 use crate::ui::rich::kit::{diverging_color, sequential_color};
 use crate::ui::theme::{ArtisanTheme, Oklch, RadiusStep, RadiusTokens};
-use aqua_core::{GpuiBackground, InputEvent, Insets, NamedKey};
+use aqua_core::{BackgroundPaint, InputEvent, Insets, NamedKey};
 use aqua_text::FontWeight;
 use aqua_ui::collection::List;
 use aqua_ui::element::{Element, ui};
@@ -25,7 +25,7 @@ pub(crate) enum TextRole {
 pub(crate) type TextFactory = Rc<dyn Fn(TextRole, &str, f32, f32, FontWeight, Oklch) -> Element>;
 pub(crate) type EmptyFactory = Rc<dyn Fn(&str) -> Element>;
 pub(crate) type ReadoutFactory = Rc<dyn Fn(f32, &str, &str) -> Element>;
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, aqua_core::GpuiHsla) -> Element>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, aqua::style::Hsla) -> Element>;
 pub(crate) type EnvelopeTextFactory = Rc<dyn Fn(&str, crate::ui::kit::TextRole, Oklch) -> Element>;
 
 pub(crate) fn envelope(
@@ -37,13 +37,13 @@ pub(crate) fn envelope(
     text: &EnvelopeTextFactory,
 ) -> Element {
     use crate::ui::kit::{Spaced, TextRole as Type};
-    let mut body = ui::Box::new().layout("column").spaced(Space::S12).style(
+    let mut body = ui::Container::column().spaced(Space::S12).style(
         Style::new()
             .width(Length::Pct(100.0))
             .min_width(Length::Px(0.0)),
     );
     if title.is_some() || subtitle.is_some() {
-        let mut heading = ui::Box::new().layout("column").spaced(Space::S2);
+        let mut heading = ui::Container::column().spaced(Space::S2);
         if let Some(title) = title {
             heading = heading.child(text(title, Type::Title, theme.colors.text));
         }
@@ -226,7 +226,7 @@ impl Heatmap {
                 let leave_key = row_id.clone();
                 let leave_invalidate = Rc::clone(&row_invalidate);
                 let content = row_canvas(&model, &theme, row, selected, probe);
-                let plot = ui::Box::new()
+                let plot = ui::Container::new()
                     .style(
                         Style::new()
                             .flex_grow(1.0)
@@ -253,15 +253,14 @@ impl Heatmap {
                             leave_invalidate();
                         }
                     });
-                ui::Box::new()
-                    .layout("row")
+                ui::Container::row()
                     .style(
                         Style::new()
                             .width(Length::Pct(100.0))
                             .height(Length::Px(height)),
                     )
                     .child(
-                        ui::Box::new()
+                        ui::Container::new()
                             .style(
                                 Style::new()
                                     .width(Length::Px(96.0))
@@ -300,7 +299,7 @@ impl Heatmap {
             let at = f32_of((f64_of(column) + 0.5) / f64_of(columns));
             let left = width * at - 44.0;
             ticks = ticks.child(
-                ui::Box::new()
+                ui::Container::new()
                     .style(
                         Style::new()
                             .absolute_at(Some(left), Some(0.0), None, None)
@@ -319,12 +318,11 @@ impl Heatmap {
             );
         }
         let plot_probe = plot;
-        let mut content = ui::Box::new()
-            .layout("column")
+        let mut content = ui::Container::column()
             .width(Length::Pct(100.0))
             .child(list)
             .child(
-                ui::Box::new()
+                ui::Container::new()
                     .style(Style::new().padding_insets(Insets {
                         left: 96.0,
                         ..Insets::default()
@@ -389,9 +387,7 @@ impl Heatmap {
                 reading(self.reach, self.unit.as_deref()),
             ),
         };
-        let mut stops = ui::Box::new()
-            .layout("row")
-            .style(Style::new().gap(Space::S2.px()));
+        let mut stops = ui::Container::row().style(Style::new().gap(Space::S2.px()));
         for step in 0..count {
             let t = f32_of(f64_of(step) / f64_of(count - 1));
             let color = match self.scale {
@@ -399,19 +395,18 @@ impl Heatmap {
                 Scale::Diverging => diverging_color(&theme, t * 2.0 - 1.0),
             };
             stops = stops.child(
-                ui::Box::new()
+                ui::Container::new()
                     .style(
                         Style::new()
                             .width(Length::Px(10.0))
                             .height(Length::Px(10.0))
-                            .gpui_background(GpuiBackground::Solid(color.to_reference_paint())),
+                            .background_paint(BackgroundPaint::Solid(color.to_reference_paint())),
                     )
                     .radius(RadiusTokens::value(RadiusStep::X2s))
                     .build(),
             );
         }
-        let ramp = ui::Box::new()
-            .layout("row")
+        let ramp = ui::Container::row()
             .style(
                 Style::new()
                     .gap(Space::S8.px())
@@ -439,8 +434,7 @@ impl Heatmap {
                 theme.colors.text_muted,
             ))
             .build();
-        ui::Box::new()
-            .layout("column")
+        ui::Container::column()
             .style(Style::new().width(Length::Pct(100.0)).gap(Space::S8.px()))
             .child(navigation)
             .child(ramp)

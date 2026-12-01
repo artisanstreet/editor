@@ -186,7 +186,7 @@ impl PreparedInline {
             if run.style.cell == InlineCell::MentionGlyph {
                 spans.push(
                     StyledSpan::new(slice(&self.source.text, run.range.clone()), style)
-                        .gpui_source_color([0.0, 0.0, 0.0, 0.0])
+                        .hsl_color([0.0, 0.0, 0.0, 0.0])
                         .inline_cell(crate::ui::text::tokens::MENTION_GLYPH_CELL_PX)
                         .expect("invariant: a mention sigil is one grapheme in a fixed cell"),
                 );
@@ -237,7 +237,7 @@ impl PreparedInline {
 
 fn styled_span(text: &str, style: TextStyle, color: Oklch) -> StyledSpan {
     let color = color.to_reference_text_color();
-    StyledSpan::new(text, style).gpui_source_color([
+    StyledSpan::new(text, style).hsl_color([
         color.hue_degrees,
         color.saturation,
         color.lightness,
@@ -443,7 +443,7 @@ pub(crate) fn raw_leaf(
     let text: Arc<str> = Arc::from(raw);
     let element = ui::Text::new(raw.to_owned())
         .text_style(style.clone())
-        .gpui_source_color(color.to_reference_text_color())
+        .hsl_color(color.to_reference_text_color())
         .spans(vec![styled_span(raw, style, color)])
         .wrap(true)
         .selection_source_in(
@@ -545,7 +545,7 @@ pub(crate) fn interactive_leaf(
     body: BodyContext<'_>,
     leaf: LeafSource,
     kind: LeafKind,
-    opacity: Vec<aqua_core::scene::GpuiTextOpacityRange>,
+    opacity: Vec<aqua_core::scene::TextOpacityRange>,
 ) -> Result<ProseLeaf, LeafError> {
     let BodyContext { theme, tone, .. } = body;
     let LeafSource {
@@ -663,9 +663,9 @@ pub(crate) fn interactive_leaf(
     };
     let mut element = ui::Text::new(source.text.to_string())
         .text_style(base)
-        .gpui_source_color(base_color.to_reference_text_color())
+        .hsl_color(base_color.to_reference_text_color())
         .spans(styled)
-        .gpui_text_opacity(opacity)
+        .text_opacity(opacity)
         .inline_paints(paints)
         .wrap(true)
         .interaction_ranges(interactions)
@@ -778,7 +778,7 @@ pub fn prose_leaf(
     let span = styled_span(&text, style.clone(), color);
     let mut element = ui::Text::new(text.to_string())
         .text_style(style)
-        .gpui_source_color(color.to_reference_text_color())
+        .hsl_color(color.to_reference_text_color())
         .spans(vec![span])
         .wrap(true)
         .selection_source_in(

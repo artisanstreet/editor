@@ -3,7 +3,7 @@ use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of, f64_of, index_of, percent};
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
 use crate::ui::theme::{ArtisanTheme, Opacity};
-use aqua_core::{CursorIcon, GpuiHsla, InputEvent, NamedKey};
+use aqua_core::{CursorIcon, Hsla, InputEvent, NamedKey};
 use aqua_ui::element::{Element, ui};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 pub(crate) type FrameFactory = Rc<dyn Fn(Element, &str, &str) -> Element>;
-pub(crate) type PlotLabelFactory = Rc<dyn Fn(f32, f32, &str, GpuiHsla) -> Element>;
-pub(crate) type ReadoutFactory = Rc<dyn Fn(f32, &str, &str, &str, GpuiHsla) -> Element>;
+pub(crate) type PlotLabelFactory = Rc<dyn Fn(f32, f32, &str, Hsla) -> Element>;
+pub(crate) type ReadoutFactory = Rc<dyn Fn(f32, &str, &str, &str, Hsla) -> Element>;
 pub(crate) type EmptyFactory = Rc<dyn Fn(&str) -> Element>;
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, GpuiHsla) -> Element>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, Hsla) -> Element>;
 
 struct Entry {
     hover: Option<f64>,
@@ -227,7 +227,7 @@ impl Concentration {
             ),
             theme.colors.text.to_reference_paint(),
         );
-        let mut plot = ui::Box::new()
+        let mut plot = ui::Container::new()
             .style(
                 Style::new()
                     .absolute_at(Some(0.0), Some(0.0), None, None)
@@ -286,7 +286,7 @@ impl Concentration {
         let keyboard = states;
         let key = id.to_owned();
         let nav = navigation_group(
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .width(Length::Pct(100.0))

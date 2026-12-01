@@ -1,4 +1,4 @@
-use aqua_core::{GpuiHsla, Rect};
+use aqua_core::{Hsla, Rect};
 use divan::Bencher;
 use editor_ui::rich::charts::scene::{Clip, Scene, Shape};
 
@@ -6,7 +6,7 @@ const SERIES: usize = 6;
 const POINTS: usize = 2_000;
 
 fn shapes() -> Vec<Shape> {
-    let color = GpuiHsla {
+    let color = Hsla {
         h: 0.6,
         s: 0.5,
         l: 0.5,

@@ -50,7 +50,7 @@ pub(crate) fn activatable(
         .with_key(activation.key)
         .role(Role::Button)
         .aria_label(activation.label)
-        .gpui_keyboard_activation()
+        .keyboard_activation()
         .disabled(activation.disabled)
         .focusable(!activation.disabled);
     let element = match activation.debug_selector {

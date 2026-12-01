@@ -71,7 +71,7 @@ fn compaction_completes_entrance_and_plays_checkpoint_after_settling() {
 )]
 fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::{Box as UiBox, Key};
+    use aqua_ui::element::{Container, Key};
     use aqua_ui::style::{Length, Style};
     use editor_aqua::conversation::fold::RowKey;
     use editor_aqua::conversation::view::motion::RowMotion;
@@ -90,7 +90,7 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
     let notification = Rc::clone(&invalidated);
     let element = first
         .wrap(
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(Length::Px(120.0))
@@ -103,7 +103,7 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
         .with_key("entrance-test");
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.set_viewport(300.0, 200.0, 128.0);
-    app.tree_mut().set_gpui_layout_scale(Some(128.0));
+    app.tree_mut().set_layout_pixel_scale(Some(128.0));
     app.mount(|_| element).unwrap();
     app.layout().unwrap();
     app.build_frame().unwrap();
@@ -121,7 +121,7 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
     assert!(halfway.settling());
     let element = halfway
         .wrap(
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(Length::Px(120.0))
@@ -134,7 +134,7 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
         .with_key("entrance-test");
     let mut next = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     next.set_viewport(300.0, 200.0, 128.0);
-    next.tree_mut().set_gpui_layout_scale(Some(128.0));
+    next.tree_mut().set_layout_pixel_scale(Some(128.0));
     next.mount(|_| element).unwrap();
     next.layout().unwrap();
     let hash = aqua_ui::tree::hash_key(Key::from("entrance-test"));
@@ -168,7 +168,7 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
         )
         .unwrap()
         .wrap(
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(Length::Px(120.0))
@@ -179,8 +179,7 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
             Rc::new(|| {}),
         )
         .with_key("entrance-scaled");
-    let root = UiBox::new()
-        .layout("column")
+    let root = Container::column()
         .style(
             Style::new()
                 .width(Length::Px(300.0))
@@ -190,7 +189,7 @@ fn work_entrance_measures_unclipped_content_and_restarts_only_after_eviction() {
         .build();
     let mut scaled = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     scaled.set_viewport(300.0, 200.0, scale);
-    scaled.tree_mut().set_gpui_layout_scale(Some(scale));
+    scaled.tree_mut().set_layout_pixel_scale(Some(scale));
     scaled.mount(|_| root).unwrap();
     scaled.layout().unwrap();
     let hash = aqua_ui::tree::hash_key(Key::from("entrance-scaled"));
@@ -452,7 +451,7 @@ fn images_fade_in_when_they_finish_loading_but_not_when_cached() {
 #[test]
 fn a_sticker_plays_on_paint_without_rebuilding_the_transcript() {
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use editor_aqua::conversation::fold::RowKey;
     use editor_aqua::conversation::view::motion::RowMotion;
     use editor_aqua::ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
@@ -471,14 +470,14 @@ fn a_sticker_plays_on_paint_without_rebuilding_the_transcript() {
     app.set_viewport(400.0, 200.0, 1.0);
     app.advance_clock(1.0);
     app.mount(move |_| {
-        UiBox::new()
+        Container::new()
             .width(400.0)
             .height(200.0)
             .child(
                 ChatBubbleSegment::new(
                     ArtisanTheme::resolved(),
                     SegmentPosition::Single,
-                    UiBox::new().width(200.0).height(40.0).build(),
+                    Container::new().width(200.0).height(40.0).build(),
                 )
                 .sticker(Some(sticker))
                 .build()
@@ -508,5 +507,5 @@ fn a_sticker_plays_on_paint_without_rebuilding_the_transcript() {
     let rest = paint(&app);
     assert_eq!(rest.opacity, None);
     assert_eq!(rest.transform, None);
-    assert_eq!(rest.gpui_shadows.len(), lifted.gpui_shadows.len() - 1);
+    assert_eq!(rest.hsla_shadows.len(), lifted.hsla_shadows.len() - 1);
 }

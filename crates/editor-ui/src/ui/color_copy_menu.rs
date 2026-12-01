@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
 
 use aqua_core::{InputEvent, Key as InputKey, NamedKey, NodeId, Role};
 use aqua_ui::{
-    element::{Box as UiBox, Element, Key},
+    element::{Container, Element, Key},
     overlay::OverlayId,
     style::{Axis, Length, Style},
     tree::hash_key,
@@ -38,13 +38,13 @@ impl Panel {
     fn rows(&self) -> Element {
         let theme = self.theme;
         let mut rows =
-            UiBox::new().style(Style::new().axis(Axis::Column).min_width(Length::Px(160.0)));
+            Container::new().style(Style::new().axis(Axis::Column).min_width(Length::Px(160.0)));
         for (index, entry) in self.menu.entries.iter().enumerate() {
             let kind = entry.kind;
             if index > 0 && self.menu.entries[index - 1].kind != kind {
                 rows = rows.child(Divider::Rule.build(&theme, Surface::Menu.padding_px()));
             }
-            let icon = UiBox::new()
+            let icon = Container::new()
                 .width(IconSize::Md.px())
                 .height(IconSize::Md.px())
                 .style(Style::new().flex_shrink(0.0));

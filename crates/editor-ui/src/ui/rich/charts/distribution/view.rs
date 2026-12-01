@@ -7,7 +7,7 @@ use crate::ui::rich::charts::scale::{
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
 use crate::ui::slider::{Slider, SliderRange, SliderState};
 use crate::ui::theme::{ArtisanTheme, Opacity};
-use aqua_core::{GpuiBackground, GpuiHsla, InputEvent, Insets, NamedKey};
+use aqua_core::{BackgroundPaint, Hsla, InputEvent, Insets, NamedKey};
 use aqua_text::FontWeight;
 use aqua_ui::collection::List;
 use aqua_ui::element::{Element, ui};
@@ -25,7 +25,7 @@ pub(crate) struct Tick {
 }
 #[derive(Clone)]
 pub(crate) struct ReadoutRow {
-    pub color: Option<GpuiHsla>,
+    pub color: Option<Hsla>,
     pub label: String,
     pub value: String,
 }
@@ -39,13 +39,13 @@ pub(crate) struct PlotFrame {
 }
 pub(crate) type FrameFactory = Rc<dyn Fn(Element, PlotFrame) -> Element>;
 pub(crate) type ReadoutFactory = Rc<dyn Fn(f32, &str, Vec<ReadoutRow>) -> Element>;
-pub(crate) type PlotLabelFactory = Rc<dyn Fn(f32, f32, &str, GpuiHsla) -> Element>;
-pub(crate) type LegendFactory = Rc<dyn Fn(Vec<(String, GpuiHsla)>) -> Element>;
+pub(crate) type PlotLabelFactory = Rc<dyn Fn(f32, f32, &str, Hsla) -> Element>;
+pub(crate) type LegendFactory = Rc<dyn Fn(Vec<(String, Hsla)>) -> Element>;
 pub(crate) type TextFactory =
     Rc<dyn Fn(&str, f32, f32, FontWeight, crate::ui::theme::Oklch, bool) -> Element>;
 pub(crate) type EmptyFactory = Rc<dyn Fn(&str) -> Element>;
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, GpuiHsla) -> Element>;
-pub(crate) type HoverFill = Rc<dyn Fn() -> GpuiBackground>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, Hsla) -> Element>;
+pub(crate) type HoverFill = Rc<dyn Fn() -> BackgroundPaint>;
 pub(crate) type TickStripFactory = Rc<dyn Fn(Vec<Tick>) -> Element>;
 
 struct Entry {
@@ -160,7 +160,7 @@ impl DistributionState {
         self.0.borrow_mut().remove(id);
     }
 }
-fn line(points: Vec<(f32, f32)>, width: f32, color: GpuiHsla, dash: bool) -> Shape {
+fn line(points: Vec<(f32, f32)>, width: f32, color: Hsla, dash: bool) -> Shape {
     Shape::Line {
         points,
         width,
@@ -180,7 +180,7 @@ fn ticks(domain: Domain, width: f32) -> Vec<Tick> {
         })
         .collect()
 }
-fn box_shapes(summary: &Summary, domain: Domain, color: GpuiHsla, fill: GpuiHsla) -> Vec<Shape> {
+fn box_shapes(summary: &Summary, domain: Domain, color: Hsla, fill: Hsla) -> Vec<Shape> {
     let (lo, hi) = (
         domain.fraction(summary.whiskers.0),
         domain.fraction(summary.whiskers.1),
@@ -446,7 +446,7 @@ pub(crate) fn view(
     let at = domain.fraction(threshold);
     let warning = theme.colors.banner_warning.text.to_reference_paint();
     shapes.push(line(vec![(at, 0.0), (at, 1.0)], 1.5, warning, true));
-    let mut plot = ui::Box::new()
+    let mut plot = ui::Container::new()
         .style(
             Style::new()
                 .absolute_at(Some(0.0), Some(0.0), None, None)
@@ -518,9 +518,8 @@ pub(crate) fn view(
             height: 240.0,
         },
     );
-    let mut root = ui::Box::new()
-        .layout("column")
-        .style(Style::new().width(Length::Pct(100.0)).gap(Space::S8.px()));
+    let mut root =
+        ui::Container::column().style(Style::new().width(Length::Pct(100.0)).gap(Space::S8.px()));
     if data.samples.len() > 1 {
         root = root.child((services.legend)(
             data.samples
@@ -583,7 +582,7 @@ fn navigation(
     count: usize,
     selection: Option<String>,
     states: DistributionState,
-    ring: GpuiHsla,
+    ring: Hsla,
     frame: &NavigationFrame,
     invalidate: Rc<dyn Fn()>,
 ) -> Element {
@@ -596,7 +595,7 @@ fn navigation(
         .as_ref()
         .map_or_else(|| prefix.to_owned(), |s| format!("{prefix} {s}"));
     let key = id.to_owned();
-    let mut wrapper = ui::Box::new().width(Length::Pct(100.0));
+    let mut wrapper = ui::Container::new().width(Length::Pct(100.0));
     if mode != Mode::Box {
         wrapper = wrapper.height(Length::Pct(100.0));
     }
@@ -688,7 +687,7 @@ fn boxes(
                         .to_reference_paint(),
                 ));
             }
-            let label = ui::Box::new()
+            let label = ui::Container::new()
                 .style(
                     Style::new()
                         .width(Length::Pct(25.0))
@@ -708,7 +707,7 @@ fn boxes(
                     false,
                 ))
                 .build();
-            let plot = ui::Box::new()
+            let plot = ui::Container::new()
                 .style(
                     Style::new()
                         .flex_grow(1.0)
@@ -720,8 +719,7 @@ fn boxes(
             let state = row_states.clone();
             let key = row_id.clone();
             let invalidate = Rc::clone(&row_invalidate);
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .style(
                     Style::new()
                         .width(Length::Pct(100.0))
@@ -753,17 +751,15 @@ fn boxes(
         })
         .build()
         .with_key(format!("{id}-rows-{reset}"));
-    let mut content = ui::Box::new()
-        .layout("column")
+    let mut content = ui::Container::column()
         .width(Length::Pct(100.0))
         .child(rows)
         .child(
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .width(Length::Pct(100.0))
-                .child(ui::Box::new().width(Length::Pct(25.0)).build())
+                .child(ui::Container::new().width(Length::Pct(25.0)).build())
                 .child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                         .child((services.tick_strip)(axis_ticks))
                         .build(),

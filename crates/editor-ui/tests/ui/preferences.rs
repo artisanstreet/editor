@@ -60,10 +60,10 @@ fn windows_text_size_and_high_contrast_reach_the_theme() {
 
 fn text_height(element: aqua_ui::element::Element, text: &str) -> f32 {
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use aqua_ui::tree::NodeKind;
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| UiBox::new().width(160.0).child(element).build())
+    app.mount(|_| Container::new().width(160.0).child(element).build())
         .expect("the element mounts");
     app.set_viewport(400.0, 400.0, 1.0);
     app.build_frame().expect("the element draws");

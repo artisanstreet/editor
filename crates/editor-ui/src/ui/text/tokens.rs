@@ -51,7 +51,7 @@ pub fn compile_tokens(
             let sigil_end = start + sigil.len_utf8();
             let cell = MENTION_GLYPH_CELL_PX.max(sigil_advance(sigil));
             let span = StyledSpan::new(slice(text, start..sigil_end), style.clone())
-                .gpui_source_color([0.0, 0.0, 0.0, 0.0])
+                .hsl_color([0.0, 0.0, 0.0, 0.0])
                 .inline_cell(cell)?;
             spans.push(span);
             glyphs.push(GlyphToken {
@@ -65,7 +65,7 @@ pub fn compile_tokens(
             let mut span = StyledSpan::new(slice(text, start..range.end), style);
             if let Some(color) = token.color {
                 let hsla = color.to_reference_text_color();
-                span = span.gpui_source_color([
+                span = span.hsl_color([
                     hsla.hue_degrees,
                     hsla.saturation,
                     hsla.lightness,

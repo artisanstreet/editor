@@ -2,7 +2,7 @@ use aqua::UiApp;
 use aqua_core::{Point, PointerEvent, PointerKind};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
-    element::Box as UiBox,
+    element::Container,
     input::{DragPayload, DragSnapshot},
 };
 use artisan_api::{
@@ -37,11 +37,11 @@ fn preview_tracks_offset_without_blocking_hit_testing_and_closes_on_drag_end() {
     let instance = core.host(&id).unwrap().instance();
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(300.0)
             .height(200.0)
             .child(
-                UiBox::new()
+                Container::new()
                     .width(120.0)
                     .height(50.0)
                     .build()

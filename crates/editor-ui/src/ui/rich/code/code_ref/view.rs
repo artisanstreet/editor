@@ -5,7 +5,7 @@ use aqua_text::TextStyle;
 use aqua_ui::{
     AlignItems, JustifyContent,
     collection::List,
-    element::{Box as UiBox, Element, Scroll, Text},
+    element::{Container, Element, Scroll, Text},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -47,7 +47,7 @@ impl CodeRefBlock {
         .ellipsis(Ellipsis::Start)
         .on_activate(move |_| open(action.clone(), instance))
         .build();
-        let head = UiBox::new()
+        let head = Container::new()
             .spaced(Space::S8)
             .style(
                 Style::new()
@@ -56,8 +56,7 @@ impl CodeRefBlock {
             )
             .child(path)
             .build();
-        let mut body = UiBox::new()
-            .layout("column")
+        let mut body = Container::column()
             .spaced(Space::S8)
             .width(Length::Pct(100.0))
             .style(Style::new().min_width(Length::Px(0.0)))
@@ -66,7 +65,7 @@ impl CodeRefBlock {
             body = body.child(
                 Text::new(note.to_owned())
                     .text_style(text_style(theme, false))
-                    .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
                     .wrap(true)
                     .build(),
             );
@@ -104,29 +103,29 @@ fn numbered(theme: &ArtisanTheme, id: &str, block: &CodeRefBlock) -> Element {
             let number = start.saturating_add(u32::try_from(*index).unwrap_or(u32::MAX));
             let number = Text::new(number.to_string())
                 .text_style(text_style(&theme, true))
-                .gpui_source_color(theme.colors.text_faint.to_reference_text_color())
+                .hsl_color(theme.colors.text_faint.to_reference_text_color())
                 .wrap(false)
                 .build();
             let source = Text::new(lines[*index].clone())
                 .text_style(text_style(&theme, true))
-                .gpui_source_color(theme.colors.text.to_reference_text_color())
+                .hsl_color(theme.colors.text.to_reference_text_color())
                 .wrap(false)
                 .build();
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .height(line)
                 .spaced(Space::S12)
                 .style(Style::new().min_width(Length::Px(0.0)))
                 .clip(true)
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .width(gutter)
                         .style(Style::new().flex_shrink(0.0).justify(JustifyContent::END))
                         .child(number)
                         .build(),
                 )
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .flex_grow(1.0)

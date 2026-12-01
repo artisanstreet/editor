@@ -5,7 +5,7 @@ use crate::ui::theme::ArtisanTheme;
 use aqua::prelude::{CaptionControl, CaptionRegion, DragRegions, ObservedWindowState};
 use aqua_ui::{
     AlignItems,
-    element::{Box as UiBox, Canvas, Element},
+    element::{Canvas, Container, Element},
     style::{Length, Style},
     tree::ActivationSource,
 };
@@ -45,8 +45,7 @@ impl Titlebar {
     }
 
     pub(crate) fn entry(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Element {
-        let content = UiBox::new()
-            .layout("row")
+        let content = Container::row()
             .width(Length::Pct(100.0))
             .height(TITLEBAR_HEIGHT)
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
@@ -66,8 +65,7 @@ impl Titlebar {
     ) -> Element {
         let meter_right = layout::meter_right(inspector_width);
         let inset = layout::header_right_inset(meter_right, meter.is_some());
-        let mut inner = UiBox::new()
-            .layout("row")
+        let mut inner = Container::row()
             .height(Length::Pct(100.0))
             .clip(true)
             .style(
@@ -80,13 +78,12 @@ impl Titlebar {
             inner = inner.child(child);
         }
         inner = inner.child(drag(DRAG)).child(
-            UiBox::new()
+            Container::new()
                 .width(inset)
                 .style(Style::new().flex_shrink(0.0))
                 .build(),
         );
-        let content = UiBox::new()
-            .layout("row")
+        let content = Container::row()
             .height(Length::Pct(100.0))
             .clip(true)
             .style(
@@ -97,8 +94,7 @@ impl Titlebar {
             )
             .child(inner.build())
             .build();
-        let mut root = UiBox::new()
-            .layout("row")
+        let mut root = Container::row()
             .width(Length::Pct(100.0))
             .height(crate::frame::strip::bar_height(theme))
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
@@ -107,7 +103,7 @@ impl Titlebar {
         let has_meter = meter.is_some();
         if let Some(meter) = meter {
             root = root.child(
-                UiBox::new()
+                Container::new()
                     .height(crate::frame::strip::bar_height(theme))
                     .style(
                         Style::new()
@@ -190,8 +186,7 @@ impl Titlebar {
 
     fn controls(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Element {
         let stroke = crate::measure::narrow(1.0 / window.scale_factor);
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .height(Length::Pct(100.0))
             .style(Style::new().flex_shrink(0.0))
             .child(self.button(theme, CaptionControl::Minimize, window.maximized, stroke))
@@ -239,7 +234,7 @@ impl Titlebar {
 }
 
 fn drag(selector: &'static str) -> Element {
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(0.0))
         .height(Length::Pct(100.0))
         .style(Style::new().flex_grow(1.0))

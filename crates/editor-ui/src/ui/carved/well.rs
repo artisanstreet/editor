@@ -1,4 +1,4 @@
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 
 use super::face::Face;
@@ -29,7 +29,7 @@ pub(crate) fn switch_track(carve: &Carve, checked: bool) -> Element {
         (Face::thumb(carve, radius), carve.rest())
     };
     let left = THUMB_INSET + if checked { TRAVEL } else { 0.0 };
-    let thumb = UiBox::new()
+    let thumb = Container::new()
         .width(THUMB)
         .height(THUMB)
         .style(
@@ -41,7 +41,7 @@ pub(crate) fn switch_track(carve: &Carve, checked: bool) -> Element {
         .child(face.layer())
         .build()
         .exclude_from_hit_testing();
-    UiBox::new()
+    Container::new()
         .width(SWITCH_WIDTH)
         .height(SWITCH_HEIGHT)
         .style(sunken(carve, RADIUS_MD).flex_shrink(0.0))

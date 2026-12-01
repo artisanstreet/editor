@@ -424,8 +424,8 @@ impl ShellResources {
     ) -> Option<Self> {
         crate::ui::fonts::register_bundled_fonts(&fonts);
         let mut ui = aqua::UiApp::new(fonts, runs);
-        ui.tree_mut().set_gpui_paint(true);
-        if !ui.tree_mut().set_gpui_layout_scale(Some(scale)) {
+        ui.tree_mut().set_encoded_paint(true);
+        if !ui.tree_mut().set_layout_pixel_scale(Some(scale)) {
             return None;
         }
         let images = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
@@ -445,7 +445,7 @@ impl ShellResources {
 }
 
 pub(crate) fn set_window_scale(ui: &mut aqua::UiApp, scale: f32) -> bool {
-    ui.tree_mut().set_gpui_layout_scale(Some(scale))
+    ui.tree_mut().set_layout_pixel_scale(Some(scale))
 }
 
 fn entry_watched_thread(entry: &Entry) -> Option<(HostId, ThreadId)> {

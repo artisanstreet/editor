@@ -284,6 +284,6 @@ impl Type {
     ) -> aqua_ui::element::Text {
         aqua_ui::element::Text::new(words)
             .text_style(self.style(theme))
-            .gpui_source_color(color.to_reference_text_color())
+            .hsl_color(color.to_reference_text_color())
     }
 }

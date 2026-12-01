@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aqua::mailbox::Mailbox;
-use aqua_core::GpuiHsla;
+use aqua::style::Hsla;
 use aqua_text::document::{SelectionDocumentId, SelectionSource};
 use aqua_ui::collection_runtime::{SelectionBatchOwner, SelectionSourceBatch};
 use aqua_ui::element::Element;
@@ -76,15 +76,15 @@ impl ProjectedRevealText {
         if text.text() != self.text.as_ref() {
             return false;
         }
-        let ranges: Arc<[aqua_core::scene::GpuiTextOpacityRange]> = self
+        let ranges: Arc<[aqua_core::scene::TextOpacityRange]> = self
             .fades
             .iter()
-            .map(|fade| aqua_core::scene::GpuiTextOpacityRange {
+            .map(|fade| aqua_core::scene::TextOpacityRange {
                 bytes: fade.range.clone(),
                 opacity: fade.opacity,
             })
             .collect();
-        app.tree_mut().set_gpui_text_opacity(node, ranges)
+        app.tree_mut().set_text_opacity(node, ranges)
     }
 }
 
@@ -176,8 +176,8 @@ struct StoredProjectedLeaf {
 type CopyButton = dyn Fn(&str, &str) -> Element;
 type HeatmapReadout = dyn Fn(f32, &str, &str) -> Element;
 type ConcentrationFrame = dyn Fn(Element, &str, &str) -> Element;
-type PlotLabel = dyn Fn(f32, f32, &str, GpuiHsla) -> Element;
-type ConcentrationReadout = dyn Fn(f32, &str, &str, &str, GpuiHsla) -> Element;
+type PlotLabel = dyn Fn(f32, f32, &str, Hsla) -> Element;
+type ConcentrationReadout = dyn Fn(f32, &str, &str, &str, Hsla) -> Element;
 type FileTreeFocus = (String, String, usize);
 type ImageEntry = (
     Arc<rich::media::image::ImageBlock>,
@@ -236,7 +236,7 @@ impl std::fmt::Debug for MediaServices {
 pub struct HeatmapServices {
     empty: Rc<dyn Fn(&str) -> Element>,
     readout: Rc<HeatmapReadout>,
-    navigation_frame: Rc<dyn Fn(Element, GpuiHsla) -> Element>,
+    navigation_frame: Rc<dyn Fn(Element, Hsla) -> Element>,
     concentration: ConcentrationServices,
 }
 

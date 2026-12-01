@@ -51,7 +51,7 @@ impl CaptureRecord {
                 "premultiplied-composed"
             }
             .to_owned(),
-            color_profile: "gpui-windows-encoded".to_owned(),
+            color_profile: "encoded-srgb".to_owned(),
             surface: "offscreen-client-area-no-native-chrome".to_owned(),
             repeat_identical: context.repeat_identical,
             sha256: hex::encode(Sha256::digest(&pixels.rgba)),

@@ -1,5 +1,5 @@
 use aqua::UiApp;
-use aqua_ui::element::Box as UiBox;
+use aqua_ui::element::Container;
 use editor_aqua::frame::sign_in::SignIn;
 use editor_aqua::frame::sign_in::card::{self, Props};
 use editor_aqua::frame::sign_in::model::{Feedback, Page, View};
@@ -31,8 +31,8 @@ fn pulses(sign_in: &SignIn, now: Instant) -> bool {
         Props {
             view: &View::Sending,
             sign_in,
-            email: UiBox::new().build(),
-            code: UiBox::new().build(),
+            email: Container::new().build(),
+            code: Container::new().build(),
             busy: true,
             width: 480.0,
             now,
@@ -45,7 +45,7 @@ fn pulses(sign_in: &SignIn, now: Instant) -> bool {
     app.tree_mut()
         .emit_scene()
         .iter()
-        .any(|(_, item)| matches!(item, aqua_core::DisplayItem::PushGpuiQuadPulse(_)))
+        .any(|(_, item)| matches!(item, aqua_core::DisplayItem::PushQuadPulse(_)))
 }
 
 #[test]

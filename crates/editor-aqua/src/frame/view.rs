@@ -7,7 +7,7 @@ use crate::ui::chrome::account::{AVATAR_INSET, TRIGGER_HEIGHT};
 use crate::ui::kit::{HitArea, Space, Spaced, TextRole};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::Role;
-use aqua_ui::element::{Box as UiBox, Element, Text};
+use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use std::rc::Rc;
@@ -49,24 +49,21 @@ pub(crate) fn body(
     seam: crate::frame::seam::Seam,
     reduced: bool,
 ) -> Element {
-    let sheet = UiBox::new()
-        .layout("column")
+    let sheet = Container::column()
         .style(grow())
         .children(content)
         .build()
         .debug_selector(crate::frame::seam::SHEET);
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .style(grow())
         .child(sidebar_view(theme, sidebar))
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(crate::frame::seam::surface(theme, seam, reduced))
                 .child(titlebar)
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(grow())
                         .child(placed(sheet, 0.0, 0.0, SHEET_PADDING, SHEET_PADDING))
                         .build(),
@@ -97,8 +94,7 @@ fn grow() -> Style {
 }
 
 fn placed(child: Element, left: f32, top: f32, right: f32, bottom: f32) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .style(Style::new().absolute_at(Some(left), Some(top), Some(right), Some(bottom)))
         .child(child)
         .build()
@@ -111,8 +107,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
         Some(_) => TRIGGER_HEIGHT + SHEET_PADDING,
         None => SHEET_PADDING,
     };
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(sidebar.width)
         .style(
             Style::new()
@@ -121,18 +116,18 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                 .clip(true),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .height(TITLEBAR_HEIGHT)
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), None))
                 .build()
                 .debug_selector(LEAD),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .height(mark_top + WORDMARK_HEIGHT)
                 .style(Style::new().flex_shrink(0.0))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().absolute_at(
                             Some(INK_X - WORDMARK_INK_LEFT),
                             Some(mark_top),
@@ -147,7 +142,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
         .child(tree_view(sidebar.width, sidebar.search, sidebar.tree))
         .child(rail_view(theme, sidebar.width, &sidebar.emit))
         .child(
-            UiBox::new()
+            Container::new()
                 .height(footer_height)
                 .style(Style::new().flex_shrink(0.0))
                 .children(
@@ -164,13 +159,11 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
 fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Element {
     let reveal = reveal(width);
     let row = crate::sidebar::geometry::TOGGLE.pad().x.px();
-    let column = UiBox::new()
-        .layout("column")
+    let column = Container::column()
         .style(grow().opacity(reveal))
         .children((search.is_some() || tree.is_some()).then(|| {
             placed(
-                UiBox::new()
-                    .layout("column")
+                Container::column()
                     .spaced(Space::S16)
                     .style(grow())
                     .children(search)
@@ -193,7 +186,7 @@ fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Elem
 fn rail_view(theme: &ArtisanTheme, width: f32, emit: &Rc<dyn Fn(Event)>) -> Element {
     let shown = 1.0 - reveal(width);
     let anchor = search_anchor();
-    let rail = UiBox::new().style(
+    let rail = Container::new().style(
         Style::new()
             .absolute_at(Some(anchor.left), Some(anchor.top), None, None)
             .opacity(shown),
@@ -213,8 +206,7 @@ fn wordmark(theme: &ArtisanTheme, sidebar: &Sidebar) -> Element {
     let hover = Rc::clone(&sidebar.emit);
     let focus = Rc::clone(&sidebar.emit);
     let toggle = Rc::clone(&sidebar.emit);
-    let rows = UiBox::new()
-        .layout("column")
+    let rows = Container::column()
         .style(Style::new().align(AlignItems::CENTER))
         .children(
             sidebar
@@ -230,7 +222,7 @@ fn wordmark(theme: &ArtisanTheme, sidebar: &Sidebar) -> Element {
     } else {
         "Show sidebar"
     };
-    UiBox::new()
+    Container::new()
         .width(WORDMARK_WIDTH)
         .height(WORDMARK_HEIGHT)
         .child(
@@ -257,14 +249,13 @@ fn wordmark_row(theme: &ArtisanTheme, row: &[Option<char>], line_height: f32) ->
     style.line_height_px = line_height;
     style.letter_spacing_em = Some(WORDMARK_TRACKING);
     let color = theme.colors.text.to_reference_text_color();
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .height(line_height)
         .style(Style::new().justify(JustifyContent::CENTER))
         .children(row.iter().flatten().map(|glyph| {
             Text::new(glyph.to_string())
                 .text_style(style.clone())
-                .gpui_source_color(color)
+                .hsl_color(color)
                 .build()
         }))
         .build()

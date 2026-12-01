@@ -1535,14 +1535,14 @@ fn fit_launch_to_display(ctx: &mut AppCtx<'_>, id: AquaWindowId) {
 
 fn failure_card(problem: &crate::core::Problem, theme: &crate::ui::theme::ArtisanTheme) -> Element {
     use crate::ui::kit::pane::sheet;
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use aqua_ui::style::{Length, Style};
     const WIDTH: f32 = 480.0;
     let card = crate::ui::kit::ProblemNotice::new("view-failure-problem", *theme, problem)
         .build()
         .style(Style::new().width(Length::Px(WIDTH)));
     window_root(
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0))
             .layout("column")
@@ -1637,13 +1637,13 @@ pub(crate) fn begin_theme_transition(
         .link
         .fade(0.45)
         .to_reference_text_color();
-    let transition = aqua_core::scene::GpuiSourceSnapshotTransition {
+    let transition = aqua_core::scene::HslSnapshotTransition {
         duration: std::time::Duration::from_millis(700),
         band: 0.18,
         shimmer,
     };
     if let Err(error) = ctx.request_window(
-        aqua::prelude::WindowRequest::BeginGpuiSourceSnapshotTransition(id, transition),
+        aqua::prelude::WindowRequest::BeginHslSnapshotTransition(id, transition),
     ) {
         tracing::warn!(%error, "could not start theme transition");
     }

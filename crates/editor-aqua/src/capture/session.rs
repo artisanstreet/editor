@@ -142,7 +142,7 @@ impl Session {
             .ok_or(SessionError::Layout {
                 scale: options.scale,
             })?
-            .with_color_profile(ColorProfile::GpuiWindowsEncoded);
+            .with_color_profile(ColorProfile::EncodedSrgb);
         let surface = Surface::new(
             options.logical.0,
             options.logical.1,

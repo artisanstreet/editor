@@ -31,8 +31,7 @@ pub(super) fn code_card(
         body.on_color.cloned(),
     );
     Ok(if let Some(note) = note {
-        ui::Box::new()
-            .layout("column")
+        ui::Container::column()
             .width(Length::Pct(100.0))
             .spaced(Space::S6)
             .child(card)

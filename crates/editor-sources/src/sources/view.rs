@@ -2,7 +2,7 @@ use super::{ContentText, selection_source, source_slice};
 use aqua_text::document::{SelectionDocumentId, SelectionSource, SelectionSourceId};
 use aqua_ui::{
     collection::List,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 use editor_core::RangeState;
@@ -32,8 +32,8 @@ pub(crate) fn viewport(row: f32, max_height: Option<f32>) -> f32 {
     max_height.map_or(full, |height| height.clamp(row, full))
 }
 
-pub(crate) fn stack() -> UiBox {
-    UiBox::new().layout("column").spaced(Space::S4)
+pub(crate) fn stack() -> Container {
+    Container::column().spaced(Space::S4)
 }
 
 fn retry_button(theme: &ArtisanTheme, action: Rc<dyn Fn(ContentAction)>) -> Element {
@@ -122,7 +122,7 @@ pub fn content_view(
                             "Raw source bytes {start}–{end} of {total}. Selection copies this loaded page."
                         ),
                     )
-                    .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
                     .build(),
             );
             let text: Arc<str> = Arc::from(page.text.as_str());
@@ -139,7 +139,7 @@ pub fn content_view(
             let previous = Rc::clone(action);
             let next = Rc::clone(action);
             body = body.child(list).child(
-                UiBox::new()
+                Container::new()
                     .spaced(Space::S4)
                     .child(
                         button(
@@ -166,7 +166,7 @@ pub fn content_view(
     let copy = Rc::clone(action);
     let export = Rc::clone(action);
     body = body.child(
-        UiBox::new()
+        Container::new()
             .spaced(Space::S4)
             .child(
                 button(

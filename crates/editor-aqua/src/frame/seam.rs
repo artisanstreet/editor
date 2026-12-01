@@ -4,10 +4,10 @@ pub mod outline;
 use crate::ui::chrome::card::{Edge, rest_shadows};
 use crate::ui::kit::Radius;
 use crate::ui::theme::{ArtisanTheme, ThemeMode};
-use aqua::{Aqua, Style};
+use aqua::Style;
 use aqua_core::shape::{ShapeProgram, ShapeTransition};
-use aqua_core::vector::{FillRule, GpuiPath, GpuiPathStyle};
-use aqua_core::{DisplayItem, GpuiGradientColorSpace, GpuiHsla, Rect, Transform2D};
+use aqua_core::vector::{FillRule, PathPaint, VectorPath};
+use aqua_core::{DisplayItem, GradientColorSpace, Hsla, Rect, Transform2D};
 use aqua_ui::element::Element;
 use palette::FromColor;
 use std::cell::{Cell, RefCell};
@@ -32,7 +32,7 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
     let geometry = Rc::new(Cell::new(None));
     let measured = Rc::clone(&geometry);
     let targeting = Rc::clone(&motion);
-    Aqua::Canvas()
+    aqua::ui::Canvas::new()
         .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))])
         .on_prepaint(move |tree, canvas| {
             measured.set(None);
@@ -150,24 +150,24 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
     };
     let sheet = local.translate(bounds.x, bounds.y);
     let tab = (target.h > 0.001).then_some(target);
-    let colors: [GpuiHsla; 5] = std::array::from_fn(|i| {
+    let colors: [Hsla; 5] = std::array::from_fn(|i| {
         let offset = 4 + i * 4;
-        GpuiHsla {
+        Hsla {
             h: parameters[offset],
             s: parameters[offset + 1],
             l: parameters[offset + 2],
             a: parameters[offset + 3],
         }
     });
-    let gradient = |start, end| aqua_core::GpuiBackground::LinearGradient {
+    let gradient = |start, end| aqua::style::BackgroundPaint::LinearGradient {
         angle: 180.0,
-        color_space: GpuiGradientColorSpace::Srgb,
+        color_space: GradientColorSpace::Srgb,
         stops: [
-            aqua_core::GpuiGradientStop {
+            aqua::style::BackgroundStop {
                 percentage: 0.0,
                 color: start,
             },
-            aqua_core::GpuiGradientStop {
+            aqua::style::BackgroundStop {
                 percentage: 1.0,
                 color: end,
             },
@@ -176,7 +176,7 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
     let layers = [
         gradient(colors[0], colors[1]),
         gradient(colors[2], colors[3]),
-        aqua_core::GpuiBackground::Solid(colors[4]),
+        aqua::style::BackgroundPaint::Solid(colors[4]),
     ];
     let mode = if parameters[DARK] > 0.5 {
         ThemeMode::Dark
@@ -207,7 +207,7 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
                 .max(0.0)
                 .min(body.w * 0.5)
                 .min(inset.mul_add(-2.0, local.h).max(0.0) * 0.5);
-            items.push(DisplayItem::GpuiBackground {
+            items.push(DisplayItem::BackgroundPaint {
                 bounds: body.translate(bounds.x, bounds.y),
                 corners: aqua_core::CornerRadii {
                     top_left: 0.0,
@@ -229,13 +229,13 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
         } else {
             gradient_bottom
         };
-        items.push(DisplayItem::GpuiPath {
+        items.push(DisplayItem::VectorPath {
             transformed_window_logical_bounds: bounds,
-            path: Arc::new(GpuiPath {
+            path: Arc::new(VectorPath {
                 commands_local: commands,
                 origin_window_logical: bounds.origin(),
                 element_transform: Transform2D::IDENTITY,
-                style: GpuiPathStyle::Fill {
+                style: PathPaint::Fill {
                     rule: FillRule::NonZero,
                 },
                 background: gradient_slice(
@@ -256,14 +256,14 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
     reason = "slices the seam sheet's painted gradient layers to each path segment"
 )]
 fn gradient_slice(
-    background: aqua_core::GpuiBackground,
+    background: aqua::style::BackgroundPaint,
     from: f32,
     to: f32,
     top: f32,
     bottom: f32,
-) -> aqua_core::GpuiBackground {
+) -> aqua::style::BackgroundPaint {
     match background {
-        aqua_core::GpuiBackground::LinearGradient {
+        aqua::style::BackgroundPaint::LinearGradient {
             angle,
             color_space,
             stops,
@@ -277,28 +277,28 @@ fn gradient_slice(
                 let color = palette::Hsla::from_color(palette::Srgba::new(
                     rgba[0], rgba[1], rgba[2], rgba[3],
                 ));
-                GpuiHsla {
+                Hsla {
                     h: color.hue.into_positive_degrees() / 360.0,
                     s: color.saturation,
                     l: color.lightness,
                     a: color.alpha,
                 }
             };
-            aqua_core::GpuiBackground::LinearGradient {
+            aqua::style::BackgroundPaint::LinearGradient {
                 angle,
                 color_space,
                 stops: [
-                    aqua_core::GpuiGradientStop {
+                    aqua::style::BackgroundStop {
                         percentage: 0.0,
                         color: sample(top),
                     },
-                    aqua_core::GpuiGradientStop {
+                    aqua::style::BackgroundStop {
                         percentage: 1.0,
                         color: sample(bottom),
                     },
                 ],
             }
         }
-        solid @ aqua_core::GpuiBackground::Solid(_) => solid,
+        solid @ aqua::style::BackgroundPaint::Solid(_) => solid,
     }
 }

@@ -2,7 +2,7 @@ use super::{ComposerAction, ComposerOwner, Dispatch};
 use crate::composer::model_switch::{Compaction, SwitchChoice, SwitchPrompt};
 use aqua_ui::{
     JustifyContent,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::Style,
 };
 use editor_ui::{
@@ -74,7 +74,7 @@ fn content(theme: &ArtisanTheme, prompt: &SwitchPrompt, dispatch: &Dispatch) -> 
             "Compacting becomes available once the current run finishes.".to_owned()
         }
     };
-    let mut buttons = UiBox::new()
+    let mut buttons = Container::new()
         .spaced(Space::S8)
         .style(Style::new().justify(JustifyContent::END))
         .child(choice(
@@ -97,8 +97,7 @@ fn content(theme: &ArtisanTheme, prompt: &SwitchPrompt, dispatch: &Dispatch) -> 
             SwitchChoice::CompactFirst,
         ));
     }
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .spaced(Space::S12)
         .child(
             TextRole::Prose

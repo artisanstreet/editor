@@ -9,7 +9,7 @@ use std::{rc::Rc, sync::Arc, time::Instant};
 use aqua_core::{DisplayItem, Role, Transform2D};
 use aqua_ui::{
     AlignItems,
-    element::{Box as UiBox, Button, Canvas, Element, Scroll},
+    element::{Button, Canvas, Container, Element, Scroll},
     style::{Length, Style},
 };
 use artisan_api::{InstallState, SignInState};
@@ -125,7 +125,7 @@ fn lamp(theme: &ArtisanTheme, shift: f32) -> Element {
         )
         .scroll_stable()
         .on_paint(move |bounds| {
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds,
                 source: Arc::clone(&source),
                 tint: None,
@@ -162,7 +162,7 @@ fn entry(
         .wrap(false)
         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
         .build();
-    let mut button = Button::new()
+    let mut button = Button::builder()
         .width(Length::Pct(100.0))
         .height(ITEM)
         .gap(10.0)
@@ -182,7 +182,7 @@ fn entry(
         .child(words);
     if item.needs_sign_in {
         button = button.child(
-            UiBox::new()
+            Container::new()
                 .width(7.0)
                 .height(7.0)
                 .style(
@@ -206,7 +206,7 @@ fn entry(
     )
     .debug_selector(selector)
     .aria_selected(selected);
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .child(row)
         .children(shift.filter(|_| selected).map(|shift| lamp(theme, shift)))
@@ -265,8 +265,7 @@ pub fn build(
         entries
             .into_iter()
             .fold(
-                UiBox::new()
-                    .layout("column")
+                Container::column()
                     .width(Length::Pct(100.0))
                     .style(Style::new().gap(ITEM_GAP)),
                 |column, item| column.child(entry(theme, item, current, shift, emit)),
@@ -281,8 +280,7 @@ pub fn build(
             needs_sign_in: false,
         })
         .collect();
-    let rail = UiBox::new()
-        .layout("column")
+    let rail = Container::column()
         .width(Length::Pct(100.0))
         .style(
             Style::new()

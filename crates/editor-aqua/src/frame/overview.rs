@@ -6,9 +6,9 @@ use crate::ui::kit::{Divider, IconSize, Inset, Row, RowItem, Space, Spaced, Surf
 use crate::ui::scroll_edge::{Edge, ScrollEdges};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::Role;
-use aqua_core::scene::GpuiQuadPulse;
+use aqua_core::scene::QuadPulse;
 use aqua_text::overflow::OverflowMode;
-use aqua_ui::element::{Box as UiBox, Element, Scroll};
+use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use artisan_api::{EngineId, ItemId, Status, TextContent, ThreadId};
@@ -142,7 +142,7 @@ pub fn card(
     let rule = (!facts.is_empty() && !overview.agents.is_empty())
         .then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
     let agents = (!overview.agents.is_empty()).then(|| {
-        let rows = UiBox::new().layout("column").children(
+        let rows = Container::column().children(
             overview
                 .agents
                 .iter()
@@ -162,22 +162,19 @@ pub fn card(
                 "agents",
             ));
         let edge = agents_edge_color(theme);
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .style(shrinking())
             .child(list)
             .child(panel.edges.band(AGENTS_EDGE_TOP, Edge::Top, edge))
             .child(panel.edges.band(AGENTS_EDGE_BOTTOM, Edge::Bottom, edge))
             .build()
     });
-    let fixed = UiBox::new()
-        .layout("column")
+    let fixed = Container::column()
         .style(Style::new().flex_shrink(0.0))
         .children(facts)
         .children(rule)
         .build();
-    let content = UiBox::new()
-        .layout("column")
+    let content = Container::column()
         .style(shrinking())
         .child(fixed)
         .children(agents)
@@ -233,8 +230,7 @@ pub(crate) fn panel(theme: &ArtisanTheme, inspector: Element) -> Element {
 }
 
 fn frame(surface: Element, align: AlignItems, key: &'static str) -> Element {
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .padded(Space::from(Inset::Frame))
         .style(
             Style::new()
@@ -258,8 +254,7 @@ fn fact(theme: &ArtisanTheme, icon: AssetId, title: &str, value: &str) -> Elemen
     )
     .leading(IconSize::Md.glyph(icon, theme.colors.text_muted.to_reference_paint()))
     .body(
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .spaced(Row::Heading.gap())
             .style(body())
             .child(label(theme, title, theme.colors.text_muted, Span::Fit))
@@ -333,8 +328,7 @@ fn subagent(
     .role(Role::Button)
     .leading(IconSize::Md.glyph(icon, theme.colors.text_muted.to_reference_paint()))
     .body(
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .spaced(Row::MenuItem.gap())
             .style(body())
             .child(label(&theme, &agent.label, theme.colors.text, Span::Fit))
@@ -347,7 +341,7 @@ fn subagent(
             .build(),
     )
     .trailing(
-        UiBox::new()
+        Container::new()
             .width(IconSize::Md.px())
             .height(IconSize::Md.px())
             .style(
@@ -376,17 +370,20 @@ fn body() -> Style {
     reason = "the agent status dot is a painted status mark, not chrome"
 )]
 fn dot(color: Oklch, pulsing: bool) -> Element {
-    let mut style = Style::new()
-        .flex_shrink(0.0)
-        .gpui_background(aqua_core::GpuiBackground::Solid(color.to_reference_paint()));
+    let mut style =
+        Style::new()
+            .flex_shrink(0.0)
+            .background_paint(aqua::style::BackgroundPaint::Solid(
+                color.to_reference_paint(),
+            ));
     if pulsing {
-        style = style.gpui_quad_pulse(GpuiQuadPulse {
+        style = style.quad_pulse(QuadPulse {
             start_ms: 0,
             period_ms: PULSE_MS,
             min_opacity: 0.4,
         });
     }
-    UiBox::new()
+    Container::new()
         .width(DOT)
         .height(DOT)
         .radius(DOT / 2.0)
@@ -406,7 +403,7 @@ enum Span {
 fn label(theme: &ArtisanTheme, words: &str, color: Oklch, span: Span) -> Element {
     let text = TextRole::Label
         .text(theme, words.to_owned())
-        .gpui_source_color(color.to_reference_text_color())
+        .hsl_color(color.to_reference_text_color())
         .wrap(false)
         .overflow(OverflowMode::EndEllipsis)
         .build();
@@ -419,5 +416,5 @@ fn label(theme: &ArtisanTheme, words: &str, color: Oklch, span: Span) -> Element
         Span::Fill => base.flex_grow(1.0),
         Span::Trail => base.justify(JustifyContent::END).flex_grow(1.0),
     };
-    UiBox::new().layout("row").style(style).child(text).build()
+    Container::row().style(style).child(text).build()
 }

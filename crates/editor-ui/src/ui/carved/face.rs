@@ -326,7 +326,7 @@ impl Face {
 
     #[must_use]
     fn item(&self, bounds: Rect) -> DisplayItem {
-        DisplayItem::GpuiSvg {
+        DisplayItem::SvgMask {
             bounds,
             source: Arc::<str>::from(self.svg(bounds.w, bounds.h)),
             tint: None,
@@ -413,7 +413,7 @@ pub fn outline_layer(carve: &Carve, radius: f32) -> Element {
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .scroll_stable()
         .on_paint(move |bounds| {
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds,
                 source: Arc::<str>::from(outline(&carve, bounds.w, bounds.h, radius)),
                 tint: None,
@@ -431,7 +431,7 @@ pub fn bevel(carve: &Carve) -> Element {
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .scroll_stable()
         .on_paint(move |bounds| {
-            let band = |y: f32, color: Oklch| DisplayItem::GpuiBackground {
+            let band = |y: f32, color: Oklch| DisplayItem::BackgroundPaint {
                 bounds: Rect {
                     x: bounds.x + 1.0,
                     y,
@@ -439,7 +439,7 @@ pub fn bevel(carve: &Carve) -> Element {
                     h: 1.0,
                 },
                 corners: aqua_core::CornerRadii::uniform(0.0),
-                background: aqua_core::GpuiBackground::Solid(color.to_reference_paint()),
+                background: aqua::style::BackgroundPaint::Solid(color.to_reference_paint()),
             };
             vec![
                 band(bounds.y - 1.0, carve.rule_shade),

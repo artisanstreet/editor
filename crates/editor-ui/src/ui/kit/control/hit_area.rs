@@ -51,7 +51,7 @@ impl HitArea {
 
     #[must_use]
     pub fn build(self) -> Element {
-        let mut button = Button::new().style(
+        let mut button = Button::builder().style(
             Style::new()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0)),

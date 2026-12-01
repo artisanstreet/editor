@@ -2,7 +2,7 @@ use super::close;
 use aqua_core::{Point, Size};
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::{Box as UiBox, Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::events::hit_test;
 use aqua_ui::layout::NaiveMeasurer;
 use aqua_ui::tree::{UiTree, hash_key};
@@ -45,7 +45,7 @@ fn list_headings_align_with_list_item_text() {
 }
 
 fn control() -> Element {
-    UiBox::new()
+    Container::new()
         .width(40.0)
         .height(20.0)
         .build()
@@ -129,7 +129,7 @@ fn a_row_with_a_hover_card_still_lights_on_hover() {
         || RowItem::new("row", *theme, Row::MenuItem, Surface::Menu, "Agent").on_activate(|| {});
     assert!(hover_lights(row()), "a plain row lights");
     assert!(
-        hover_lights(row().hint(|| UiBox::new().build())),
+        hover_lights(row().hint(|| Container::new().build())),
         "a hint card sits beside the hover instead of replacing it"
     );
 }

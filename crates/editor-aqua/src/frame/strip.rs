@@ -4,10 +4,10 @@ use crate::ui::kit::{
     HitArea, IconSize, Link, LinkTone, Radius, Row, RowItem, Space, Spaced, Surface, TextRole,
 };
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::scene::GpuiQuadPulse;
+use aqua_core::scene::QuadPulse;
 use aqua_core::{Role, Transform2D};
 use aqua_text::overflow::OverflowMode;
-use aqua_ui::element::{Box as UiBox, Element, Text};
+use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use artisan_api::{ItemId, ProjectId, ThreadId};
@@ -78,13 +78,12 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
         .chain(tab.trail.iter().map(|(_, name)| name.as_str()))
         .collect::<Vec<_>>()
         .join(" / ");
-    let content = UiBox::new()
-        .layout("row")
+    let content = Container::row()
         .spaced(Space::S6)
         .style(
             TextRole::Label
                 .inherit(theme)
-                .gpui_source_text_color(color.to_reference_text_color())
+                .hsl_text_color(color.to_reference_text_color())
                 .flex_grow(1.0)
                 .min_width(Length::Pct(0.0))
                 .align(AlignItems::CENTER),
@@ -120,8 +119,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     } else {
         area
     };
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .height(if tab.active {
             bar_height(theme)
         } else {
@@ -135,8 +133,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                 .flex_shrink(1.0),
         )
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .height(height(theme))
                 .style(Style::new().width(Length::Pct(100.0)))
                 .child(area)
@@ -174,8 +171,7 @@ fn location(
         .build()
         .aria_label(format!("New thread in {location_label}"))
     };
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .spaced(Space::S4)
         .style(
             Style::new()
@@ -188,15 +184,11 @@ fn location(
 }
 
 fn words(text: Text, color: Oklch, fill: bool) -> Element {
-    frame(
-        text.gpui_source_color(color.to_reference_text_color()),
-        fill,
-    )
+    frame(text.hsl_color(color.to_reference_text_color()), fill)
 }
 
 fn frame(text: Text, fill: bool) -> Element {
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .style(
             Style::new()
                 .flex_grow(if fill { 1.0 } else { 0.0 })
@@ -264,14 +256,13 @@ fn agents(theme: &ArtisanTheme, tab: &Tab, emit: &Rc<dyn Fn(Event)>) -> Vec<Elem
 
 fn title(label: Element, pulsing: bool) -> Element {
     if pulsing {
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .style(
                 Style::new()
                     .flex_grow(1.0)
                     .flex_shrink(1.0)
                     .min_width(Length::Pct(0.0))
-                    .gpui_quad_pulse(GpuiQuadPulse {
+                    .quad_pulse(QuadPulse {
                         start_ms: 0,
                         period_ms: PULSE_MS,
                         min_opacity: 0.4,
@@ -294,7 +285,7 @@ pub(crate) fn flip(progress: f32) -> Transform2D {
 
 fn outline(theme: &ArtisanTheme, progress: f32, emit: Rc<dyn Fn(Event)>) -> Element {
     let edge = OUTLINE_EDGE.px();
-    let chevron = UiBox::new()
+    let chevron = Container::new()
         .width(edge)
         .height(edge)
         .style(Style::new().flex_shrink(0.0).transform(flip(progress)))
@@ -313,7 +304,7 @@ fn outline(theme: &ArtisanTheme, progress: f32, emit: Rc<dyn Fn(Event)>) -> Elem
     .child(chevron)
     .on_activate(move || emit(Event::Navigate(Command::Outline)))
     .build();
-    UiBox::new()
+    Container::new()
         .width(edge)
         .height(edge)
         .style(Style::new().flex_shrink(0.0))

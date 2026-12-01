@@ -1,6 +1,6 @@
 use aqua::prelude::{AquaWindowId, InputEvent, ObservedWindowState, WindowEvent, WindowOptions};
 use aqua::{AppCtx, Application, Aqua, AquaConfig, UiApp};
-use aqua_ui::element::{Box as UiBox, Element, Text};
+use aqua_ui::element::{Container, Element, Text};
 use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::{
     application::{SectionViews, ShellApplication},
@@ -23,11 +23,11 @@ impl SectionViews for Probe {
         self.runtime.push((ui.scale(), ui.viewport()));
         let changed = ui
             .tree_mut()
-            .set_gpui_layout_scale(Some(test_support::float::narrow(window.scale_factor)));
+            .set_layout_pixel_scale(Some(test_support::float::narrow(window.scale_factor)));
         self.scale_was_already_applied
             .borrow_mut()
             .push((window.scale_factor, !changed));
-        Ok(UiBox::new()
+        Ok(Container::new()
             .child(Text::new("scale").width(80.0).height(40.0).build())
             .build())
     }

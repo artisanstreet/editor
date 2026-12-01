@@ -1,5 +1,5 @@
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::{Box as UiBox, Key};
+use aqua_ui::element::{Container, Key};
 use aqua_ui::style::Length;
 use artisan_api::{Answer, Collection, ItemId, Question, QuestionAnswer, QuestionOption};
 use editor_aqua::composer::questionnaire::{ComposerQuestionnaire, QuestionnairePanel};
@@ -53,8 +53,7 @@ fn a_long_option_description_wraps_inside_the_card() {
     let mut app = aqua::UiApp::new(fonts, SharedRuns::new());
     app.set_viewport(1200.0, 600.0, 1.0);
     app.mount(|_| {
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .width(Length::Px(420.0))
             .child(card)
             .build()

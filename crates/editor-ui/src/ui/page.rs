@@ -5,13 +5,13 @@ use super::{
 use aqua_core::{Insets, Role};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::Style,
 };
 pub const CONTENT_MAX_WIDTH: f32 = 896.0;
 fn label(theme: &ArtisanTheme, text: impl Into<String>, role: TextRole, color: Oklch) -> Element {
     role.text(theme, text.into())
-        .gpui_source_color(color.to_reference_text_color())
+        .hsl_color(color.to_reference_text_color())
         .wrap(true)
         .build()
 }
@@ -52,8 +52,7 @@ pub fn header(
     description: impl Into<String>,
 ) -> PageBlock {
     PageBlock::new(
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .spaced(Space::S6)
             .child(label(theme, title, TextRole::Heading, theme.colors.text).role(Role::Heading(1)))
             .child(label(
@@ -72,7 +71,7 @@ pub fn section_shell(
     action: Option<Element>,
     body: Element,
 ) -> PageBlock {
-    let mut head = UiBox::new()
+    let mut head = Container::new()
         .spaced(Space::S16)
         .style(
             Style::new()
@@ -85,10 +84,7 @@ pub fn section_shell(
     if let Some(action) = action {
         head = head.child(action);
     }
-    let mut heading = UiBox::new()
-        .layout("column")
-        .spaced(Space::S4)
-        .child(head.build());
+    let mut heading = Container::column().spaced(Space::S4).child(head.build());
     if let Some(intro) = intro {
         heading = heading.child(label(
             theme,
@@ -98,8 +94,7 @@ pub fn section_shell(
         ));
     }
     PageBlock::new(
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .spaced(Space::S12)
             .style(lead(Space::S32))
             .child(heading.build())

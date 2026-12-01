@@ -304,15 +304,15 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
         assert!(owner.shown_tooltip().is_none());
     }
     {
-        use aqua_ui::element::Box as UiBox;
+        use aqua_ui::element::Container;
         use editor_aqua::composer::view::PopupKind;
         let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
         app.mount(|_| {
-            UiBox::new()
+            Container::new()
                 .width(400.0)
                 .height(300.0)
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .width(80.0)
                         .height(30.0)
                         .build()
@@ -326,7 +326,7 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
         app.build_frame().unwrap();
         assert!(app.focus_key("composer-anchor"));
         let anchor = app.tree().focused().unwrap();
-        let panel = || UiBox::new().width(120.0).height(80.0).build();
+        let panel = || Container::new().width(120.0).height(80.0).build();
         owner
             .open_popup_content(&mut app, anchor, PopupKind::Model, panel(), 0.0)
             .unwrap();

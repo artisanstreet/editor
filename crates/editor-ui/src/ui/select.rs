@@ -302,7 +302,7 @@ fn typeahead_form(text: &str) -> String {
 use aqua_core::{InputEvent, Key as InputKey, NamedKey, Role};
 
 use aqua_ui::{
-    element::{Box as UiBox, Button, Element, Key},
+    element::{Button, Container, Element, Key},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
 };
@@ -411,7 +411,7 @@ impl<V: Clone + Eq + 'static> Select<V> {
         } else {
             carve.well
         };
-        let mut button = Button::new()
+        let mut button = Button::builder()
             .width(Length::Pct(100.0))
             .height(super::carved::button::HEIGHT)
             .gap(10.0)
@@ -619,7 +619,7 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
         };
         let count = self.entries.len();
         let check = IconSize::Md;
-        let mut rows = UiBox::new().layout("column").width(Length::Pct(100.0));
+        let mut rows = Container::column().width(Length::Pct(100.0));
         for (index, entry) in self.entries.into_iter().enumerate() {
             let chosen = self.selected.as_ref() == Some(&entry.value);
             let highlighted = keyed && highlighted.as_ref() == Some(&entry.value);
@@ -629,7 +629,10 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
                     theme.colors.text_muted.to_reference_paint(),
                 )
             } else {
-                UiBox::new().width(check.px()).height(check.px()).build()
+                Container::new()
+                    .width(check.px())
+                    .height(check.px())
+                    .build()
             };
             let mut row = RowItem::new(
                 index.to_string(),

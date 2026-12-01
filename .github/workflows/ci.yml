@@ -370,15 +370,20 @@ jobs:
           name: windows
       - name: Cross-build the workspace tests
         run: $CARGO_COMMAND nextest archive --locked --target "$TARGET" --workspace --exclude editor-aqua --archive-file "$RUNNER_TEMP/workspace.tar.zst"
-      - name: Cross-build the Editor tests with capture
-        if: needs.changes.outputs.aqua == 'true'
-        run: $CARGO_COMMAND nextest archive --locked --target "$TARGET" -p editor-aqua --features capture --archive-file "$RUNNER_TEMP/aqua.tar.zst"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-tests-workspace
           path: ${{ runner.temp }}/workspace.tar.zst
           compression-level: 0
           retention-days: 1
+      - name: Release disk space for the Editor test binaries
+        if: needs.changes.outputs.aqua == 'true'
+        run: |
+          rm -- "$RUNNER_TEMP/workspace.tar.zst"
+          find "target/$TARGET/debug/deps" -maxdepth 1 -type f -name '*.exe' -delete
+      - name: Cross-build the Editor tests with capture
+        if: needs.changes.outputs.aqua == 'true'
+        run: $CARGO_COMMAND nextest archive --locked --target "$TARGET" -p editor-aqua --features capture --archive-file "$RUNNER_TEMP/aqua.tar.zst"
       - if: needs.changes.outputs.aqua == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

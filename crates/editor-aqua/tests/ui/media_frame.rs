@@ -1,7 +1,7 @@
 use aqua::UiApp;
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
-    element::{Box as UiBox, Key},
+    element::{Container, Key},
     style::{Axis, Style},
     tree::hash_key,
 };
@@ -24,22 +24,22 @@ fn frame_bounds(app: &UiApp, key: &str) -> aqua_core::Rect {
 
 fn frames(width: f32) -> aqua_ui::element::Element {
     let theme = ArtisanTheme::resolved();
-    UiBox::new()
+    Container::new()
         .width(700.0)
         .height(800.0)
         .style(Style::new().axis(Axis::Column))
         .child(
-            MediaFrame::new(theme, 2.0, width, UiBox::new().build())
+            MediaFrame::new(theme, 2.0, width, Container::new().build())
                 .build()
                 .with_key("aspect"),
         )
         .child(
-            MediaFrame::sent_attachment(theme, UiBox::new().build())
+            MediaFrame::sent_attachment(theme, Container::new().build())
                 .build()
                 .with_key("sent"),
         )
         .child(
-            MediaFrame::transcript_image(theme, 1.0, width, UiBox::new().build())
+            MediaFrame::transcript_image(theme, 1.0, width, Container::new().build())
                 .build()
                 .with_key("transcript"),
         )
@@ -74,15 +74,20 @@ fn visibility_waits_for_paint_and_actual_clip_intersection() {
     let count = Rc::new(Cell::new(0));
     let frame = |top: f32| {
         let count = Rc::clone(&count);
-        UiBox::new()
+        Container::new()
             .width(100.0)
             .height(100.0)
             .clip(true)
             .child(
-                MediaFrame::new(ArtisanTheme::resolved(), 1.0, 60.0, UiBox::new().build())
-                    .on_visible(move || count.set(count.get() + 1))
-                    .build()
-                    .style(Style::new().absolute_at(Some(0.0), Some(top), None, None)),
+                MediaFrame::new(
+                    ArtisanTheme::resolved(),
+                    1.0,
+                    60.0,
+                    Container::new().build(),
+                )
+                .on_visible(move || count.set(count.get() + 1))
+                .build()
+                .style(Style::new().absolute_at(Some(0.0), Some(top), None, None)),
             )
             .build()
     };
@@ -117,12 +122,12 @@ fn visible_probe_does_not_intercept_nested_retry_activation() {
     let visible_count = Rc::clone(&visible);
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        let retry = Button::new()
+        let retry = Button::builder()
             .width(50.0)
             .height(30.0)
             .on_activate(move || retry_count.set(retry_count.get() + 1))
             .build();
-        UiBox::new()
+        Container::new()
             .width(100.0)
             .height(100.0)
             .child(

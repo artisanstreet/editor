@@ -2,7 +2,7 @@ use super::close;
 use aqua_core::Size;
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::{Box as UiBox, Key};
+use aqua_ui::element::{Container, Key};
 use aqua_ui::layout::NaiveMeasurer;
 use aqua_ui::tree::{UiTree, hash_key};
 use editor_ui::kit::Divider;
@@ -14,11 +14,10 @@ fn a_rule_occupies_the_height_it_declares() {
     let mut tree = UiTree::new();
     let mut mounted = View::new(runtime.create_scope(), tree.command_sink());
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
-    let column = UiBox::new()
-        .layout("column")
-        .child(UiBox::new().height(1.0).build().with_key("above"))
+    let column = Container::column()
+        .child(Container::new().height(1.0).build().with_key("above"))
         .child(Divider::Rule.build(theme, 0.0))
-        .child(UiBox::new().height(1.0).build().with_key("below"))
+        .child(Container::new().height(1.0).build().with_key("below"))
         .build();
     assert!(
         mounted.set_content(&mut tree, vec![column]).is_ok(),

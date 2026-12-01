@@ -10,7 +10,7 @@ fn the_about_page_mounts_only_the_licences_in_view() {
             })
             .collect()
     });
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use editor_aqua::core::{Screen, SettingsPage};
     use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view};
     use editor_aqua::shell::{host::ShellResources, wheel::keyed_node};
@@ -36,7 +36,7 @@ fn the_about_page_mounts_only_the_licences_in_view() {
         std::rc::Rc::new(|_| {}),
     );
     app.mount(move |_| {
-        UiBox::new()
+        Container::new()
             .width(viewport.w)
             .height(viewport.h)
             .child(page)

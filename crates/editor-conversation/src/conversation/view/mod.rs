@@ -16,7 +16,7 @@ pub(crate) mod work;
 use crate::conversation::adapter::{Action, RowModel};
 use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::Row;
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_ui::kit::{Button, ButtonTone, Divider, IconSize, Space};
@@ -41,14 +41,14 @@ fn reading_width(viewport: f32) -> f32 {
 }
 
 fn strut(width: f32) -> Element {
-    UiBox::new()
+    Container::new()
         .width(width)
         .style(Style::new().flex_shrink(0.0))
         .build()
 }
 
 fn spacer(height: f32) -> Element {
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(height)
         .style(Style::new().flex_shrink(0.0))
@@ -56,16 +56,14 @@ fn spacer(height: f32) -> Element {
 }
 
 fn filling(content: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(content)
         .build()
 }
 
 fn guttered(content: Element) -> Element {
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .width(Length::Pct(100.0))
         .child(strut(GUTTER.px()))
         .child(filling(content))
@@ -112,8 +110,7 @@ fn load_row(row: &Row, theme: &ArtisanTheme, dispatch: Dispatch) -> Option<Eleme
         })
         .build();
     Some(
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .width(Length::Pct(100.0))
             .style(Style::new().justify(JustifyContent::CENTER))
             .child(button)
@@ -165,7 +162,7 @@ fn row_frame_with_body_observer(
         if !chained {
             return content;
         }
-        let rule = UiBox::new()
+        let rule = Container::new()
             .width(CHAIN_RULE)
             .style(Divider::guide(theme))
             .style(Style::new().absolute_at(
@@ -175,8 +172,7 @@ fn row_frame_with_body_observer(
                 Some(0.0),
             ))
             .build();
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .width(Length::Pct(100.0))
             .child(rule)
             .child(strut(CHAIN_INDENT.px()))
@@ -193,8 +189,7 @@ fn row_frame_with_body_observer(
     } else {
         0.0
     };
-    let mut column = UiBox::new()
-        .layout("column")
+    let mut column = Container::column()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
@@ -209,8 +204,7 @@ fn row_frame_with_body_observer(
     if let Some(observer) = body_observer {
         column = column.child(bounds_probe(observer));
     }
-    let mut body = UiBox::new()
-        .layout("column")
+    let mut body = Container::column()
         .width(Length::Pct(100.0))
         .child(column.build());
     if let Some(painted) = painted {
@@ -221,8 +215,7 @@ fn row_frame_with_body_observer(
     } else if held || deferred {
         body = body.height(0.0).clip(true);
     }
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .child(body.build())
         .child(spacer(model.end))
@@ -283,10 +276,10 @@ pub fn thread_frame(
     viewport_width: f32,
     reveal: f32,
 ) -> Element {
-    let mut body = UiBox::new()
+    let mut body = Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0));
-    let transcript = UiBox::new()
+    let transcript = Container::new()
         .style(Style::new().absolute_at(
             Some(EDGE_INSET.px()),
             Some(EDGE_INSET.px()),
@@ -302,20 +295,18 @@ pub fn thread_frame(
     for overlay in overlays {
         body = body.child(overlay);
     }
-    let mut root = UiBox::new()
-        .layout("column")
+    let mut root = Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .child(body.build());
     if let Some(composer) = composer {
         let bottom = composer_lift(viewport_width);
-        let column = UiBox::new()
+        let column = Container::new()
             .width(Length::Pct(100.0))
             .style(Style::new().max_width(Length::Px(COLUMN_MAX)))
             .child(composer)
             .build();
-        let shell = UiBox::new()
-            .layout("row")
+        let shell = Container::row()
             .style(
                 Style::new()
                     .absolute_at(Some(0.0), None, Some(0.0), Some(bottom))
@@ -329,8 +320,7 @@ pub fn thread_frame(
         root = root.child(shell);
     }
     root.children(drawer.map(|drawer| {
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, Some(0.0)))
             .child(drawer)
             .build()

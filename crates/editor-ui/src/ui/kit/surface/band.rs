@@ -5,8 +5,8 @@ use crate::ui::kit::hover::Hover;
 use crate::ui::kit::row::{Row, RowKind};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::geometry::CornerRadii;
-use aqua_core::{GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, Insets};
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace, Insets};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 
 const CARD: Surface = Surface::Card;
@@ -78,7 +78,7 @@ impl Band {
         }
     }
 
-    fn rim(self, edge: &Edge) -> GpuiBackground {
+    fn rim(self, edge: &Edge) -> BackgroundPaint {
         let middle = edge.rim_top.animate_to(edge.rim_bottom, 0.5);
         let (top, bottom) = match self {
             Self::Only => (edge.rim_top, edge.rim_bottom),
@@ -89,15 +89,15 @@ impl Band {
         vertical(top, bottom)
     }
 
-    fn layer(self, depth: f32, background: GpuiBackground) -> Element {
+    fn layer(self, depth: f32, background: BackgroundPaint) -> Element {
         let at = self.inset(depth);
         let radius = CARD.radius_px() - depth;
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .absolute_at(Some(at.left), Some(at.top), Some(at.right), Some(at.bottom))
                     .corners(self.corners(radius))
-                    .gpui_background(background),
+                    .background_paint(background),
             )
             .build()
             .exclude_from_hit_testing()
@@ -110,12 +110,12 @@ impl Band {
         let highlight = if self.opens() {
             vertical(edge.highlight_top, edge.highlight_bottom)
         } else {
-            GpuiBackground::Solid(surfaces.bg.to_reference_paint())
+            BackgroundPaint::Solid(surfaces.bg.to_reference_paint())
         };
         let padding = self.padding();
         let pad = RowKind::Form.pad();
         let fill = selected.then(|| {
-            UiBox::new()
+            Container::new()
                 .style(Hover::Neutral.style(theme))
                 .style(
                     Style::new()
@@ -125,8 +125,7 @@ impl Band {
                 .build()
                 .exclude_from_hit_testing()
         });
-        let row = UiBox::new()
-            .layout("column")
+        let row = Container::column()
             .style(Style::new().padding_insets(Insets {
                 left: pad.x.px(),
                 right: pad.x.px(),
@@ -137,13 +136,12 @@ impl Band {
             .child(content)
             .build();
         let rule = (!self.opens()).then(|| Divider::Rule.build(theme, padding.left - HIGHLIGHT));
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .width(Length::Pct(100.0))
             .style(
                 Style::new()
                     .corners(self.corners(CARD.radius_px()))
-                    .gpui_background(self.rim(&edge))
+                    .background_paint(self.rim(&edge))
                     .padding_insets(Insets {
                         left: padding.left,
                         right: padding.right,
@@ -154,7 +152,7 @@ impl Band {
             .child(self.layer(RIM, highlight))
             .child(self.layer(
                 HIGHLIGHT,
-                GpuiBackground::Solid(surfaces.bg.to_reference_paint()),
+                BackgroundPaint::Solid(surfaces.bg.to_reference_paint()),
             ))
             .children(rule)
             .child(row)
@@ -162,16 +160,16 @@ impl Band {
     }
 }
 
-fn vertical(top: Oklch, bottom: Oklch) -> GpuiBackground {
-    GpuiBackground::LinearGradient {
+fn vertical(top: Oklch, bottom: Oklch) -> BackgroundPaint {
+    BackgroundPaint::LinearGradient {
         angle: 180.0,
-        color_space: GpuiGradientColorSpace::Oklab,
+        color_space: GradientColorSpace::Oklab,
         stops: [
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 0.0,
                 color: top.to_reference_paint(),
             },
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 1.0,
                 color: bottom.to_reference_paint(),
             },

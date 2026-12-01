@@ -4,7 +4,7 @@ use crate::ui::chrome::card::{POLAR_INK, Surfaces, key_face, polar_face};
 use crate::ui::kit::tokens::{IconSize, Radius};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::CursorIcon;
-use aqua_ui::element::{Box as UiBox, Button, Canvas, Element, Key as NodeKey};
+use aqua_ui::element::{Button, Canvas, Container, Element, Key as NodeKey};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -135,7 +135,7 @@ impl Key {
         } else {
             key_face(&theme, radius, edge)
         };
-        let button = Button::new()
+        let button = Button::builder()
             .style(
                 Style::new()
                     .width(width)
@@ -146,7 +146,7 @@ impl Key {
                     .radius(Length::Px(radius)),
             )
             .child(
-                UiBox::new()
+                Container::new()
                     .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
                     .child(face)
                     .build()
