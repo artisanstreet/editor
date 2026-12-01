@@ -133,6 +133,7 @@ pub(crate) const PROMPT_NAME: &str = "Message";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Primary {
     Send,
+    InterruptSteer,
     Stop,
     Continue,
 }
@@ -141,7 +142,7 @@ const fn primary_icon(face: Primary) -> AssetId {
     match face {
         Primary::Stop => AssetId::TABLER_PLAYER_STOP_FILLED,
         Primary::Continue => AssetId::TABLER_PLAYER_PLAY_FILLED,
-        Primary::Send => AssetId::TABLER_ARROW_UP,
+        Primary::Send | Primary::InterruptSteer => AssetId::TABLER_ARROW_UP,
     }
 }
 
@@ -149,6 +150,7 @@ pub(crate) fn primary(
     theme: &ArtisanTheme,
     face: Primary,
     outgoing: Option<super::swap::SwapFrame>,
+    solar: f32,
     disabled: bool,
     dispatch: Dispatch,
 ) -> Element {
@@ -171,13 +173,27 @@ pub(crate) fn primary(
             "composer-send",
             ComposerAction::Send,
         ),
+        Primary::InterruptSteer => (
+            AssetId::TABLER_ARROW_UP,
+            "Interrupt and steer",
+            "composer-send",
+            ComposerAction::Send,
+        ),
     };
     let content = super::swap::face(
         icon,
-        outgoing.map(|frame| (primary_icon(frame.previous), frame)),
+        super::swap::ink(face),
+        outgoing.map(|frame| {
+            (
+                primary_icon(frame.previous),
+                super::swap::ink(frame.previous),
+                frame,
+            )
+        }),
     );
     Key::new(id, *theme, label, KeySize::Md, KeyFace::Content(content))
         .primary()
+        .solar_overlay(super::swap::SOLAR_FACE, solar)
         .disabled(disabled)
         .on_activate(move |_| dispatch(action.clone()))
         .build()

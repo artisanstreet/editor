@@ -90,6 +90,7 @@ fn submission(id: &str, text: &str) -> Submission {
             images: Vec::new(),
             config: None,
             draft: None,
+            steer: artisan_api::Steer::Queue,
         },
         create: None,
         thread: ThreadId::from("thread"),

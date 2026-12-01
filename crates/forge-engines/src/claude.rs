@@ -157,6 +157,12 @@ pub enum DeliverError {
         #[source]
         source: SendError,
     },
+    #[error("interrupt the foreground tool for message {item}")]
+    Interrupt {
+        item: ItemId,
+        #[source]
+        source: SendError,
+    },
 }
 
 fn set_title(turn: &Turn, title: &str) -> Result<(), SetTitleError> {
@@ -407,6 +413,13 @@ async fn drive(
                         next.push_back((steer, true));
                     }
                 }
+                Some(Input::InterruptSteer(steer)) => {
+                    let delivered = door.takes_input()
+                        && interrupt_and_deliver(engine, decoder, io, &steer).await.is_ok();
+                    if !delivered {
+                        next.push_back((steer, true));
+                    }
+                }
                 Some(Input::Answer { key, answer }) => {
                     for event in decoder.answer(&key, &answer) {
                         io.emit(event).await;
@@ -528,6 +541,36 @@ async fn deliver(
     _steer: bool,
 ) -> Result<(), DeliverError> {
     let line = user_line(input).await?;
+    send_user_line(engine, decoder, io, input, line).await
+}
+
+async fn interrupt_and_deliver(
+    engine: &mut EngineProcess,
+    decoder: &mut ClaudeDecoder,
+    io: &RunIo,
+    input: &UserInput,
+) -> Result<(), DeliverError> {
+    let line = user_line(input).await?;
+    if let Some(request) = decoder.tool_interrupt() {
+        engine.note("a steer interrupts the foreground tool");
+        engine
+            .send(&request)
+            .await
+            .map_err(|source| DeliverError::Interrupt {
+                item: input.id.clone(),
+                source,
+            })?;
+    }
+    send_user_line(engine, decoder, io, input, line).await
+}
+
+async fn send_user_line(
+    engine: &mut EngineProcess,
+    decoder: &mut ClaudeDecoder,
+    io: &RunIo,
+    input: &UserInput,
+    line: Value,
+) -> Result<(), DeliverError> {
     engine
         .send(&line)
         .await

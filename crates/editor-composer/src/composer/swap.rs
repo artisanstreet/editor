@@ -4,15 +4,17 @@ use aqua_core::Transform2D;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::Style;
 use editor_assets::AssetId;
-use editor_ui::chrome::card::POLAR_INK;
+use editor_ui::chrome::card::{POLAR_INK, SOLAR_INK};
 use editor_ui::kit::IconSize;
 use editor_ui::motion::MotionCurve;
+use editor_ui::theme::Oklch;
 
 use super::view::Primary;
 
 const DURATION: Duration = Duration::from_millis(250);
 const INCOMING: &str = "composer-primary-in";
 const OUTGOING: &str = "composer-primary-out";
+pub(crate) const SOLAR_FACE: &str = "composer-primary-solar";
 pub(crate) const PROMPT: &str = "composer-prompt-settle";
 const SETTLE: Duration = Duration::from_millis(250);
 const SETTLE_RISE: f32 = 6.0;
@@ -84,14 +86,38 @@ impl SwapFrame {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tone {
+    from: f32,
+    to: f32,
+    started: Instant,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PrimarySwap {
     face: Option<Primary>,
     swap: Option<Swap>,
+    tone: Option<Tone>,
+}
+
+const fn solar(face: Option<Primary>) -> f32 {
+    match face {
+        Some(Primary::InterruptSteer) => 1.0,
+        Some(Primary::Send | Primary::Stop | Primary::Continue) | None => 0.0,
+    }
+}
+
+pub(crate) const fn ink(face: Primary) -> Oklch {
+    match face {
+        Primary::InterruptSteer => SOLAR_INK,
+        Primary::Send | Primary::Stop | Primary::Continue => POLAR_INK,
+    }
 }
 
 impl PrimarySwap {
     pub(crate) fn observe(&mut self, face: Primary, now: Instant, reduced_motion: bool) {
+        let from = self.solar_level(now);
+        let to = solar(Some(face));
         match self.face.replace(face) {
             Some(previous) if previous != face && !reduced_motion => {
                 let previous_level = self.progress(now).map_or(1.0, |frame| frame.progress);
@@ -100,10 +126,41 @@ impl PrimarySwap {
                     started: now,
                     previous_level,
                 });
+                self.tone = ((from - to).abs() > f32::EPSILON).then_some(Tone {
+                    from,
+                    to,
+                    started: now,
+                });
             }
-            Some(previous) if previous != face => self.swap = None,
+            Some(previous) if previous != face => {
+                self.swap = None;
+                self.tone = None;
+            }
             _ => {}
         }
+    }
+
+    #[must_use]
+    pub(crate) fn solar_level(&self, now: Instant) -> f32 {
+        let Some(tone) = self.tone else {
+            return solar(self.face);
+        };
+        let elapsed = now.saturating_duration_since(tone.started);
+        if elapsed < DURATION {
+            let eased =
+                MotionCurve::EaseInOut.sample_f32(elapsed.as_secs_f64() / DURATION.as_secs_f64());
+            (tone.to - tone.from).mul_add(eased, tone.from)
+        } else {
+            tone.to
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_animating(&self, now: Instant) -> bool {
+        self.progress(now).is_some()
+            || self
+                .tone
+                .is_some_and(|tone| now.saturating_duration_since(tone.started) < DURATION)
     }
 
     #[must_use]
@@ -119,15 +176,16 @@ impl PrimarySwap {
     }
 
     pub(crate) fn settle(&mut self, now: Instant) -> bool {
-        let moving = self.swap.is_some();
-        if self.progress(now).is_none() {
+        let moving = self.swap.is_some() || self.tone.is_some();
+        if !self.is_animating(now) {
             self.swap = None;
+            self.tone = None;
         }
         moving
     }
 }
 
-fn glyph(icon: AssetId, key: &'static str, layer: Layer) -> Element {
+fn glyph(icon: AssetId, ink: Oklch, key: &'static str, layer: Layer) -> Element {
     let edge = EDGE.px();
     Container::new()
         .width(edge)
@@ -137,26 +195,30 @@ fn glyph(icon: AssetId, key: &'static str, layer: Layer) -> Element {
                 .absolute_at(Some(0.0), Some(0.0), None, None)
                 .with(&layer.style()),
         )
-        .child(EDGE.glyph(icon, POLAR_INK.to_reference_paint()))
+        .child(EDGE.glyph(icon, ink.to_reference_paint()))
         .build()
         .with_key(key)
 }
 
 #[must_use]
-pub(crate) fn face(icon: AssetId, outgoing: Option<(AssetId, SwapFrame)>) -> Element {
+pub(crate) fn face(
+    icon: AssetId,
+    ink: Oklch,
+    outgoing: Option<(AssetId, Oklch, SwapFrame)>,
+) -> Element {
     let edge = EDGE.px();
     let mut stack = Container::new().width(edge).height(edge);
     let incoming = match outgoing {
-        Some((previous, frame)) => {
-            stack = stack.child(glyph(previous, OUTGOING, frame.outgoing()));
+        Some((previous, previous_ink, frame)) => {
+            stack = stack.child(glyph(previous, previous_ink, OUTGOING, frame.outgoing()));
             frame.incoming()
         }
         None => Layer::incoming(1.0),
     };
-    stack.child(glyph(icon, INCOMING, incoming)).build()
+    stack.child(glyph(icon, ink, INCOMING, incoming)).build()
 }
 
-pub(crate) fn advance(app: &mut aqua::UiApp, frame: Option<SwapFrame>) {
+pub(crate) fn advance(app: &mut aqua::UiApp, frame: Option<SwapFrame>, solar: f32) {
     let (incoming, outgoing) = frame.map_or_else(
         || (Layer::incoming(1.0), Layer::outgoing(1.0)),
         |frame| (frame.incoming(), frame.outgoing()),
@@ -172,6 +234,13 @@ pub(crate) fn advance(app: &mut aqua::UiApp, frame: Option<SwapFrame>) {
         paint.opacity = Some(layer.opacity);
         paint.content_blur = Some(layer.blur);
         paint.transform = Some(layer.transform());
+        app.tree_mut().set_paint(node, paint);
+    }
+    let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(SOLAR_FACE));
+    if let Some(node) = app.tree().sole_node_with_key(hash)
+        && let Some(mut paint) = app.tree().get(node).map(|record| record.paint().clone())
+    {
+        paint.opacity = Some(solar);
         app.tree_mut().set_paint(node, paint);
     }
 }

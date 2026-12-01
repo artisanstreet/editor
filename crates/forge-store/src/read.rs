@@ -185,6 +185,22 @@ pub(crate) fn items_awaiting_user(conn: &Connection) -> Result<Vec<artisan_api::
         .at("pending/awaiting_user.sql")
 }
 
+pub(crate) fn items_holding_the_turn(conn: &Connection) -> Result<Vec<artisan_api::PendingItem>> {
+    Ok(items(
+        conn,
+        "items/running.sql",
+        include_str!("sql/items/running.sql"),
+        [WAITING_ITEMS],
+    )?
+    .into_iter()
+    .filter(Item::holds_the_turn)
+    .map(|item| artisan_api::PendingItem {
+        id: item.id,
+        thread_id: item.thread_id,
+    })
+    .collect())
+}
+
 pub(crate) fn pending_threads(
     conn: &Connection,
     limit: usize,

@@ -520,3 +520,34 @@ fn starting_a_compact_command_reuses_one_compaction_item_through_boundary() {
         }] if *done_key == key
     ));
 }
+
+#[test]
+fn a_steer_interrupts_only_while_a_foreground_command_holds_the_turn() {
+    let mut decoder = ClaudeDecoder::default();
+    assert_eq!(decoder.tool_interrupt(), None);
+    decoder
+        .feed(r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"watch","name":"Bash","input":{"command":"tail -f log","run_in_background":true}}]}}"#)
+        .unwrap();
+    assert_eq!(
+        decoder.tool_interrupt(),
+        None,
+        "a background shell never holds a steer back"
+    );
+    decoder
+        .feed(r#"{"type":"assistant","message":{"id":"m2","stop_reason":"tool_use","content":[{"type":"tool_use","id":"tests","name":"Bash","input":{"command":"cargo test"}}]}}"#)
+        .unwrap();
+    assert_eq!(
+        decoder
+            .tool_interrupt()
+            .map(|request| request["request"]["subtype"].clone()),
+        Some(serde_json::json!("interrupt"))
+    );
+    decoder
+        .feed(r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tests","content":"ok"}]}}"#)
+        .unwrap();
+    assert_eq!(
+        decoder.tool_interrupt(),
+        None,
+        "once the command ends the steer must not cut off Claude's reply"
+    );
+}

@@ -83,3 +83,51 @@ fn a_second_change_mid_swap_fades_the_half_shown_icon_from_where_it_was() {
     let later = swap.progress(midway + DURATION / 2).unwrap().outgoing();
     assert!(later.opacity < shown.opacity);
 }
+
+#[test]
+fn the_button_fades_to_gold_for_an_interrupting_steer_and_back_to_blue_after() {
+    let now = Instant::now();
+    let mut swap = PrimarySwap::default();
+    swap.observe(Primary::Send, now, false);
+    assert_eq!(swap.solar_level(now), 0.0);
+
+    swap.observe(Primary::InterruptSteer, now, false);
+    assert_eq!(swap.solar_level(now), 0.0);
+    let rising = swap.solar_level(now + DURATION / 2);
+    assert!(rising > 0.0 && rising < 1.0, "{rising}");
+    assert_eq!(swap.solar_level(now + DURATION), 1.0);
+
+    let back = now + DURATION;
+    swap.observe(Primary::Send, back, false);
+    assert_eq!(swap.solar_level(back), 1.0);
+    let falling = swap.solar_level(back + DURATION / 2);
+    assert!(falling > 0.0 && falling < 1.0, "{falling}");
+    assert_eq!(swap.solar_level(back + DURATION), 0.0);
+    assert!(swap.settle(back + DURATION));
+    assert!(!swap.is_animating(back + DURATION));
+}
+
+#[test]
+fn turning_back_mid_fade_starts_from_the_gold_already_shown() {
+    let now = Instant::now();
+    let mut swap = PrimarySwap::default();
+    swap.observe(Primary::Send, now, false);
+    swap.observe(Primary::InterruptSteer, now, false);
+    let halfway = now + DURATION / 2;
+    let shown = swap.solar_level(halfway);
+    swap.observe(Primary::Send, halfway, false);
+    assert_eq!(swap.solar_level(halfway), shown);
+    assert_eq!(swap.solar_level(halfway + DURATION), 0.0);
+}
+
+#[test]
+fn reduced_motion_turns_the_button_gold_and_back_at_once() {
+    let now = Instant::now();
+    let mut swap = PrimarySwap::default();
+    swap.observe(Primary::Send, now, true);
+    swap.observe(Primary::InterruptSteer, now, true);
+    assert_eq!(swap.solar_level(now), 1.0);
+    assert!(!swap.is_animating(now));
+    swap.observe(Primary::Send, now, true);
+    assert_eq!(swap.solar_level(now), 0.0);
+}

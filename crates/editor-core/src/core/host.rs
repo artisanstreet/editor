@@ -370,6 +370,7 @@ pub struct HostData {
     catalog_revision: u64,
     skill_catalog: SkillCatalog,
     waiting: HashMap<ThreadId, BTreeSet<ItemId>>,
+    turn_holders: HashMap<ThreadId, BTreeSet<ItemId>>,
     thread_pages: pages::ThreadPages,
     thread_overlay: overlay::ThreadOverlay,
     expected: expected::ExpectedThreads,
@@ -473,6 +474,7 @@ impl HostData {
             catalog_revision: 0,
             skill_catalog: SkillCatalog::Absent,
             waiting: HashMap::new(),
+            turn_holders: HashMap::new(),
             thread_pages: pages::ThreadPages::default(),
             thread_overlay: overlay::ThreadOverlay::default(),
             expected: expected::ExpectedThreads::default(),
@@ -524,6 +526,15 @@ impl HostData {
         self.waiting
             .get(thread)
             .is_some_and(|items| !items.is_empty())
+    }
+    pub fn steer_interrupts(&self, thread: &ThreadId) -> bool {
+        self.runs
+            .get(thread)
+            .is_some_and(|run| run.status().is_live() && run.engine == EngineId::Claude)
+            && self
+                .turn_holders
+                .get(thread)
+                .is_some_and(|tools| !tools.is_empty())
     }
     pub fn is_live(&self) -> bool {
         self.status == ConnectionStatus::Live
@@ -1109,13 +1120,8 @@ impl HostData {
             Some(browsers) => self.learn_browsers(browsers),
             None => self.forget_browsers(),
         }
-        self.waiting.clear();
-        for item in state.waiting {
-            self.waiting
-                .entry(item.thread_id.clone())
-                .or_default()
-                .insert(item.id);
-        }
+        self.waiting = by_thread(state.waiting);
+        self.turn_holders = by_thread(state.turn_holders);
         self.live.clear();
         self.suggestions.clear();
         self.prune_threads();
@@ -1432,6 +1438,7 @@ impl HostData {
             Event::ThreadRemoved { thread_id } => {
                 self.forget_thread(&thread_id);
                 self.waiting.remove(&thread_id);
+                self.turn_holders.remove(&thread_id);
                 self.live.remove(&thread_id);
                 self.suggestions.remove(&thread_id);
                 events.push(HostEvent::ThreadChanged { thread_id });
@@ -1440,6 +1447,7 @@ impl HostData {
             Event::Run { run } => {
                 if !run.status().is_live() {
                     self.live.remove(&run.thread_id);
+                    self.turn_holders.remove(&run.thread_id);
                 }
                 let thread_id = run.thread_id.clone();
                 self.remember_run(run);
@@ -1479,12 +1487,17 @@ impl HostData {
                 status,
             } => {
                 let waiting = self.waiting.entry(thread_id.clone()).or_default();
-                let changed = if status == Status::AwaitingUser {
-                    waiting.insert(id)
+                let waiting_changed = if status == Status::AwaitingUser {
+                    waiting.insert(id.clone())
                 } else {
                     waiting.remove(&id)
                 };
-                if changed {
+                let tool_changed = status != Status::Running
+                    && self
+                        .turn_holders
+                        .get_mut(&thread_id)
+                        .is_some_and(|tools| tools.remove(&id));
+                if waiting_changed || tool_changed {
                     if self.is_waiting(&thread_id) && !self.threads.contains_key(&thread_id) {
                         self.ensure_thread(&thread_id);
                     }
@@ -1540,10 +1553,20 @@ impl HostData {
             });
         }
         let waiting = self.waiting.entry(item.thread_id.clone()).or_default();
-        let changed = if item.status == Status::AwaitingUser {
+        let waiting_changed = if item.status == Status::AwaitingUser {
             waiting.insert(item.id.clone())
         } else {
             waiting.remove(&item.id)
+        };
+        let tool_changed = if item.holds_the_turn() {
+            self.turn_holders
+                .entry(item.thread_id.clone())
+                .or_default()
+                .insert(item.id.clone())
+        } else {
+            self.turn_holders
+                .get_mut(&item.thread_id)
+                .is_some_and(|tools| tools.remove(&item.id))
         };
         if let Some(live) = self.live.get_mut(&item.thread_id)
             && item.status.is_terminal()
@@ -1562,7 +1585,7 @@ impl HostData {
                 live.remove(&target);
             }
         }
-        if changed {
+        if waiting_changed || tool_changed {
             events.push(HostEvent::ThreadChanged {
                 thread_id: item.thread_id.clone(),
             });
@@ -1710,6 +1733,14 @@ fn read_ack_failure(error: &crate::core::client::CallError) -> ReadAckFailure {
         )
         | None => ReadAckFailure::Transient,
     }
+}
+
+fn by_thread(items: Vec<artisan_api::PendingItem>) -> HashMap<ThreadId, BTreeSet<ItemId>> {
+    let mut threads: HashMap<ThreadId, BTreeSet<ItemId>> = HashMap::new();
+    for item in items {
+        threads.entry(item.thread_id).or_default().insert(item.id);
+    }
+    threads
 }
 
 impl std::fmt::Debug for HostData {

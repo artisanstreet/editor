@@ -229,6 +229,7 @@ impl Session {
         let text = engine::message(number);
         let message = SendMessage {
             draft: None,
+            steer: artisan_api::Steer::Queue,
             id: ItemId::new(),
             text: text.clone(),
             images: Vec::new(),

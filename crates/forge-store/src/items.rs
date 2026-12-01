@@ -123,6 +123,10 @@ operation_error!(
     "read the items waiting on the user"
 );
 operation_error!(
+    TurnHoldersError(StorageError),
+    "read the foreground tools holding a turn"
+);
+operation_error!(
     PendingThreadsError(StorageError),
     "read the threads with pending input"
 );
@@ -819,6 +823,16 @@ impl Store {
         self.read(read::items_awaiting_user)
             .await
             .map_err(|cause| AwaitingItemsError {
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn items_holding_the_turn(
+        &self,
+    ) -> Result<Vec<artisan_api::PendingItem>, TurnHoldersError> {
+        self.read(read::items_holding_the_turn)
+            .await
+            .map_err(|cause| TurnHoldersError {
                 cause: Box::new(cause),
             })
     }

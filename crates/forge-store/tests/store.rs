@@ -987,6 +987,7 @@ async fn replaying_a_send_cannot_change_config_or_title() {
     let (store, thread) = test_store(dir.path()).await;
     let command = artisan_api::SendMessage {
         draft: None,
+        steer: artisan_api::Steer::Queue,
         id: ItemId::new(),
         text: "First title\nbody".into(),
         images: Vec::new(),
@@ -1239,6 +1240,7 @@ async fn draft_compare_and_swap_and_acceptance_preserve_newer_input() {
             scope: "scope".into(),
             revision: saved.current.revision,
         }),
+        steer: artisan_api::Steer::Queue,
     };
     store
         .send_message(thread.clone(), command.clone(), Acceptance::default())

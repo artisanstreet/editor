@@ -292,6 +292,7 @@ fn install_fake(data: &std::path::Path, engine: EngineId) {
 fn message(text: &str) -> SendMessage {
     SendMessage {
         draft: None,
+        steer: artisan_api::Steer::Queue,
         id: ItemId::new(),
         text: text.to_owned(),
         images: Vec::new(),
@@ -1674,6 +1675,7 @@ async fn a_claimed_initial_input_is_not_delivered_again_as_a_steer() {
                 .user_input(&item, EngineId::Claude)
                 .await
                 .expect("fixture input is valid"),
+            artisan_api::Steer::Queue,
         ))
         .await
         .unwrap();

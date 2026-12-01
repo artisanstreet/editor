@@ -647,7 +647,7 @@ impl Run {
 
     async fn input(&mut self, input: Input) -> Result<(), RunError> {
         match input {
-            Input::Steer(input) => self.steer(input).await?,
+            Input::Steer(input) | Input::InterruptSteer(input) => self.steer(input).await?,
             Input::Answer { key, answer } => {
                 let events = self.decoder.answer(&key, &answer);
                 self.emit(events).await;

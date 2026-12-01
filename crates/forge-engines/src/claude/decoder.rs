@@ -102,6 +102,7 @@ enum TurnResult {
 
 #[derive(Debug, Default)]
 pub(crate) struct ClaudeDecoder {
+    tools_interrupted: bool,
     reasoning_summary: crate::reasoning::Summary,
     session: Option<String>,
     model: Option<String>,
@@ -487,6 +488,23 @@ impl ClaudeDecoder {
     #[must_use]
     pub(crate) const fn in_turn(&self) -> bool {
         matches!(self.turn, MainTurn::Active { .. })
+    }
+
+    fn foreground_tool_running(&self) -> bool {
+        self.tools
+            .values()
+            .any(|tool| tool.status == Status::Running && !tool.background && tool.parent.is_none())
+    }
+
+    pub(crate) fn tool_interrupt(&mut self) -> Option<Value> {
+        self.tools_interrupted = self.foreground_tool_running();
+        self.tools_interrupted.then(|| {
+            json!({
+                "type": "control_request",
+                "request_id": "artisan-tool-interrupt",
+                "request": { "subtype": "interrupt" },
+            })
+        })
     }
 
     const fn waiting_on_background(&self) -> bool {
@@ -1170,6 +1188,11 @@ impl ClaudeDecoder {
             self.replayed(frame, out);
             return;
         }
+        let failure = if self.tools_interrupted {
+            Status::Cancelled
+        } else {
+            Status::Failed
+        };
         for block in frame["message"]["content"].as_array().into_iter().flatten() {
             if str_at(block, "type") != Some("tool_result") {
                 continue;
@@ -1183,7 +1206,7 @@ impl ClaudeDecoder {
             }
             let failed = block["is_error"].as_bool() == Some(true);
             let text = crate::native::content_text(&block["content"]).unwrap_or_default();
-            let settled = if failed { Status::Failed } else { Status::Done };
+            let settled = if failed { failure } else { Status::Done };
             match &mut tool.kind {
                 ItemKind::Agent { .. } if tool.background && !failed => continue,
                 ItemKind::Agent { result, .. } => {
@@ -1248,6 +1271,7 @@ impl ClaudeDecoder {
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {
+        self.tools_interrupted = false;
         let refused = match std::mem::take(&mut self.turn) {
             MainTurn::Active {
                 refusal: Refusal::Declined { reason },

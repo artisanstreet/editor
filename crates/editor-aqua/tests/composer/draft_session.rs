@@ -636,6 +636,7 @@ fn submission() -> editor_aqua::composer::draft_session::Submission {
             images: Vec::new(),
             config: None,
             draft: None,
+            steer: artisan_api::Steer::Queue,
         },
     }
 }

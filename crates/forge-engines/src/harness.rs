@@ -40,6 +40,7 @@ pub struct Launch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
     Steer(UserInput),
+    InterruptSteer(UserInput),
     Answer { key: String, answer: Answer },
     ClearGoal,
     SetPermissions(artisan_api::Permissions),

@@ -131,6 +131,7 @@ fn bypassing() -> super::Submission {
             images: Vec::new(),
             config: None,
             draft: None,
+            steer: artisan_api::Steer::Queue,
         },
         create: None,
         thread: ThreadId("thread".into()),
@@ -924,4 +925,199 @@ fn stop_does_not_overwrite_existing_or_new_draft_when_reclaiming() {
     composer.edited();
     assert!(!composer.reclaim_cancelled_item(host, &item));
     assert_eq!(composer.editor.borrow().text(), "typed while stopping");
+}
+
+fn chat_shell(
+    id: &str,
+    seq: u64,
+    status: artisan_api::Status,
+    background: bool,
+) -> artisan_api::Item {
+    artisan_api::Item {
+        id: artisan_api::ItemId(id.into()),
+        thread_id: ThreadId("chat".into()),
+        position: seq,
+        seq,
+        run_id: None,
+        parent_id: None,
+        status,
+        created_at: 0,
+        updated_at: 0,
+        kind: artisan_api::ItemKind::Tool {
+            tool: artisan_api::ToolKind::Shell {
+                command: "cargo test".into(),
+                cwd: None,
+                background,
+                watch: false,
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+    }
+}
+
+fn chat_run(seq: u64, engine: artisan_api::EngineId) -> artisan_api::Run {
+    artisan_api::Run {
+        config: None,
+        id: artisan_api::RunId("run".into()),
+        thread_id: ThreadId("chat".into()),
+        engine,
+        model: None,
+        input_cutoff: 0,
+        state: artisan_api::RunState::Running,
+        usage: artisan_api::Usage::default(),
+        session_id: None,
+        seq,
+        started_at: 1,
+        continuation: None,
+    }
+}
+
+fn publish(setup: &mut ThreadComposer, events: Vec<artisan_api::Event>) {
+    for event in events {
+        setup.forge.forge.publish(event);
+    }
+    setup.forge.apply_published();
+}
+
+#[test]
+fn a_steer_typed_while_claude_waits_on_a_command_interrupts_the_command() {
+    use crate::composer::view::Primary;
+    use artisan_api::{EngineId, Event, SendMessage, Status, Steer};
+    let mut setup = thread_composer();
+    publish(
+        &mut setup,
+        vec![
+            Event::Run {
+                run: chat_run(4, EngineId::Claude),
+            },
+            Event::Item {
+                item: chat_shell("watcher", 5, Status::Running, true),
+            },
+        ],
+    );
+    setup
+        .composer
+        .editor
+        .borrow_mut()
+        .set_text("skip the tests");
+    assert_eq!(
+        setup.composer.primary(setup.forge.host()).0,
+        Primary::Send,
+        "a background shell does not hold the turn, so the steer goes in as usual"
+    );
+
+    publish(
+        &mut setup,
+        vec![Event::Item {
+            item: chat_shell("tests", 6, Status::Running, false),
+        }],
+    );
+    assert_eq!(
+        setup.composer.primary(setup.forge.host()).0,
+        Primary::InterruptSteer
+    );
+    setup.composer.editor.borrow_mut().set_text("");
+    assert_eq!(
+        setup.composer.primary(setup.forge.host()).0,
+        Primary::Stop,
+        "with nothing typed the button still stops the run"
+    );
+
+    publish(
+        &mut setup,
+        vec![Event::ItemState {
+            id: artisan_api::ItemId("tests".into()),
+            thread_id: ThreadId("chat".into()),
+            status: Status::Done,
+        }],
+    );
+    setup
+        .composer
+        .editor
+        .borrow_mut()
+        .set_text("skip the tests");
+    assert_eq!(
+        setup.composer.primary(setup.forge.host()).0,
+        Primary::Send,
+        "once the command ends the steer no longer needs to interrupt"
+    );
+
+    publish(
+        &mut setup,
+        vec![Event::Item {
+            item: chat_shell("again", 7, Status::Running, false),
+        }],
+    );
+    setup
+        .composer
+        .send(setup.forge.host())
+        .expect("the steer is sent");
+    let forge = &mut setup.forge;
+    let sent = test_support::wait::wait_for(
+        "the steer goes out",
+        std::time::Duration::from_secs(10),
+        || {
+            drain_draft_writes(forge);
+            forge
+                .forge
+                .try_take("POST", "/threads/chat/messages")
+                .map(|post| post.json::<SendMessage>())
+        },
+    );
+    assert_eq!(sent.steer, Steer::Interrupt);
+}
+
+#[test]
+fn a_steer_never_interrupts_engines_that_take_it_mid_command() {
+    use crate::composer::view::Primary;
+    use artisan_api::{EngineId, Event, Status};
+    let mut setup = thread_composer();
+    publish(
+        &mut setup,
+        vec![
+            Event::Run {
+                run: chat_run(4, EngineId::Codex),
+            },
+            Event::Item {
+                item: chat_shell("tests", 5, Status::Running, false),
+            },
+        ],
+    );
+    setup
+        .composer
+        .editor
+        .borrow_mut()
+        .set_text("skip the tests");
+    assert_eq!(setup.composer.primary(setup.forge.host()).0, Primary::Send);
+}
+
+#[test]
+fn a_command_already_running_when_the_editor_connects_still_turns_send_gold() {
+    use crate::composer::view::Primary;
+    use artisan_api::{EngineId, Event, PendingItem};
+    let mut state = test_support::editor::forge::empty_state();
+    state.runs.push(chat_run(4, EngineId::Claude));
+    state.turn_holders.push(PendingItem {
+        id: artisan_api::ItemId("tests".into()),
+        thread_id: ThreadId("chat".into()),
+    });
+    let mut forge = test_support::editor::core::StubbedHost::start(state, axum::Router::new());
+    forge.forge.publish(Event::Thread {
+        thread: chat_thread(),
+    });
+    forge.apply_published();
+    let directory = tempfile::tempdir().unwrap();
+    let mut sessions = crate::composer::persistence::DraftSessions::with_spool(
+        crate::composer::spool::DraftSpool::new(
+            directory.path(),
+            crate::composer::spool::LocalDisk::shared(),
+        ),
+    );
+    let mut composer = super::Composer::new(&forge.core, &mut sessions, chat_target(&forge));
+    load_chat_draft(&mut forge, &mut composer);
+    composer.editor.borrow_mut().set_text("skip the tests");
+    assert_eq!(composer.primary(forge.host()).0, Primary::InterruptSteer);
 }

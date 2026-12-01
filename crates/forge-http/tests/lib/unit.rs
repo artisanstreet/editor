@@ -242,6 +242,7 @@ async fn a_paired_device_sends_a_message_and_follows_the_run() {
     );
     let message = SendMessage {
         draft: None,
+        steer: artisan_api::Steer::Queue,
         id: ItemId::new(),
         text: "hello".into(),
         images: Vec::new(),
@@ -1347,6 +1348,7 @@ async fn failed_late_bind_leaves_pending_inputs_and_releases_startup_owners() {
         images: Vec::new(),
         config: None,
         draft: None,
+        steer: artisan_api::Steer::Queue,
     };
     let input_id = input.id.clone();
     store
@@ -1748,6 +1750,7 @@ async fn a_codex_server_that_keeps_its_first_gateway_address_reaches_artisan_on_
         let (hub, store, thread) = (hub.clone(), store.clone(), thread.id.clone());
         let message = SendMessage {
             draft: None,
+            steer: artisan_api::Steer::Queue,
             id: ItemId::new(),
             text: text.to_owned(),
             images: Vec::new(),
@@ -1838,6 +1841,7 @@ async fn a_thread_recalls_another_thread_and_runs_a_codex_agent_over_the_gateway
     };
     let send = |text: &str| SendMessage {
         draft: None,
+        steer: artisan_api::Steer::Queue,
         id: ItemId::new(),
         text: text.to_owned(),
         images: Vec::new(),

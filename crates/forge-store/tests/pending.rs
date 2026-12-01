@@ -37,6 +37,7 @@ fn message(text: String, images: Vec<BlobHash>) -> SendMessage {
         images,
         config: None,
         draft: None,
+        steer: artisan_api::Steer::Queue,
     }
 }
 #[tokio::test]

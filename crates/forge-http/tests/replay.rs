@@ -122,10 +122,15 @@ impl Replay {
     }
 
     async fn send(&self, thread: &ThreadId, text: &str) {
+        self.steer(thread, text, artisan_api::Steer::Queue).await;
+    }
+
+    async fn steer(&self, thread: &ThreadId, text: &str, steer: artisan_api::Steer) {
         self.post(
             &format!("/threads/{thread}/messages"),
             &SendMessage {
                 draft: None,
+                steer,
                 id: ItemId::new(),
                 text: text.into(),
                 images: Vec::new(),

@@ -129,6 +129,7 @@ fn preserved(id: &str) -> editor_aqua::composer::draft_session::Submission {
             images: Vec::new(),
             config: None,
             draft: None,
+            steer: artisan_api::Steer::Queue,
         },
     }
 }
@@ -362,6 +363,7 @@ fn graceful_teardown_finishes_an_inflight_write_and_queued_post() {
                         images: Vec::new(),
                         config: None,
                         draft: None,
+                        steer: artisan_api::Steer::Queue,
                     },
                 },
                 None,
@@ -434,6 +436,7 @@ fn explicit_host_removal_cancels_an_inflight_write_and_queued_post() {
                         images: Vec::new(),
                         config: None,
                         draft: None,
+                        steer: artisan_api::Steer::Queue,
                     },
                 },
                 None,
@@ -1243,6 +1246,7 @@ fn message(
             images: Vec::new(),
             config: None,
             draft: None,
+            steer: artisan_api::Steer::Queue,
         },
     }
 }

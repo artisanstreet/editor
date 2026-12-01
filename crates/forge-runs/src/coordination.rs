@@ -478,6 +478,7 @@ impl Hub {
                                 images: Vec::new(),
                                 config: None,
                                 draft: None,
+                                steer: artisan_api::Steer::Queue,
                             },
                             forge_store::Acceptance {
                                 title: None,
@@ -568,6 +569,7 @@ impl Hub {
                                 images: Vec::new(),
                                 config: None,
                                 draft: None,
+                                steer: artisan_api::Steer::Queue,
                             },
                             forge_store::Acceptance {
                                 title: None,

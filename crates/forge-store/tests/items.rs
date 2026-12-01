@@ -229,3 +229,64 @@ async fn agents_started_at_once_never_share_a_name() {
         "live agents share a name: {names:?}"
     );
 }
+
+#[tokio::test]
+async fn only_running_foreground_tools_and_agents_hold_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    let shell = |background| ItemKind::Tool {
+        tool: artisan_api::ToolKind::Shell {
+            command: "cargo test".into(),
+            cwd: None,
+            background,
+            watch: false,
+        },
+        title: None,
+        output: None,
+        exit_code: None,
+        approval: None,
+    };
+    let agent = ItemKind::Agent {
+        name: None,
+        description: "Review the parser".into(),
+        prompt: None,
+        agent_id: None,
+        context_used: None,
+        model: None,
+        background: false,
+        result: None,
+        label: None,
+        engine: None,
+        thread: None,
+    };
+    for (id, parent, status, kind) in [
+        ("command", None, Status::Running, shell(false)),
+        ("watcher", None, Status::Running, shell(true)),
+        ("finished", None, Status::Done, shell(false)),
+        ("inside-agent", Some("agent"), Status::Running, shell(false)),
+        ("agent", None, Status::Running, agent),
+    ] {
+        store
+            .upsert_item(NewItem {
+                id: ItemId::from(id),
+                thread_id: thread.clone(),
+                run_id: None,
+                parent_id: parent.map(ItemId::from),
+                native_id: None,
+                status,
+                kind,
+            })
+            .await
+            .unwrap();
+    }
+    let mut holders: Vec<String> = store
+        .items_holding_the_turn()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.id.0)
+        .collect();
+    holders.sort();
+    assert_eq!(holders, ["agent", "command"]);
+}

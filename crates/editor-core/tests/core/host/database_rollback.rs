@@ -25,6 +25,7 @@ fn state() -> State {
         settings: serde_json::Map::new(),
         engines: Vec::new(),
         waiting: Vec::new(),
+        turn_holders: Vec::new(),
         account: None,
         database_rollback: Some(DatabaseRollback {
             found: 32,
