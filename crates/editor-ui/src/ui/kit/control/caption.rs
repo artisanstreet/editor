@@ -2,8 +2,8 @@ use super::focus_ring;
 use crate::ui::kit::hover::Hover;
 use crate::ui::kit::tokens::IconSize;
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::{GpuiBackground, Insets, Role};
-use aqua_ui::element::{Box as UiBox, Button, Element, Key};
+use aqua_core::{BackgroundPaint, Insets, Role};
+use aqua_ui::element::{Button, Container, Element, Key};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -97,7 +97,7 @@ impl CaptionButton {
         Style::new()
             .width(Length::Px(PANE))
             .height(Length::Px(PANE))
-            .gpui_border(insets, self.theme.colors.text.to_reference_paint(), false)
+            .hsla_border(insets, self.theme.colors.text.to_reference_paint(), false)
     }
 
     fn glyph(&self) -> Element {
@@ -109,20 +109,20 @@ impl CaptionButton {
             Caption::Close => {
                 IconSize::Md.glyph(AssetId::TABLER_X, self.ink().to_reference_paint())
             }
-            Caption::Maximize => UiBox::new()
+            Caption::Maximize => Container::new()
                 .width(FRAME)
                 .height(FRAME)
-                .style(Style::new().gpui_border(
+                .style(Style::new().hsla_border(
                     Insets::uniform(stroke),
                     self.theme.colors.text.to_reference_paint(),
                     false,
                 ))
                 .build(),
-            Caption::Restore => UiBox::new()
+            Caption::Restore => Container::new()
                 .width(FRAME)
                 .height(FRAME)
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             self.outline(Insets {
                                 top: stroke,
@@ -139,7 +139,7 @@ impl CaptionButton {
                         .build(),
                 )
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(self.outline(Insets::uniform(stroke)).absolute_at(
                             Some(0.0),
                             None,
@@ -154,7 +154,7 @@ impl CaptionButton {
 
     fn hover(&self) -> Style {
         match self.caption {
-            Caption::Close => Style::new().gpui_background(GpuiBackground::Solid(
+            Caption::Close => Style::new().background_paint(BackgroundPaint::Solid(
                 self.theme.colors.red.solid.to_reference_paint(),
             )),
             Caption::Minimize | Caption::Maximize | Caption::Restore => {
@@ -166,7 +166,7 @@ impl CaptionButton {
     #[must_use]
     pub fn build(self) -> Element {
         let hover = self.hover();
-        let mut button = Button::new()
+        let mut button = Button::builder()
             .width(WIDTH)
             .height(Length::Pct(100.0))
             .style(
@@ -185,7 +185,7 @@ impl CaptionButton {
             .role(Role::Button)
             .aria_label(self.label)
             .tab_index(0)
-            .gpui_keyboard_activation()
+            .keyboard_activation()
             .hover_style(hover)
             .focus_visible_style(focus_ring(&self.theme));
         match self.on_hover {

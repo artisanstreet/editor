@@ -263,11 +263,11 @@ fn mounted_drawer(progress: f32) -> aqua::UiApp {
             Vec::new(),
         )
         .with_key(OVERLAY_KEY);
-        UiBox::new()
+        Container::new()
             .width(900.0)
             .height(600.0)
             .child(crate::conversation::view::thread_frame(
-                UiBox::new().build(),
+                Container::new().build(),
                 Vec::new(),
                 None,
                 Some(panel),

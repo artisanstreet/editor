@@ -6,7 +6,7 @@
 
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 
@@ -51,7 +51,7 @@ fn ink_color(theme: &ArtisanTheme, ink: Ink) -> editor_ui::theme::Oklch {
 fn styled(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: String, wraps: bool) -> Element {
     let color = ink_color(theme, ink);
     role.tracked(theme, value)
-        .gpui_source_color(color.to_reference_text_color())
+        .hsl_color(color.to_reference_text_color())
         .wrap(wraps)
         .build()
 }
@@ -104,7 +104,7 @@ pub(crate) fn label(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
 }
 
 pub(crate) fn desc(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
-    UiBox::new()
+    Container::new()
         .style(Style::new().max_width(Length::Px(560.0)))
         .child(typed(theme, DESC, Ink::Muted, value))
         .build()
@@ -116,9 +116,8 @@ fn meta(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
         .build()
 }
 
-pub(crate) fn column() -> UiBox {
-    UiBox::new()
-        .layout("column")
+pub(crate) fn column() -> Container {
+    Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().gap(28.0))
 }
@@ -128,8 +127,7 @@ const PAGE_WIDTH: f32 = 880.0 + 2.0 * PAGE_PAD_X;
 
 pub(crate) fn prompt_body(theme: &ArtisanTheme, above: Element, editor: Element) -> Element {
     let carve = Carve::of(theme);
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().gap(12.0).padding_insets(aqua_core::Insets {
             left: PAD_X,
@@ -139,8 +137,7 @@ pub(crate) fn prompt_body(theme: &ArtisanTheme, above: Element, editor: Element)
         }))
         .child(above)
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .width(Length::Pct(100.0))
                 .height(Length::Px(320.0))
                 .style(
@@ -156,32 +153,29 @@ pub(crate) fn prompt_body(theme: &ArtisanTheme, above: Element, editor: Element)
         .build()
 }
 
-pub(crate) fn inline(gap: f32) -> UiBox {
-    UiBox::new().style(Style::new().gap(gap).align(AlignItems::CENTER))
+pub(crate) fn inline(gap: f32) -> Container {
+    Container::new().style(Style::new().gap(gap).align(AlignItems::CENTER))
 }
 
-pub(crate) fn page_body() -> UiBox {
-    UiBox::new()
-        .layout("column")
-        .width(Length::Pct(100.0))
-        .style(
-            Style::new()
-                .max_width(Length::Px(PAGE_WIDTH))
-                .padding_insets(aqua_core::Insets {
-                    left: PAGE_PAD_X,
-                    right: PAGE_PAD_X,
-                    top: 28.0,
-                    bottom: 40.0,
-                }),
-        )
+pub(crate) fn page_body() -> Container {
+    Container::column().width(Length::Pct(100.0)).style(
+        Style::new()
+            .max_width(Length::Px(PAGE_WIDTH))
+            .padding_insets(aqua_core::Insets {
+                left: PAGE_PAD_X,
+                right: PAGE_PAD_X,
+                top: 28.0,
+                bottom: 40.0,
+            }),
+    )
 }
 
-pub(crate) fn stack(space: Space) -> UiBox {
-    UiBox::new().layout("column").spaced(space)
+pub(crate) fn stack(space: Space) -> Container {
+    Container::column().spaced(space)
 }
 
-pub(crate) fn actions() -> UiBox {
-    UiBox::new().style(
+pub(crate) fn actions() -> Container {
+    Container::new().style(
         Style::new()
             .gap(8.0)
             .align(AlignItems::CENTER)
@@ -191,7 +185,7 @@ pub(crate) fn actions() -> UiBox {
 }
 
 pub(crate) fn fixed(child: Element) -> Element {
-    UiBox::new()
+    Container::new()
         .width(CONTROL_WIDTH)
         .style(Style::new().flex_shrink(0.0))
         .child(child)
@@ -199,7 +193,7 @@ pub(crate) fn fixed(child: Element) -> Element {
 }
 
 pub(crate) fn grow(child: Element) -> Element {
-    UiBox::new()
+    Container::new()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(child)
         .build()
@@ -268,7 +262,7 @@ pub(crate) fn section(
         .wrap(false)
         .build()
         .role(aqua_core::Role::Heading(2));
-    let head = UiBox::new()
+    let head = Container::new()
         .style(
             Style::new()
                 .gap(12.0)
@@ -283,8 +277,7 @@ pub(crate) fn section(
         )
         .child(heading)
         .children(action);
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().gap(10.0).flex_shrink(0.0))
         .child(head.build())
@@ -293,8 +286,7 @@ pub(crate) fn section(
 }
 
 pub(crate) fn bare_section(body: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().flex_shrink(0.0))
         .child(body)
@@ -306,15 +298,14 @@ pub(crate) fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
 }
 
 pub(crate) fn ruled(theme: &ArtisanTheme, block: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .child(block)
         .child(bevel(&Carve::of(theme)))
         .build()
 }
 
-fn card_box(theme: &ArtisanTheme, blocks: Vec<Element>) -> UiBox {
+fn card_box(theme: &ArtisanTheme, blocks: Vec<Element>) -> Container {
     let carve = Carve::of(theme);
     let rows = blocks.into_iter().enumerate().map(|(index, block)| {
         if index == 0 {
@@ -323,8 +314,7 @@ fn card_box(theme: &ArtisanTheme, blocks: Vec<Element>) -> UiBox {
             ruled(theme, block)
         }
     });
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
@@ -355,10 +345,8 @@ pub(crate) fn row(
     row_of(theme, text, control, !description.is_empty())
 }
 
-pub(crate) fn stack_gap(pixels: f32) -> UiBox {
-    UiBox::new()
-        .layout("column")
-        .style(Style::new().gap(pixels).min_width(Length::Px(0.0)))
+pub(crate) fn stack_gap(pixels: f32) -> Container {
+    Container::column().style(Style::new().gap(pixels).min_width(Length::Px(0.0)))
 }
 
 pub(crate) fn row_of(
@@ -367,7 +355,7 @@ pub(crate) fn row_of(
     control: Option<Element>,
     auto: bool,
 ) -> Element {
-    let mut row = UiBox::new().width(Length::Pct(100.0)).style(
+    let mut row = Container::new().width(Length::Pct(100.0)).style(
         Style::new()
             .gap(24.0)
             .align(AlignItems::CENTER)
@@ -383,13 +371,13 @@ pub(crate) fn row_of(
         row = row.height(ROW_HEIGHT);
     }
     row.child(
-        UiBox::new()
+        Container::new()
             .style(Style::new().flex_shrink(1.0).min_width(Length::Px(0.0)))
             .child(text)
             .build(),
     )
     .children(control.map(|control| {
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .gap(8.0)
@@ -403,8 +391,7 @@ pub(crate) fn row_of(
 }
 
 pub(crate) fn block(content: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().padding_insets(aqua_core::Insets {
             left: PAD_X,
@@ -431,7 +418,7 @@ pub(crate) fn problem(
 pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>) -> Element {
     let words = TextRole::Label
         .text(theme, value.into())
-        .gpui_source_color(tint(theme, tone).to_reference_text_color())
+        .hsl_color(tint(theme, tone).to_reference_text_color())
         .wrap(true)
         .build();
     Surface::Callout(tone).build(theme, vec![words])
@@ -439,7 +426,7 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
 
 pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
     let carve = Carve::of(theme);
-    UiBox::new()
+    Container::new()
         .height(36.0)
         .style(
             editor_ui::carved::well::sunken(&carve, RADIUS_MD)
@@ -454,7 +441,7 @@ pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
                 }),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .child(field)
                 .build(),
@@ -464,8 +451,7 @@ pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
 
 pub(crate) fn form_block(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
     let carve = Carve::of(theme);
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
@@ -492,7 +478,7 @@ pub(crate) fn field(theme: &ArtisanTheme, name: &str, input: Element) -> Element
 
 pub(crate) fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
     let carve = Carve::of(theme);
-    UiBox::new()
+    Container::new()
         .height(22.0)
         .style(
             Style::new()
@@ -519,7 +505,7 @@ pub(crate) fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
 
 pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
     let carve = Carve::of(theme);
-    UiBox::new()
+    Container::new()
         .style(
             Style::new()
                 .flex_shrink(0.0)
@@ -543,7 +529,7 @@ pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
 }
 
 pub(crate) fn tile(mark: Element) -> Element {
-    UiBox::new()
+    Container::new()
         .width(24.0)
         .height(24.0)
         .style(
@@ -564,7 +550,7 @@ pub(crate) fn titled(theme: &ArtisanTheme, title: Element, sub: Option<&str>) ->
 }
 
 pub(crate) fn raised(content: Element, radius: f32, theme: &ArtisanTheme) -> Element {
-    UiBox::new()
+    Container::new()
         .style(
             Style::new()
                 .radius(Length::Px(radius))
@@ -576,8 +562,7 @@ pub(crate) fn raised(content: Element, radius: f32, theme: &ArtisanTheme) -> Ele
 }
 
 pub(crate) fn about_hero(identity: Element, description: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
@@ -625,7 +610,7 @@ pub(crate) fn licence(
                     bottom_left: bottom,
                 }),
         );
-    let trigger = aqua_ui::element::Button::new()
+    let trigger = aqua_ui::element::Button::builder()
         .width(Length::Pct(100.0))
         .height(56.0)
         .gap(16.0)
@@ -659,7 +644,7 @@ pub(crate) fn licence(
         .cursor(aqua_core::CursorIcon::Pointer)
         .focus_visible_style(editor_ui::carved::button::focus(theme));
     let well = body.map(|body| {
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .style(Style::new().padding_insets(aqua_core::Insets {
                 left: PAD_X,
@@ -694,8 +679,7 @@ pub(crate) fn licence(
             .build()
     });
     editor_ui::kit::live::track(
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .width(Length::Pct(100.0))
             .child(fill)
             .child(trigger)
@@ -705,7 +689,7 @@ pub(crate) fn licence(
 }
 
 pub(crate) fn hero(identity: Element, actions: Element) -> Element {
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
@@ -728,13 +712,13 @@ pub(crate) fn overlap(width: f32, height: f32, layers: Vec<(f32, Element)>) -> E
     layers
         .into_iter()
         .fold(
-            UiBox::new()
+            Container::new()
                 .width(width)
                 .height(height)
                 .style(Style::new().flex_shrink(0.0)),
             |stack, (top, layer)| {
                 stack.child(
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().absolute_at(Some(0.0), Some(top), None, None))
                         .child(layer)
                         .build(),
@@ -750,7 +734,7 @@ pub(crate) fn machine_row(
     control: Option<Element>,
     padded: bool,
 ) -> Element {
-    let left = UiBox::new()
+    let left = Container::new()
         .style(
             Style::new()
                 .gap(14.0)
@@ -761,7 +745,7 @@ pub(crate) fn machine_row(
         .children(tile)
         .child(text)
         .build();
-    let mut row = UiBox::new().width(Length::Pct(100.0)).style(
+    let mut row = Container::new().width(Length::Pct(100.0)).style(
         Style::new()
             .gap(16.0)
             .align(AlignItems::CENTER)
@@ -778,7 +762,7 @@ pub(crate) fn machine_row(
     }
     row.child(left)
         .children(control.map(|control| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .gap(8.0)

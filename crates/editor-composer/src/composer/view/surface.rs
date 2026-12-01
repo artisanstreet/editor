@@ -6,7 +6,7 @@ use super::{
 };
 use aqua_ui::{
     AlignItems,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::Style,
 };
 use editor_ui::{
@@ -180,7 +180,7 @@ impl ComposerOwner {
                 super::super::controller::ComposerTarget::Thread { .. } => None,
             };
             let tab = Some(
-                UiBox::new()
+                Container::new()
                     .height(editor_ui::tab_card::TAB_CARD_TAB_HEIGHT_PX)
                     .spaced(Space::S16)
                     .style(Style::new().align(AlignItems::CENTER))
@@ -196,7 +196,7 @@ impl ComposerOwner {
                     let content = goal_label(
                         theme,
                         &frame,
-                        UiBox::new()
+                        Container::new()
                             .style(TextRole::Label.inherit(theme))
                             .child(ticker.build(TextRole::Label.line_px(theme)))
                             .build(),

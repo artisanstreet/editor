@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use aqua::UiApp;
 use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::Box as UiBox;
+use aqua_ui::element::Container;
 use editor_aqua::ui::{
     color_copy_menu::{ColorCopyEffect, ColorCopyMenuHost},
     rich::actions::{CopyEntry, ShowCopyMenu},
@@ -21,11 +21,11 @@ fn key(key: NamedKey) -> InputEvent {
 fn focused_owner() -> (UiApp, aqua_core::NodeId) {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(400.0)
             .height(300.0)
             .child(
-                UiBox::new()
+                Container::new()
                     .width(80.0)
                     .height(30.0)
                     .build()

@@ -3,7 +3,7 @@ use super::{Axis, ChartStyle, Mark};
 use crate::ui::rich::charts::scale::{Domain, Ticks, f64_of, reading, ticks_within};
 use crate::ui::rich::charts::scene::Shape;
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
-use aqua_core::{GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, GpuiHsla};
+use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace, Hsla};
 use std::rc::Rc;
 
 #[derive(Clone, Debug)]
@@ -15,7 +15,7 @@ pub(crate) struct Tick {
 pub(crate) struct EndLabel {
     pub y: f32,
     pub text: String,
-    pub color: GpuiHsla,
+    pub color: Hsla,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct PlotLabel {
@@ -23,12 +23,12 @@ pub(crate) struct PlotLabel {
     pub y: f32,
     pub below: bool,
     pub text: String,
-    pub color: GpuiHsla,
+    pub color: Hsla,
 }
 fn series_color(theme: &ArtisanTheme, index: usize) -> Oklch {
     theme.colors.palette[index % 8]
 }
-fn hrule(y: f32, color: GpuiHsla, dash: bool) -> Shape {
+fn hrule(y: f32, color: Hsla, dash: bool) -> Shape {
     Shape::Line {
         points: vec![(0.0, y), (1.0, y)],
         width: 1.0,
@@ -36,7 +36,7 @@ fn hrule(y: f32, color: GpuiHsla, dash: bool) -> Shape {
         dash,
     }
 }
-fn vrule(x: f32, color: GpuiHsla, dash: bool) -> Shape {
+fn vrule(x: f32, color: Hsla, dash: bool) -> Shape {
     Shape::Line {
         points: vec![(x, 0.0), (x, 1.0)],
         width: 1.0,
@@ -49,15 +49,15 @@ fn hover_band(theme: &ArtisanTheme, x0: f32, x1: f32) -> Shape {
     Shape::HoverBand {
         x0,
         x1,
-        fill: GpuiBackground::LinearGradient {
+        fill: BackgroundPaint::LinearGradient {
             angle: 180.0,
-            color_space: GpuiGradientColorSpace::Oklab,
+            color_space: GradientColorSpace::Oklab,
             stops: [
-                GpuiGradientStop {
+                BackgroundStop {
                     percentage: 0.0,
                     color: top.to_reference_paint(),
                 },
-                GpuiGradientStop {
+                BackgroundStop {
                     percentage: 1.0,
                     color: bottom.to_reference_paint(),
                 },
@@ -478,11 +478,11 @@ struct Marks<'a> {
 }
 
 impl Marks<'_> {
-    fn color(&self, index: usize) -> GpuiHsla {
+    fn color(&self, index: usize) -> Hsla {
         series_color(self.theme, index).to_reference_paint()
     }
 
-    fn series_fill(&self, index: usize) -> GpuiHsla {
+    fn series_fill(&self, index: usize) -> Hsla {
         let purpose = if self.stacked {
             Opacity::AreaStacked
         } else {

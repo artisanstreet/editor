@@ -94,7 +94,7 @@ impl TextRole {
     pub fn text(self, theme: &ArtisanTheme, words: impl TextSource) -> Text {
         Text::new(words)
             .text_style(self.style(theme))
-            .gpui_source_color(theme.colors.text.to_reference_text_color())
+            .hsl_color(theme.colors.text.to_reference_text_color())
     }
 
     #[must_use]
@@ -110,6 +110,6 @@ impl TextRole {
     pub fn inherit(self, theme: &ArtisanTheme) -> Style {
         Style::new()
             .text_style(self.style(theme))
-            .gpui_source_text_color(theme.colors.text.to_reference_text_color())
+            .hsl_text_color(theme.colors.text.to_reference_text_color())
     }
 }

@@ -192,7 +192,7 @@ fn mounted_copy_actions_keep_full_file_and_generation() {
 fn refreshing_body_retains_dialog_and_control_focus() {
     use crate::ui::dialog::DialogHost;
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
 
     let mut preview = ResourcePreview::new("src/file.rs".into(), None, None);
     preview.state = PreviewState::Settled {
@@ -202,7 +202,7 @@ fn refreshing_body_retains_dialog_and_control_focus() {
     let mut state = ViewState::new(4, SelectionDocumentId(9), SelectionSourceId(10));
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(900.0)
             .height(700.0)
             .build()

@@ -50,7 +50,7 @@ fn items(nodes: &[SemanticNode]) -> Vec<Item> {
 fn rendered_lists_expose_items_nesting_and_task_state() {
     let presenter = prepared(TASKS);
     let glyph: crate::ui::rich::narrative::callout::GlyphFactory =
-        Rc::new(|_, _, _| ui::Box::new().build());
+        Rc::new(|_, _, _| ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let rendered = presenter
         .render(
@@ -187,7 +187,7 @@ fn list_item_text_fills_available_width_instead_of_shrinking_to_content() {
         "projected list item text must fill its frame width"
     );
     let glyph: crate::ui::rich::narrative::callout::GlyphFactory =
-        Rc::new(|_, _, _| ui::Box::new().build());
+        Rc::new(|_, _, _| ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let full = presenter
         .render(

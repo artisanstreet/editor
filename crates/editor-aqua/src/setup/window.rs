@@ -32,8 +32,8 @@ struct SetupApplication {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetupWindowError {
-    #[error("start the window system: {message}")]
-    Start { message: String },
+    #[error("start the setup window")]
+    Start(#[source] aqua::Error),
     #[error("configure the setup window's layout")]
     Layout,
     #[error("run the setup window: {message}")]
@@ -41,16 +41,21 @@ pub enum SetupWindowError {
 }
 
 pub(super) fn run(setup: Setup) -> Result<(), SetupWindowError> {
-    let mut config = aqua::AquaConfig::default();
-    "Artisan Editor Setup".clone_into(&mut config.window.title);
-    config.window.inner_size.width = view::WINDOW.0;
-    config.window.inner_size.height = view::WINDOW.1;
-    config.window.resizable = false;
-    config.window.maximizable = false;
-    let runtime = aqua::Aqua::new(config).map_err(|message| SetupWindowError::Start { message })?;
+    let window = aqua::window::Window::new()
+        .title("Artisan Editor Setup")
+        .size(
+            aqua::px(crate::measure::narrow(view::WINDOW.0)),
+            aqua::px(crate::measure::narrow(view::WINDOW.1)),
+        )
+        .resizable(false)
+        .maximizable(false);
+    let runtime = aqua::App::new()
+        .config(aqua::Config::new("com.artisanstreet.editor").window(window))
+        .into_runtime()
+        .map_err(SetupWindowError::Start)?;
     let resources = ShellResources::for_runtime(&runtime, 1.0)
         .ok_or(SetupWindowError::Layout)?
-        .with_color_profile(aqua_core::ColorProfile::GpuiWindowsEncoded);
+        .with_color_profile(aqua_core::ColorProfile::EncodedSrgb);
     runtime
         .run(SetupApplication {
             ui: resources.into_managed(),

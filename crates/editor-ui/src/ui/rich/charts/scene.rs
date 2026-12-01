@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use aqua_core::geometry::{CornerRadii, Insets};
 use aqua_core::scene::DisplayItem;
-use aqua_core::vector::{FillRule, GpuiPath, GpuiPathStyle, LineCap, LineJoin, PathCommand};
-use aqua_core::{GpuiBackground, GpuiHsla, Point, Rect, Transform2D};
+use aqua_core::vector::{FillRule, LineCap, LineJoin, PathCommand, PathPaint, VectorPath};
+use aqua_core::{BackgroundPaint, Hsla, Point, Rect, Transform2D};
 
 pub(crate) type Probe = Rc<Cell<Option<Rect>>>;
 
@@ -14,31 +14,31 @@ pub enum Shape {
     Line {
         points: Vec<(f32, f32)>,
         width: f32,
-        color: GpuiHsla,
+        color: Hsla,
         dash: bool,
     },
     Area {
         points: Vec<(f32, f32)>,
-        color: GpuiHsla,
+        color: Hsla,
     },
     Rect {
         x0: f32,
         y0: f32,
         x1: f32,
         y1: f32,
-        color: GpuiHsla,
+        color: Hsla,
     },
     HoverBand {
         x0: f32,
         x1: f32,
-        fill: GpuiBackground,
-        ring: GpuiHsla,
+        fill: BackgroundPaint,
+        ring: Hsla,
     },
     Dot {
         x: f32,
         y: f32,
         radius: f32,
-        color: GpuiHsla,
+        color: Hsla,
     },
 }
 
@@ -63,8 +63,8 @@ fn local_path(
     size: (f32, f32),
     points: &[(f32, f32)],
     close: bool,
-    style: GpuiPathStyle,
-    color: GpuiHsla,
+    style: PathPaint,
+    color: Hsla,
     outset: f32,
 ) -> DisplayItem {
     let local = Rect {
@@ -89,19 +89,19 @@ fn local_path(
     if close {
         commands.push(PathCommand::Close);
     }
-    DisplayItem::GpuiPath {
+    DisplayItem::VectorPath {
         transformed_window_logical_bounds: Rect::from_edges(
             min.x - outset,
             min.y - outset,
             max.x + outset,
             max.y + outset,
         ),
-        path: Arc::new(GpuiPath {
+        path: Arc::new(VectorPath {
             commands_local: commands,
             origin_window_logical: Point::new(0.0, 0.0),
             element_transform: Transform2D::IDENTITY,
             style,
-            background: GpuiBackground::Solid(color),
+            background: BackgroundPaint::Solid(color),
         }),
     }
 }
@@ -201,7 +201,7 @@ pub(crate) fn shape_items(size: (f32, f32), shapes: &[Shape]) -> Vec<DisplayItem
                 color,
                 dash,
             } if points.len() >= 2 => {
-                let style = GpuiPathStyle::Stroke {
+                let style = PathPaint::Stroke {
                     width: *width,
                     cap: LineCap::Butt,
                     join: LineJoin::Miter,
@@ -222,7 +222,7 @@ pub(crate) fn shape_items(size: (f32, f32), shapes: &[Shape]) -> Vec<DisplayItem
                     size,
                     points,
                     true,
-                    GpuiPathStyle::Fill {
+                    PathPaint::Fill {
                         rule: FillRule::EvenOdd,
                     },
                     *color,
@@ -238,7 +238,7 @@ pub(crate) fn shape_items(size: (f32, f32), shapes: &[Shape]) -> Vec<DisplayItem
             } => {
                 let a = at(bounds, (x0.min(*x1), y0.min(*y1)));
                 let b = at(bounds, (x0.max(*x1), y0.max(*y1)));
-                items.push(DisplayItem::GpuiBackground {
+                items.push(DisplayItem::BackgroundPaint {
                     bounds: Rect {
                         x: a.x,
                         y: a.y,
@@ -246,7 +246,7 @@ pub(crate) fn shape_items(size: (f32, f32), shapes: &[Shape]) -> Vec<DisplayItem
                         h: (b.y - a.y).max(1.0),
                     },
                     corners: CornerRadii::uniform(0.0),
-                    background: GpuiBackground::Solid(*color),
+                    background: BackgroundPaint::Solid(*color),
                 });
             }
             Shape::HoverBand { x0, x1, fill, ring } => {
@@ -259,12 +259,12 @@ pub(crate) fn shape_items(size: (f32, f32), shapes: &[Shape]) -> Vec<DisplayItem
                     h: b.y - a.y,
                 };
                 let corners = CornerRadii::uniform(6.0);
-                items.push(DisplayItem::GpuiBackground {
+                items.push(DisplayItem::BackgroundPaint {
                     bounds: band,
                     corners,
                     background: *fill,
                 });
-                items.push(DisplayItem::GpuiBorder {
+                items.push(DisplayItem::HslaBorder {
                     bounds: band,
                     corners,
                     widths: Insets::uniform(0.5),
@@ -279,7 +279,7 @@ pub(crate) fn shape_items(size: (f32, f32), shapes: &[Shape]) -> Vec<DisplayItem
                 color,
             } => {
                 let center = at(bounds, (*x, *y));
-                items.push(DisplayItem::GpuiBackground {
+                items.push(DisplayItem::BackgroundPaint {
                     bounds: Rect {
                         x: center.x - radius,
                         y: center.y - radius,
@@ -287,7 +287,7 @@ pub(crate) fn shape_items(size: (f32, f32), shapes: &[Shape]) -> Vec<DisplayItem
                         h: radius * 2.0,
                     },
                     corners: CornerRadii::uniform(*radius),
-                    background: GpuiBackground::Solid(*color),
+                    background: BackgroundPaint::Solid(*color),
                 });
             }
             Shape::Line { .. } | Shape::Area { .. } => {}

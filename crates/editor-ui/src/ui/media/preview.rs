@@ -8,7 +8,7 @@ use std::{
 use aqua::images::ImageHandle;
 use aqua_core::{InputEvent, Key, NamedKey, PointerButton, Size};
 use aqua_ui::{
-    element::{Box as UiBox, Element, Media},
+    element::{Container, Element, Media},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
 };
@@ -537,7 +537,7 @@ impl Preview {
             .slide_started
             .filter(|_| !reduced_motion)
             .map_or(1.0, progress);
-        let mut stage = UiBox::new().width(width).height(height).style(
+        let mut stage = Container::new().width(width).height(height).style(
             Style::new()
                 .absolute_at(Some(left), Some(top), None, None)
                 .transform(transform),
@@ -551,7 +551,7 @@ impl Preview {
                 8.0 * if self.forward { 1.0 } else { -1.0 } * (1.0 - slide),
             )
         } else {
-            UiBox::new()
+            Container::new()
                 .width(width)
                 .height(height)
                 .style(
@@ -569,7 +569,7 @@ impl Preview {
                                 .as_ref()
                                 .map_or("Loading image…", ImageError::summary),
                         )
-                        .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
                         .build(),
                 )
                 .children(
@@ -638,7 +638,7 @@ impl Preview {
             &emit,
             viewport,
         );
-        let close_button = UiBox::new()
+        let close_button = Container::new()
             .style(Style::new().absolute_at(
                 None,
                 Some(top.max(0.0) + CORNER_INSET),
@@ -659,7 +659,7 @@ impl Preview {
         let backdrop = Rc::clone(&emit);
         let zooming = Rc::clone(&emit);
         let keys = Rc::clone(&emit);
-        let mut root = UiBox::new()
+        let mut root = Container::new()
             .width(viewport.w)
             .height(viewport.h)
             .opacity(presence)
@@ -667,7 +667,7 @@ impl Preview {
                 Style::new()
                     .absolute_at(Some(0.0), Some(0.0), None, None)
                     .flex_shrink(0.0)
-                    .gpui_background(aqua_core::GpuiBackground::Solid(
+                    .background_paint(aqua::style::BackgroundPaint::Solid(
                         theme
                             .colors
                             .background
@@ -709,7 +709,7 @@ impl Preview {
                 .on_activate(move |_| nav(Action::Navigate(forward)))
                 .build();
                 root = root.child(
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().absolute_at(
                             if forward { None } else { Some(Space::S8.px()) },
                             Some((viewport.h - nav_size.edge()) / 2.0),
@@ -721,7 +721,7 @@ impl Preview {
                 );
             }
             root = root.child(
-                UiBox::new()
+                Container::new()
                     .width(Length::Pct(100.0))
                     .style(
                         Style::new()
@@ -734,7 +734,7 @@ impl Preview {
                                 theme,
                                 format!("{} / {}", self.gallery_index() + 1, self.gallery_count()),
                             )
-                            .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
                             .build(),
                     )
                     .build(),
@@ -841,7 +841,7 @@ fn track(element: Element, emit: &Rc<dyn Fn(Action)>, viewport: Size) -> Element
 mod tests;
 
 fn sliding_image(image: &ImageHandle, width: f32, height: f32, shown: f32, offset: f32) -> Element {
-    UiBox::new()
+    Container::new()
         .width(width)
         .height(height)
         .opacity(shown)
@@ -851,7 +851,7 @@ fn sliding_image(image: &ImageHandle, width: f32, height: f32, shown: f32, offse
                 .content_blur(3.0 * (1.0 - shown)),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .width(width)
                 .height(height)
                 .radius(FRAME.radius_px())

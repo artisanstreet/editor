@@ -4,7 +4,7 @@ use aqua_core::{Key, KeyEvent, NamedKey, Point, Rect};
 use aqua_ui::{
     JustifyContent,
     collection_runtime::CollectionViewport,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 use artisan_api::{OutlineEntry, Seq};
@@ -164,12 +164,12 @@ pub(crate) fn jump_to_latest(theme: &ArtisanTheme, presence: f32, dispatch: Disp
     .nested(Surface::Pill(size.edge()).radius_px(), 0.0)
     .on_activate(move |_| dispatch(crate::conversation::adapter::Action::JumpLatest))
     .build();
-    let presence = UiBox::new()
+    let presence = Container::new()
         .style(Style::new().opacity(presence).transform(pop(presence)))
         .child(button)
         .build()
         .with_key(LATEST_KEY);
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .style(Style::new().justify(JustifyContent::CENTER))
         .child(presence)

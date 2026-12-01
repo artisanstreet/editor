@@ -1,6 +1,6 @@
 use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Role};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::Box as UiBox;
+use aqua_ui::element::Container;
 use editor_ui::kit::{Orientation, TabList};
 use editor_ui::theme::ArtisanTheme;
 use std::{cell::RefCell, rc::Rc};
@@ -16,12 +16,12 @@ fn pressed(orientation: Orientation, keys: &[NamedKey]) -> Vec<usize> {
                 "panes",
                 "Settings",
                 orientation,
-                UiBox::new().layout("column"),
+                Container::column(),
                 move |index| sink.borrow_mut().push(index),
             ),
             |list, (index, name)| {
                 list.tab(
-                    UiBox::new()
+                    Container::new()
                         .width(80.0)
                         .height(20.0)
                         .build()

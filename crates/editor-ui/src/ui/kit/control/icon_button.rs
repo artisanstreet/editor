@@ -175,7 +175,7 @@ impl IconButton {
         } else {
             theme.colors.text
         };
-        let mut button = Button::new().style(
+        let mut button = Button::builder().style(
             Style::new()
                 .width(Length::Px(edge))
                 .height(Length::Px(edge))
@@ -183,7 +183,7 @@ impl IconButton {
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER)
                 .radius(Length::Px(self.radius))
-                .gpui_source_text_color(rest.to_reference_text_color()),
+                .hsl_text_color(rest.to_reference_text_color()),
         );
         if self.finish == Finish::Glass {
             button = button.child(Self::glass(&theme, self.radius));
@@ -204,8 +204,7 @@ impl IconButton {
             debug_selector: None,
         };
         activatable(button, activation, |element| {
-            let hover =
-                Style::new().gpui_source_text_color(theme.colors.text.to_reference_text_color());
+            let hover = Style::new().hsl_text_color(theme.colors.text.to_reference_text_color());
             let element = live::track(
                 element
                     .cursor(CursorIcon::Pointer)

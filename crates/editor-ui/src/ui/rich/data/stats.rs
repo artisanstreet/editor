@@ -125,7 +125,7 @@ impl Stats {
             .get(&id)
             .copied()
             .filter(|index| *index < self.tiles.len());
-        let mut strip = ui::Box::new().layout("row").style(
+        let mut strip = ui::Container::row().style(
             Style::new()
                 .width(Length::Pct(100.0))
                 .wrap(true)
@@ -158,7 +158,7 @@ impl Stats {
                 .scroll_stable()
                 .on_paint(move |bounds| {
                     if index > 0 {
-                        vec![DisplayItem::GpuiBorder {
+                        vec![DisplayItem::HslaBorder {
                             bounds,
                             corners: CornerRadii::uniform(0.0),
                             widths: Insets {
@@ -187,8 +187,7 @@ impl Stats {
                     theme.colors.text_muted,
                 ));
             if tile.delta.is_some() || tile.sparkline.len() >= 2 {
-                let mut row = ui::Box::new()
-                    .layout("row")
+                let mut row = ui::Container::row()
                     .gap(Space::S8.px())
                     .style(Style::new().align(aqua_ui::AlignItems::CENTER));
                 if let Some(delta) = &tile.delta {
@@ -198,8 +197,7 @@ impl Stats {
                         _ => AssetId::TABLER_MINUS,
                     };
                     row = row.child(
-                        ui::Box::new()
-                            .layout("row")
+                        ui::Container::row()
                             .gap(Space::S2.px())
                             .style(Style::new().align(aqua_ui::AlignItems::CENTER))
                             .child(glyph(icon, IconSize::Sm.px(), color.to_reference_paint()))

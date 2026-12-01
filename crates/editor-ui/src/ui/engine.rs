@@ -12,7 +12,7 @@ pub fn engine_icon(theme: &ArtisanTheme, engine: EngineId) -> AssetId {
     }
 }
 
-pub fn engine_accent(theme: &ArtisanTheme, engine: EngineId) -> aqua_core::GpuiHsla {
+pub fn engine_accent(theme: &ArtisanTheme, engine: EngineId) -> aqua::style::Hsla {
     match engine {
         EngineId::Claude => theme.colors.claude,
         EngineId::Codex => theme.colors.text,

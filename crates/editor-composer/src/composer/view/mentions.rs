@@ -4,7 +4,7 @@ use super::{
 };
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
-    element::{Box as UiBox, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -81,7 +81,7 @@ fn mention_menu(
     }
     let surface = MENTION_SURFACE;
     let muted = theme.colors.text_muted;
-    let mut entries = UiBox::new().layout("column");
+    let mut entries = Container::column();
     let mut previous = None;
     for (index, catalog_index) in mentions.rows.iter().copied().enumerate() {
         let Some(row) = mentions.catalog.get(catalog_index) else {
@@ -107,7 +107,7 @@ fn mention_menu(
         let leading = if first {
             IconSize::Md.glyph(mention_icon(row.kind), muted.to_reference_paint())
         } else {
-            UiBox::new()
+            Container::new()
                 .width(IconSize::Md.px())
                 .height(IconSize::Md.px())
                 .style(Style::new().flex_shrink(0.0))
@@ -128,7 +128,7 @@ fn mention_menu(
         .on_hover(move |inside| hover(ComposerAction::HoverMention(index, inside)));
         if row.kind != Kind::Skill && !row.description.is_empty() {
             item = item.trailing(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .flex_shrink(0.0)
@@ -137,7 +137,7 @@ fn mention_menu(
                     .child(
                         TextRole::Label
                             .text(theme, row.description.clone())
-                            .gpui_source_color(muted.to_reference_text_color())
+                            .hsl_color(muted.to_reference_text_color())
                             .overflow(OverflowMode::EndEllipsis)
                             .style(Style::new().min_width(Length::Pct(0.0)).text_wrap(false))
                             .build(),
@@ -162,7 +162,7 @@ fn mention_menu(
             .style(inset_sides(
                 Style::new()
                     .width(Length::Px(width))
-                    .gpui_source_text_color(theme.colors.text.to_reference_text_color()),
+                    .hsl_text_color(theme.colors.text.to_reference_text_color()),
                 0.0,
                 inset,
             ))

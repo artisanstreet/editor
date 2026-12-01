@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc};
 use aqua::UiApp;
 use aqua_core::InputEvent;
 use aqua_text::{FontFamily, SharedFonts, SharedRuns};
-use aqua_ui::element::{Box as UiBox, Key, Text};
+use aqua_ui::element::{Container, Key, Text};
 use aqua_ui::tree::{NodeKind, hash_key};
 use editor_aqua::ui::{
     dialog::{Dialog, DialogHost},
@@ -23,7 +23,7 @@ fn content() -> aqua_ui::element::Element {
 fn refresh_preserves_focus_and_selection_then_disposes_before_owner() {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(600.0)
             .height(400.0)
             .build()
@@ -98,7 +98,7 @@ fn family_of(app: &UiApp, key: &str) -> Vec<FontFamily> {
 #[test]
 fn unstyled_content_follows_the_font_set_across_a_runtime_switch() {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| UiBox::new().width(600.0).height(400.0).build())
+    app.mount(|_| Container::new().width(600.0).height(400.0).build())
         .unwrap();
     app.set_viewport(600.0, 400.0, 1.0);
     app.build_frame().unwrap();
@@ -131,11 +131,11 @@ fn an_open_dialog_hides_the_background_from_assistive_tech_and_keeps_tab_inside(
     use aqua_core::{Key as Pressed, KeyEvent, Modifiers, NamedKey, Role};
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(600.0)
             .height(400.0)
             .child(
-                UiBox::new()
+                Container::new()
                     .width(80.0)
                     .height(30.0)
                     .build()
@@ -155,7 +155,7 @@ fn an_open_dialog_hides_the_background_from_assistive_tech_and_keeps_tab_inside(
         .sole_node_with_key(hash_key(Key::from("background")))
         .unwrap();
     assert!(app.tree_mut().set_focused(Some(background)));
-    let inside = UiBox::new()
+    let inside = Container::new()
         .width(80.0)
         .height(30.0)
         .build()
@@ -198,7 +198,7 @@ fn an_open_dialog_hides_the_background_from_assistive_tech_and_keeps_tab_inside(
 fn an_open_dialog_reads_as_one_dialog_named_by_its_title() {
     use aqua_core::Role;
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| UiBox::new().width(600.0).height(400.0).build())
+    app.mount(|_| Container::new().width(600.0).height(400.0).build())
         .unwrap();
     app.set_viewport(600.0, 400.0, 1.0);
     app.build_frame().unwrap();

@@ -1,4 +1,4 @@
-use aqua_ui::element::{Box as UiBox, Element, Text};
+use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::Length;
 use editor_ui::kit::{Button, ButtonTone};
 use editor_ui::theme::ArtisanTheme;
@@ -51,10 +51,7 @@ fn copy_action(
             }
         })
         .build();
-    let mut root = UiBox::new()
-        .layout("column")
-        .width(Length::Pct(100.0))
-        .child(button);
+    let mut root = Container::column().width(Length::Pct(100.0)).child(button);
     if !admitted {
         root = root.child(Text::new("Full content exceeds the 32 MiB clipboard limit.").build());
     }
@@ -68,8 +65,7 @@ pub(crate) fn failed_body(
     source: CopySource,
     copy: Rc<dyn Fn(CopySource)>,
 ) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .child(Text::new(error).build())
         .child(copy_action(key, theme, source, copy))

@@ -548,7 +548,7 @@ fn logical_rects(element: aqua_ui::element::Element, scale: f32) -> Vec<(String,
     let mut element = Some(element);
     app.mount(move |_| element.take().expect("the element mounts once"))
         .expect("the test view mounts");
-    app.tree_mut().set_gpui_layout_scale(Some(scale));
+    app.tree_mut().set_layout_pixel_scale(Some(scale));
     app.set_viewport(900.0, 700.0, scale);
     app.build_frame().expect("the test frame builds");
     let tree = app.tree();

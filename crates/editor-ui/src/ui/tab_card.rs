@@ -2,9 +2,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aqua_core::{
-    CornerRadii, GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, Point, Rect, Size,
+    BackgroundPaint, BackgroundStop, CornerRadii, GradientColorSpace, Point, Rect, Size,
     Transform2D,
-    vector::{FillRule, GpuiPath, GpuiPathStyle, LineCap, LineJoin, PathCommand},
+    vector::{FillRule, LineCap, LineJoin, PathCommand, PathPaint, VectorPath},
 };
 
 use super::kit::{Inset, Radius};
@@ -34,7 +34,7 @@ impl TabCard {
         theme: ArtisanTheme,
         cache: Rc<std::cell::RefCell<GeometryCache>>,
     ) -> aqua_ui::element::Element {
-        use aqua_ui::element::{Box as UiBox, Canvas, Key};
+        use aqua_ui::element::{Canvas, Container, Key};
         use aqua_ui::style::{Axis, Length, Style};
         let reveal = self
             .strip
@@ -71,7 +71,7 @@ impl TabCard {
             })
             .build()
             .exclude_from_hit_testing();
-        let tab = UiBox::new()
+        let tab = Container::new()
             .height(TAB_CARD_TAB_HEIGHT_PX)
             .style(
                 Style::new()
@@ -82,12 +82,12 @@ impl TabCard {
             .child(self.tab)
             .build()
             .with_key(format!("{}-tab", self.id));
-        let mut row = UiBox::new()
+        let mut row = Container::new()
             .width(Length::Pct(100.0))
             .layout("row")
             .child(tab);
         if let Some(strip) = self.strip {
-            let content = UiBox::new()
+            let content = Container::new()
                 .style(
                     Style::new()
                         .absolute_at(Some(0.0), Some(0.0), None, None)
@@ -98,14 +98,14 @@ impl TabCard {
                 .child(strip.content)
                 .build();
             row = row.child(
-                UiBox::new()
+                Container::new()
                     .height(TAB_CARD_TAB_HEIGHT_PX)
                     .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                     .child(content)
                     .build(),
             );
         }
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .style(
                 Style::new()
@@ -115,7 +115,7 @@ impl TabCard {
             .child(probe)
             .child(row.build())
             .child(
-                UiBox::new()
+                Container::new()
                     .width(Length::Pct(100.0))
                     .padding(TAB_CARD_PADDING_PX)
                     .child(self.body)
@@ -288,7 +288,7 @@ pub struct ShadowPass {
 #[derive(Clone, Debug)]
 pub struct PathPass {
     transformed_window_logical_bounds: Rect,
-    path: Arc<GpuiPath>,
+    path: Arc<VectorPath>,
 }
 #[derive(Clone, Debug)]
 pub struct PreparedTabCard {
@@ -306,11 +306,11 @@ fn outside(rect: Rect, reach: Rect) -> [Rect; 4] {
     ]
 }
 
-fn card_fills(theme: &ArtisanTheme) -> Vec<GpuiBackground> {
+fn card_fills(theme: &ArtisanTheme) -> Vec<BackgroundPaint> {
     let glass =
         crate::ui::kit::surface::glass::fills(theme, crate::ui::kit::surface::glass::Shade::Clear);
     let settle = theme.colors.mode.is_dark().then(|| {
-        GpuiBackground::Solid(
+        BackgroundPaint::Solid(
             Oklch::new(0.0, 0.0, 0.0)
                 .with_alpha(SHEET_TO_SIDEBAR)
                 .to_reference_paint(),
@@ -322,16 +322,16 @@ fn card_fills(theme: &ArtisanTheme) -> Vec<GpuiBackground> {
         .collect()
 }
 
-fn background(from: Oklch, to: Oklch, angle: f32, end: f32) -> GpuiBackground {
-    GpuiBackground::LinearGradient {
+fn background(from: Oklch, to: Oklch, angle: f32, end: f32) -> BackgroundPaint {
+    BackgroundPaint::LinearGradient {
         angle,
-        color_space: GpuiGradientColorSpace::Oklab,
+        color_space: GradientColorSpace::Oklab,
         stops: [
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 0.0,
                 color: from.to_reference_paint(),
             },
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: end,
                 color: to.to_reference_paint(),
             },
@@ -344,10 +344,10 @@ impl PreparedTabCard {
         use aqua_core::DisplayItem;
         let mut items = Vec::new();
         for shadow in &self.shadows {
-            items.push(DisplayItem::PushGpuiContentMask {
+            items.push(DisplayItem::PushContentMask {
                 bounds: shadow.clip,
             });
-            items.push(DisplayItem::GpuiShadow {
+            items.push(DisplayItem::HslaShadow {
                 bounds: shadow.bounds,
                 corners: shadow.corners,
                 layer: shadow.layer.into(),
@@ -356,7 +356,7 @@ impl PreparedTabCard {
         }
         items.push(self.backdrop.clone());
         for path in &self.paths {
-            items.push(DisplayItem::GpuiPath {
+            items.push(DisplayItem::VectorPath {
                 transformed_window_logical_bounds: path.transformed_window_logical_bounds,
                 path: Arc::clone(&path.path),
             });
@@ -458,24 +458,24 @@ impl PreparedTabCard {
         }
         let backdrop = aqua_core::DisplayItem::BackdropBlurPath {
             transformed_window_logical_bounds: bounds,
-            path: Arc::new(GpuiPath {
+            path: Arc::new(VectorPath {
                 commands_local: geometry.shell.clone(),
                 origin_window_logical: bounds.origin(),
                 element_transform: Transform2D::IDENTITY,
-                style: GpuiPathStyle::Fill {
+                style: PathPaint::Fill {
                     rule: FillRule::NonZero,
                 },
-                background: GpuiBackground::Solid(Oklch::new(1.0, 0.0, 0.0).to_reference_paint()),
+                background: BackgroundPaint::Solid(Oklch::new(1.0, 0.0, 0.0).to_reference_paint()),
             }),
             radius: crate::ui::kit::surface::glass::BLUR,
         };
         let fills = card_fills(theme);
         let mut push = |commands: &[PathCommand],
-                        background: GpuiBackground,
+                        background: BackgroundPaint,
                         stroke: bool,
                         local_bounds: Rect| {
             let style = if stroke {
-                GpuiPathStyle::Stroke {
+                PathPaint::Stroke {
                     width: 1.0,
                     cap: LineCap::Butt,
                     join: LineJoin::Miter,
@@ -483,13 +483,13 @@ impl PreparedTabCard {
                     dash_offset: 0.0,
                 }
             } else {
-                GpuiPathStyle::Fill {
+                PathPaint::Fill {
                     rule: FillRule::NonZero,
                 }
             };
             paths.push(PathPass {
                 transformed_window_logical_bounds: local_bounds.translate(bounds.x, bounds.y),
-                path: Arc::new(GpuiPath {
+                path: Arc::new(VectorPath {
                     commands_local: commands.to_vec(),
                     origin_window_logical: bounds.origin(),
                     element_transform: Transform2D::IDENTITY,
@@ -509,7 +509,7 @@ impl PreparedTabCard {
         );
         push(
             &geometry.edge,
-            GpuiBackground::Solid(light.with_alpha(RIM).to_reference_paint()),
+            BackgroundPaint::Solid(light.with_alpha(RIM).to_reference_paint()),
             true,
             local,
         );

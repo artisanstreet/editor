@@ -130,10 +130,9 @@ impl Trigger {
         match detail {
             Some(detail) => {
                 let spans = vec![
-                    StyledSpan::new(label, style.clone())
-                        .gpui_source_color(Self::color_channels(primary)),
+                    StyledSpan::new(label, style.clone()).hsl_color(Self::color_channels(primary)),
                     StyledSpan::new(format!(" {detail}"), style.clone())
-                        .gpui_source_color(Self::color_channels(theme.colors.text_muted)),
+                        .hsl_color(Self::color_channels(theme.colors.text_muted)),
                 ];
                 Text::new(format!("{label} {detail}"))
                     .text_style(style)
@@ -146,7 +145,7 @@ impl Trigger {
                 .text_style(style)
                 .overflow(OverflowMode::EndEllipsis)
                 .style(box_style)
-                .gpui_source_color(primary.to_reference_text_color())
+                .hsl_color(primary.to_reference_text_color())
                 .build(),
         }
     }
@@ -155,7 +154,7 @@ impl Trigger {
     pub fn build(self) -> Element {
         let theme = self.theme;
         let pad = Space::S8.px();
-        let mut button = Button::new().gap(Space::S8.px()).style(
+        let mut button = Button::builder().gap(Space::S8.px()).style(
             Style::new()
                 .height(Length::Px(self.size.height()))
                 .min_width(Length::Px(0.0))
@@ -210,7 +209,7 @@ impl Trigger {
             .role(Role::ComboBox)
             .aria_label(self.label)
             .aria_expanded(self.open)
-            .gpui_keyboard_activation()
+            .keyboard_activation()
             .disabled(self.disabled)
             .focusable(!self.disabled);
         if self.disabled {

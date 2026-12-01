@@ -95,7 +95,7 @@ fn completed_image_invalidates_retained_loading_row() {
                 renders.set(renders.get() + 1);
                 let invalidated = Rc::clone(&settled);
                 let glyph: editor_aqua::ui::markdown::GlyphFactory =
-                    Rc::new(|_, _, _| aqua_ui::element::Box::new().build());
+                    Rc::new(|_, _, _| aqua_ui::element::Container::new().build());
                 let invalidate: Rc<dyn Fn()> = Rc::new(move || invalidated.set(false));
                 let element = presenter
                     .render(
@@ -214,7 +214,7 @@ fn preparation_proof_and_complete_selection_follow_source_revision() {
         .unwrap();
     presenter.prepare_document(&engine).unwrap();
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let rendered = presenter
         .render(
@@ -255,7 +255,7 @@ fn nested_lists_keep_selection_leaves_in_source_order() {
         .unwrap();
     presenter.prepare_document(&engine).unwrap();
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let rendered = presenter
         .render(
@@ -301,7 +301,7 @@ fn table_cells_register_tab_and_row_separators_in_order() {
         .unwrap();
     presenter.prepare_document(&engine).unwrap();
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let rendered = presenter
         .render(
@@ -453,7 +453,7 @@ fn projected_ready_rich_row_uses_retained_dispatch_and_complete_text_sources() {
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let services = editor_aqua::ui::markdown::presenter::HeatmapServices::new(*theme);
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let row = presenter
         .render_projected_with_code(
@@ -507,12 +507,12 @@ fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
         reference: None,
         copy: Rc::new(move |_, text| {
             *capture.borrow_mut() = text.to_owned();
-            aqua_ui::element::ui::Box::new().build()
+            aqua_ui::element::ui::Container::new().build()
         }),
     };
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let row = presenter
         .render_projected_with_code(
@@ -632,13 +632,13 @@ fn mermaid_fence_renders_as_a_diagram_with_source_copy_and_no_text_selection() {
         reference: None,
         copy: Rc::new(move |_, text| {
             capture.borrow_mut().push(text.to_owned());
-            aqua_ui::element::ui::Box::new().build()
+            aqua_ui::element::ui::Container::new().build()
         }),
     };
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let render = |row: usize| {
         let glyph: editor_aqua::ui::markdown::GlyphFactory =
-            Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+            Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
         let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
         presenter
             .render_projected_with_code(
@@ -689,12 +689,12 @@ fn streaming_rich_fence_renders_its_placeholder_and_invalid_one_keeps_its_code()
     let code = editor_aqua::ui::markdown::presenter::CodeServices {
         copy_enabled: false,
         reference: None,
-        copy: Rc::new(|_, _| aqua_ui::element::ui::Box::new().build()),
+        copy: Rc::new(|_, _| aqua_ui::element::ui::Container::new().build()),
     };
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     for row in 0..presenter.projected_count().unwrap() {
         let glyph: editor_aqua::ui::markdown::GlyphFactory =
-            Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+            Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
         let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
         presenter
             .render_projected_with_code(
@@ -732,10 +732,10 @@ fn callout_draws_the_documented_subtitle_and_caption() {
     let code = editor_aqua::ui::markdown::presenter::CodeServices {
         copy_enabled: false,
         reference: None,
-        copy: Rc::new(|_, _| aqua_ui::element::ui::Box::new().build()),
+        copy: Rc::new(|_, _| aqua_ui::element::ui::Container::new().build()),
     };
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let drawn = presenter
         .render_projected_with_code(

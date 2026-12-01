@@ -361,7 +361,7 @@ fn mounted_search_routes_keyboard_selection_and_escape() {
         let control = app.find_debug_selector(selector).unwrap();
         let text = app.tree().get(control).unwrap().children[0];
         let text_color = |app: &aqua::UiApp| match &app.tree().get(text).unwrap().kind {
-            aqua_ui::tree::NodeKind::Text(text) => text.text_style.gpui_source_color,
+            aqua_ui::tree::NodeKind::Text(text) => text.text_style.hsl_color,
             aqua_ui::tree::NodeKind::Box(_)
             | aqua_ui::tree::NodeKind::Media(_)
             | aqua_ui::tree::NodeKind::Scroll(_)

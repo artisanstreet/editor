@@ -6,7 +6,7 @@ use crate::ui::rich::charts::scene::{self, Probe};
 use crate::ui::rich::kit::{format_number, with_unit};
 use crate::ui::theme::{ArtisanTheme, Opacity};
 use aqua_core::{
-    CornerRadii, DisplayItem, GpuiBackground, GpuiHsla, InputEvent, Insets, NamedKey, Point, Rect,
+    BackgroundPaint, CornerRadii, DisplayItem, Hsla, InputEvent, Insets, NamedKey, Point, Rect,
 };
 use aqua_ui::element::{Element, ui};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
@@ -30,10 +30,10 @@ pub(crate) struct PartLabel {
 }
 pub(crate) type LabelFactory = Rc<dyn Fn(PartLabel) -> Element>;
 pub(crate) type ReadoutFactory =
-    Rc<dyn Fn(bool, f32, &str, Vec<(Option<GpuiHsla>, String, String)>) -> Element>;
+    Rc<dyn Fn(bool, f32, &str, Vec<(Option<Hsla>, String, String)>) -> Element>;
 pub(crate) type TrailFactory = Rc<dyn Fn(Vec<(usize, String, bool)>, Rc<dyn Fn(usize)>) -> Element>;
 pub(crate) type ClickFactory = Rc<dyn Fn(Element, Rc<dyn Fn(Point)>) -> Element>;
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, GpuiHsla) -> Element>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, Hsla) -> Element>;
 pub(crate) struct Services {
     pub label: LabelFactory,
     pub readout: ReadoutFactory,
@@ -292,7 +292,7 @@ enum Mark {
     Edge,
     Header,
 }
-fn color(theme: &ArtisanTheme, tree: &Tree, focus: usize, node: usize, mark: Mark) -> GpuiHsla {
+fn color(theme: &ArtisanTheme, tree: &Tree, focus: usize, node: usize, mark: Mark) -> Hsla {
     let (branch, focus_opacity) = match mark {
         Mark::Leaf => (Opacity::TreemapLeaf, Opacity::TreemapFocusLeaf),
         Mark::LeafHover => (Opacity::TreemapLeafHover, Opacity::TreemapFocusLeafHover),
@@ -374,13 +374,13 @@ fn paint(
         } else {
             0.0
         };
-        items.push(DisplayItem::GpuiBackground {
+        items.push(DisplayItem::BackgroundPaint {
             bounds: rect,
             corners: CornerRadii::uniform(radius),
-            background: GpuiBackground::Solid(fill),
+            background: BackgroundPaint::Solid(fill),
         });
         if border > 0.0 {
-            items.push(DisplayItem::GpuiBorder {
+            items.push(DisplayItem::HslaBorder {
                 bounds: rect,
                 corners: CornerRadii::uniform(radius),
                 widths: Insets::uniform(border),
@@ -396,7 +396,7 @@ fn paint(
                 h: (GROUP_HEADER - 1.0).min((rect.h - 2.0).max(0.0)),
             };
             let fill = color(theme, tree, geometry.focus, part.node, Mark::Header);
-            items.push(DisplayItem::GpuiBackground {
+            items.push(DisplayItem::BackgroundPaint {
                 bounds: strip,
                 corners: CornerRadii {
                     top_left: 5.0,
@@ -404,7 +404,7 @@ fn paint(
                     bottom_left: 0.0,
                     bottom_right: 0.0,
                 },
-                background: GpuiBackground::Solid(fill),
+                background: BackgroundPaint::Solid(fill),
             });
         }
     }
@@ -451,7 +451,7 @@ pub(crate) fn view(
             paint(bounds, &theme, &draw_tree, &draw_geometry, hover)
         })
         .build();
-    let mut plot = ui::Box::new()
+    let mut plot = ui::Container::new()
         .style(
             Style::new()
                 .width(Length::Pct(100.0))
@@ -614,7 +614,7 @@ pub(crate) fn view(
     let keyboard_nodes = Arc::clone(&geometry.nodes);
     let keyboard_invalidate = Rc::clone(invalidate);
     let nav = navigation_group(
-        ui::Box::new()
+        ui::Container::new()
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0))
             .child(plot)
@@ -649,12 +649,11 @@ pub(crate) fn view(
             }
         }),
     );
-    ui::Box::new()
-        .layout("column")
+    ui::Container::column()
         .style(Style::new().width(Length::Pct(100.0)).gap(Space::S8.px()))
         .child(trail)
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .width(Length::Pct(100.0))

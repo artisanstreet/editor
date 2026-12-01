@@ -65,11 +65,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aqua_core::{
-    CornerRadii, DisplayItem, GpuiBackground, InputEvent, Insets, Key as InputKey, NamedKey,
+    BackgroundPaint, CornerRadii, DisplayItem, InputEvent, Insets, Key as InputKey, NamedKey,
     NumericRangeSemantics, Oklch as PaintColor, PointerButton, Rect, Role,
 };
 use aqua_ui::{
-    element::{Box as UiBox, Canvas, Element, Key},
+    element::{Canvas, Container, Element, Key},
     input::{CaptureRequest, EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput},
     style::{LayoutStyle, Length, Style},
     tree::{AccessibilityRequest, UiCommand},
@@ -202,7 +202,7 @@ impl Slider {
             .border((1.0, PaintColor::TRANSPARENT))
             .on_paint(move |bounds| {
                 let fraction = state.borrow().fraction();
-                let bar = |x: f32, width: f32, fill| DisplayItem::GpuiBackground {
+                let bar = |x: f32, width: f32, fill| DisplayItem::BackgroundPaint {
                     bounds: Rect {
                         x,
                         y: bounds.y + 9.0,
@@ -210,7 +210,7 @@ impl Slider {
                         h: 2.0,
                     },
                     corners: CornerRadii::uniform(1.0),
-                    background: GpuiBackground::Solid(fill),
+                    background: BackgroundPaint::Solid(fill),
                 };
                 let thumb_bounds = Rect {
                     x: bounds.w.mul_add(fraction, bounds.x) - 6.0,
@@ -221,14 +221,14 @@ impl Slider {
                 vec![
                     bar(bounds.x, bounds.w, theme.colors.line.to_reference_paint()),
                     bar(bounds.x, bounds.w * fraction, accent),
-                    DisplayItem::GpuiBackground {
+                    DisplayItem::BackgroundPaint {
                         bounds: thumb_bounds,
                         corners: CornerRadii::uniform(6.0),
-                        background: GpuiBackground::Solid(
+                        background: BackgroundPaint::Solid(
                             theme.colors.background.to_reference_paint(),
                         ),
                     },
-                    DisplayItem::GpuiBorder {
+                    DisplayItem::HslaBorder {
                         bounds: thumb_bounds,
                         corners: CornerRadii::uniform(6.0),
                         widths: Insets::uniform(2.0),
@@ -250,7 +250,7 @@ impl Slider {
             track = track.style(Style::new().opacity(Opacity::Disabled.alpha()));
         }
         if !self.disabled {
-            let focus = Style::new().gpui_shadows(vec![aqua_ui::style::GpuiShadowLayer {
+            let focus = Style::new().hsla_shadows(vec![aqua_ui::style::HslaShadowLayer {
                 dx: 0.0,
                 dy: 0.0,
                 blur: 0.0,
@@ -385,7 +385,7 @@ impl Slider {
         let caption = |words: String, color: super::theme::Oklch| {
             TextRole::Caption
                 .text(&theme, words)
-                .gpui_source_color(color.to_reference_text_color())
+                .hsl_color(color.to_reference_text_color())
         };
         let label = caption(self.label, theme.colors.text_muted)
             .style(
@@ -398,7 +398,7 @@ impl Slider {
         let readout = caption(self.readout, theme.colors.text)
             .style(Style::new().flex_shrink(0.0).text_wrap(false))
             .build();
-        UiBox::new()
+        Container::new()
             .spaced(Space::S12)
             .style(Style::new().align(aqua_ui::AlignItems::CENTER))
             .width(Length::Pct(100.0))

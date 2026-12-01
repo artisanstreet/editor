@@ -10,7 +10,7 @@ use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems,
     collection::List,
-    element::{Box as UiBox, Element, Text},
+    element::{Container, Element, Text},
     input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
 };
@@ -222,7 +222,7 @@ fn text(
     style.strikethrough = strike;
     Text::new(value.into())
         .text_style(style)
-        .gpui_source_color(ink.to_reference_text_color())
+        .hsl_color(ink.to_reference_text_color())
         .wrap(false)
         .overflow(OverflowMode::EndEllipsis)
         .build()
@@ -284,7 +284,7 @@ fn row(
             }
         };
     let indent = f32::from(u16::try_from(row.depth.min(32)).unwrap_or(32)) * DEPTH_INDENT;
-    let mut leading = UiBox::new()
+    let mut leading = Container::new()
         .width(IconSize::Sm.px())
         .style(Style::new().flex_shrink(0.0));
     if let Some(open) = expanded {
@@ -297,7 +297,7 @@ fn row(
             theme.colors.text_muted.to_reference_paint(),
         ));
     }
-    let mut content = UiBox::new()
+    let mut content = Container::new()
         .width(Length::Pct(100.0))
         .height(row_height(theme))
         .spaced(ROW.gap())
@@ -316,7 +316,7 @@ fn row(
             false,
         ))
         .child(
-            UiBox::new()
+            Container::new()
                 .width(indent)
                 .style(Style::new().flex_shrink(0.0))
                 .build(),
@@ -324,7 +324,7 @@ fn row(
         .child(leading.build())
         .child(IconSize::Md.glyph(glyph, tint.to_reference_paint()))
         .child(
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .min_width(Length::Px(0.0))
@@ -347,7 +347,7 @@ fn row(
             tint
         };
         content = content.child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_shrink(0.0))
                 .child(text(theme, badge, TextRole::Caption, ink, false))
                 .build(),
@@ -355,7 +355,7 @@ fn row(
     }
     if let Some(description) = description {
         content = content.child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .child(text(
                     theme,
@@ -412,7 +412,7 @@ fn row(
                 ..InputResponse::default()
             }
         })
-        .focus_visible_style(Style::new().gpui_border(
+        .focus_visible_style(Style::new().hsla_border(
             Insets {
                 left: 1.0,
                 right: 1.0,
@@ -471,7 +471,7 @@ impl FileTree {
         state.borrow_mut().reconcile(self);
         let visible = state.borrow().visible(self);
         let collapsed = state.borrow().collapsed.clone();
-        let mut summary = UiBox::new()
+        let mut summary = Container::new()
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::CENTER).wrap(true))
             .child(text(
@@ -517,8 +517,7 @@ impl FileTree {
             .virtualize()
             .build()
             .with_key(format!("{id}-rows"));
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .spaced(Space::S8)
             .width(Length::Pct(100.0))
             .style(Style::new().min_width(Length::Px(0.0)))

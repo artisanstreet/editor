@@ -6,7 +6,7 @@ use std::{
 
 use aqua_core::{InputEvent, Key, Modifiers, NamedKey};
 use aqua_ui::{
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
 };
 
@@ -200,7 +200,7 @@ impl PaletteView {
             false,
             false,
         );
-        let mut content = UiBox::new().layout("column").spaced(Space::S4).child(query);
+        let mut content = Container::column().spaced(Space::S4).child(query);
         if let Some(problem) = palette.search_error {
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
             let (text, label, action) = match problem {
@@ -313,7 +313,7 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
 fn caption(theme: &ArtisanTheme, text: String) -> Element {
     TextRole::Caption
         .text(theme, text)
-        .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
         .build()
 }
 

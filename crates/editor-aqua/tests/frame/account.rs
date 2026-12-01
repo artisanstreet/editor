@@ -35,7 +35,7 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
     use aqua::UiApp;
     use aqua_core::{InputEvent, Point, PointerEvent, PointerKind};
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::{element::Box as UiBox, popup::PopupFocus, style::Style, tree::NodeKind};
+    use aqua_ui::{element::Container, popup::PopupFocus, style::Style, tree::NodeKind};
     use artisan_api::{EngineId, UsageCadence};
     use editor_aqua::frame::account::{Account, Sheet, menu};
     use editor_aqua::frame::limits::{EngineLimits, Gauge, Limit};
@@ -48,11 +48,11 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
 
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(800.0)
             .height(900.0)
             .child(
-                UiBox::new()
+                Container::new()
                     .width(80.0)
                     .height(30.0)
                     .style(Style::new().absolute_at(Some(0.0), Some(800.0), None, None))

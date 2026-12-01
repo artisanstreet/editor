@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use aqua_core::Role;
-use aqua_ui::element::{Box as UiBox, Button, Element};
+use aqua_ui::element::{Button, Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 
@@ -102,7 +102,7 @@ impl<V: Clone + 'static> ActionMenu<V> {
         let pick = Rc::clone(&self.pick);
         let close = Rc::clone(&self.close);
         let value = item.value;
-        let button = Button::new()
+        let button = Button::builder()
             .width(Length::Pct(100.0))
             .radius(ITEM_RADIUS)
             .gap(14.0)
@@ -151,14 +151,13 @@ impl<V: Clone + 'static> ActionMenu<V> {
 
     fn build(self) -> Element {
         let carve = Carve::of(&self.theme);
-        let mut column = UiBox::new()
-            .layout("column")
+        let mut column = Container::column()
             .width(Length::Pct(100.0))
             .style(Style::new().gap(2.0));
         for (index, entry) in self.entries.clone().into_iter().enumerate() {
             column = column.child(match entry {
                 Entry::Item(item) => self.item(index, item),
-                Entry::Separator => UiBox::new()
+                Entry::Separator => Container::new()
                     .height(2.0)
                     .style(Style::new().margin_insets(aqua_core::Insets {
                         left: -6.0,

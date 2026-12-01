@@ -4,7 +4,7 @@ use std::rc::Rc;
 use aqua_core::{InputEvent, Key as InputKey, NamedKey, Oklch, Role};
 use aqua_text::FontWeight;
 use aqua_ui::{
-    element::{Box as UiBox, Button, Element, Key},
+    element::{Button, Container, Element, Key},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
 };
@@ -128,7 +128,7 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
                 .collect::<Vec<_>>(),
         );
         let carve = super::carved::Carve::of(&theme);
-        let mut root = UiBox::new()
+        let mut root = Container::new()
             .spaced(Space::S2)
             .style(Style::new().align(aqua_ui::AlignItems::CENTER));
         if self.carved {
@@ -167,7 +167,7 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
             let text = SEGMENT_TEXT
                 .text(&theme, option.label.clone())
                 .text_style(font)
-                .gpui_source_color(foreground.to_reference_text_color())
+                .hsl_color(foreground.to_reference_text_color())
                 .style(Style::new().text_wrap(false))
                 .build();
             let style = Style::new()
@@ -176,7 +176,7 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
                 .padding(Length::Px(SEGMENT.pad().x.px()))
                 .border_of(1.0, Oklch::TRANSPARENT)
                 .radius(Length::Px(Radius::Field.px()));
-            let mut button = Button::new()
+            let mut button = Button::builder()
                 .height(segment_height)
                 .style(style)
                 .child(live::layer(

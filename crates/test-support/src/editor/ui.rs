@@ -143,7 +143,7 @@ impl aqua_ui::collection::CollectionSource for TwentyRows {
         None
     }
     fn row(&self, _: usize, _: &aqua_ui::collection::CollectionLayout) -> Element {
-        aqua_ui::element::Box::new()
+        aqua_ui::element::Container::new()
             .style(
                 aqua_ui::style::Style::new()
                     .height(aqua_ui::style::px(20.0))

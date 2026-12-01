@@ -61,7 +61,7 @@ pub(crate) struct CalloutNotes<'a> {
     pub(crate) caption: Option<&'a str>,
 }
 
-pub type GlyphFactory = Rc<dyn Fn(AssetId, f32, aqua_core::GpuiHsla) -> Element>;
+pub type GlyphFactory = Rc<dyn Fn(AssetId, f32, aqua::style::Hsla) -> Element>;
 
 impl Kind {
     fn presentation(self, theme: &ArtisanTheme) -> (&'static str, AssetId, Oklch, Tone) {
@@ -121,8 +121,8 @@ pub(crate) fn text_with_wrap(
     let paint = color.to_reference_text_color();
     ui::Text::new(value.to_owned())
         .text_style(style.clone())
-        .gpui_source_color(paint)
-        .spans(vec![StyledSpan::new(value, style).gpui_source_color([
+        .hsl_color(paint)
+        .spans(vec![StyledSpan::new(value, style).hsl_color([
             paint.hue_degrees,
             paint.saturation,
             paint.lightness,
@@ -152,8 +152,7 @@ impl Callout {
             .entry(id.clone())
             .or_insert(!self.collapsed);
         let (label, icon, color, tone) = self.kind.presentation(theme);
-        let mut header = ui::Box::new()
-            .layout("row")
+        let mut header = ui::Container::row()
             .spaced(Space::S8)
             .style(Style::new().align(aqua_ui::AlignItems::CENTER))
             .child(glyph(icon, IconSize::Md.px(), color.to_reference_paint()))
@@ -168,7 +167,7 @@ impl Callout {
             };
             let state = states;
             let key = id.clone();
-            ui::Button::new()
+            ui::Button::builder()
                 .layout("row")
                 .style(
                     Style::new()
@@ -208,7 +207,7 @@ impl Callout {
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
             .scroll_stable()
             .on_paint(move |bounds| {
-                vec![DisplayItem::GpuiBorder {
+                vec![DisplayItem::HslaBorder {
                     bounds,
                     corners: CornerRadii::uniform(radius),
                     widths: Insets {
@@ -223,10 +222,7 @@ impl Callout {
             })
             .build()
             .exclude_from_hit_testing();
-        let mut content = ui::Box::new()
-            .layout("column")
-            .spaced(Space::S8)
-            .child(header);
+        let mut content = ui::Container::column().spaced(Space::S8).child(header);
         if let Some(subtitle) = notes.subtitle {
             content = content.child(text(
                 theme,
@@ -236,7 +232,7 @@ impl Callout {
             ));
         }
         if open {
-            let mut paragraphs = ui::Box::new().layout("column").spaced(Space::S8);
+            let mut paragraphs = ui::Container::column().spaced(Space::S8);
             for paragraph in self
                 .body
                 .split("\n\n")

@@ -1,8 +1,8 @@
 mod sample;
 
-use aqua_core::shader::{FragmentShader, ReferenceShader};
+use aqua::gpu::{FragmentShader, ReferenceShader};
 use aqua_core::{DisplayItem, Oklch};
-use aqua_ui::element::{Box as UiBox, Canvas, Element};
+use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::style::Style;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,12 +11,11 @@ use std::sync::{Arc, LazyLock};
 pub const KEY: &str = "new-thread-winter-sky";
 
 static PROGRAM: LazyLock<Arc<FragmentShader>> = LazyLock::new(|| {
-    Arc::new(FragmentShader {
-        name: "artisan.winter-sky".into(),
-        hlsl: include_str!("sky/sky.hlsl").into(),
-        entry: "winter_sky".into(),
-        reference: Some(ReferenceShader(sample::shade)),
-    })
+    Arc::new(FragmentShader::precompiled(
+        "artisan.winter-sky",
+        aqua::include_shader!("winter_sky"),
+        Some(ReferenceShader(sample::shade)),
+    ))
 });
 
 pub fn artwork(
@@ -63,7 +62,7 @@ pub fn artwork(
             }]
         })
         .build();
-    UiBox::new()
+    Container::new()
         .style(Style::new().absolute_at(Some(2.0), Some(2.0), Some(2.0), Some(2.0)))
         .child(canvas)
         .build()

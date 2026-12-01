@@ -7,7 +7,7 @@ use editor_ui::theme::ArtisanTheme;
 
 pub(super) fn truncate(
     text: String,
-    color: aqua_core::GpuiTextColor,
+    color: aqua::style::HslTextColor,
     mono: bool,
     theme: &ArtisanTheme,
 ) -> aqua_ui::element::Element {
@@ -15,7 +15,7 @@ pub(super) fn truncate(
     use aqua_ui::style::{Length, Style};
     let role = work::line_role(mono);
     role.text(theme, text)
-        .gpui_source_color(color)
+        .hsl_color(color)
         .overflow(OverflowMode::EndEllipsis)
         .style(
             Style::new()
@@ -58,11 +58,10 @@ pub(super) fn user_bubble(
     sticker: Option<editor_ui::sticker::Sticker>,
     theme: &ArtisanTheme,
 ) -> aqua_ui::element::Element {
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use aqua_ui::style::{Length, Style};
     use editor_ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
-    let mut root = UiBox::new()
-        .layout("column")
+    let mut root = Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(aqua_ui::AlignItems::END));
@@ -138,7 +137,7 @@ pub(super) fn authored(
     element: aqua_ui::element::Element,
     author: &str,
 ) -> aqua_ui::element::Element {
-    aqua_ui::element::Box::new()
+    aqua_ui::element::Container::new()
         .width(aqua_ui::style::Length::Pct(100.0))
         .child(element)
         .build()

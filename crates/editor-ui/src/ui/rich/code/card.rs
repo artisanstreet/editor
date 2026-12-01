@@ -18,12 +18,11 @@ pub(crate) fn envelope(
     caption: Option<&str>,
     content: Element,
 ) -> Element {
-    let mut body = ui::Box::new()
-        .layout("column")
+    let mut body = ui::Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S12);
     if title.is_some() || subtitle.is_some() {
-        let mut heading = ui::Box::new().layout("column").spaced(Space::S2);
+        let mut heading = ui::Container::column().spaced(Space::S2);
         if let Some(title) = title {
             heading = heading.child(text(theme, title, TextRole::Title, theme.colors.text));
         }
@@ -54,8 +53,7 @@ fn copy_slot(action: Element, placement: CopyPlacement) -> Element {
         CopyPlacement::TopRight => AlignItems::START,
         CopyPlacement::CenterRight => AlignItems::CENTER,
     };
-    ui::Box::new()
-        .layout("row")
+    ui::Container::row()
         .style(Style::new().flex_shrink(0.0).align(align))
         .child(action)
         .build()
@@ -67,18 +65,17 @@ pub(crate) fn render(
     copy: Option<(Element, CopyPlacement)>,
     balanced: bool,
 ) -> Element {
-    let body = ui::Box::new()
+    let body = ui::Container::new()
         .style(
             Style::new()
                 .flex_grow(1.0)
                 .flex_shrink(1.0)
                 .min_width(Length::Px(0.0))
-                .gpui_source_text_color(theme.colors.text.to_reference_text_color()),
+                .hsl_text_color(theme.colors.text.to_reference_text_color()),
         )
         .child(content)
         .build();
-    let mut row = ui::Box::new()
-        .layout("row")
+    let mut row = ui::Container::row()
         .spaced(Space::S8)
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Px(0.0)));
@@ -87,7 +84,7 @@ pub(crate) fn render(
             let slot = copy_slot(action, placement);
             if balanced {
                 row = row.child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .width(IconButtonSize::Md.edge())
                         .style(Style::new().flex_shrink(0.0))
                         .build(),

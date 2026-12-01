@@ -260,7 +260,7 @@ fn open_request_retains_the_opener_and_rejects_invalid_gallery_index() {
 fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
     use aqua::{UiApp, prelude::DisplayItem};
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
 
     let (_directory, _core, _config, _assets, preview) = fixture();
     let when = preview.started + Duration::from_millis(125);
@@ -268,7 +268,7 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
     let viewport = Size { w: 800.0, h: 600.0 };
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(move |_| {
-        UiBox::new()
+        Container::new()
             .width(viewport.w)
             .height(viewport.h)
             .child(preview.view(&theme, viewport, when, false, Rc::new(|_, _| {})))
@@ -278,7 +278,7 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
     app.set_viewport(viewport.w, viewport.h, 1.0);
     app.build_frame().unwrap();
     let scene = app.tree_mut().emit_scene();
-    assert!(scene.iter().any(|(_, item)| matches!(item, DisplayItem::GpuiBackground { background: aqua_core::GpuiBackground::Solid(color), .. } if *color == theme.colors.background.at(Opacity::BackdropDense).to_reference_paint())));
+    assert!(scene.iter().any(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { background: aqua::style::BackgroundPaint::Solid(color), .. } if *color == theme.colors.background.at(Opacity::BackdropDense).to_reference_paint())));
     let transforms: Vec<_> = scene
         .iter()
         .filter_map(|(_, item)| match item {
@@ -286,31 +286,31 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
             DisplayItem::SrgbaRect { .. }
             | DisplayItem::Shader { .. }
             | DisplayItem::Shape { .. }
-            | DisplayItem::PushGpuiQuadPulse(_)
-            | DisplayItem::PopGpuiQuadPulse
-            | DisplayItem::GpuiSvg { .. }
-            | DisplayItem::GpuiTransformedSvg { .. }
-            | DisplayItem::GpuiShadow { .. }
-            | DisplayItem::GpuiPath { .. }
-            | DisplayItem::GpuiMesh { .. }
-            | DisplayItem::GpuiBorder { .. }
-            | DisplayItem::GpuiBackground { .. }
+            | DisplayItem::PushQuadPulse(_)
+            | DisplayItem::PopQuadPulse
+            | DisplayItem::SvgMask { .. }
+            | DisplayItem::TransformedSvg { .. }
+            | DisplayItem::HslaShadow { .. }
+            | DisplayItem::VectorPath { .. }
+            | DisplayItem::TriangleMesh { .. }
+            | DisplayItem::HslaBorder { .. }
+            | DisplayItem::BackgroundPaint { .. }
             | DisplayItem::Quad { .. }
             | DisplayItem::PushRoundedClip { .. }
             | DisplayItem::Shadow { .. }
             | DisplayItem::PushTextColorMap(_)
             | DisplayItem::PopTextColorMap
-            | DisplayItem::PushGpuiTextColorMap(_)
-            | DisplayItem::PushGpuiTextShimmer(_)
-            | DisplayItem::PopGpuiTextColorMap
-            | DisplayItem::PushGpuiTextColor(_)
-            | DisplayItem::PopGpuiTextColor
-            | DisplayItem::PushGpuiTextOpacity(_)
-            | DisplayItem::PopGpuiTextOpacity
-            | DisplayItem::PushGpuiTextSelection(_)
-            | DisplayItem::PopGpuiTextSelection
-            | DisplayItem::PushGpuiSourceTextColor(_)
-            | DisplayItem::PopGpuiSourceTextColor
+            | DisplayItem::PushHslTextColorMap(_)
+            | DisplayItem::PushHslTextShimmer(_)
+            | DisplayItem::PopHslTextColorMap
+            | DisplayItem::PushHslTextColor(_)
+            | DisplayItem::PopHslTextColor
+            | DisplayItem::PushTextOpacity(_)
+            | DisplayItem::PopTextOpacity
+            | DisplayItem::PushHslaTextSelection(_)
+            | DisplayItem::PopHslaTextSelection
+            | DisplayItem::PushSourceHslTextColor(_)
+            | DisplayItem::PopSourceHslTextColor
             | DisplayItem::PushContentBlur { .. }
             | DisplayItem::PopContentBlur
             | DisplayItem::PopTransform
@@ -318,7 +318,7 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
             | DisplayItem::Vector { .. }
             | DisplayItem::Rect { .. }
             | DisplayItem::PushClip { .. }
-            | DisplayItem::PushGpuiContentMask { .. }
+            | DisplayItem::PushContentMask { .. }
             | DisplayItem::PopClip
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PopOpacity

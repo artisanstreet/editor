@@ -7,7 +7,7 @@ use crate::ui::kit::hover::live;
 use crate::ui::kit::{Hover, Radius, Space, Surface};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::images::ImageHandle;
-use aqua::{Aqua, Style, pct, px};
+use aqua::{Style, pct, px};
 use aqua_core::{CursorIcon, DisplayItem, ImageRef, Insets, Role, image::ImageFit};
 use aqua_text::{FontFamily, FontWeight, TextStyle};
 use aqua_ui::element::{Element, Media};
@@ -125,8 +125,8 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
     let hover = Rc::clone(&trigger.emit);
     let pick = Rc::clone(&trigger.emit);
     live::track(
-        Aqua::Button()
-            .styles([Aqua::Style()
+        aqua::ui::Button::builder()
+            .styles([Style::new()
                 .width(pct(100.0))
                 .height(px(TRIGGER_HEIGHT))
                 .align(AlignItems::CENTER)
@@ -140,8 +140,8 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
             .child(live::layer(Hover::Neutral, theme, RADIUS, false))
             .child(portrait(trigger.account, AVATAR, AVATAR / 2.0, 14.0))
             .child(
-                Aqua::Box()
-                    .styles([Aqua::Style().flex_grow(1.0).min_width(px(0.0)).clip(true)])
+                aqua::ui::Container::new()
+                    .styles([Style::new().flex_grow(1.0).min_width(px(0.0)).clip(true)])
                     .child(label(
                         theme,
                         trigger.account.identity.label(),
@@ -188,8 +188,7 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
     } else {
         AssetId::TABLER_SUN
     };
-    let content = Aqua::Box()
-        .layout("column")
+    let content = aqua::ui::Container::column()
         .child(header(theme, &palette, sheet))
         .child(crate::ui::chrome::card::double_rule(theme, MENU_PADDING))
         .child(entry(Spot::Theme, "Theme", theme_icon))
@@ -208,8 +207,8 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element
     let hover = Rc::clone(&sheet.emit);
     let pick = Rc::clone(&sheet.emit);
     live::track(
-        Aqua::Button()
-            .styles([Aqua::Style()
+        aqua::ui::Button::builder()
+            .styles([Style::new()
                 .width(pct(100.0))
                 .align(AlignItems::CENTER)
                 .gap(12.0)
@@ -218,9 +217,8 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element
             .child(live::layer(Hover::Neutral, theme, ITEM_RADIUS, false))
             .child(portrait(sheet.account, BADGE, BADGE_RADIUS, FALLBACK_GLYPH))
             .child(
-                Aqua::Box()
-                    .layout("column")
-                    .styles([Aqua::Style()
+                aqua::ui::Container::column()
+                    .styles([Style::new()
                         .flex_grow(1.0)
                         .min_width(px(0.0))
                         .clip(true)
@@ -263,8 +261,8 @@ fn item(
     let hover = Rc::clone(emit);
     let pick = Rc::clone(emit);
     live::track(
-        Aqua::Button()
-            .styles([Aqua::Style()
+        aqua::ui::Button::builder()
+            .styles([Style::new()
                 .width(pct(100.0))
                 .align(AlignItems::CENTER)
                 .gap(8.0)
@@ -277,8 +275,8 @@ fn item(
                 })])
             .child(live::layer(Hover::Neutral, theme, ITEM_RADIUS, false))
             .child(
-                Aqua::Box()
-                    .styles([Aqua::Style().flex_grow(1.0).min_width(px(0.0))])
+                aqua::ui::Container::new()
+                    .styles([Style::new().flex_grow(1.0).min_width(px(0.0))])
                     .child(label(theme, title, palette.ink, FontWeight::NORMAL))
                     .build(),
             )
@@ -301,9 +299,8 @@ fn limits(theme: &ArtisanTheme, palette: &Palette, engines: &[EngineLimits]) -> 
     match engines {
         [] => Vec::new(),
         engines => vec![
-            Aqua::Box()
-                .layout("column")
-                .styles([Aqua::Style()
+            aqua::ui::Container::column()
+                .styles([Style::new()
                     .width(pct(100.0))
                     .gap(2.0)
                     .padding_insets(Insets {
@@ -344,7 +341,7 @@ fn limit_icon(
     palette: &Palette,
     mark: Option<artisan_api::EngineId>,
 ) -> Element {
-    let icon = Aqua::Box().styles([Aqua::Style()
+    let icon = aqua::ui::Container::new().styles([Style::new()
         .width(px(GLYPH))
         .height(px(GLYPH))
         .flex_shrink(0.0)
@@ -371,17 +368,17 @@ fn limit_lead(
     palette: &Palette,
     icon: Element,
     label: &str,
-) -> aqua_ui::element::Box {
-    Aqua::Box()
-        .styles([Aqua::Style()
+) -> aqua_ui::element::Container {
+    aqua::ui::Container::new()
+        .styles([Style::new()
             .width(pct(100.0))
             .height(px(theme.typography.size(LIMIT_ROW)))
             .align(AlignItems::CENTER)
             .gap(10.0)])
         .child(icon)
         .child(
-            Aqua::Box()
-                .styles([Aqua::Style()
+            aqua::ui::Container::new()
+                .styles([Style::new()
                     .width(px(theme.typography.size(LIMIT_LABEL)))
                     .flex_shrink(0.0)
                     .clip(true)])
@@ -444,8 +441,8 @@ fn limit_row(
         &limit.label,
     )
     .child(
-        Aqua::Box()
-            .styles([Aqua::Style().flex_grow(1.0).min_width(px(0.0))])
+        aqua::ui::Container::new()
+            .styles([Style::new().flex_grow(1.0).min_width(px(0.0))])
             .child(crate::ui::progress::bar(
                 theme,
                 limit.used_percent,
@@ -481,7 +478,7 @@ fn limit_row(
 
 #[must_use]
 pub(crate) fn portrait(account: &Account, edge: f32, radius: f32, fallback: f32) -> Element {
-    let frame = Aqua::Box().styles([Aqua::Style()
+    let frame = aqua::ui::Container::new().styles([Style::new()
         .width(px(edge))
         .height(px(edge))
         .flex_shrink(0.0)
@@ -496,7 +493,7 @@ pub(crate) fn portrait(account: &Account, edge: f32, radius: f32, fallback: f32)
                     .width(edge)
                     .height(edge)
                     .fit(ImageFit::Cover)
-                    .styles([Aqua::Style().radius(px(radius))])
+                    .styles([Style::new().radius(px(radius))])
                     .build(),
             )
             .build(),
@@ -516,7 +513,7 @@ fn lease(image: &Arc<ImageHandle>) -> Arc<dyn std::any::Any + Send + Sync> {
 }
 
 fn label(theme: &ArtisanTheme, text: &str, color: Oklch, weight: FontWeight) -> Element {
-    Aqua::Text(text.to_owned())
+    aqua::ui::Text::new(text.to_owned())
         .text_style(TextStyle {
             families: vec![FontFamily::Named(theme.typography.sans.family.to_owned())],
             size_px: theme.typography.size(TEXT),
@@ -526,12 +523,12 @@ fn label(theme: &ArtisanTheme, text: &str, color: Oklch, weight: FontWeight) -> 
         })
         .wrap(false)
         .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-        .gpui_color(color.to_reference_paint())
+        .hsla_color(color.to_reference_paint())
         .build()
 }
 
 fn small_label(theme: &ArtisanTheme, text: &str, color: Oklch) -> Element {
-    Aqua::Text(text.to_owned())
+    aqua::ui::Text::new(text.to_owned())
         .text_style(TextStyle {
             families: vec![FontFamily::Named(theme.typography.sans.family.to_owned())],
             size_px: theme.typography.size(LIMIT_TEXT),
@@ -541,20 +538,20 @@ fn small_label(theme: &ArtisanTheme, text: &str, color: Oklch) -> Element {
         })
         .wrap(false)
         .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-        .gpui_color(color.to_reference_paint())
+        .hsla_color(color.to_reference_paint())
         .build()
 }
 
 fn inline_glyph(source: &'static str, edge: f32, tint: Oklch) -> Element {
     let source: Arc<str> = source.into();
     let tint = tint.to_reference_paint();
-    Aqua::Canvas()
-        .styles([Aqua::Style()
+    aqua::ui::Canvas::new()
+        .styles([Style::new()
             .width(px(edge))
             .height(px(edge))
             .flex_shrink(0.0)])
         .on_paint(move |bounds| {
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds,
                 source: Arc::clone(&source),
                 tint: Some(tint),

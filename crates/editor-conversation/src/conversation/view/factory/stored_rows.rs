@@ -19,8 +19,7 @@ fn pending_above(
     pending: aqua_ui::element::Element,
     full: aqua_ui::element::Element,
 ) -> aqua_ui::element::Element {
-    aqua_ui::element::Box::new()
-        .layout("column")
+    aqua_ui::element::Container::column()
         .child(pending)
         .child(full)
         .build()
@@ -366,7 +365,7 @@ impl RowFactory {
         };
         let element = TextRole::Label
             .text(&self.theme, visible.clone())
-            .gpui_source_color(color.to_reference_text_color())
+            .hsl_color(color.to_reference_text_color())
             .selection_source_in(document, editor_sources::source_slice(id, 0..visible.len()))
             .build();
         let view = editor_sources::ContentView {

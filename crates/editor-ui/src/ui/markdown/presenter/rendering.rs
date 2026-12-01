@@ -60,7 +60,7 @@ impl MarkdownPresenter {
             order: place.order,
             services,
         };
-        let mut column = ui::Box::new().layout("column").width(Length::Pct(100.0));
+        let mut column = ui::Container::column().width(Length::Pct(100.0));
         let mut collected = Vec::new();
         let mut sources = Sources {
             document: place.document,
@@ -87,8 +87,7 @@ impl MarkdownPresenter {
                 previous_bottom.max(spacing.top)
             };
             column = column.child(
-                ui::Box::new()
-                    .layout("column")
+                ui::Container::column()
                     .width(Length::Pct(100.0))
                     .style(Style::new().padding_insets(Insets {
                         top: gap,
@@ -218,7 +217,7 @@ impl MarkdownPresenter {
                 }),
         );
         let content = fence.diagram.as_ref().map_or_else(
-            || ui::Box::new().build(),
+            || ui::Container::new().build(),
             |diagram| {
                 super::super::diagram::view::view(theme, &block_id, diagram, &state, invalidate)
             },
@@ -250,7 +249,7 @@ impl MarkdownPresenter {
         let envelope = match &entry.prepared {
             RichFence::Ready(envelope) => envelope,
             RichFence::Pending { kind } => {
-                return Ok(ui::Box::new()
+                return Ok(ui::Container::new()
                     .width(Length::Pct(100.0))
                     .child(crate::ui::rich::narrative::callout::text(
                         theme,

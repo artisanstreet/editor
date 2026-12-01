@@ -83,7 +83,7 @@ fn picker_root(
     use aqua_core::{InputEvent, PointerButton};
     use aqua_ui::{
         AlignItems, JustifyContent,
-        element::Box as UiBox,
+        element::Container,
         input::{EventPhase, InputKind, InputResponse, RoutedInput},
         style::Style,
     };
@@ -91,7 +91,7 @@ fn picker_root(
     let pressed = Rc::new(std::cell::Cell::new(false));
     let down = Rc::clone(&pressed);
     let panel = dialog.build_panel(viewport);
-    UiBox::new()
+    Container::new()
         .width(viewport.w)
         .height(viewport.h)
         .style(

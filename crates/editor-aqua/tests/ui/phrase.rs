@@ -91,7 +91,7 @@ fn work_clock_rolls_on_the_render_thread_without_requesting_application_animatio
 #[test]
 fn an_overflowing_phrase_ends_with_an_ellipsis_after_its_last_whole_word() {
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::{Box as UiBox, Key};
+    use aqua_ui::element::{Container, Key};
     use aqua_ui::style::Length;
     use editor_aqua::conversation::view::motion::RowMotion;
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -106,8 +106,7 @@ fn an_overflowing_phrase_ends_with_an_ellipsis_after_its_last_whole_word() {
     let mut motion = RowMotion::default();
     motion.on_refit(Rc::new(move || counted.set(counted.get() + 1)));
     let mut render = || {
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .width(Length::Px(260.0))
             .child(motion.phrase(
                 "chain",
@@ -309,7 +308,7 @@ impl PhraseStage {
         let mut painted = Vec::new();
         for (_, item) in self.render.scene().ordered() {
             match item {
-                DisplayItem::PushGpuiContentMask { bounds } => windows.push(*bounds),
+                DisplayItem::PushContentMask { bounds } => windows.push(*bounds),
                 DisplayItem::PopClip => {
                     windows.pop();
                 }

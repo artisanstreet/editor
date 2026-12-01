@@ -11,7 +11,7 @@ use crate::ui::chrome::card::hex;
 use crate::ui::theme::ArtisanTheme;
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 
@@ -43,7 +43,7 @@ pub fn settings_panel(
         viewport,
         sidebar,
         page,
-        UiBox::new().build(),
+        Container::new().build(),
         dismiss,
     )
 }
@@ -55,7 +55,7 @@ pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: E
         .wrap(false)
         .build()
         .role(aqua_core::Role::Heading(1));
-    let brand = UiBox::new()
+    let brand = Container::new()
         .style(Style::new().padding_insets(aqua_core::Insets {
             left: 10.0,
             right: 8.0,
@@ -64,7 +64,7 @@ pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: E
         }))
         .child(title)
         .build();
-    let field = UiBox::new()
+    let field = Container::new()
         .width(Length::Pct(100.0))
         .height(36.0)
         .style(
@@ -82,21 +82,20 @@ pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: E
         )
         .child(outline_layer(&carve, RADIUS_SM))
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().absolute_at(Some(11.0), Some(10.5), None, None))
                 .child(glyph(Icon::Search, 15.0, carve.ink_dim))
                 .build()
                 .exclude_from_hit_testing(),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .child(search)
                 .build(),
         )
         .build();
-    let head = UiBox::new()
-        .layout("column")
+    let head = Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().gap(12.0).padding_insets(aqua_core::Insets {
             left: 16.0,
@@ -107,8 +106,7 @@ pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: E
         .child(brand)
         .child(field)
         .build();
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .style(Style::new().gap(12.0).padding_insets(aqua_core::Insets {
@@ -119,7 +117,7 @@ pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: E
         }))
         .child(head)
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
                 .child(navigation)
                 .build(),
@@ -156,7 +154,7 @@ fn fillet(carve: &Carve) -> Element {
         .style(Style::new().absolute_at(None, None, Some(-FILLET), Some(0.0)))
         .scroll_stable()
         .on_paint(move |bounds| {
-            vec![aqua_core::DisplayItem::GpuiSvg {
+            vec![aqua_core::DisplayItem::SvgMask {
                 bounds,
                 source: std::sync::Arc::clone(&source),
                 tint: None,
@@ -192,14 +190,14 @@ pub(crate) fn settings_title(
                 ring: true,
             },
         );
-        UiBox::new()
+        Container::new()
             .style(Style::new().gap(7.0).align(AlignItems::CENTER))
             .child(avatar)
             .child(words(name, carve.ink_dim))
             .build()
     });
     let separator = name.map(|_| words("/", carve.ink_faint));
-    UiBox::new()
+    Container::new()
         .height(LIP_HEIGHT + 1.0)
         .style(
             Style::new()
@@ -248,7 +246,7 @@ fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) 
     .on_activate(move |_| close())
     .build()
     .debug_selector("settings-close");
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(STRIP_HEIGHT)
         .style(
@@ -258,7 +256,7 @@ fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) 
                 .justify(JustifyContent::SPACE_BETWEEN),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().margin_insets(aqua_core::Insets {
                     left: 0.0,
                     right: 0.0,
@@ -269,7 +267,7 @@ fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) 
                 .build(),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().padding_insets(aqua_core::Insets {
                     left: 0.0,
                     right: 0.0,
@@ -292,7 +290,7 @@ pub(crate) fn settings_panel_with_title(
 ) -> Element {
     let carve = Carve::of(theme);
     let dimensions = layout::settings_layout(viewport);
-    let card = UiBox::new()
+    let card = Container::new()
         .style(
             Style::new()
                 .absolute_at(Some(0.0), Some(STRIP_HEIGHT), Some(0.0), Some(0.0))
@@ -310,8 +308,7 @@ pub(crate) fn settings_panel_with_title(
         .child(page)
         .build();
     let strip = strip(theme, title, dismiss);
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .width(Length::Pct(100.0))
         .height(dimensions.size.height)
         .clip(true)
@@ -329,7 +326,7 @@ pub(crate) fn settings_panel_with_title(
                 }),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .width(dimensions.navigation_width)
                 .height(Length::Pct(100.0))
                 .style(Style::new().flex_shrink(0.0))
@@ -337,8 +334,7 @@ pub(crate) fn settings_panel_with_title(
                 .build(),
         )
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .height(Length::Pct(100.0))
                 .style(
                     Style::new()

@@ -10,7 +10,7 @@ const LIMIT: Limit = Limit {
     bytes: 8 * 1024 * 1024,
     archives: 6,
 };
-const DEFAULT_FILTER: &str = "info,gpui=warn";
+const DEFAULT_FILTER: &str = "info";
 
 enum LogFile {
     Usual(Writer),

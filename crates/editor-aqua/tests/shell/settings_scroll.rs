@@ -1,5 +1,5 @@
 use aqua_core::{InputEvent, Point, ScrollDelta, Size};
-use aqua_ui::element::Box as UiBox;
+use aqua_ui::element::Container;
 use editor_aqua::core::{Screen, SettingsPage};
 use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view};
 use editor_aqua::shell::{host::ShellResources, wheel::keyed_node};
@@ -19,8 +19,13 @@ fn settings_scroll(viewport: Size, scale: f32) {
         height: viewport.h,
     };
     app.set_viewport(viewport.w, viewport.h, scale);
-    app.mount(|_| UiBox::new().width(viewport.w).height(viewport.h).build())
-        .unwrap();
+    app.mount(|_| {
+        Container::new()
+            .width(viewport.w)
+            .height(viewport.h)
+            .build()
+    })
+    .unwrap();
     app.build_frame().unwrap();
     let owner = app.tree().root().unwrap();
     let page = view::build(
@@ -35,7 +40,7 @@ fn settings_scroll(viewport: Size, scale: f32) {
     let dialog = editor_aqua::shell::settings_frame::settings_dialog(
         &ArtisanTheme::resolved(),
         dimensions,
-        UiBox::new().build(),
+        Container::new().build(),
         page,
         Rc::new(|| {}),
     );
@@ -76,7 +81,7 @@ fn settings_scroll(viewport: Size, scale: f32) {
         editor_aqua::shell::settings_frame::settings_panel(
             &ArtisanTheme::resolved(),
             dimensions,
-            UiBox::new().build(),
+            Container::new().build(),
             page,
             &dismiss,
         ),
@@ -115,8 +120,13 @@ fn one_wheel_notch_glides_the_settings_page_as_far_as_a_thread() {
     let mut resources = ShellResources::new(1.0).unwrap();
     let app = &mut resources.ui;
     app.set_viewport(viewport.w, viewport.h, 1.0);
-    app.mount(|_| UiBox::new().width(viewport.w).height(viewport.h).build())
-        .unwrap();
+    app.mount(|_| {
+        Container::new()
+            .width(viewport.w)
+            .height(viewport.h)
+            .build()
+    })
+    .unwrap();
     app.build_frame().unwrap();
     let owner = app.tree().root().unwrap();
     let page = view::build(
@@ -134,7 +144,7 @@ fn one_wheel_notch_glides_the_settings_page_as_far_as_a_thread() {
             width: viewport.w,
             height: viewport.h,
         },
-        UiBox::new().build(),
+        Container::new().build(),
         page,
         Rc::new(|| {}),
     );
@@ -225,8 +235,13 @@ fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
     let mut resources = ShellResources::new(1.0).unwrap();
     let app = &mut resources.ui;
     app.set_viewport(viewport.w, viewport.h, 1.0);
-    app.mount(|_| UiBox::new().width(viewport.w).height(viewport.h).build())
-        .unwrap();
+    app.mount(|_| {
+        Container::new()
+            .width(viewport.w)
+            .height(viewport.h)
+            .build()
+    })
+    .unwrap();
     app.build_frame().unwrap();
     let owner = app.tree().root().unwrap();
     let page = view::build(
@@ -244,7 +259,7 @@ fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
             width: viewport.w,
             height: viewport.h,
         },
-        UiBox::new().build(),
+        Container::new().build(),
         page,
         Rc::new(|| {}),
     );

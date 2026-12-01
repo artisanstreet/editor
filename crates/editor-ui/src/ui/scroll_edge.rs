@@ -1,7 +1,7 @@
 use super::motion::MotionDuration;
 use super::theme::Oklch;
 use aqua_core::NodeId;
-use aqua_ui::element::{Box as UiBox, Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::style::{LayoutStyle, Length, Style};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -114,15 +114,15 @@ fn gradient(edge: Edge, color: Oklch, shown: f32) -> Style {
         Edge::Top => (solid, clear),
         Edge::Bottom => (clear, solid),
     };
-    Style::new().gpui_background(aqua_core::GpuiBackground::LinearGradient {
+    Style::new().background_paint(aqua::style::BackgroundPaint::LinearGradient {
         angle: 180.0,
-        color_space: aqua_core::GpuiGradientColorSpace::Oklab,
+        color_space: aqua::style::GradientColorSpace::Oklab,
         stops: [
-            aqua_core::GpuiGradientStop {
+            aqua::style::BackgroundStop {
                 percentage: 0.0,
                 color: top.to_reference_paint(),
             },
-            aqua_core::GpuiGradientStop {
+            aqua::style::BackgroundStop {
                 percentage: 1.0,
                 color: bottom.to_reference_paint(),
             },
@@ -136,7 +136,7 @@ fn inset_shadow(edge: Edge, color: Oklch, shown: f32) -> Style {
         Edge::Top => reach,
         Edge::Bottom => -reach,
     };
-    Style::new().gpui_shadows(vec![aqua_ui::style::GpuiShadowLayer {
+    Style::new().hsla_shadows(vec![aqua_ui::style::HslaShadowLayer {
         dx: 0.0,
         dy,
         blur: SCROLL_EDGE_HEIGHT,
@@ -234,7 +234,7 @@ impl ScrollEdges {
             Edge::Top => None,
             Edge::Bottom => Some(0.0),
         };
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .height(SCROLL_EDGE_HEIGHT)
             .style(
@@ -254,7 +254,7 @@ impl ScrollEdges {
         color: Oklch,
         radius: f32,
     ) -> Element {
-        UiBox::new()
+        Container::new()
             .radius(radius)
             .style(
                 inset_shadow(edge, color, self.fade(edge).shown()).absolute_at(

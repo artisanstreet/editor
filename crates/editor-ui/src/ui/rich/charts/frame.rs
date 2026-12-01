@@ -1,7 +1,7 @@
 use crate::ui::kit::{Space, Spaced, Surface, TextRole, Tone, Tooltip};
 use crate::ui::rich::narrative::callout::{text, text_with_wrap};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity, RadiusStep, RadiusTokens};
-use aqua_core::{GpuiHsla, Insets};
+use aqua_core::{Hsla, Insets};
 use aqua_text::FontWeight;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
@@ -24,15 +24,13 @@ pub(crate) fn mark_text(
     let paint = color.to_reference_text_color();
     ui::Text::new(value.to_owned())
         .text_style(style.clone())
-        .gpui_source_color(paint)
-        .spans(vec![
-            aqua_text::StyledSpan::new(value, style).gpui_source_color([
-                paint.hue_degrees,
-                paint.saturation,
-                paint.lightness,
-                paint.alpha,
-            ]),
-        ])
+        .hsl_color(paint)
+        .spans(vec![aqua_text::StyledSpan::new(value, style).hsl_color([
+            paint.hue_degrees,
+            paint.saturation,
+            paint.lightness,
+            paint.alpha,
+        ])])
         .wrap(wrap)
         .build()
 }
@@ -53,8 +51,8 @@ pub(crate) fn empty(theme: &ArtisanTheme, label: &str) -> Element {
         )
 }
 
-pub(crate) fn navigation(content: Element, ring: GpuiHsla) -> Element {
-    content.focus_visible_style(Style::new().gpui_border(Insets::uniform(1.0), ring, false))
+pub(crate) fn navigation(content: Element, ring: Hsla) -> Element {
+    content.focus_visible_style(Style::new().hsla_border(Insets::uniform(1.0), ring, false))
 }
 
 #[expect(
@@ -76,14 +74,14 @@ pub(crate) fn concentration_frame(
             false,
         )
     };
-    let mut y_axis = ui::Box::new()
+    let mut y_axis = ui::Container::new()
         .width(48.0)
         .height(240.0)
         .style(Style::new().flex_shrink(0.0));
     for step in 0..=4 {
         let label = format!("{}%", 100 - step * 25);
         y_axis = y_axis.child(
-            ui::Box::new()
+            ui::Container::new()
                 .height(16.0)
                 .style(
                     Style::new()
@@ -106,13 +104,12 @@ pub(crate) fn concentration_frame(
                 .build(),
         );
     }
-    let plot_row = ui::Box::new()
-        .layout("row")
+    let plot_row = ui::Container::row()
         .width(Length::Pct(100.0))
         .height(240.0)
         .child(y_axis.build())
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .flex_grow(1.0)
@@ -123,17 +120,17 @@ pub(crate) fn concentration_frame(
                 .build(),
         )
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .width(12.0)
                 .height(Length::Pct(100.0))
                 .style(Style::new().flex_shrink(0.0))
                 .build(),
         )
         .build();
-    let mut ticks = ui::Box::new().width(Length::Pct(100.0)).height(16.0);
+    let mut ticks = ui::Container::new().width(Length::Pct(100.0)).height(16.0);
     for step in 0..=4 {
         let label = format!("{}%", step * 25);
-        let tick = ui::Box::new()
+        let tick = ui::Container::new()
             .width(88.0)
             .height(16.0)
             .style(
@@ -150,52 +147,55 @@ pub(crate) fn concentration_frame(
                 false,
             ))
             .build();
-        let anchor = ui::Box::new()
-            .layout("row")
+        let anchor = ui::Container::row()
             .width(Length::Pct(100.0))
             .height(16.0)
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
             .child(
-                ui::Box::new()
+                ui::Container::new()
                     .width(Length::Pct(super::scale::f32_of_count(step) * 25.0))
                     .style(Style::new().flex_shrink(0.0))
                     .build(),
             )
-            .child(ui::Box::new().width(0.0).height(16.0).child(tick).build())
+            .child(
+                ui::Container::new()
+                    .width(0.0)
+                    .height(16.0)
+                    .child(tick)
+                    .build(),
+            )
             .build();
         ticks = ticks.child(anchor);
     }
-    let tick_row = ui::Box::new()
-        .layout("row")
+    let tick_row = ui::Container::row()
         .width(Length::Pct(100.0))
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .width(48.0)
                 .style(Style::new().flex_shrink(0.0))
                 .build(),
         )
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .child(ticks.build())
                 .build(),
         )
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .width(12.0)
                 .style(Style::new().flex_shrink(0.0))
                 .build(),
         )
         .build();
-    ui::Box::new()
-        .layout("column")
+    ui::Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S4)
         .child(title(y_title))
         .child(plot_row)
         .child(tick_row)
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().justify(aqua_ui::JustifyContent::END))
                 .child(title(x_title))
@@ -209,7 +209,7 @@ pub(crate) fn plot_label(
     x: f32,
     y: f32,
     label: &str,
-    color: GpuiHsla,
+    color: Hsla,
 ) -> Element {
     plot_label_positioned(theme, x, y, label, color, true)
 }
@@ -219,11 +219,11 @@ pub(crate) fn plot_label_positioned(
     x: f32,
     y: f32,
     label: &str,
-    color: GpuiHsla,
+    color: Hsla,
     below: bool,
 ) -> Element {
     let style = TextRole::Caption.style(theme);
-    let label = ui::Box::new()
+    let label = ui::Container::new()
         .radius(RadiusTokens::value(RadiusStep::Xs))
         .style(
             Style::new()
@@ -234,7 +234,7 @@ pub(crate) fn plot_label_positioned(
                     right: 4.0,
                     ..Insets::default()
                 })
-                .gpui_background(aqua_core::GpuiBackground::Solid(
+                .background_paint(aqua::style::BackgroundPaint::Solid(
                     theme
                         .colors
                         .background
@@ -245,30 +245,26 @@ pub(crate) fn plot_label_positioned(
         .child(
             ui::Text::new(label.to_owned())
                 .text_style(style)
-                .gpui_color(color)
+                .hsla_color(color)
                 .wrap(false)
                 .build(),
         )
         .build();
     let x = x.clamp(0.0, 1.0);
-    let mut row = ui::Box::new()
-        .layout("row")
-        .width(Length::Pct(100.0))
-        .style(
-            Style::new().absolute_at(
-                Some(0.0),
-                Some(
-                    y.clamp(0.0, 1.0)
-                        .mul_add(240.0, if below { 3.0 } else { -18.0 }),
-                ),
-                None,
-                None,
+    let mut row = ui::Container::row().width(Length::Pct(100.0)).style(
+        Style::new().absolute_at(
+            Some(0.0),
+            Some(
+                y.clamp(0.0, 1.0)
+                    .mul_add(240.0, if below { 3.0 } else { -18.0 }),
             ),
-        );
+            None,
+            None,
+        ),
+    );
     if x > 0.7 {
         row = row.child(
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .width(Length::Pct(x * 100.0))
                 .style(
                     Style::new()
@@ -284,13 +280,13 @@ pub(crate) fn plot_label_positioned(
     } else {
         row = row
             .child(
-                ui::Box::new()
+                ui::Container::new()
                     .width(Length::Pct(x * 100.0))
                     .style(Style::new().flex_shrink(0.0))
                     .build(),
             )
             .child(
-                ui::Box::new()
+                ui::Container::new()
                     .style(Style::new().padding_insets(Insets {
                         left: 2.0,
                         ..Insets::default()
@@ -312,7 +308,7 @@ pub(crate) fn readout_row(
     heading: &str,
     label: &str,
     value: &str,
-    swatch: Option<GpuiHsla>,
+    swatch: Option<Hsla>,
 ) -> Element {
     readout_rows(
         theme,
@@ -351,27 +347,26 @@ pub(crate) fn readout_rows_at(
         let swatch = item.color;
         let label = &item.label;
         let value = &item.value;
-        let mut row = ui::Box::new()
-            .layout("row")
+        let mut row = ui::Container::row()
             .spaced(Space::S8)
             .style(Style::new().align(aqua_ui::AlignItems::CENTER));
         if let Some(color) = swatch {
             row = row.child(
-                ui::Box::new()
+                ui::Container::new()
                     .width(8.0)
                     .height(8.0)
                     .radius(RadiusTokens::value(RadiusStep::Xs))
                     .style(
                         Style::new()
                             .flex_shrink(0.0)
-                            .gpui_background(aqua_core::GpuiBackground::Solid(color)),
+                            .background_paint(aqua::style::BackgroundPaint::Solid(color)),
                     )
                     .build(),
             );
         }
         let row = row
             .child(
-                ui::Box::new()
+                ui::Container::new()
                     .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                     .child(text_with_wrap(
                         theme,
@@ -392,7 +387,7 @@ pub(crate) fn readout_rows_at(
             .build();
         rendered_rows.push(row);
     }
-    let mut content = ui::Box::new().layout("column").spaced(Space::S4);
+    let mut content = ui::Container::column().spaced(Space::S4);
     if !heading.is_empty() {
         content = content.child(text_with_wrap(
             theme,
@@ -415,7 +410,7 @@ pub(crate) fn readout_rows_at(
                 .flex_shrink(0.0),
         );
     let x = x.clamp(0.0, 1.0);
-    let mut wrapper = ui::Box::new().layout("row").style(
+    let mut wrapper = ui::Container::row().style(
         Style::new()
             .absolute_at(
                 Some(0.0),
@@ -427,8 +422,7 @@ pub(crate) fn readout_rows_at(
     );
     if x > 0.55 {
         wrapper = wrapper.child(
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .style(
                     Style::new()
                         .width(Length::Pct(x * 100.0))
@@ -444,13 +438,13 @@ pub(crate) fn readout_rows_at(
     } else {
         wrapper = wrapper
             .child(
-                ui::Box::new()
+                ui::Container::new()
                     .width(Length::Pct(x * 100.0))
                     .style(Style::new().flex_shrink(0.0))
                     .build(),
             )
             .child(
-                ui::Box::new()
+                ui::Container::new()
                     .style(Style::new().padding_insets(Insets {
                         left: 10.0,
                         ..Insets::default()
@@ -463,9 +457,9 @@ pub(crate) fn readout_rows_at(
 }
 
 pub(crate) fn tick_strip(theme: &ArtisanTheme, ticks: Vec<super::distribution::Tick>) -> Element {
-    let mut strip = ui::Box::new().width(Length::Pct(100.0)).height(16.0);
+    let mut strip = ui::Container::new().width(Length::Pct(100.0)).height(16.0);
     for tick in ticks {
-        let label = ui::Box::new()
+        let label = ui::Container::new()
             .width(88.0)
             .height(16.0)
             .style(
@@ -482,18 +476,23 @@ pub(crate) fn tick_strip(theme: &ArtisanTheme, ticks: Vec<super::distribution::T
                 false,
             ))
             .build();
-        let anchor = ui::Box::new()
-            .layout("row")
+        let anchor = ui::Container::row()
             .width(Length::Pct(100.0))
             .height(16.0)
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
             .child(
-                ui::Box::new()
+                ui::Container::new()
                     .width(Length::Pct(tick.at * 100.0))
                     .style(Style::new().flex_shrink(0.0))
                     .build(),
             )
-            .child(ui::Box::new().width(0.0).height(16.0).child(label).build())
+            .child(
+                ui::Container::new()
+                    .width(0.0)
+                    .height(16.0)
+                    .child(label)
+                    .build(),
+            )
             .build();
         strip = strip.child(anchor);
     }
@@ -516,17 +515,17 @@ pub(crate) fn numeric_frame_with_labels(
     theme: &ArtisanTheme,
     plot: Element,
     frame: super::distribution::PlotFrame,
-    labels: Vec<(f32, String, GpuiHsla)>,
+    labels: Vec<(f32, String, Hsla)>,
 ) -> Element {
     let gutter_width = if labels.is_empty() { 12.0 } else { 104.0 };
-    let mut gutter = ui::Box::new()
+    let mut gutter = ui::Container::new()
         .width(gutter_width)
         .height(frame.height)
         .style(Style::new().flex_shrink(0.0));
     for (y, value, color) in labels {
         let style = TextRole::Caption.style(theme);
         gutter = gutter.child(
-            ui::Box::new()
+            ui::Container::new()
                 .height(16.0)
                 .style(
                     Style::new()
@@ -541,20 +540,20 @@ pub(crate) fn numeric_frame_with_labels(
                 .child(
                     ui::Text::new(value)
                         .text_style(style)
-                        .gpui_color(color)
+                        .hsla_color(color)
                         .wrap(false)
                         .build(),
                 )
                 .build(),
         );
     }
-    let mut y_axis = ui::Box::new()
+    let mut y_axis = ui::Container::new()
         .width(frame.y_axis_width)
         .height(frame.height)
         .style(Style::new().flex_shrink(0.0));
     for tick in frame.y_ticks {
         y_axis = y_axis.child(
-            ui::Box::new()
+            ui::Container::new()
                 .height(16.0)
                 .style(
                     Style::new()
@@ -586,8 +585,7 @@ pub(crate) fn numeric_frame_with_labels(
             false,
         )
     };
-    let mut outer = ui::Box::new()
-        .layout("column")
+    let mut outer = ui::Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S4);
     if let Some(value) = frame.y_title {
@@ -595,13 +593,12 @@ pub(crate) fn numeric_frame_with_labels(
     }
     outer = outer
         .child(
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .width(Length::Pct(100.0))
                 .height(frame.height)
                 .child(y_axis.build())
                 .child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(
                             Style::new()
                                 .flex_grow(1.0)
@@ -615,23 +612,22 @@ pub(crate) fn numeric_frame_with_labels(
                 .build(),
         )
         .child(
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .width(Length::Pct(100.0))
                 .child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .width(frame.y_axis_width)
                         .style(Style::new().flex_shrink(0.0))
                         .build(),
                 )
                 .child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                         .child(tick_strip(theme, frame.x_ticks))
                         .build(),
                 )
                 .child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .width(gutter_width)
                         .style(Style::new().flex_shrink(0.0))
                         .build(),
@@ -640,7 +636,7 @@ pub(crate) fn numeric_frame_with_labels(
         );
     if let Some(value) = frame.x_title {
         outer = outer.child(
-            ui::Box::new()
+            ui::Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().justify(aqua_ui::JustifyContent::END))
                 .child(title(&value))
@@ -650,25 +646,23 @@ pub(crate) fn numeric_frame_with_labels(
     outer.build()
 }
 
-pub(crate) fn legend(theme: &ArtisanTheme, entries: Vec<(String, GpuiHsla)>) -> Element {
-    let mut legend = ui::Box::new()
-        .layout("row")
+pub(crate) fn legend(theme: &ArtisanTheme, entries: Vec<(String, Hsla)>) -> Element {
+    let mut legend = ui::Container::row()
         .spaced(Space::S12)
         .style(Style::new().wrap(true).align(aqua_ui::AlignItems::CENTER));
     for (name, color) in entries {
-        let swatch = ui::Box::new()
+        let swatch = ui::Container::new()
             .width(12.0)
             .height(4.0)
             .radius(RadiusTokens::value(RadiusStep::X2s))
             .style(
                 Style::new()
                     .flex_shrink(0.0)
-                    .gpui_background(aqua_core::GpuiBackground::Solid(color)),
+                    .background_paint(aqua::style::BackgroundPaint::Solid(color)),
             )
             .build();
         legend = legend.child(
-            ui::Box::new()
-                .layout("row")
+            ui::Container::row()
                 .spaced(Space::S6)
                 .style(Style::new().align(aqua_ui::AlignItems::CENTER))
                 .child(swatch)
@@ -686,8 +680,7 @@ pub(crate) fn legend(theme: &ArtisanTheme, entries: Vec<(String, GpuiHsla)>) -> 
 }
 
 pub(crate) fn stats_hint(theme: &ArtisanTheme, heading: &str, body: &str, left: f32) -> Element {
-    let content = ui::Box::new()
-        .layout("column")
+    let content = ui::Container::column()
         .spaced(Space::S4)
         .child(text(theme, heading, TextRole::Title, theme.colors.text))
         .child(text(
@@ -700,12 +693,12 @@ pub(crate) fn stats_hint(theme: &ArtisanTheme, heading: &str, body: &str, left: 
     let card = Surface::Tooltip(Tooltip::Card)
         .build(theme, vec![content])
         .style(Style::new().width(Length::Px(260.0)));
-    ui::Box::new()
+    ui::Container::new()
         .width(260.0)
         .height(0.0)
         .style(Style::new().absolute_at(Some(left), None, None, Some(0.0)))
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .width(260.0)
                 .style(Style::new().absolute_at(Some(0.0), Some(8.0), None, None))
                 .child(card)

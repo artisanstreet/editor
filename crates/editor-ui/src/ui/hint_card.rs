@@ -2,7 +2,7 @@ use crate::ui::kit::{Space, Surface, TextRole, Tooltip};
 use crate::ui::picker_motion::{DROPDOWN_CLOSE, DROPDOWN_OPEN};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_text::StyledSpan;
-use aqua_ui::element::{Box as UiBox, Element, Text};
+use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::motion::{Easing, Motion, Presence};
 use aqua_ui::style::{Length, Style};
 
@@ -32,8 +32,7 @@ pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element 
                 Phrase::Muted(words) => (words, theme.colors.text_muted_glass),
                 Phrase::Strong(words) => (words, theme.colors.text),
             };
-            StyledSpan::new(words, TextRole::Caption.style(theme))
-                .gpui_source_color(channels(color))
+            StyledSpan::new(words, TextRole::Caption.style(theme)).hsl_color(channels(color))
         })
         .collect::<Vec<_>>();
     let sentence = body
@@ -42,13 +41,12 @@ pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element 
             Phrase::Muted(words) | Phrase::Strong(words) => words.as_str(),
         })
         .collect::<String>();
-    let content = UiBox::new()
-        .layout("column")
+    let content = Container::column()
         .gap(Space::S4.px())
         .child(
             Text::new(title.to_owned())
                 .text_style(TextRole::Title.style(theme))
-                .gpui_source_color(theme.colors.text.to_reference_text_color())
+                .hsl_color(theme.colors.text.to_reference_text_color())
                 .build(),
         )
         .child(Text::new(sentence).spans(spans).wrap(true).build())

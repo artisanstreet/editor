@@ -2,15 +2,15 @@ use std::sync::Arc;
 
 use super::theme::{ArtisanTheme, Oklch, RadiusStep, RadiusTokens, SpacingTokens};
 use aqua_core::{
-    DisplayItem, GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, Insets, Point, Rect,
+    BackgroundPaint, BackgroundStop, DisplayItem, GradientColorSpace, Insets, Point, Rect,
     Transform2D,
-    vector::{FillRule, GpuiPath, GpuiPathStyle, PathCommand},
+    vector::{FillRule, PathCommand, PathPaint, VectorPath},
 };
 use aqua_text::{FontFamily, FontWeight, TextStyle};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Canvas, Element, Text},
-    style::{GpuiShadowLayer, Length, Style},
+    element::{Canvas, Container, Element, Text},
+    style::{HslaShadowLayer, Length, Style},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,9 +62,9 @@ fn pill(t: &ArtisanTheme, label: String) -> Element {
             weight: FontWeight::MEDIUM,
             ..TextStyle::default()
         })
-        .gpui_source_color(t.colors.text.to_reference_text_color())
+        .hsl_color(t.colors.text.to_reference_text_color())
         .build();
-    UiBox::new()
+    Container::new()
         .height(t.density.badge_height)
         .radius(RadiusTokens::value(RadiusStep::X4l))
         .border((1.0, t.colors.line.to_paint()))
@@ -144,8 +144,8 @@ fn gray(percent: f32) -> Oklch {
     Oklch::new(linear.cbrt(), 0.0, 0.0)
 }
 
-fn shadow(dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: Oklch) -> GpuiShadowLayer {
-    GpuiShadowLayer {
+fn shadow(dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: Oklch) -> HslaShadowLayer {
+    HslaShadowLayer {
         dx,
         dy,
         blur,
@@ -155,16 +155,16 @@ fn shadow(dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: Oklch) -
     }
 }
 
-fn gradient(angle: f32, from: Oklch, to: Oklch) -> GpuiBackground {
-    GpuiBackground::LinearGradient {
+fn gradient(angle: f32, from: Oklch, to: Oklch) -> BackgroundPaint {
+    BackgroundPaint::LinearGradient {
         angle,
-        color_space: GpuiGradientColorSpace::Oklab,
+        color_space: GradientColorSpace::Oklab,
         stops: [
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 0.0,
                 color: from.to_reference_paint(),
             },
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 1.0,
                 color: to.to_reference_paint(),
             },
@@ -186,14 +186,14 @@ fn corner(key: Key, x: f32, y: f32, sweep: bool) -> PathCommand {
     }
 }
 
-fn facet(bounds: Rect, commands: Vec<PathCommand>, background: GpuiBackground) -> DisplayItem {
-    DisplayItem::GpuiPath {
+fn facet(bounds: Rect, commands: Vec<PathCommand>, background: BackgroundPaint) -> DisplayItem {
+    DisplayItem::VectorPath {
         transformed_window_logical_bounds: bounds,
-        path: Arc::new(GpuiPath {
+        path: Arc::new(VectorPath {
             commands_local: commands,
             origin_window_logical: bounds.origin(),
             element_transform: Transform2D::IDENTITY,
-            style: GpuiPathStyle::Fill {
+            style: PathPaint::Fill {
                 rule: FillRule::NonZero,
             },
             background,
@@ -220,7 +220,7 @@ fn skirts(key: Key) -> Element {
                         to(face_right, face_bottom),
                         PathCommand::Close,
                     ],
-                    GpuiBackground::Solid(shade(-36.0).to_reference_paint()),
+                    BackgroundPaint::Solid(shade(-36.0).to_reference_paint()),
                 ),
                 facet(
                     bounds,
@@ -253,10 +253,10 @@ fn keycap(theme: &ArtisanTheme, label: String) -> Element {
             weight: FontWeight::MEDIUM,
             ..TextStyle::default()
         })
-        .gpui_source_color(gray(INK).to_reference_text_color())
+        .hsl_color(gray(INK).to_reference_text_color())
         .wrap(false)
         .build();
-    let face = UiBox::new()
+    let face = Container::new()
         .height(key.face_height())
         .style(
             Style::new()
@@ -265,8 +265,8 @@ fn keycap(theme: &ArtisanTheme, label: String) -> Element {
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER)
                 .padding_insets(Insets::hv(key.face_height() * 0.25, 0.0))
-                .gpui_background(gradient(135.0, shade(-3.0), shade(1.0)))
-                .gpui_shadows(vec![
+                .background_paint(gradient(135.0, shade(-3.0), shade(1.0)))
+                .hsla_shadows(vec![
                     shadow(
                         0.0,
                         0.005 * key.0,
@@ -295,7 +295,7 @@ fn keycap(theme: &ArtisanTheme, label: String) -> Element {
         )
         .child(legend)
         .build();
-    let body = UiBox::new()
+    let body = Container::new()
         .height(key.0)
         .radius(key.body_radius())
         .fill(shade(0.0).to_paint())
@@ -309,13 +309,13 @@ fn keycap(theme: &ArtisanTheme, label: String) -> Element {
         .child(skirts(key))
         .child(face)
         .build();
-    UiBox::new()
+    Container::new()
         .height(key.0)
         .style(
             Style::new()
                 .flex_shrink(0.0)
                 .radius(Length::Px(key.body_radius()))
-                .gpui_shadows(vec![
+                .hsla_shadows(vec![
                     shadow(
                         0.0,
                         0.08 * key.0,

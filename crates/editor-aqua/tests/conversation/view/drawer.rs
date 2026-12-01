@@ -1,7 +1,7 @@
 use aqua::UiApp;
 use aqua_core::{NodeId, Point, Rect};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::{Box as UiBox, Key};
+use aqua_ui::element::{Container, Key};
 use aqua_ui::events::hit_test;
 use aqua_ui::style::Length;
 use aqua_ui::tree::{UiTree, hash_key};
@@ -37,17 +37,17 @@ fn frame(progress: f32) -> UiApp {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(move |_| {
         let theme = ArtisanTheme::resolved();
-        let composer = UiBox::new()
+        let composer = Container::new()
             .width(Length::Pct(100.0))
             .height(120.0)
             .build()
             .with_key("composer");
         let panel = drawer::build(&theme, PANEL, progress, Vec::new()).with_key("drawer");
-        UiBox::new()
+        Container::new()
             .width(WIDTH)
             .height(HEIGHT)
             .child(thread_frame(
-                UiBox::new().build(),
+                Container::new().build(),
                 Vec::new(),
                 Some(composer),
                 Some(panel),

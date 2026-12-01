@@ -68,12 +68,12 @@ impl Link {
             (LinkTone::Crumb, true) => (theme.colors.text, theme.colors.text),
             (LinkTone::Crumb, false) => (theme.colors.text_muted, theme.colors.text),
         };
-        let mut button = Button::new()
+        let mut button = Button::builder()
             .style(
                 Style::new()
                     .min_width(Length::Px(0.0))
                     .flex_shrink(1.0)
-                    .gpui_source_text_color(rest.to_reference_text_color()),
+                    .hsl_text_color(rest.to_reference_text_color()),
             )
             .child(
                 Text::new(self.text.clone())
@@ -90,10 +90,10 @@ impl Link {
             .with_key(self.key)
             .role(Role::Button)
             .aria_label(self.text)
-            .gpui_keyboard_activation()
+            .keyboard_activation()
             .focusable(true)
             .cursor(CursorIcon::Pointer)
             .focus_visible_style(focus_ring(&theme))
-            .hover_style(Style::new().gpui_source_text_color(lit.to_reference_text_color()))
+            .hover_style(Style::new().hsl_text_color(lit.to_reference_text_color()))
     }
 }

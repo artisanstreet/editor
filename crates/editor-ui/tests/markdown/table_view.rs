@@ -108,7 +108,7 @@ fn expected() -> Vec<Vec<(Role, String)>> {
 #[test]
 fn rendered_tables_keep_rows_and_column_headers() {
     let glyph: crate::ui::rich::narrative::callout::GlyphFactory =
-        Rc::new(|_, _, _| ui::Box::new().build());
+        Rc::new(|_, _, _| ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     let rendered = prepared()
         .render(

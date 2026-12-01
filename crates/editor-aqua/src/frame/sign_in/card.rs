@@ -14,7 +14,7 @@ use crate::ui::kit::{
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{CursorIcon, DisplayItem, ImageRef, Role, Transform2D, image::ImageFit};
 use aqua_text::StyledSpan;
-use aqua_ui::element::{Box as UiBox, Canvas, Element, Media};
+use aqua_ui::element::{Canvas, Container, Element, Media};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
@@ -65,8 +65,7 @@ pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
         vec![wordmark(theme), artwork(props.sign_in.art())],
     );
     let inner = vec![pattern_layer(theme), pages(theme, props)];
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(WIDTH)
         .child(framed(theme, header, inner))
         .build()
@@ -75,8 +74,7 @@ pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
 
 #[must_use]
 pub(crate) fn header(align: AlignItems, children: Vec<Element>) -> Element {
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .padded(Space::S16)
         .spaced(Space::S24)
         .style(
@@ -90,8 +88,7 @@ pub(crate) fn header(align: AlignItems, children: Vec<Element>) -> Element {
 
 #[must_use]
 pub(crate) fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
-    let stack = UiBox::new()
-        .layout("column")
+    let stack = Container::column()
         .spaced(Space::from(CARD_GAP))
         .child(header)
         .child(INNER.build(theme, inner))
@@ -100,11 +97,8 @@ pub(crate) fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>)
 }
 
 #[must_use]
-pub(crate) fn body(content: Vec<Element>) -> UiBox {
-    UiBox::new()
-        .layout("column")
-        .padded(PAGE_PAD)
-        .children(content)
+pub(crate) fn body(content: Vec<Element>) -> Container {
+    Container::column().padded(PAGE_PAD).children(content)
 }
 
 #[must_use]
@@ -121,7 +115,7 @@ pub(crate) fn wordmark(theme: &ArtisanTheme) -> Element {
                 .flex_shrink(0.0),
         )
         .on_paint(move |bounds| {
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds,
                 source: Arc::clone(&source),
                 tint: Some(tint),
@@ -135,7 +129,7 @@ pub(crate) fn wordmark(theme: &ArtisanTheme) -> Element {
 
 fn artwork(art: Option<Arc<aqua::images::ImageHandle>>) -> Element {
     let (width, height) = crate::frame::sign_in::ART_BOX;
-    let frame = UiBox::new()
+    let frame = Container::new()
         .width(width)
         .height(height)
         .style(Style::new().absolute_at(
@@ -249,8 +243,7 @@ fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     if let Some(height) = props.sign_in.height(now) {
         container = container.height(Length::Px(height));
     }
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .style(container)
         .child(email)
         .child(code)
@@ -319,12 +312,10 @@ fn email_page(
     } else {
         legal(theme, emit)
     };
-    let entry = UiBox::new()
-        .layout("column")
+    let entry = Container::column()
         .spaced(Space::S12)
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .child(field(
                     theme,
                     editor,
@@ -341,15 +332,13 @@ fn email_page(
                 .role(Role::Separator),
         )
         .child(
-            UiBox::new()
-                .layout("row")
+            Container::row()
                 .spaced(Space::S12)
                 .children(Provider::ALL.map(|provider| provider_key(theme, provider, busy, emit)))
                 .build(),
         )
         .build();
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .spaced(Space::S32)
         .child(entry)
         .child(well(theme, note))
@@ -365,8 +354,7 @@ fn code_page(
     emit: &Rc<dyn Fn(Event)>,
 ) -> Element {
     let submit = Rc::clone(emit);
-    let heading = UiBox::new()
-        .layout("column")
+    let heading = Container::column()
         .spaced(Space::S2)
         .child(
             TextRole::Title
@@ -377,18 +365,16 @@ fn code_page(
         .child(
             TextRole::Caption
                 .text(theme, "Enter the 6-digit code from your authenticator app.")
-                .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .wrap(true)
                 .build(),
         )
         .build();
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .spaced(Space::S16)
         .child(heading)
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .child(field(
                     theme,
                     editor,
@@ -415,8 +401,7 @@ fn field(
 
 #[must_use]
 pub(crate) fn keyed_field(theme: &ArtisanTheme, content: Element, key: Element) -> Element {
-    let content = UiBox::new()
-        .layout("column")
+    let content = Container::column()
         .style(
             Style::new()
                 .height(Length::Px(2.0f32.mul_add(-FIELD.padding_px(), KEY.edge())))
@@ -424,12 +409,10 @@ pub(crate) fn keyed_field(theme: &ArtisanTheme, content: Element, key: Element) 
         )
         .child(content)
         .build();
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .style(Style::new().align(AlignItems::STRETCH))
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .style(
                     Radius::Field
                         .style()
@@ -476,7 +459,7 @@ fn continue_key(
         Canvas::new()
             .style(style.width(Length::Px(glyph)).height(Length::Px(glyph)))
             .on_paint(move |bounds| {
-                vec![DisplayItem::GpuiSvg {
+                vec![DisplayItem::SvgMask {
                     bounds,
                     source: Arc::clone(&source),
                     tint: None,
@@ -486,7 +469,7 @@ fn continue_key(
             .build()
             .with_key(key)
     };
-    let glyphs = UiBox::new()
+    let glyphs = Container::new()
         .width(glyph)
         .height(glyph)
         .child(icon(arrow, 1.0 - swap, "artisan-sign-in-arrow"))
@@ -541,7 +524,7 @@ pub(crate) fn field_key(
                 .height(Length::Px(surface_height)),
         )
         .on_paint(move |bounds| {
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds,
                 source: Arc::clone(&surface),
                 tint: None,
@@ -552,7 +535,7 @@ pub(crate) fn field_key(
         .exclude_from_hit_testing();
     let area = HitArea::new(key, theme, Role::Button, label)
         .child(
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(Length::Pct(100.0))
@@ -566,7 +549,7 @@ pub(crate) fn field_key(
         .on_activate(move || activate())
         .build()
         .cursor(cursor);
-    UiBox::new()
+    Container::new()
         .width(edge)
         .height(edge)
         .style(Style::new().flex_shrink(0.0))
@@ -626,7 +609,7 @@ fn provider_key(
                 .flex_shrink(0.0),
         )
         .on_paint(move |bounds| {
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds,
                 source: Arc::clone(&icon),
                 tint: Some(tint),
@@ -634,7 +617,7 @@ fn provider_key(
             }]
         })
         .build();
-    UiBox::new()
+    Container::new()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(
             KitKey::new(
@@ -677,14 +660,13 @@ fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlo
     if reveal < 0.99 {
         words = words.content_blur(FEEDBACK_BLUR * (1.0 - reveal));
     }
-    let content = UiBox::new()
-        .layout("column")
+    let content = Container::column()
         .padded(FIELD.padding().unwrap_or(Space::S8))
         .style(words)
         .child(
             TextRole::Caption
                 .text(theme, message)
-                .gpui_source_color(color.to_reference_text_color())
+                .hsl_color(color.to_reference_text_color())
                 .wrap(true)
                 .build(),
         )
@@ -694,8 +676,7 @@ fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlo
             "email" => crate::frame::sign_in::EMAIL_FEEDBACK,
             _ => crate::frame::sign_in::CODE_FEEDBACK,
         });
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .style(
             Style::new()
                 .clip(true)
@@ -757,10 +738,10 @@ fn linked(
             Some(_) => {
                 index += 1;
                 StyledSpan::new(*words, underlined.clone())
-                    .gpui_color(hsla(theme.colors.link))
+                    .hsla_color(hsla(theme.colors.link))
                     .link(index - 1)
             }
-            None => StyledSpan::new(*words, base.clone()).gpui_color(hsla(theme.colors.text_muted)),
+            None => StyledSpan::new(*words, base.clone()).hsla_color(hsla(theme.colors.text_muted)),
         })
         .collect();
     TextRole::Caption
@@ -790,8 +771,7 @@ fn linked(
 
 #[must_use]
 pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .style(
             surface::frame(theme)
                 .width(Length::Pct(100.0))
@@ -800,8 +780,7 @@ pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> 
         .style(TextRole::Label.inherit(theme))
         .child(titlebar)
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .style(
                     Style::new()
                         .flex_grow(1.0)
@@ -811,7 +790,7 @@ pub(crate) fn screen(theme: &ArtisanTheme, titlebar: Element, card: Element) -> 
                 )
                 .child(card)
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .height(crate::ui::chrome::TITLEBAR_HEIGHT)
                         .build(),
                 )

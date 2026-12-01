@@ -299,7 +299,7 @@ fn painted_in(
         .emit_scene()
         .into_iter()
         .find_map(|(_, item)| {
-            let DisplayItem::GpuiSvg { source, bounds, .. } = item else {
+            let DisplayItem::SvgMask { source, bounds, .. } = item else {
                 return None;
             };
             Some((source, bounds))

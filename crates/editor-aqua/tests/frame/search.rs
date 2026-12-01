@@ -1,7 +1,7 @@
 use aqua::UiApp;
 use aqua_core::{InputEvent, Key as Pressed, KeyEvent, Modifiers, NamedKey, Role};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::{Box as UiBox, Key, Text};
+use aqua_ui::element::{Container, Key, Text};
 use aqua_ui::tree::hash_key;
 use editor_aqua::frame::search::{self, Anchor, Overlay};
 use editor_aqua::ui::theme::ArtisanTheme;
@@ -9,11 +9,11 @@ use std::rc::Rc;
 
 fn workspace(overlay: Overlay) -> aqua_ui::element::Element {
     let theme = ArtisanTheme::resolved();
-    UiBox::new()
+    Container::new()
         .width(800.0)
         .height(600.0)
         .child(
-            UiBox::new()
+            Container::new()
                 .width(80.0)
                 .height(30.0)
                 .build()
@@ -58,7 +58,7 @@ fn open() -> Overlay {
                 .with_key(search::QUERY),
         ),
         results: Some(
-            UiBox::new()
+            Container::new()
                 .width(200.0)
                 .height(30.0)
                 .build()

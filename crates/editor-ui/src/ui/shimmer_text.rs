@@ -1,7 +1,7 @@
 use aqua_core::scene::TextShimmer;
 use aqua_text::{StyledSpan, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
-    element::{Box as UiBox, Element, Key, Text},
+    element::{Container, Element, Key, Text},
     style::{Length, Style},
     tree::hash_key,
 };
@@ -119,7 +119,7 @@ impl ShimmerText {
         .to_reference_text_color();
         let mut text = Text::new(self.content.clone())
             .text_style(typography)
-            .gpui_source_color(color);
+            .hsl_color(color);
         if !self.spans.is_empty() {
             text = text.spans(self.spans.clone());
         }
@@ -128,13 +128,13 @@ impl ShimmerText {
         }
         let style = Style::new()
             .min_width(Length::Px(0.0))
-            .gpui_source_text_color(color);
+            .hsl_text_color(color);
         let style = if self.active && !self.reduced_motion {
             style.text_shimmer(sweep(&self.theme, self.timing, hash_key(self.id.clone())))
         } else {
             style
         };
-        UiBox::new()
+        Container::new()
             .style(style)
             .child(text.build())
             .build()

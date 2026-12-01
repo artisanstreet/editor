@@ -3,7 +3,7 @@ use crate::conversation::adapter::Action;
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::AlignItems;
 use aqua_ui::collection::List;
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{OutlineEntry, Seq};
 use editor_ui::kit::surface::drawer;
@@ -33,26 +33,25 @@ fn entry(theme: &ArtisanTheme, number: usize, label: &str, current: bool, width:
     } else {
         TextRole::Label
     };
-    let number = UiBox::new()
+    let number = Container::new()
         .width(width)
         .style(Style::new().flex_shrink(0.0))
         .child(
             TextRole::Label
                 .text(theme, format!("{number}."))
-                .gpui_source_color(theme.colors.text_muted_glass.to_reference_text_color())
+                .hsl_color(theme.colors.text_muted_glass.to_reference_text_color())
                 .wrap(false)
                 .build(),
         )
         .build();
     let label = role
         .text(theme, label.to_owned())
-        .gpui_source_color(theme.colors.text.to_reference_text_color())
+        .hsl_color(theme.colors.text.to_reference_text_color())
         .overflow(OverflowMode::EndEllipsis)
         .wrap(false)
         .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
         .build();
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .spaced(Space::S4)
         .style(
             Style::new()

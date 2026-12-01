@@ -1,7 +1,7 @@
 use crate::ui::text::slice::slice;
 use std::ops::Range;
 
-use aqua_core::GpuiTextColor;
+use aqua::style::HslTextColor;
 use aqua_text::{FontFamily, FontSlant, FontWeight, StyledSpan, TextStyle};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -35,7 +35,7 @@ impl InlineRuns {
     pub fn styled_spans(
         &self,
         base: &TextStyle,
-        color: GpuiTextColor,
+        color: HslTextColor,
         theme: &ArtisanTheme,
     ) -> Vec<StyledSpan> {
         let source = [
@@ -64,8 +64,7 @@ impl InlineRuns {
                         style.strikethrough = true;
                     }
                 }
-                StyledSpan::new(slice(&self.text, run.range.clone()), style)
-                    .gpui_source_color(source)
+                StyledSpan::new(slice(&self.text, run.range.clone()), style).hsl_color(source)
             })
             .collect()
     }

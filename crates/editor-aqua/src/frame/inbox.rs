@@ -7,7 +7,7 @@ use crate::sidebar::{
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, Space, Spaced};
 use crate::ui::page;
 use crate::ui::theme::ArtisanTheme;
-use aqua::{Aqua, pct, px};
+use aqua::{pct, px};
 use aqua_ui::element::Element;
 use std::rc::Rc;
 
@@ -70,9 +70,8 @@ pub(crate) fn view(
         Rc::clone(&visuals),
         Rc::clone(emit),
     );
-    let inbox = Aqua::Box()
-        .layout("column")
-        .styles([Aqua::Style()
+    let inbox = aqua::ui::Container::column()
+        .styles([aqua::style::Style::new()
             .flex_grow(1.0)
             .min_width(pct(0.0))
             .min_height(pct(0.0))])
@@ -88,18 +87,17 @@ pub(crate) fn view(
             theme.colors.frame,
         ))
         .build();
-    let mut column = Aqua::Box()
-        .layout("column")
-        .styles([Aqua::Style()
+    let mut column = aqua::ui::Container::column()
+        .styles([aqua::style::Style::new()
             .flex_grow(1.0)
             .min_width(pct(0.0))
             .min_height(pct(0.0))])
         .child(inbox);
     if !sidebar.lists.history.is_empty() {
         column = column.child(
-            Aqua::Box()
+            aqua::ui::Container::new()
                 .height(crate::sidebar::geometry::history_height(&theme))
-                .styles([Aqua::Style().flex_shrink(0.0)])
+                .styles([aqua::style::Style::new().flex_shrink(0.0)])
                 .child(view::history_toggle(&theme, sidebar.history_fraction, emit))
                 .build(),
         );
@@ -116,9 +114,8 @@ pub(crate) fn view(
             Rc::clone(emit),
         );
         column = column.child(
-            Aqua::Box()
-                .layout("column")
-                .styles([Aqua::Style()
+            aqua::ui::Container::column()
+                .styles([aqua::style::Style::new()
                     .height(px(history_height))
                     .min_height(pct(0.0))
                     .flex_shrink(0.0)
@@ -128,9 +125,8 @@ pub(crate) fn view(
         );
     }
     column = column.children(states(sidebar, core, &theme, emit));
-    Aqua::Box()
-        .layout("column")
-        .styles([Aqua::Style()
+    aqua::ui::Container::column()
+        .styles([aqua::style::Style::new()
             .flex_grow(1.0)
             .min_width(pct(0.0))
             .min_height(pct(0.0))])
@@ -154,8 +150,7 @@ fn button(
 }
 
 fn guidance(theme: &ArtisanTheme, text: String, action: Option<Element>) -> Element {
-    aqua_ui::element::Box::new()
-        .layout("column")
+    aqua_ui::element::Container::column()
         .spaced(Space::S8)
         .padded(Space::S12)
         .child(page::note(theme, text).build())

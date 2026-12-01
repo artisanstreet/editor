@@ -4,7 +4,7 @@ use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of_count, percent};
 use crate::ui::rich::kit::format_number;
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity, RadiusStep, RadiusTokens};
-use aqua_core::{GpuiBackground, Insets, NamedKey};
+use aqua_core::{BackgroundPaint, Insets, NamedKey};
 use aqua_text::FontWeight;
 use aqua_ui::collection::List;
 use aqua_ui::element::{Element, ui};
@@ -22,7 +22,7 @@ pub(crate) enum TextRole {
 }
 pub(crate) type TextFactory = Rc<dyn Fn(TextRole, &str, f32, f32, FontWeight, Oklch) -> Element>;
 pub(crate) type EmptyFactory = Rc<dyn Fn(&str) -> Element>;
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, aqua_core::GpuiHsla) -> Element>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, aqua::style::Hsla) -> Element>;
 
 struct Entry {
     model: Arc<[Step]>,
@@ -212,7 +212,7 @@ impl Funnel {
                 let state = row_state.clone();
                 let key = row_id.clone();
                 let invalidate = Rc::clone(&row_invalidate);
-                let name = ui::Box::new()
+                let name = ui::Container::new()
                     .style(
                         Style::new()
                             .width(Length::Pct(24.0))
@@ -229,17 +229,16 @@ impl Funnel {
                     ))
                     .clip(true)
                     .build();
-                let bar = ui::Box::new()
+                let bar = ui::Container::new()
                     .style(
                         Style::new()
                             .width(Length::Pct(model.width(index) * 100.0))
                             .height(Length::Pct(100.0))
-                            .gpui_background(GpuiBackground::Solid(fill)),
+                            .background_paint(BackgroundPaint::Solid(fill)),
                     )
                     .radius(RadiusTokens::value(RadiusStep::Xs))
                     .build();
-                let center = ui::Box::new()
-                    .layout("row")
+                let center = ui::Container::row()
                     .style(
                         Style::new()
                             .flex_grow(1.0)
@@ -265,8 +264,7 @@ impl Funnel {
                     FontWeight::NORMAL,
                     theme.colors.text_muted,
                 );
-                let right = ui::Box::new()
-                    .layout("row")
+                let right = ui::Container::row()
                     .style(
                         Style::new()
                             .width(Length::Pct(28.0))
@@ -279,8 +277,7 @@ impl Funnel {
                     .child(value)
                     .child(share)
                     .build();
-                ui::Box::new()
-                    .layout("row")
+                ui::Container::row()
                     .style(
                         Style::new()
                             .width(Length::Pct(100.0))
@@ -310,7 +307,7 @@ impl Funnel {
                 reading
             )
         });
-        let summary = ui::Box::new()
+        let summary = ui::Container::new()
             .style(Style::new().padding_insets(Insets {
                 top: 4.0,
                 ..Insets::default()
@@ -324,8 +321,7 @@ impl Funnel {
                 theme.colors.text_muted,
             ))
             .build();
-        let content = ui::Box::new()
-            .layout("column")
+        let content = ui::Container::column()
             .style(Style::new().width(Length::Pct(100.0)).gap(Space::S6.px()))
             .child(rows)
             .child(summary)
@@ -338,7 +334,7 @@ impl Funnel {
         let keyboard = states;
         let key = id.to_owned();
         let navigation = navigation_group(
-            ui::Box::new()
+            ui::Container::new()
                 .width(Length::Pct(100.0))
                 .child(content)
                 .build(),

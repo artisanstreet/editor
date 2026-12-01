@@ -1,6 +1,6 @@
 use crate::conversation::content::SourceField;
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{Item, ItemKind, NoticeKind, TextContent};
 use editor_assets::AssetId;
@@ -10,7 +10,7 @@ use editor_ui::theme::ArtisanTheme;
 pub(crate) fn render<E>(
     item: &Item,
     theme: &ArtisanTheme,
-    truncate: impl FnOnce(String, aqua_core::GpuiTextColor) -> Element,
+    truncate: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
     source: impl FnOnce(SourceField) -> Result<Element, E>,
 ) -> Result<Option<Element>, E> {
     let ItemKind::Notice { kind, text } = &item.kind else {
@@ -33,11 +33,8 @@ pub(crate) fn render<E>(
             theme.colors.text_muted.to_reference_text_color(),
         ),
         TextContent::Stored(_) => {
-            let prefix = TextRole::Prose
-                .text(theme, prefix)
-                .gpui_source_color(muted)
-                .build();
-            UiBox::new()
+            let prefix = TextRole::Prose.text(theme, prefix).hsl_color(muted).build();
+            Container::new()
                 .style(Style::new().min_width(Length::Pct(0.0)))
                 .child(prefix)
                 .child(source(SourceField::Notice)?)
@@ -45,8 +42,7 @@ pub(crate) fn render<E>(
         }
     };
     Ok(Some(
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .spaced(Space::S4)
             .style(
                 Style::new()

@@ -18,7 +18,7 @@ fn rendered_rows(source: &str) -> Vec<Result<(), String>> {
     (0..presenter.projected_count().expect("projected"))
         .map(|row| {
             let glyph: crate::ui::rich::narrative::callout::GlyphFactory =
-                Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+                Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
             let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
             presenter
                 .render_projected_with_code(
@@ -154,7 +154,7 @@ fn a_reply_prepared_delta_by_delta_matches_one_prepared_whole() {
     }
     streamed.prepare_document(&engine).expect("whole document");
     let glyph: crate::ui::rich::narrative::callout::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build());
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
     streamed
         .render(

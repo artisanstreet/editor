@@ -452,16 +452,16 @@ fn sync_contents(
         changed |= reveal.update_block_height(block, bounds.h);
     }
     for (node, part) in parts {
-        let ranges: std::sync::Arc<[aqua_core::scene::GpuiTextOpacityRange]> = part
+        let ranges: std::sync::Arc<[aqua_core::scene::TextOpacityRange]> = part
             .fades
             .iter()
-            .map(|fade| aqua_core::scene::GpuiTextOpacityRange {
+            .map(|fade| aqua_core::scene::TextOpacityRange {
                 bytes: fade.range.clone(),
                 opacity: fade.opacity,
             })
             .collect::<Vec<_>>()
             .into();
-        let different = matches!(&app.tree().get(node)?.kind, NodeKind::Text(text) if text.gpui_text_opacity != ranges);
+        let different = matches!(&app.tree().get(node)?.kind, NodeKind::Text(text) if text.text_opacity != ranges);
         if different {
             if !part.apply_opacity(app, node) {
                 return None;

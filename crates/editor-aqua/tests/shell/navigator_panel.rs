@@ -1,5 +1,5 @@
 use aqua_core::Point;
-use aqua_ui::element::Box as UiBox;
+use aqua_ui::element::Container;
 use artisan_api::{ItemId, OutlineEntry, Seq};
 use editor_aqua::conversation::view::{Dispatch, navigator};
 use editor_aqua::ui::theme::ArtisanTheme;
@@ -35,8 +35,14 @@ fn mounted_panel(count: usize, jumps: Rc<RefCell<Vec<Seq>>>) -> aqua::UiApp {
         dispatch,
     );
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| UiBox::new().width(900.0).height(700.0).child(menu).build())
-        .unwrap();
+    app.mount(|_| {
+        Container::new()
+            .width(900.0)
+            .height(700.0)
+            .child(menu)
+            .build()
+    })
+    .unwrap();
     app.set_viewport(900.0, 700.0, 1.0);
     app.build_frame().unwrap();
     app

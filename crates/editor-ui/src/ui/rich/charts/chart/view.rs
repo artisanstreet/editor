@@ -9,7 +9,7 @@ use crate::ui::rich::charts::scale::{Domain, f64_of, percent, reading};
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
 use crate::ui::slider::{Slider, SliderRange, SliderState};
 use crate::ui::theme::{ArtisanTheme, ThemeMode};
-use aqua_core::{CursorIcon, GpuiHsla, InputEvent, NamedKey, Point};
+use aqua_core::{CursorIcon, Hsla, InputEvent, NamedKey, Point};
 use aqua_ui::element::{Element, ui};
 use aqua_ui::input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
@@ -25,12 +25,11 @@ pub(crate) type FrameFactory = Rc<
 >;
 pub(crate) type LabelFactory = Rc<dyn Fn(PlotLabel) -> Element>;
 pub(crate) type ReadoutFactory =
-    Rc<dyn Fn(f32, &str, Vec<(Option<GpuiHsla>, String, String)>) -> Element>;
-pub(crate) type LegendFactory =
-    Rc<dyn Fn(Vec<(String, GpuiHsla, bool)>, Rc<dyn Fn(usize)>) -> Element>;
+    Rc<dyn Fn(f32, &str, Vec<(Option<Hsla>, String, String)>) -> Element>;
+pub(crate) type LegendFactory = Rc<dyn Fn(Vec<(String, Hsla, bool)>, Rc<dyn Fn(usize)>) -> Element>;
 pub(crate) type ResetFactory = Rc<dyn Fn(Rc<dyn Fn()>) -> Element>;
 pub(crate) type EmptyFactory = Rc<dyn Fn(&str) -> Element>;
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, GpuiHsla) -> Element>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, Hsla) -> Element>;
 pub(crate) struct Services {
     pub press: PressFactory,
     pub frame: FrameFactory,
@@ -261,7 +260,7 @@ pub(crate) fn view(
     let interaction: Rc<[Shape]> =
         plot::interaction(&theme, spec, model, &geometry, &snapshot).into();
     let visible = snapshot.visible(model.series.len());
-    let mut plot = ui::Box::new()
+    let mut plot = ui::Container::new()
         .style(
             Style::new()
                 .absolute_at(Some(0.0), Some(0.0), None, None)
@@ -294,8 +293,7 @@ pub(crate) fn view(
         axis_title(spec.y.label.as_deref(), spec.y.unit.as_deref()),
         axis_title(spec.x.label.as_deref(), spec.x.unit.as_deref()),
     );
-    let mut root = ui::Box::new()
-        .layout("column")
+    let mut root = ui::Container::column()
         .style(Style::new().width(Length::Pct(100.0)).gap(Space::S8.px()))
         .child(chart_header(&theme, model, &entry, scope, services))
         .child(framed);
@@ -547,7 +545,7 @@ fn keyboard_navigation(
     let keyboard_id = scope.id.to_owned();
     let keyboard_invalidate = Rc::clone(scope.invalidate);
     navigation_group(
-        ui::Box::new()
+        ui::Container::new()
             .style(
                 Style::new()
                     .width(Length::Pct(100.0))
@@ -601,8 +599,7 @@ fn chart_header(
             )
         })
         .collect();
-    let mut header = ui::Box::new()
-        .layout("row")
+    let mut header = ui::Container::row()
         .style(
             Style::new()
                 .width(Length::Pct(100.0))
@@ -610,7 +607,11 @@ fn chart_header(
                 .gap(Space::S12.px()),
         )
         .child((services.legend)(legend, toggle))
-        .child(ui::Box::new().style(Style::new().flex_grow(1.0)).build());
+        .child(
+            ui::Container::new()
+                .style(Style::new().flex_grow(1.0))
+                .build(),
+        );
     if entry.zoom.is_some() {
         let reset = scope.update(|entry| {
             entry.zoom = None;

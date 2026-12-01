@@ -52,8 +52,7 @@ fn mounted_card(overview: &Overview, edges: &ScrollEdges, width: f32, height: f3
     test_support::editor::ui::mounted(
         width,
         height,
-        aqua_ui::element::Box::new()
-            .layout("column")
+        aqua_ui::element::Container::column()
             .width(width)
             .height(height)
             .child(element)
@@ -84,9 +83,9 @@ fn shade(app: &aqua::UiApp, key: &str) -> f32 {
     match app
         .tree()
         .paint(node)
-        .and_then(|paint| paint.gpui_background)
+        .and_then(|paint| paint.background_paint)
     {
-        Some(aqua_core::GpuiBackground::LinearGradient { stops, .. }) => {
+        Some(aqua::style::BackgroundPaint::LinearGradient { stops, .. }) => {
             stops.iter().map(|stop| stop.color.a).fold(0.0, f32::max)
         }
         other => panic!("the edge {key} paints a gradient, not {other:?}"),

@@ -1,5 +1,5 @@
 use crate::conversation::compaction::{CompactionFrame, CompactionMotion, CompactionPhase};
-use aqua_core::GpuiTextColor;
+use aqua::style::HslTextColor;
 use aqua_ui::element::Element;
 use artisan_api::ItemId;
 use editor_ui::kit::TextRole;
@@ -254,7 +254,7 @@ impl RowMotion {
         &mut self,
         key: &str,
         text: String,
-        color: GpuiTextColor,
+        color: HslTextColor,
         theme: &ArtisanTheme,
         now: f64,
         reduced_motion: bool,
@@ -286,7 +286,7 @@ impl RowMotion {
         open: bool,
         fraction: Option<f32>,
         size: f32,
-        color: aqua_core::GpuiHsla,
+        color: aqua::style::Hsla,
         now: Instant,
         reduced_motion: bool,
     ) -> Element {
@@ -342,7 +342,7 @@ impl EntranceFrame {
         reason = "the entrance collapses the gap above the row while it grows; the negative margin is motion, not spacing"
     )]
     pub fn wrap(self, element: Element, gap: f32, invalidate: Rc<dyn Fn()>) -> Element {
-        use aqua_ui::element::{Box as UiBox, Canvas};
+        use aqua_ui::element::{Canvas, Container};
         use aqua_ui::style::{Length, Style};
         let measured = Rc::clone(&self.height);
         let probe = Canvas::new()
@@ -359,7 +359,7 @@ impl EntranceFrame {
             })
             .build()
             .exclude_from_hit_testing();
-        let content = UiBox::new()
+        let content = Container::new()
             .width(Length::Pct(100.0))
             .style(
                 Style::new()
@@ -373,8 +373,7 @@ impl EntranceFrame {
             .child(element)
             .child(probe)
             .build();
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .width(Length::Pct(100.0))
             .style(
                 Style::new()
@@ -391,9 +390,9 @@ impl EntranceFrame {
 }
 
 pub(crate) fn swapped(element: Element, progress: f32) -> Element {
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use aqua_ui::style::{Length, Style};
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
@@ -409,9 +408,9 @@ pub(crate) fn swapped(element: Element, progress: f32) -> Element {
 }
 
 pub(crate) fn arrived(element: Element, progress: f32) -> Element {
-    use aqua_ui::element::Box as UiBox;
+    use aqua_ui::element::Container;
     use aqua_ui::style::{Length, Style};
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .style(

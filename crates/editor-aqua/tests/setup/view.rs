@@ -261,7 +261,7 @@ fn pulses(app: &mut UiApp) -> bool {
     app.tree_mut()
         .emit_scene()
         .iter()
-        .any(|(_, item)| matches!(item, aqua_core::DisplayItem::PushGpuiQuadPulse(_)))
+        .any(|(_, item)| matches!(item, aqua_core::DisplayItem::PushQuadPulse(_)))
 }
 
 #[test]

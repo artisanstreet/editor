@@ -1,10 +1,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use aqua_core::{GpuiBackground, Transform2D, image::ImageFit, scene::GpuiQuadPulse};
+use aqua_core::{BackgroundPaint, Transform2D, image::ImageFit, scene::QuadPulse};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Button as UiButton, Element, Key, Media},
+    element::{Button as UiButton, Container, Element, Key, Media},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -141,10 +141,10 @@ impl AttachmentTile {
         let caption = |words: String, color: crate::ui::theme::Oklch| {
             TextRole::Caption
                 .text(&theme, words)
-                .gpui_source_color(color.to_reference_text_color())
+                .hsl_color(color.to_reference_text_color())
         };
         let content = if let Some(error) = self.error {
-            UiBox::new()
+            Container::new()
                 .padded(Space::S6)
                 .child(
                     caption(error.headline().to_owned(), theme.colors.destructive_text)
@@ -172,8 +172,7 @@ impl AttachmentTile {
             }
             image.build()
         } else if let Some(glyph) = self.glyph {
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .spaced(Space::S4)
                 .padded(Space::S6)
                 .width(Length::Pct(100.0))
@@ -191,13 +190,13 @@ impl AttachmentTile {
                 )
                 .build()
         } else {
-            UiBox::new().build()
+            Container::new().build()
         };
-        let mut layers = UiBox::new()
+        let mut layers = Container::new()
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0));
         if let Some(action) = self.activate.filter(|_| self.image.is_some()) {
-            let button = UiButton::new()
+            let button = UiButton::builder()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0))
                 .on_activate(move || action())
@@ -265,20 +264,20 @@ impl AttachmentTile {
 
 fn waiting_dots(theme: &ArtisanTheme, reduced_motion: bool) -> Element {
     let dot = |index: u32| {
-        let dot = UiBox::new()
+        let dot = Container::new()
             .width(Length::Px(WAITING_DOT))
             .height(Length::Px(WAITING_DOT))
             .style(
                 Style::new()
                     .radius(Length::Px(WAITING_DOT / 2.0))
-                    .gpui_background(GpuiBackground::Solid(
+                    .background_paint(BackgroundPaint::Solid(
                         theme.colors.white.to_reference_paint(),
                     )),
             )
             .build();
         pulsing(
             dot,
-            GpuiQuadPulse {
+            QuadPulse {
                 start_ms: index * WAITING_STAGGER_MS,
                 period_ms: WAITING_PERIOD_MS,
                 min_opacity: 0.3,
@@ -286,14 +285,14 @@ fn waiting_dots(theme: &ArtisanTheme, reduced_motion: bool) -> Element {
             reduced_motion,
         )
     };
-    let pill = UiBox::new()
+    let pill = Container::new()
         .spaced(Space::S4)
         .padded(Space::S6)
         .style(
             Style::new()
                 .align(AlignItems::CENTER)
                 .radius(Length::Px(WAITING_DOT + 6.0))
-                .gpui_background(GpuiBackground::Solid(
+                .background_paint(BackgroundPaint::Solid(
                     theme.colors.scrim.to_reference_paint(),
                 )),
         )
@@ -301,7 +300,7 @@ fn waiting_dots(theme: &ArtisanTheme, reduced_motion: bool) -> Element {
         .child(dot(1))
         .child(dot(2))
         .build();
-    UiBox::new()
+    Container::new()
         .style(
             Style::new()
                 .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

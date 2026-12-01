@@ -1,4 +1,4 @@
-use aqua_ui::element::Box as UiBox;
+use aqua_ui::element::Container;
 use editor_aqua::shell::action_failure::{ActionFailureDialog, COPY, CopySubject, Effect};
 use editor_aqua::ui::theme::ArtisanTheme;
 use test_support::editor::ui::{click, mounted, painted_texts};
@@ -9,7 +9,7 @@ fn workspace() -> aqua::UiApp {
     mounted(
         1000.0,
         700.0,
-        UiBox::new()
+        Container::new()
             .width(1000.0)
             .height(700.0)
             .build()

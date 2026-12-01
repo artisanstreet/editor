@@ -1,4 +1,4 @@
-use aqua_ui::element::{Box as UiBox, Scroll};
+use aqua_ui::element::{Container, Scroll};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Space {
@@ -48,7 +48,7 @@ pub trait Spaced {
     fn padded(self, space: Space) -> Self;
 }
 
-impl Spaced for UiBox {
+impl Spaced for Container {
     fn spaced(self, space: Space) -> Self {
         self.gap(space.px())
     }

@@ -82,15 +82,15 @@ let
       arguments=()
       while (($#)); do
         case "$1" in
-          -I|-Fo)
+          -I|-Fo|/I|/Fo)
             arguments+=("$1" "$(windows_path "$2")")
             shift 2
             ;;
-          -T|-E|-D)
+          -T|-E|-D|/T|/E|/D)
             arguments+=("$1" "$2")
             shift 2
             ;;
-          -nologo|-Zpr|-O3)
+          -nologo|-Zpr|-O3|/nologo|/Zpr|/O3)
             arguments+=("$1")
             shift
             ;;

@@ -1,9 +1,9 @@
 use crate::ui::kit::surface::tint;
 use crate::ui::kit::{IconSize, Space, Spaced, Surface, TextRole, Tone, Tooltip};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
-use aqua_core::GpuiBackground;
+use aqua::style::BackgroundPaint;
 use aqua_core::LiveRegion;
-use aqua_ui::element::{Box as UiBox, Element, Key, Text};
+use aqua_ui::element::{Container, Element, Key, Text};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
@@ -53,7 +53,7 @@ impl ProblemNotice {
     pub fn build(self) -> Element {
         let theme = self.theme;
         let color = tint(&theme, Tone::Danger);
-        let icon = UiBox::new()
+        let icon = Container::new()
             .height(TextRole::Label.style(&theme).line_height_px)
             .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
             .child(IconSize::Md.glyph(
@@ -63,11 +63,10 @@ impl ProblemNotice {
             .build();
         let headline = TextRole::Label
             .text(&theme, self.problem.headline().to_owned())
-            .gpui_source_color(color.to_reference_text_color())
+            .hsl_color(color.to_reference_text_color())
             .wrap(true)
             .build();
-        let mut lines = UiBox::new()
-            .layout("column")
+        let mut lines = Container::column()
             .spaced(Space::S8)
             .style(
                 Style::new()
@@ -82,8 +81,7 @@ impl ProblemNotice {
             .map(|detail| details(&theme, detail.to_owned()));
         if !self.actions.is_empty() || details.is_some() {
             lines = lines.child(
-                UiBox::new()
-                    .layout("row")
+                Container::row()
                     .spaced(Space::S12)
                     .style(
                         Style::new()
@@ -95,8 +93,7 @@ impl ProblemNotice {
                     .build(),
             );
         }
-        let body = UiBox::new()
-            .layout("row")
+        let body = Container::row()
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::START))
             .child(icon)
@@ -112,12 +109,12 @@ impl ProblemNotice {
             None => notice,
         };
         match self.base {
-            Some(base) => UiBox::new()
+            Some(base) => Container::new()
                 .radius(SURFACE.radius_px())
                 .style(
                     Style::new()
                         .width(Length::Pct(100.0))
-                        .gpui_background(GpuiBackground::Solid(base.to_reference_paint())),
+                        .background_paint(BackgroundPaint::Solid(base.to_reference_paint())),
                 )
                 .child(notice)
                 .build(),
@@ -130,7 +127,7 @@ fn details(theme: &ArtisanTheme, detail: String) -> Element {
     let theme = *theme;
     TextRole::Caption
         .text(&theme, "Details".to_owned())
-        .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
         .build()
         .tooltip_with(DETAIL_DELAY, crate::ui::hint_card::presence(), move || {
             Surface::Tooltip(Tooltip::Card)
@@ -139,7 +136,7 @@ fn details(theme: &ArtisanTheme, detail: String) -> Element {
                     vec![
                         Text::new(detail.clone())
                             .text_style(TextRole::Caption.style(&theme))
-                            .gpui_source_color(theme.colors.text.to_reference_text_color())
+                            .hsl_color(theme.colors.text.to_reference_text_color())
                             .wrap(true)
                             .selectable(true)
                             .build(),

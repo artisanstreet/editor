@@ -3,7 +3,7 @@ use super::{
     PROJECT_MENU_WIDTH, PROJECT_ROWS_SHOWN, PROJECT_SCROLL, PROJECT_TAB_WIDTH,
 };
 use aqua_ui::{
-    element::{Box as UiBox, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -35,8 +35,7 @@ pub fn project_menu(
             }
             item.build().aria_selected(chosen)
         };
-    let mut rows = UiBox::new()
-        .layout("column")
+    let mut rows = Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Pct(0.0)));
     for id in &picker.projects {
@@ -52,14 +51,13 @@ pub fn project_menu(
         ));
     }
     let count = picker.projects.len();
-    let mut list = UiBox::new()
-        .layout("column")
+    let mut list = Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Pct(0.0)));
     if count > 0 {
         list = list
             .child(
-                UiBox::new()
+                Container::new()
                     .width(Length::Pct(100.0))
                     .clip(true)
                     .child(
@@ -128,7 +126,7 @@ pub(crate) fn project_tab(
     dispatch: Dispatch,
 ) -> Option<Element> {
     let fitted = |element: Element| {
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .min_width(Length::Pct(0.0))

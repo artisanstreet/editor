@@ -2,7 +2,7 @@ use crate::conversation::compaction::{CompactionFrame, CompactionPhase, eased};
 use aqua_core::{DisplayItem, Rect, scene::TextShimmer};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Canvas, Element, Text},
+    element::{Canvas, Container, Element, Text},
     style::{Length, Style},
 };
 use artisan_api::{Item, ItemKind, ModelSwitch, NamedModel, Status};
@@ -28,7 +28,7 @@ fn rule(frame: CompactionFrame, left: bool, theme: &ArtisanTheme) -> Element {
         .height(RULE_LINE)
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .on_paint(move |bounds| {
-            let line = |x, width, color| DisplayItem::GpuiBackground {
+            let line = |x, width, color| DisplayItem::BackgroundPaint {
                 bounds: Rect {
                     x,
                     y: bounds.y,
@@ -36,7 +36,7 @@ fn rule(frame: CompactionFrame, left: bool, theme: &ArtisanTheme) -> Element {
                     h: RULE_LINE,
                 },
                 corners: aqua_core::CornerRadii::uniform(0.0),
-                background: aqua_core::GpuiBackground::Solid(color),
+                background: aqua::style::BackgroundPaint::Solid(color),
             };
             let length = bounds.w * frame.draw;
             let start = if left {
@@ -67,7 +67,7 @@ fn rule(frame: CompactionFrame, left: bool, theme: &ArtisanTheme) -> Element {
 
 fn text(value: impl Into<String>, theme: &ArtisanTheme) -> Element {
     Text::new(value.into())
-        .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
         .style(Style::new().text_wrap(false))
         .build()
 }
@@ -85,7 +85,7 @@ fn switch_line(
     theme: &ArtisanTheme,
 ) -> Element {
     let model = |model: &NamedModel| {
-        UiBox::new()
+        Container::new()
             .spaced(Space::S4)
             .style(Style::new().align(AlignItems::CENTER))
             .child(IconSize::Md.glyph(
@@ -94,18 +94,18 @@ fn switch_line(
             ))
             .child(
                 Text::new(model.name.clone())
-                    .gpui_source_color(theme.colors.text.to_reference_text_color())
+                    .hsl_color(theme.colors.text.to_reference_text_color())
                     .style(Style::new().text_wrap(false))
                     .build(),
             )
             .build()
     };
-    UiBox::new()
+    Container::new()
         .spaced(Space::S6)
         .style(shimmering(
             Style::new()
                 .align(AlignItems::CENTER)
-                .gpui_source_text_color(theme.colors.text_muted.to_reference_text_color()),
+                .hsl_text_color(theme.colors.text_muted.to_reference_text_color()),
             shimmer,
         ))
         .child(text("Changed from", theme))
@@ -141,7 +141,7 @@ pub fn label(
     let content = |value: CompactionPhase, shimmer: Option<TextShimmer>| {
         switch.map_or_else(
             || {
-                UiBox::new()
+                Container::new()
                     .style(shimmering(Style::new(), shimmer))
                     .child(text(value.label(), theme))
                     .build()
@@ -149,7 +149,7 @@ pub fn label(
             |switch| switch_line(switch, shimmer, theme),
         )
     };
-    let placeholder = UiBox::new()
+    let placeholder = Container::new()
         .style(Style::new().opacity(0.0))
         .child(content(widest, None))
         .build();
@@ -180,11 +180,11 @@ pub fn label(
     if blur > 0.0 {
         visible_style = visible_style.content_blur(blur);
     }
-    let visible = UiBox::new()
+    let visible = Container::new()
         .style(visible_style)
         .child(content(shown, shimmer).with_key(SHIMMER_KEY))
         .build();
-    UiBox::new()
+    Container::new()
         .style(Style::new().flex_shrink(0.0))
         .child(placeholder)
         .child(visible)
@@ -208,8 +208,7 @@ pub(crate) fn row(
         }
     };
     Some(
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .width(Length::Pct(100.0))
             .height(ROLE.line_px(theme) * frame.open)
             .clip(true)
@@ -219,7 +218,7 @@ pub(crate) fn row(
                 Style::new()
                     .min_width(Length::Pct(0.0))
                     .align(AlignItems::CENTER)
-                    .gpui_source_text_color(theme.colors.text_muted.to_reference_text_color()),
+                    .hsl_text_color(theme.colors.text_muted.to_reference_text_color()),
             )
             .child(rule(frame, true, theme))
             .child(label(phase, switch.as_ref(), frame, *theme))

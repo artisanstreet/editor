@@ -3,7 +3,7 @@ use super::{
     ui::{self, Ink},
     view::ViewAction,
 };
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use editor_core::{AccountLink, AccountMachine, AccountPhase, Core, LocalForge};
 use editor_ui::{
     carved::{
@@ -41,7 +41,7 @@ fn button(
         emit(action.clone());
     })
 }
-fn line(theme: &ArtisanTheme, title: impl Into<String>, detail: impl Into<String>) -> UiBox {
+fn line(theme: &ArtisanTheme, title: impl Into<String>, detail: impl Into<String>) -> Container {
     ui::stack(Space::S4)
         .child(text(theme, title, false))
         .child(text(theme, detail, true))

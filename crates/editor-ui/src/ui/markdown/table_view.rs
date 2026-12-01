@@ -19,18 +19,18 @@ pub(super) fn render(
     let theme = body.theme;
     let columns = table.alignments.len();
     if columns == 0 {
-        return Ok(ui::Box::new().build());
+        return Ok(ui::Container::new().build());
     }
     #[expect(
         clippy::cast_precision_loss,
         reason = "table column count is limited by the preview budget"
     )]
     let width = 100.0 / columns as f32;
-    let mut output = ui::Box::new().layout("column").width(Length::Pct(100.0));
+    let mut output = ui::Container::column().width(Length::Pct(100.0));
     let rows = std::iter::once(&table.header).chain(&table.rows);
     let total_rows = table.rows.len() + 1;
     for (row, cells) in rows.enumerate() {
-        let mut grid = ui::Box::new().layout("row").width(Length::Pct(100.0));
+        let mut grid = ui::Container::row().width(Length::Pct(100.0));
         for (column, alignment) in table.alignments.iter().enumerate() {
             let align = match alignment {
                 TableAlignment::Unset | TableAlignment::Left => aqua_ui::AlignItems::START,
@@ -63,7 +63,7 @@ pub(super) fn render(
                 style = style.justify(aqua_ui::JustifyContent::END);
             }
             if row + 1 < total_rows {
-                style = style.gpui_border(
+                style = style.hsla_border(
                     Insets {
                         bottom: 1.0,
                         ..Insets::default()
@@ -72,7 +72,7 @@ pub(super) fn render(
                     false,
                 );
             }
-            let mut cell = ui::Box::new().layout("column").style(style);
+            let mut cell = ui::Container::column().style(style);
             if let Some(value) = cells.get(column) {
                 let mut order = prefix.to_vec();
                 order.push(row as u64);

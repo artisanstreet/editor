@@ -3,7 +3,7 @@ use std::rc::Rc;
 use aqua_core::{Role, Size};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element, Key, Scroll},
+    element::{Container, Element, Key, Scroll},
     style::{Axis, Length, Style},
 };
 use editor_assets::AssetId;
@@ -122,7 +122,7 @@ impl Dialog {
         if let Some(dismiss) = self.dismiss.clone() {
             close = close.on_activate(move |_| dismiss(DialogDismissReason::CloseButton));
         }
-        UiBox::new()
+        Container::new()
             .spaced(Space::S12)
             .padded(Space::S4)
             .style(
@@ -145,10 +145,7 @@ impl Dialog {
             });
         let width = requested.min((viewport.w - margin).max(1.0));
         let heading = (!self.bare).then(|| self.heading());
-        let mut frame = UiBox::new()
-            .layout("column")
-            .spaced(Space::S16)
-            .children(heading);
+        let mut frame = Container::column().spaced(Space::S16).children(heading);
         if let Some(description) = self.description {
             frame = frame.child(page::note(&theme, description).build());
         }
@@ -335,14 +332,14 @@ fn dialog_root(
     let soft = dialog.soft_backdrop;
     let dismissible = dialog.dismissible;
     let panel = dialog.build_panel(viewport);
-    let shade = Style::new().gpui_background(aqua_core::GpuiBackground::Solid(
+    let shade = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
         theme
             .colors
             .black
             .at(super::theme::Opacity::Shade)
             .to_reference_paint(),
     ));
-    let mut root = UiBox::new().width(viewport.w).height(viewport.h).style(
+    let mut root = Container::new().width(viewport.w).height(viewport.h).style(
         Style::new()
             .align(AlignItems::CENTER)
             .justify(JustifyContent::CENTER),

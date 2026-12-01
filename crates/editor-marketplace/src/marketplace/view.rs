@@ -4,7 +4,7 @@ use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems, JustifyContent,
     collection::List,
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 use artisan_api::{EngineId, SkillAction, SkillOrigin};
@@ -162,7 +162,7 @@ pub fn build(
                 Entry::Hero => hero(&theme, &query, kind, counts, &search, prompt_hovered, &emit),
                 Entry::Notices => notices_view(&theme, &notices, &emit),
                 Entry::Found(summary) => found(&theme, summary, found_open, Rc::clone(&emit)),
-                Entry::Group(title) => UiBox::new()
+                Entry::Group(title) => Container::new()
                     .padded(CARD_PADDING)
                     .child(
                         RowItem::new(
@@ -196,12 +196,11 @@ pub fn build(
                     )
                     .debug_selector(item.selector()),
             };
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().justify(JustifyContent::CENTER))
                 .child(
-                    UiBox::new()
-                        .layout("column")
+                    Container::column()
                         .width(Length::Pct(100.0))
                         .style(Style::new().max_width(Length::Px(page::CONTENT_MAX_WIDTH)))
                         .child(content)
@@ -219,8 +218,7 @@ pub fn build(
         .build()
         .with_key("marketplace-list")
         .debug_selector("route-marketplace");
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .padded(Space::S24)
@@ -234,7 +232,7 @@ fn search_failed(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let retry = Rc::clone(emit);
-    UiBox::new()
+    Container::new()
         .padded(CARD_PADDING)
         .child(
             ProblemNotice::new("marketplace-search-error", *theme, problem)
@@ -255,7 +253,7 @@ fn search_failed(
 
 fn muted(theme: &ArtisanTheme, role: TextRole, words: String) -> Element {
     role.text(theme, words)
-        .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
         .wrap(true)
         .build()
 }
@@ -263,7 +261,7 @@ fn muted(theme: &ArtisanTheme, role: TextRole, words: String) -> Element {
 fn caption(theme: &ArtisanTheme, words: String) -> Element {
     TextRole::Caption
         .text(theme, words)
-        .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
         .wrap(false)
         .overflow(OverflowMode::EndEllipsis)
         .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
@@ -271,7 +269,7 @@ fn caption(theme: &ArtisanTheme, words: String) -> Element {
 }
 
 fn centered(child: Element) -> Element {
-    UiBox::new()
+    Container::new()
         .padded(Space::S24)
         .style(Style::new().justify(JustifyContent::CENTER))
         .child(child)
@@ -279,7 +277,7 @@ fn centered(child: Element) -> Element {
 }
 
 fn spacer(space: Space) -> Element {
-    UiBox::new().height(space.px()).build()
+    Container::new().height(space.px()).build()
 }
 
 fn hero(
@@ -294,7 +292,7 @@ fn hero(
     let field = search_field(theme, query, search, emit);
     let tabs = kind_tabs(theme, kind, counts, emit);
     let prompt = prompt_link(theme, prompt_hovered, emit);
-    let controls = UiBox::new()
+    let controls = Container::new()
         .padded(Space::S8)
         .style(
             Style::new()
@@ -304,8 +302,7 @@ fn hero(
         .child(tabs)
         .child(prompt)
         .build();
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .padded(Space::S32)
         .spaced(Space::S20)
         .style(Style::new().align(AlignItems::CENTER))
@@ -317,8 +314,7 @@ fn hero(
                 .role(aqua_core::Role::Heading(1)),
         )
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .width(Length::Pct(100.0))
                 .spaced(Space::S12)
                 .style(Style::new().max_width(Length::Px(SEARCH_MAX_WIDTH)))
@@ -337,7 +333,7 @@ fn search_field(
 ) -> Element {
     let well = Surface::Composer;
     let slot = IconButtonSize::Md.edge();
-    let lead = UiBox::new()
+    let lead = Container::new()
         .width(slot)
         .height(slot)
         .style(
@@ -351,7 +347,7 @@ fn search_field(
             theme.colors.text_muted.to_reference_paint(),
         ))
         .build();
-    let editor = UiBox::new()
+    let editor = Container::new()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(
             search
@@ -381,7 +377,7 @@ fn search_field(
         .on_activate(move |_| emit(ViewAction::ClearSearch))
         .build()
     });
-    let line = UiBox::new()
+    let line = Container::new()
         .height(slot)
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
@@ -438,7 +434,7 @@ fn kind_tabs(
             "marketplace-kinds",
             "Kind",
             Orientation::Horizontal,
-            UiBox::new().spaced(Space::S16),
+            Container::new().spaced(Space::S16),
             move |index| select(ViewAction::SetKind(KINDS[index])),
         ),
         |list, (link, selected)| list.tab(link, selected),
@@ -477,7 +473,7 @@ fn prompt_link(
         .to_reference_paint(),
     );
 
-    UiBox::new()
+    Container::new()
         .spaced(Space::S2)
         .style(Style::new().align(AlignItems::CENTER))
         .child(prompt)
@@ -549,10 +545,9 @@ fn notices_view(theme: &ArtisanTheme, state: &Notices, emit: &Rc<dyn Fn(ViewActi
         body.push(centered(wordmark(theme, mark.started, mark.reduced_motion)));
     }
     if body.is_empty() {
-        return UiBox::new().build();
+        return Container::new().build();
     }
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .spaced(Space::S8)
         .children(body)
         .child(spacer(Space::S8))
@@ -560,7 +555,7 @@ fn notices_view(theme: &ArtisanTheme, state: &Notices, emit: &Rc<dyn Fn(ViewActi
 }
 
 fn found(theme: &ArtisanTheme, summary: &str, open: bool, emit: Rc<dyn Fn(ViewAction)>) -> Element {
-    let content = UiBox::new()
+    let content = Container::new()
         .spaced(Space::S12)
         .style(Style::new().align(AlignItems::CENTER))
         .child(IconSize::Md.glyph(
@@ -568,7 +563,7 @@ fn found(theme: &ArtisanTheme, summary: &str, open: bool, emit: Rc<dyn Fn(ViewAc
             theme.colors.text_muted.to_reference_paint(),
         ))
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(
                     TextRole::Label
@@ -589,8 +584,7 @@ fn found(theme: &ArtisanTheme, summary: &str, open: bool, emit: Rc<dyn Fn(ViewAc
             .build(),
         )
         .build();
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .child(Band::Only.build(theme, false, content))
         .child(spacer(Space::S24))
         .build()
@@ -598,7 +592,7 @@ fn found(theme: &ArtisanTheme, summary: &str, open: bool, emit: Rc<dyn Fn(ViewAc
 
 fn attention_line(theme: &ArtisanTheme, attention: String) -> Element {
     let color = tone_color(theme, ChipTone::Warning);
-    UiBox::new()
+    Container::new()
         .spaced(Space::S4)
         .style(Style::new().align(AlignItems::CENTER))
         .child(IconSize::Sm.glyph(
@@ -608,7 +602,7 @@ fn attention_line(theme: &ArtisanTheme, attention: String) -> Element {
         .child(
             TextRole::Caption
                 .text(theme, attention)
-                .gpui_source_color(color.to_reference_text_color())
+                .hsl_color(color.to_reference_text_color())
                 .wrap(false)
                 .build(),
         )
@@ -631,7 +625,7 @@ fn engine_marks(
         let selector = format!("{}-mark-{}", item.selector(), mark.engine.as_str());
         let tip = mark.label;
         let tooltip_theme = *theme;
-        UiBox::new()
+        Container::new()
             .opacity(if mark.lit {
                 1.0
             } else {
@@ -642,7 +636,7 @@ fn engine_marks(
             .debug_selector(selector)
             .pointer_tooltip(move || tooltip(&tooltip_theme, &tip))
     });
-    UiBox::new()
+    Container::new()
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
         .children(marks)
@@ -683,7 +677,7 @@ fn item_row(
             None,
         ),
     };
-    let heading = UiBox::new()
+    let heading = Container::new()
         .spaced(Space::S8)
         .style(
             Style::new()
@@ -695,15 +689,14 @@ fn item_row(
         .build();
     let description = (!description.is_empty()).then(|| caption(theme, description));
     let attention = attention.map(|attention| attention_line(theme, attention));
-    let text = UiBox::new()
-        .layout("column")
+    let text = Container::column()
         .spaced(Space::S2)
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(heading)
         .children(description)
         .children(attention)
         .build();
-    let tile = UiBox::new()
+    let tile = Container::new()
         .style(Style::new().flex_shrink(0.0))
         .child(Surface::Field.build(
             theme,
@@ -711,14 +704,14 @@ fn item_row(
         ))
         .build();
     let engines = engine_marks(theme, item, marks);
-    UiBox::new()
+    Container::new()
         .spaced(Space::S12)
         .style(Style::new().align(AlignItems::CENTER))
         .child(tile)
         .child(text)
         .child(engines)
         .child(
-            UiBox::new()
+            Container::new()
                 .width(CONTROL_WIDTH)
                 .style(Style::new().justify(JustifyContent::END).flex_shrink(0.0))
                 .child(control(theme, item, selected, pending, emit))
@@ -824,7 +817,7 @@ fn discovered(
             }));
         },
     );
-    UiBox::new()
+    Container::new()
         .spaced(Space::S4)
         .style(Style::new().align(AlignItems::CENTER))
         .child(discard)
@@ -906,7 +899,7 @@ fn tooltip(theme: &ArtisanTheme, text: &str) -> Element {
             vec![
                 TextRole::Caption
                     .text(theme, text.to_owned())
-                    .gpui_source_color(theme.colors.text_muted_glass.to_reference_text_color())
+                    .hsl_color(theme.colors.text_muted_glass.to_reference_text_color())
                     .wrap(true)
                     .build(),
             ],
@@ -930,7 +923,7 @@ fn wordmark(theme: &ArtisanTheme, started: std::time::Instant, reduced_motion: b
         .width(width)
         .height(height)
         .on_paint(move |bounds| {
-            let vector = |color| DisplayItem::GpuiSvg {
+            let vector = |color| DisplayItem::SvgMask {
                 bounds,
                 source: std::sync::Arc::clone(&source),
                 tint: Some(color),
@@ -948,7 +941,7 @@ fn wordmark(theme: &ArtisanTheme, started: std::time::Instant, reduced_motion: b
                 let left = slice_width.mul_add(f32::from(slice), leading);
                 let position = (f32::from(slice) + 0.5) / 9.0;
                 let opacity = (position * std::f32::consts::TAU).cos().mul_add(-0.5, 0.5);
-                items.push(DisplayItem::PushGpuiContentMask {
+                items.push(DisplayItem::PushContentMask {
                     bounds: Rect {
                         x: bounds.x + left,
                         y: bounds.y,

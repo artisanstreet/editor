@@ -111,8 +111,7 @@ fn the_keyboard_highlighted_option_is_the_triggers_active_descendant() {
     let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
     arrow_down(&state, 2);
     let mut app = mounted(
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .child(trigger(&state))
             .child(menu(&state))
             .build(),

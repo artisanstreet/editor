@@ -7,7 +7,7 @@ use crate::ui::rich::charts::{
 };
 use crate::ui::rich::{self, Prepared, RichFence};
 use crate::ui::theme::ArtisanTheme;
-use aqua_core::{GpuiHsla, Insets};
+use aqua_core::{Hsla, Insets};
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
 use editor_assets::AssetId;
@@ -27,7 +27,7 @@ fn legend_toggle(
     } else {
         theme.colors.text
     };
-    let element = ui::Button::new()
+    let element = ui::Button::builder()
         .gap(Space::S6.px())
         .style(
             Radius::Field
@@ -46,7 +46,7 @@ fn legend_toggle(
         .child(
             TextRole::Caption
                 .text(theme, name.clone())
-                .gpui_source_color(ink.to_reference_text_color())
+                .hsl_color(ink.to_reference_text_color())
                 .wrap(false)
                 .build(),
         )
@@ -107,7 +107,7 @@ impl MarkdownPresenter {
                 };
                 let mut text = ui::Text::new(value.to_owned())
                     .text_style(style)
-                    .gpui_source_color(color.to_reference_text_color())
+                    .hsl_color(color.to_reference_text_color())
                     .wrap(false);
                 if role == HeatmapTextRole::RowLabel {
                     text = text.overflow(aqua_text::overflow::OverflowMode::EndEllipsis);
@@ -226,7 +226,7 @@ impl MarkdownPresenter {
                 };
                 ui::Text::new(value.to_owned())
                     .text_style(style)
-                    .gpui_source_color(color.to_reference_text_color())
+                    .hsl_color(color.to_reference_text_color())
                     .wrap(false)
                     .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                     .build()
@@ -243,11 +243,11 @@ impl MarkdownPresenter {
                 };
                 let text = ui::Text::new(label.text)
                     .text_style(style)
-                    .gpui_source_color(current_theme.colors.text.to_reference_text_color())
+                    .hsl_color(current_theme.colors.text.to_reference_text_color())
                     .wrap(false)
                     .clip(true)
                     .build();
-                let bar = ui::Box::new()
+                let bar = ui::Container::new()
                     .width(Length::Pct((label.x1 - label.x0) * 100.0))
                     .height(label.row_pitch - 4.0)
                     .style(
@@ -262,13 +262,12 @@ impl MarkdownPresenter {
                     )
                     .child(text)
                     .build();
-                ui::Box::new()
-                    .layout("row")
+                ui::Container::row()
                     .width(Length::Pct(100.0))
                     .height(label.row_pitch - 4.0)
                     .style(Style::new().absolute_at(Some(0.0), Some(2.0), None, None))
                     .child(
-                        ui::Box::new()
+                        ui::Container::new()
                             .width(Length::Pct(label.x0 * 100.0))
                             .style(Style::new().flex_shrink(0.0))
                             .build(),
@@ -359,11 +358,11 @@ impl MarkdownPresenter {
                 };
                 let name = ui::Text::new(part.name)
                     .text_style(text_style(aqua_text::FontWeight::MEDIUM))
-                    .gpui_source_color(current_theme.colors.text.to_reference_text_color())
+                    .hsl_color(current_theme.colors.text.to_reference_text_color())
                     .wrap(false)
                     .clip(true)
                     .build();
-                let mut label = ui::Box::new()
+                let mut label = ui::Container::new()
                     .layout(if part.stacked { "column" } else { "row" })
                     .width(part.width * part.plot_width)
                     .height(part.height)
@@ -394,9 +393,7 @@ impl MarkdownPresenter {
                     label = label.child(
                         ui::Text::new(value)
                             .text_style(text_style(aqua_text::FontWeight::NORMAL))
-                            .gpui_source_color(
-                                current_theme.colors.text_muted.to_reference_text_color(),
-                            )
+                            .hsl_color(current_theme.colors.text_muted.to_reference_text_color())
                             .wrap(false)
                             .clip(true)
                             .build(),
@@ -444,8 +441,7 @@ impl MarkdownPresenter {
                 )
             }),
             trail: Rc::new(move |entries, select| {
-                let mut trail = ui::Box::new()
-                    .layout("row")
+                let mut trail = ui::Container::row()
                     .spaced(Space::S2)
                     .style(Style::new().wrap(true).align(aqua_ui::AlignItems::CENTER));
                 for (step, (node, name, current)) in entries.into_iter().enumerate() {
@@ -474,7 +470,7 @@ impl MarkdownPresenter {
                 trail.build()
             }),
             click: Rc::new(move |element, handler| {
-                ui::Button::new()
+                ui::Button::builder()
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0))
                     .child(element)
@@ -541,13 +537,13 @@ impl MarkdownPresenter {
                 };
                 let name = ui::Text::new(label.name)
                     .text_style(style.clone())
-                    .gpui_source_color(current_theme.colors.text.to_reference_text_color())
+                    .hsl_color(current_theme.colors.text.to_reference_text_color())
                     .wrap(false)
                     .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                     .build();
                 let value = ui::Text::new(label.value)
                     .text_style(style)
-                    .gpui_source_color(current_theme.colors.text_muted.to_reference_text_color())
+                    .hsl_color(current_theme.colors.text_muted.to_reference_text_color())
                     .wrap(false)
                     .build();
                 let (left, right) = if label.last {
@@ -555,8 +551,7 @@ impl MarkdownPresenter {
                 } else {
                     (Some(label.x), None)
                 };
-                ui::Box::new()
-                    .layout("row")
+                ui::Container::row()
                     .gap(4.0)
                     .height(label.line_height)
                     .style(
@@ -568,13 +563,13 @@ impl MarkdownPresenter {
                             .opacity(label.alpha),
                     )
                     .child(
-                        ui::Box::new()
+                        ui::Container::new()
                             .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                             .child(name)
                             .build(),
                     )
                     .child(
-                        ui::Box::new()
+                        ui::Container::new()
                             .style(Style::new().flex_shrink(0.0))
                             .child(value)
                             .build(),
@@ -582,7 +577,7 @@ impl MarkdownPresenter {
                     .build()
             });
         let readout: charts::sankey::ReadoutFactory = Rc::new(
-            move |x, heading: &str, rows: Vec<(Option<GpuiHsla>, String, String)>| {
+            move |x, heading: &str, rows: Vec<(Option<Hsla>, String, String)>| {
                 charts::frame::readout_rows(
                     &current_theme,
                     x,
@@ -697,8 +692,7 @@ impl MarkdownPresenter {
                 )
             }),
             legend: Rc::new(move |entries, toggle| {
-                let mut legend = ui::Box::new()
-                    .layout("row")
+                let mut legend = ui::Container::row()
                     .spaced(Space::S4)
                     .style(Style::new().wrap(true).align(aqua_ui::AlignItems::CENTER));
                 for (index, (name, color, hidden)) in entries.into_iter().enumerate() {
@@ -711,7 +705,7 @@ impl MarkdownPresenter {
                     } else {
                         color
                     };
-                    let swatch = ui::Box::new()
+                    let swatch = ui::Container::new()
                         .width(12.0)
                         .height(4.0)
                         .radius(crate::ui::theme::RadiusTokens::value(
@@ -720,7 +714,7 @@ impl MarkdownPresenter {
                         .style(
                             Style::new()
                                 .flex_shrink(0.0)
-                                .gpui_background(aqua_core::GpuiBackground::Solid(color)),
+                                .background_paint(aqua::style::BackgroundPaint::Solid(color)),
                         )
                         .build();
                     let activate = Rc::clone(&toggle);
@@ -807,7 +801,7 @@ impl MarkdownPresenter {
                 };
                 let text = ui::Text::new(value.to_owned())
                     .text_style(style)
-                    .gpui_source_color(color.to_reference_text_color())
+                    .hsl_color(color.to_reference_text_color())
                     .wrap(false);
                 if ellipsis {
                     text.overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
@@ -821,15 +815,15 @@ impl MarkdownPresenter {
             hover_fill: Rc::new(move || {
                 let (top, bottom) =
                     crate::ui::hover::hover_fill_stops(&current_theme, current_theme.colors.text);
-                aqua_core::GpuiBackground::LinearGradient {
+                aqua::style::BackgroundPaint::LinearGradient {
                     angle: 180.0,
-                    color_space: aqua_core::GpuiGradientColorSpace::Oklab,
+                    color_space: aqua::style::GradientColorSpace::Oklab,
                     stops: [
-                        aqua_core::GpuiGradientStop {
+                        aqua::style::BackgroundStop {
                             percentage: 0.0,
                             color: top.to_reference_paint(),
                         },
-                        aqua_core::GpuiGradientStop {
+                        aqua::style::BackgroundStop {
                             percentage: 1.0,
                             color: bottom.to_reference_paint(),
                         },

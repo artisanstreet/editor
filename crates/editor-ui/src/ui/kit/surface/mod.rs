@@ -5,8 +5,8 @@ pub mod glass;
 use crate::ui::chrome::card::{Surfaces, outlined};
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
 use crate::ui::theme::{ArtisanTheme, Opacity};
-use aqua_core::GpuiBackground;
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua::style::BackgroundPaint;
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use glass::Shade;
 
@@ -193,8 +193,7 @@ impl Surface {
             | Self::Bubble => padding,
         };
         let shell = || {
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .radius(radius)
                 .style(Style::new().shadows(shadows.clone()))
         };
@@ -214,7 +213,7 @@ impl Surface {
                 outlined(surfaces.ink, surfaces.bg, radius, shadows, children).style(sized)
             }
             Material::Raised => shell()
-                .style(Style::new().gpui_background(GpuiBackground::Solid(
+                .style(Style::new().background_paint(BackgroundPaint::Solid(
                     theme.colors.raised.to_reference_paint(),
                 )))
                 .children(children)
@@ -222,7 +221,7 @@ impl Surface {
                 .style(sized),
             Material::Clip => shell().clip(true).children(children).build().style(sized),
             Material::Tint(tone) => shell()
-                .style(Style::new().gpui_background(GpuiBackground::Solid(
+                .style(Style::new().background_paint(BackgroundPaint::Solid(
                     tint(theme, tone).at(Opacity::ToneTint).to_reference_paint(),
                 )))
                 .children(children)
@@ -245,7 +244,7 @@ pub fn tint(theme: &ArtisanTheme, tone: Tone) -> crate::ui::theme::Oklch {
 
 #[must_use]
 pub fn backdrop(theme: &ArtisanTheme) -> Style {
-    Style::new().gpui_background(GpuiBackground::Solid(
+    Style::new().background_paint(BackgroundPaint::Solid(
         theme
             .colors
             .background
@@ -256,7 +255,7 @@ pub fn backdrop(theme: &ArtisanTheme) -> Style {
 
 #[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
-    Style::new().gpui_background(GpuiBackground::Solid(
+    Style::new().background_paint(BackgroundPaint::Solid(
         theme.colors.frame.to_reference_paint(),
     ))
 }

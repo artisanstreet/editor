@@ -1,8 +1,8 @@
 use crate::ui::kit::Radius;
 use crate::ui::theme::{ArtisanTheme, Cast, Oklch};
 use aqua::ShadowLayer;
-use aqua::{Aqua, Style, px};
-use aqua_core::{DisplayItem, GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, Rect};
+use aqua::{Style, px};
+use aqua_core::{BackgroundPaint, BackgroundStop, DisplayItem, GradientColorSpace, Rect};
 use aqua_ui::element::Element;
 use std::sync::Arc;
 
@@ -78,16 +78,15 @@ pub(crate) fn outlined(
     children: Vec<Element>,
 ) -> Element {
     let edge = Edge::of(surface, ink);
-    Aqua::Box()
-        .layout("column")
+    aqua::ui::Container::column()
         .styles([
-            Aqua::Style()
+            Style::new()
                 .flex_grow(1.0)
                 .min_width(px(0.0))
                 .min_height(px(0.0))
                 .radius(px(radius)),
             Style::new()
-                .gpui_background(vertical(edge.rim_top, edge.rim_bottom))
+                .background_paint(vertical(edge.rim_top, edge.rim_bottom))
                 .shadows(shadows),
         ])
         .child(layer(
@@ -98,32 +97,32 @@ pub(crate) fn outlined(
         .child(layer(
             2.0,
             radius,
-            GpuiBackground::Solid(surface.to_reference_paint()),
+            BackgroundPaint::Solid(surface.to_reference_paint()),
         ))
         .children(children)
         .build()
 }
 
-fn layer(inset: f32, radius: f32, background: GpuiBackground) -> Element {
-    Aqua::Box()
+fn layer(inset: f32, radius: f32, background: BackgroundPaint) -> Element {
+    aqua::ui::Container::new()
         .styles([Style::new()
             .absolute_at(Some(inset), Some(inset), Some(inset), Some(inset))
             .radius(px(radius - inset))
-            .gpui_background(background)])
+            .background_paint(background)])
         .build()
         .exclude_from_hit_testing()
 }
 
-fn vertical(top: Oklch, bottom: Oklch) -> GpuiBackground {
-    GpuiBackground::LinearGradient {
+fn vertical(top: Oklch, bottom: Oklch) -> BackgroundPaint {
+    BackgroundPaint::LinearGradient {
         angle: 180.0,
-        color_space: GpuiGradientColorSpace::Srgb,
+        color_space: GradientColorSpace::Srgb,
         stops: [
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 0.0,
                 color: top.to_reference_paint(),
             },
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 1.0,
                 color: bottom.to_reference_paint(),
             },
@@ -183,7 +182,7 @@ pub const POLAR_HIGHLIGHT: Oklch = Oklch::new(0.9369, 0.031, 252.69);
 pub const POLAR_INK: Oklch = Oklch::new(1.0, 0.0, 0.0);
 
 #[must_use]
-pub fn polar_selection() -> GpuiBackground {
+pub fn polar_selection() -> BackgroundPaint {
     vertical(POLAR_NAVY, POLAR_SKY.animate_to(POLAR_HAZE, 0.28))
 }
 
@@ -209,7 +208,7 @@ pub(crate) fn polar_face(bounds: Rect, lift: f32, radius: f32) -> DisplayItem {
         highlight = hex(POLAR_HIGHLIGHT),
         shade = hex(Oklch::new(0.0, 0.0, 0.0)),
     );
-    DisplayItem::GpuiSvg {
+    DisplayItem::SvgMask {
         bounds,
         source: Arc::<str>::from(source),
         tint: None,
@@ -228,7 +227,7 @@ fn radial_glow(bounds: Rect, color: Oklch, alpha: f32) -> DisplayItem {
         rx = w * 0.7,
         ratio = (h * 1.1) / (w * 0.7),
     );
-    DisplayItem::GpuiSvg {
+    DisplayItem::SvgMask {
         bounds,
         source: Arc::<str>::from(source),
         tint: None,
@@ -245,13 +244,13 @@ pub fn key_face(theme: &ArtisanTheme, radius: f32, height: f32) -> Element {
         radius,
         key_shadows(theme),
         vec![
-            Aqua::Box()
+            aqua::ui::Container::new()
                 .styles([Style::new()
                     .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .radius(px(radius))
                     .clip(true)])
                 .child(
-                    Aqua::Canvas()
+                    aqua::ui::Canvas::new()
                         .styles([Style::new().absolute_at(
                             Some(0.0),
                             Some(0.0),
@@ -264,8 +263,8 @@ pub fn key_face(theme: &ArtisanTheme, radius: f32, height: f32) -> Element {
                 )
                 .build()
                 .exclude_from_hit_testing(),
-            Aqua::Box()
-                .styles([Aqua::Style().height(px(height))])
+            aqua::ui::Container::new()
+                .styles([Style::new().height(px(height))])
                 .build(),
         ],
     )

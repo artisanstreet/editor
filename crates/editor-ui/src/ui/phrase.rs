@@ -1,9 +1,9 @@
 use crate::ui::text::slice::slice;
-use aqua_core::{GpuiTextColor, Role, Transform2D};
+use aqua_core::{HslTextColor, Role, Transform2D};
 use aqua_text::{TextStyle, style::FontFeature};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Box as UiBox, Element, Text},
+    element::{Container, Element, Text},
     style::{Axis, Length, Style},
 };
 
@@ -168,10 +168,10 @@ fn number_word(word: &str) -> Option<(&str, u64)> {
     Some((suffix, digits.parse().ok()?))
 }
 
-fn label(text: String, typography: &TextStyle, color: GpuiTextColor) -> Element {
+fn label(text: String, typography: &TextStyle, color: HslTextColor) -> Element {
     Text::new(text)
         .text_style(typography.clone())
-        .gpui_source_color(color)
+        .hsl_color(color)
         .style(Style::new().flex_shrink(0.0))
         .build()
 }
@@ -182,7 +182,7 @@ fn mask(start: bool) -> Element {
         .scroll_stable()
         .on_paint(move |bounds| {
             vec![if start {
-                aqua_core::DisplayItem::PushGpuiContentMask { bounds }
+                aqua_core::DisplayItem::PushContentMask { bounds }
             } else {
                 aqua_core::DisplayItem::PopClip
             }]
@@ -194,14 +194,14 @@ pub fn retained_phrase_or_text(
     words: Option<&[PhraseWord]>,
     text: String,
     mut typography: TextStyle,
-    color: GpuiTextColor,
+    color: HslTextColor,
     line_height: f32,
     overflow: PhraseOverflow,
 ) -> Element {
     let Some(words) = words else {
         return Text::new(text)
             .text_style(typography)
-            .gpui_source_color(color)
+            .hsl_color(color)
             .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
             .style(
                 Style::new()
@@ -218,7 +218,7 @@ pub fn retained_phrase_or_text(
         PhraseFit::Whole => (words.len(), None),
         PhraseFit::Cut { words, at } => (words, Some(at)),
     };
-    let mut row = UiBox::new()
+    let mut row = Container::new()
         .style(
             Style::new()
                 .axis(Axis::Row)
@@ -258,7 +258,7 @@ pub fn retained_phrase_or_text(
         };
         let style = Style::new().flex_shrink(0.0);
         row = row.child(
-            UiBox::new()
+            Container::new()
                 .style(if index < shown {
                     style
                 } else {
@@ -290,7 +290,7 @@ fn fitting_mask(count: usize, overflow: PhraseOverflow) -> Element {
     aqua_ui::element::Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .scroll_stable()
-        .on_paint(|bounds| vec![aqua_core::DisplayItem::PushGpuiContentMask { bounds }])
+        .on_paint(|bounds| vec![aqua_core::DisplayItem::PushContentMask { bounds }])
         .on_prepaint(move |tree, node| {
             let Some(row) = tree.get(node).and_then(|record| record.parent) else {
                 return;
@@ -320,10 +320,10 @@ fn fitting_mask(count: usize, overflow: PhraseOverflow) -> Element {
         .build()
 }
 
-fn retained_enter(text: String, typography: &TextStyle, color: GpuiTextColor) -> Element {
+fn retained_enter(text: String, typography: &TextStyle, color: HslTextColor) -> Element {
     use aqua_ui::motion::{Easing, Motion, Presence};
     let key = format!("enter-{text}");
-    UiBox::new()
+    Container::new()
         .style(Style::new().flex_shrink(0.0))
         .presence(
             Presence::new()
@@ -339,15 +339,14 @@ fn retained_extension(
     word: &str,
     kept: usize,
     typography: &TextStyle,
-    color: GpuiTextColor,
+    color: HslTextColor,
 ) -> Element {
     let kept = kept.min(word.len());
-    UiBox::new()
+    Container::new()
         .style(Style::new().flex_shrink(0.0))
         .child(label(word.to_owned(), typography, color).style(Style::new().opacity(0.0)))
         .child(
-            UiBox::new()
-                .layout("row")
+            Container::row()
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
                 .child(label(slice(word, ..kept).to_owned(), typography, color))
                 .child(retained_enter(
@@ -361,7 +360,7 @@ fn retained_extension(
 }
 
 fn retained_column(from_right: usize, content: Element) -> Element {
-    UiBox::new()
+    Container::new()
         .style(Style::new().flex_shrink(0.0))
         .child(content)
         .build()
@@ -402,12 +401,10 @@ fn segments(word: &str) -> Vec<Segment> {
     segments
 }
 
-fn retained_columns(text: &str, typography: &TextStyle, color: GpuiTextColor) -> Element {
+fn retained_columns(text: &str, typography: &TextStyle, color: HslTextColor) -> Element {
     let segments = segments(text);
     let count = segments.len();
-    let mut row = UiBox::new()
-        .layout("row")
-        .style(Style::new().flex_shrink(0.0));
+    let mut row = Container::row().style(Style::new().flex_shrink(0.0));
     for (column, segment) in segments.iter().enumerate() {
         row = row.child(retained_column(
             count - 1 - column,
@@ -423,13 +420,11 @@ fn retained_odometer(
     up: bool,
     line_height: f32,
     typography: &TextStyle,
-    color: GpuiTextColor,
+    color: HslTextColor,
 ) -> Element {
     let before = segments(from);
     let after = segments(to);
-    let mut row = UiBox::new()
-        .layout("row")
-        .style(Style::new().flex_shrink(0.0));
+    let mut row = Container::row().style(Style::new().flex_shrink(0.0));
     for (column, target) in after.iter().enumerate() {
         let from_right = after.len() - 1 - column;
         let source = before
@@ -461,7 +456,7 @@ fn retained_reel(
     from_right: usize,
     line_height: f32,
     typography: &TextStyle,
-    color: GpuiTextColor,
+    color: HslTextColor,
 ) -> Element {
     use aqua_ui::motion::{Easing, Motion, Presence};
     let cells = reel_cells(source, target, up);
@@ -474,7 +469,7 @@ fn retained_reel(
     };
     let stagger = f64::from(u32::try_from(from_right).unwrap_or(0)) * ROLL_STAGGER_SECONDS;
     let key = format!("reel-{}-{}-{up}", source.text(), target.text());
-    let strip = UiBox::new()
+    let strip = Container::new()
         .style(
             Style::new()
                 .axis(Axis::Column)
@@ -488,7 +483,7 @@ fn retained_reel(
                 .without_fade(),
         )
         .children(cells.into_iter().map(|cell| {
-            UiBox::new()
+            Container::new()
                 .height(line_height)
                 .style(
                     Style::new()
@@ -500,7 +495,7 @@ fn retained_reel(
         }))
         .build()
         .with_key(key);
-    UiBox::new()
+    Container::new()
         .height(line_height)
         .style(Style::new().flex_shrink(0.0))
         .child(mask(true))

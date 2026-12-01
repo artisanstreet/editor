@@ -461,16 +461,16 @@ impl RootViews {
             self.sidebar_model(&theme, search, tree, account.as_ref(), now),
             overlay,
             vec![
-                aqua::Aqua::Box()
-                    .layout("row")
-                    .styles([aqua::Aqua::Style()
+                aqua::ui::Container::row()
+                    .styles([aqua::style::Style::new()
                         .flex_grow(1.0)
                         .min_width(aqua::pct(0.0))
                         .min_height(aqua::pct(0.0))])
                     .child(
-                        aqua::Aqua::Box()
-                            .layout("column")
-                            .styles([aqua::Aqua::Style().flex_grow(1.0).min_width(aqua::pct(0.0))])
+                        aqua::ui::Container::column()
+                            .styles([aqua::style::Style::new()
+                                .flex_grow(1.0)
+                                .min_width(aqua::pct(0.0))])
                             .child(center)
                             .children(connection_lost)
                             .build(),

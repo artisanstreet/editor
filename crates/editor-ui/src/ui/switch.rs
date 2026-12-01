@@ -1,4 +1,4 @@
-use aqua_core::{CornerRadii, DisplayItem, GpuiBackground, Insets, Rect, Role};
+use aqua_core::{BackgroundPaint, CornerRadii, DisplayItem, Insets, Rect, Role};
 use aqua_ui::{
     element::{Button, Canvas, Element, Key},
     style::{Length, Style},
@@ -84,7 +84,7 @@ impl Switch {
             colors.line_strong
         }
         .to_reference_paint();
-        let thumb_background = GpuiBackground::Solid(
+        let thumb_background = BackgroundPaint::Solid(
             if self.checked {
                 colors.primary_text
             } else {
@@ -99,10 +99,10 @@ impl Switch {
             .width(width)
             .height(height)
             .on_paint(move |bounds| {
-                let track = DisplayItem::GpuiBackground {
+                let track = DisplayItem::BackgroundPaint {
                     bounds,
                     corners: CornerRadii::uniform(outer_radius),
-                    background: GpuiBackground::Solid(track_color),
+                    background: BackgroundPaint::Solid(track_color),
                 };
                 let thumb_bounds = Rect {
                     x: bounds.x
@@ -116,7 +116,7 @@ impl Switch {
                     w: thumb,
                     h: thumb,
                 };
-                let knob = DisplayItem::GpuiBackground {
+                let knob = DisplayItem::BackgroundPaint {
                     bounds: thumb_bounds,
                     corners: CornerRadii::uniform(thumb_radius),
                     background: thumb_background,
@@ -144,7 +144,7 @@ impl Switch {
             .flex_shrink(0.0)
             .padding(Length::Px(reach))
             .margin_insets(Insets::uniform(-reach));
-        let focus_style = Style::new().gpui_shadows(vec![aqua_ui::style::GpuiShadowLayer {
+        let focus_style = Style::new().hsla_shadows(vec![aqua_ui::style::HslaShadowLayer {
             dx: 0.0,
             dy: 0.0,
             blur: 0.0,
@@ -161,7 +161,7 @@ impl Switch {
             style.merge(&focus_style);
         }
         let outer = 2.0f32.mul_add(reach, height);
-        let mut root = Button::new()
+        let mut root = Button::builder()
             .width(2.0f32.mul_add(reach, width))
             .height(outer)
             .radius(if self.finish == SwitchFinish::Recessed {

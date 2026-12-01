@@ -5,9 +5,9 @@ use crate::ui::rich::charts::scene::{self, Probe};
 use crate::ui::rich::kit::format_number;
 use crate::ui::theme::{ArtisanTheme, Opacity};
 use aqua_core::geometry::CornerRadii;
-use aqua_core::vector::{FillRule, GpuiPath, GpuiPathStyle, PathCommand};
+use aqua_core::vector::{FillRule, PathCommand, PathPaint, VectorPath};
 use aqua_core::{
-    DisplayItem, GpuiBackground, GpuiHsla, InputEvent, NamedKey, Point, Rect, Transform2D,
+    BackgroundPaint, DisplayItem, Hsla, InputEvent, NamedKey, Point, Rect, Transform2D,
 };
 use aqua_ui::element::{Element, ui};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
@@ -37,9 +37,9 @@ pub(crate) struct NodeLabel {
 }
 pub(crate) type LabelFactory = Rc<dyn Fn(NodeLabel) -> Element>;
 pub(crate) type ReadoutFactory =
-    Rc<dyn Fn(f32, &str, Vec<(Option<GpuiHsla>, String, String)>) -> Element>;
+    Rc<dyn Fn(f32, &str, Vec<(Option<Hsla>, String, String)>) -> Element>;
 pub(crate) type EmptyFactory = Rc<dyn Fn(&str) -> Element>;
-pub(crate) type NavigationFrame = Rc<dyn Fn(Element, GpuiHsla) -> Element>;
+pub(crate) type NavigationFrame = Rc<dyn Fn(Element, Hsla) -> Element>;
 struct Entry {
     graph: Arc<Graph>,
     layout: Option<Rc<Layout>>,
@@ -225,8 +225,8 @@ fn local_items(
     size: (f32, f32),
     graph: &Graph,
     laid: &Layout,
-    nodes: &[GpuiHsla],
-    links: &[GpuiHsla],
+    nodes: &[Hsla],
+    links: &[Hsla],
 ) -> Vec<DisplayItem> {
     let bounds = Rect {
         x: 0.0,
@@ -254,16 +254,16 @@ fn local_items(
             },
             PathCommand::Close,
         ];
-        items.push(DisplayItem::GpuiPath {
+        items.push(DisplayItem::VectorPath {
             transformed_window_logical_bounds: bounds,
-            path: Arc::new(GpuiPath {
+            path: Arc::new(VectorPath {
                 commands_local: commands,
                 origin_window_logical: Point::new(0.0, 0.0),
                 element_transform: Transform2D::IDENTITY,
-                style: GpuiPathStyle::Fill {
+                style: PathPaint::Fill {
                     rule: FillRule::EvenOdd,
                 },
-                background: GpuiBackground::Solid(links[index]),
+                background: BackgroundPaint::Solid(links[index]),
             }),
         });
     }
@@ -271,7 +271,7 @@ fn local_items(
         if node.y1 <= node.y0 {
             continue;
         }
-        items.push(DisplayItem::GpuiBackground {
+        items.push(DisplayItem::BackgroundPaint {
             bounds: Rect {
                 x: node_x(laid, node.rank, bounds.w),
                 y: node.y0,
@@ -279,7 +279,7 @@ fn local_items(
                 h: node.y1 - node.y0,
             },
             corners: CornerRadii::uniform(2.0),
-            background: GpuiBackground::Solid(nodes[index]),
+            background: BackgroundPaint::Solid(nodes[index]),
         });
     }
     items
@@ -372,7 +372,7 @@ pub(crate) fn view(
             plot.paint(bounds)
         })
         .build();
-    let mut content = ui::Box::new()
+    let mut content = ui::Container::new()
         .style(
             Style::new()
                 .width(Length::Pct(100.0))
@@ -495,7 +495,7 @@ pub(crate) fn view(
     let keyboard_id = id.to_owned();
     let keyboard_graph = Arc::clone(graph);
     let nav = navigation_group(
-        ui::Box::new()
+        ui::Container::new()
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0))
             .child(content)
@@ -512,7 +512,7 @@ pub(crate) fn view(
         },
     );
     let nav = navigation_frame(nav, theme.colors.ring.to_reference_paint());
-    ui::Box::new()
+    ui::Container::new()
         .style(
             Style::new()
                 .width(Length::Pct(100.0))

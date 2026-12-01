@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use aqua::{UiApp, prelude::DisplayItem};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
-    element::{Box as UiBox, Key},
+    element::{Container, Key},
     style::Length,
     tree::hash_key,
 };
@@ -19,8 +19,8 @@ fn tab_card_prepaints_measured_tab_before_paint_and_updates_after_layout() {
     app.mount(move |_| {
         TabCard {
             id: "card".to_owned(),
-            tab: UiBox::new().width(80.0).height(20.0).build(),
-            body: UiBox::new().width(180.0).height(60.0).build(),
+            tab: Container::new().width(80.0).height(20.0).build(),
+            body: Container::new().width(180.0).height(60.0).build(),
             strip: None,
         }
         .build(ArtisanTheme::resolved(), cache)
@@ -33,7 +33,7 @@ fn tab_card_prepaints_measured_tab_before_paint_and_updates_after_layout() {
             .emit_scene()
             .into_iter()
             .filter_map(|(_, item)| {
-                if let DisplayItem::GpuiPath { path, .. } = item {
+                if let DisplayItem::VectorPath { path, .. } = item {
                     Some(path.commands_local.clone())
                 } else {
                     None

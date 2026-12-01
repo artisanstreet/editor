@@ -1,6 +1,6 @@
 use aqua::UiApp;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::{Box as UiBox, Key};
+use aqua_ui::element::{Container, Key};
 use aqua_ui::tree::{NodeKind, hash_key};
 use artisan_api::{ProjectId, ThreadId};
 use editor_aqua::frame::sidebar::Event;
@@ -32,8 +32,7 @@ fn layout(outline: Option<f32>) -> Placed {
             outline,
         };
         let emit: Rc<dyn Fn(Event)> = Rc::new(|_| {});
-        UiBox::new()
-            .layout("row")
+        Container::row()
             .width(1200.0)
             .children(strip::strip(
                 &ArtisanTheme::resolved(),

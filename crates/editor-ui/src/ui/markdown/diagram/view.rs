@@ -23,9 +23,9 @@ use crate::ui::theme::ArtisanTheme;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 8.0;
 const ZOOM_STEP: f32 = 1.25;
-const GPUI_LINE_PX: f32 = 20.0;
+const REFERENCE_LINE_PX: f32 = 20.0;
 const AQUA_LINE_PX: f32 = 16.0;
-const WHEEL_ZOOM_PER_PIXEL: f32 = 0.01 * GPUI_LINE_PX / AQUA_LINE_PX;
+const WHEEL_ZOOM_PER_PIXEL: f32 = 0.01 * REFERENCE_LINE_PX / AQUA_LINE_PX;
 const KEY_PAN_PX: f32 = 32.0;
 const MIN_VIEWPORT_PX: f32 = 120.0;
 const MAX_VIEWPORT_PX: f32 = 440.0;
@@ -164,7 +164,7 @@ pub(crate) fn view(
             let destination = paint_state
                 .borrow_mut()
                 .destination(bounds, &paint_diagram, scale);
-            vec![DisplayItem::GpuiSvg {
+            vec![DisplayItem::SvgMask {
                 bounds: destination,
                 source: Arc::clone(&source),
                 tint: None,
@@ -182,7 +182,7 @@ pub(crate) fn view(
     let wheel_invalidate = Rc::clone(invalidate);
     let key_state = Rc::clone(state);
     let key_invalidate = Rc::clone(invalidate);
-    let viewport = ui::Box::new()
+    let viewport = ui::Container::new()
         .width(Length::Pct(100.0))
         .height(viewport_height(diagram, scale))
         .clip(true)
@@ -285,8 +285,7 @@ pub(crate) fn view(
                 ..InputResponse::handled()
             }
         });
-    ui::Box::new()
-        .layout("column")
+    ui::Container::column()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .child(viewport)
@@ -301,8 +300,7 @@ fn toolbar(
     state: &Shared,
     invalidate: &Rc<dyn Fn()>,
 ) -> Element {
-    let mut row = ui::Box::new()
-        .layout("row")
+    let mut row = ui::Container::row()
         .style(
             Style::new()
                 .align(AlignItems::CENTER)

@@ -3,9 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aqua_core::GpuiHsla;
+use aqua::style::Hsla;
 use aqua_ui::{
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::{Absolute, Length, Style},
 };
 use editor_assets::AssetId;
@@ -178,8 +178,8 @@ fn layers(glyph: Glyph, progress: Option<f32>) -> Vec<Layer> {
     }
 }
 
-fn icon(glyph: Glyph, progress: Option<f32>, color: GpuiHsla) -> Element {
-    let mut root = UiBox::new().width(ICON_SIZE).height(ICON_SIZE);
+fn icon(glyph: Glyph, progress: Option<f32>, color: Hsla) -> Element {
+    let mut root = Container::new().width(ICON_SIZE).height(ICON_SIZE);
     for layer in layers(glyph, progress) {
         let source: std::sync::Arc<str> = editor_assets::get(layer.asset).source.into();
         root = root.child(
@@ -193,12 +193,12 @@ fn icon(glyph: Glyph, progress: Option<f32>, color: GpuiHsla) -> Element {
                     bottom: None,
                 }))
                 .on_paint(move |bounds| {
-                    vec![aqua_core::DisplayItem::GpuiTransformedSvg {
+                    vec![aqua_core::DisplayItem::TransformedSvg {
                         bounds,
                         source: std::sync::Arc::clone(&source),
                         tint: color,
                         opacity: layer.opacity,
-                        transform: aqua_core::scene::GpuiSvgTransform {
+                        transform: aqua_core::scene::SvgTransform {
                             scale: aqua_core::Point::new(layer.sx, layer.sy),
                             translation: aqua_core::Point::new(layer.dx, layer.dy),
                             rotation_radians: layer.angle,
@@ -251,8 +251,7 @@ pub(crate) fn build(
         ),
     ];
     let edge = IconButtonSize::Md.edge();
-    let mut destinations = UiBox::new()
-        .layout("column")
+    let mut destinations = Container::column()
         .spaced(Space::S4)
         .style(Style::new().align(AlignItems::CENTER));
     for (glyph, id, label, selected) in items {
@@ -263,7 +262,7 @@ pub(crate) fn build(
         } else {
             theme.colors.text_muted
         };
-        let face = UiBox::new()
+        let face = Container::new()
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0))
             .style(
@@ -299,7 +298,7 @@ pub(crate) fn build(
                 }
             });
         destinations = destinations.child(
-            UiBox::new()
+            Container::new()
                 .width(edge)
                 .height(edge)
                 .style(Style::new().flex_shrink(0.0))
@@ -307,7 +306,7 @@ pub(crate) fn build(
                 .build(),
         );
     }
-    UiBox::new()
+    Container::new()
         .width(super::geometry::RAIL_WIDTH)
         .height(Length::Pct(100.0))
         .layout("column")

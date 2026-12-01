@@ -2,7 +2,7 @@ use super::{ComposerAction, Dispatch};
 use aqua_core::Role;
 use aqua_ui::{
     AlignItems,
-    element::{Box as UiBox, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -42,12 +42,12 @@ pub fn questionnaire(
     .disabled(sending)
     .on_activate(move |_| action(ComposerAction::DismissQuestionnaire))
     .build();
-    let header = UiBox::new()
+    let header = Container::new()
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
         .child(IconSize::Sm.glyph(AssetId::TABLER_MESSAGE_CIRCLE, muted.to_reference_paint()))
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(
                     TextRole::Caption
@@ -57,7 +57,7 @@ pub fn questionnaire(
                                 .and_then(|question| question.header.clone())
                                 .unwrap_or_else(|| "Question".into()),
                         )
-                        .gpui_source_color(muted.to_reference_text_color())
+                        .hsl_color(muted.to_reference_text_color())
                         .wrap(false)
                         .build(),
                 )
@@ -85,8 +85,7 @@ pub fn questionnaire(
             .width(Length::Pct(100.0))
             .style(Style::new().max_height(Length::Px(QUESTIONNAIRE_MAX_HEIGHT)))
             .child(
-                UiBox::new()
-                    .layout("column")
+                Container::column()
                     .width(Length::Pct(100.0))
                     .spaced(Space::S8)
                     .child(card)
@@ -138,12 +137,11 @@ fn question_card(
             .build()
         }
     };
-    let mut card = UiBox::new()
-        .layout("column")
+    let mut card = Container::column()
         .spaced(Space::S8)
         .child(header)
         .child(text);
-    let mut rows = UiBox::new().layout("column").spaced(Space::S2);
+    let mut rows = Container::column().spaced(Space::S2);
     if let Some(options) = stored_options {
         rows = rows.child(options);
     }
@@ -158,12 +156,11 @@ fn question_card(
             } else {
                 TextRole::Label
                     .text(theme, (index + 1).to_string())
-                    .gpui_source_color(muted.to_reference_text_color())
+                    .hsl_color(muted.to_reference_text_color())
                     .wrap(false)
                     .build()
             };
-            let mut text = UiBox::new()
-                .layout("column")
+            let mut text = Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(
                     TextRole::Label
@@ -181,7 +178,7 @@ fn question_card(
                 text = text.child(
                     TextRole::Caption
                         .text(theme, value)
-                        .gpui_source_color(muted.to_reference_text_color())
+                        .hsl_color(muted.to_reference_text_color())
                         .wrap(true)
                         .build(),
                 );
@@ -192,12 +189,12 @@ fn question_card(
             let multi = question.multi_select;
             let step = panel.step;
             let action = Rc::clone(dispatch);
-            let body = UiBox::new()
+            let body = Container::new()
                 .padded(Space::S8)
                 .spaced(Space::S8)
                 .style(Style::new().align(AlignItems::FLEX_START))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .width(IconSize::Md.px())
                         .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
                         .child(marker)
@@ -286,7 +283,7 @@ fn question_card(
         card = card.child(
             TextRole::Caption
                 .text(theme, "Sending your answer…")
-                .gpui_source_color(muted.to_reference_text_color())
+                .hsl_color(muted.to_reference_text_color())
                 .build(),
         );
     } else if let Some(error) = &panel.error {
@@ -315,10 +312,7 @@ fn question_loading(
     load_error: Option<&editor_core::Problem>,
     dispatch: &Dispatch,
 ) -> Element {
-    let loading = UiBox::new()
-        .layout("column")
-        .spaced(Space::S8)
-        .child(header);
+    let loading = Container::column().spaced(Space::S8).child(header);
     match load_error {
         Some(problem) => {
             let action = Rc::clone(dispatch);
@@ -356,7 +350,7 @@ fn other_questionnaires(
 ) -> Element {
     let muted = theme.colors.text_muted;
     let surface = Surface::Composer;
-    let mut stack = UiBox::new().layout("column").spaced(Space::S2);
+    let mut stack = Container::column().spaced(Space::S2);
     for (position, other) in panel
         .visible()
         .filter(|other| other.item != active.item)
@@ -395,7 +389,7 @@ fn other_questionnaires(
                         theme,
                         editor_ui::locale::count(other.questions.len(), "question", "questions"),
                     )
-                    .gpui_source_color(muted.to_reference_text_color())
+                    .hsl_color(muted.to_reference_text_color())
                     .wrap(false)
                     .build(),
             );

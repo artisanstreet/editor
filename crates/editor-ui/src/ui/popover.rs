@@ -81,7 +81,7 @@ impl PopoverPanel {
             .style(
                 Style::new()
                     .max_width(width)
-                    .gpui_source_text_color(self.theme.colors.text.to_reference_text_color()),
+                    .hsl_text_color(self.theme.colors.text.to_reference_text_color()),
             )
             .with_key(self.id)
     }

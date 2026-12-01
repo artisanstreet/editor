@@ -3,7 +3,7 @@ use crate::ui::dialog::{Dialog, DialogHost};
 use crate::ui::kit::{Button, ButtonTone, ProblemNotice, Space, Spaced, TextRole};
 use crate::ui::theme::ArtisanTheme;
 use aqua::UiApp;
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 pub const COPY: &str = "link-failure-copy";
@@ -267,8 +267,7 @@ fn content(
     failure: &ActionFailure,
     events: Rc<RefCell<VecDeque<Event>>>,
 ) -> Element {
-    let column = UiBox::new()
-        .layout("column")
+    let column = Container::column()
         .spaced(Space::S8)
         .child(ProblemNotice::new("action-failure-problem", *theme, failure.problem()).build());
     match failure {

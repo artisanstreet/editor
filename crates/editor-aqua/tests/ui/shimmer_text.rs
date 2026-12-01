@@ -12,7 +12,7 @@ fn sweeps(app: &mut UiApp) -> Vec<(u64, Duration, Duration)> {
         .emit_scene()
         .into_iter()
         .filter_map(|(_, item)| {
-            if let DisplayItem::PushGpuiTextShimmer(shimmer) = item {
+            if let DisplayItem::PushHslTextShimmer(shimmer) = item {
                 Some((shimmer.key, shimmer.duration, shimmer.delay))
             } else {
                 None

@@ -228,8 +228,7 @@ impl Fence {
             })
             .build()
             .with_key(format!("{id}-lines"));
-        let mut content = ui::Box::new()
-            .layout("column")
+        let mut content = ui::Container::column()
             .spaced(Space::S8)
             .width(Length::Pct(100.0))
             .child(body);
@@ -327,7 +326,7 @@ fn line_view(
         .collect();
     let mut element = ui::Text::new(line.text.to_string())
         .text_style(style)
-        .gpui_source_color(theme.colors.text.to_reference_text_color())
+        .hsl_color(theme.colors.text.to_reference_text_color())
         .spans(spans)
         .inline_paints(paints)
         .wrap(false)
@@ -354,7 +353,7 @@ fn line_view(
             InputResponse::default()
         });
     }
-    ui::Box::new()
+    ui::Container::new()
         .height(ProseTypography::CODE_LINE_PX)
         .clip(true)
         .child(element)
@@ -363,7 +362,7 @@ fn line_view(
 
 fn span(text: &str, style: &TextStyle, color: Oklch) -> StyledSpan {
     let paint = color.to_reference_text_color();
-    StyledSpan::new(text, style.clone()).gpui_source_color([
+    StyledSpan::new(text, style.clone()).hsl_color([
         paint.hue_degrees,
         paint.saturation,
         paint.lightness,

@@ -1,34 +1,34 @@
 use crate::ui::theme::{ArtisanTheme, Elevation};
-use aqua_core::GpuiBackground;
-use aqua_ui::element::{Box as UiBox, Element};
-use aqua_ui::style::{GpuiShadowLayer, Length, Style};
+use aqua::style::BackgroundPaint;
+use aqua_ui::element::{Container, Element};
+use aqua_ui::style::{HslaShadowLayer, Length, Style};
 
 const LINE: f32 = 1.0;
 
 #[must_use]
 pub fn sheet(theme: &ArtisanTheme) -> Style {
     Style::new()
-        .gpui_background(GpuiBackground::Solid(
+        .background_paint(BackgroundPaint::Solid(
             theme.colors.background.to_reference_paint(),
         ))
-        .gpui_shadows(
+        .hsla_shadows(
             theme
                 .elevation
                 .drops(Elevation::Raised)
                 .iter()
                 .copied()
-                .map(GpuiShadowLayer::from)
+                .map(HslaShadowLayer::from)
                 .collect(),
         )
 }
 
 #[must_use]
 pub fn split(theme: &ArtisanTheme) -> Element {
-    UiBox::new()
+    Container::new()
         .style(
             Style::new()
                 .width(Length::Px(LINE))
-                .gpui_background(GpuiBackground::Solid(
+                .background_paint(BackgroundPaint::Solid(
                     theme.colors.line.to_reference_paint(),
                 )),
         )

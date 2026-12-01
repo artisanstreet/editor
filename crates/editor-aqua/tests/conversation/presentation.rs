@@ -897,7 +897,7 @@ fn markdown_edits_keep_equal_funnel_state_and_changed_models_reset_it() {
                     theme,
                     tone: BodyTone::Foreground,
                     order: &[0],
-                    glyph: Rc::new(|_, _, _| aqua_ui::element::ui::Box::new().build()),
+                    glyph: Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build()),
                     invalidate: Rc::new(|| {}),
                     on_link: Rc::new(|_| {}),
                     on_color: Rc::new(|_| {}),

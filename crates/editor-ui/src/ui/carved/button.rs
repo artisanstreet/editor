@@ -1,5 +1,5 @@
 use aqua_core::{CursorIcon, Insets};
-use aqua_ui::element::{Box as UiBox, Button as UiButton, Element, Key};
+use aqua_ui::element::{Button as UiButton, Container, Element, Key};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -150,7 +150,7 @@ impl CarvedButton {
 
     fn sheen(&self, carve: &Carve) -> Option<Element> {
         (self.tone == Tone::Secondary).then(|| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .absolute_at(Some(1.0), Some(1.0), Some(1.0), Some(1.0))
@@ -212,7 +212,7 @@ impl CarvedButton {
         if let Some(width) = self.width {
             style = style.width(Length::Px(width));
         }
-        let mut root = UiButton::new().gap(8.0).style(style);
+        let mut root = UiButton::builder().gap(8.0).style(style);
         if let Some(face) = self.face(&carve) {
             root = root.child(face.layer());
         }
@@ -227,7 +227,7 @@ impl CarvedButton {
             root = root.child(child);
         }
         let theme = self.theme;
-        let quiet_hover = Style::new().gpui_source_text_color(carve.ink.to_reference_text_color());
+        let quiet_hover = Style::new().hsl_text_color(carve.ink.to_reference_text_color());
         let tone = self.tone;
         let activation = Activation {
             key: self.key,

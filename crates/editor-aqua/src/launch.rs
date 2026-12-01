@@ -66,8 +66,8 @@ pub enum LaunchError {
     },
     #[error("the window size {width}x{height} is not positive")]
     WindowSize { width: f64, height: f64 },
-    #[error("start the window system: {message}")]
-    Start { message: String },
+    #[error("start the Editor window")]
+    Start(#[source] aqua::Error),
     #[error("configure the Editor layout")]
     Layout,
     #[error("run the Editor: {message}")]
@@ -282,18 +282,27 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         return Err(LaunchError::WindowSize { width, height });
     }
     let fit_launch = !qualifying && !source_encoded;
-    let mut config = aqua::AquaConfig::default();
-    crate::shell::host::WINDOW_NAME.clone_into(&mut config.window.title);
-    config.window.inner_size.width = width;
-    config.window.inner_size.height = height;
-    let mut minimum = config.window.inner_size;
-    minimum.width = f64::from(crate::shell::layout::MIN_WINDOW_WIDTH);
-    minimum.height = f64::from(crate::shell::layout::MIN_WINDOW_HEIGHT);
-    config.window.min_size = Some(minimum);
-    config.window.titlebar = aqua::config::Titlebar::Overlay;
+    let width = crate::measure::narrow(width);
+    let height = crate::measure::narrow(height);
+    let theme = editor_ui::theme::ArtisanTheme::resolved();
+    let window = aqua::window::Window::new()
+        .title(crate::shell::host::WINDOW_NAME)
+        .size(aqua::px(width), aqua::px(height))
+        .min_size(
+            aqua::px(crate::shell::layout::MIN_WINDOW_WIDTH.min(width)),
+            aqua::px(crate::shell::layout::MIN_WINDOW_HEIGHT.min(height)),
+        )
+        .appearance(aqua::theme::Theme::appearance(&theme))
+        .titlebar(aqua::window::Titlebar::Overlay {
+            height: aqua::style::px(crate::shell::layout::TITLEBAR_HEIGHT),
+        });
+    let config = aqua::Config::new("com.artisanstreet.editor").window(window);
     #[cfg(windows)]
     aqua::native::startup_mark("config_ready");
-    let runtime = aqua::Aqua::new(config).map_err(|message| LaunchError::Start { message })?;
+    let runtime = aqua::App::new()
+        .config(config)
+        .into_runtime()
+        .map_err(LaunchError::Start)?;
     #[cfg(windows)]
     aqua::native::startup_mark("runtime_ready");
     let link = std::env::args()
@@ -307,7 +316,7 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
             }
         });
     let resources = ShellResources::for_runtime(&runtime, 1.0).ok_or(LaunchError::Layout)?;
-    let resources = resources.with_color_profile(aqua_core::ColorProfile::GpuiWindowsEncoded);
+    let resources = resources.with_color_profile(aqua_core::ColorProfile::EncodedSrgb);
     #[cfg(windows)]
     aqua::native::startup_mark("resources_ready");
     #[cfg(feature = "qualification")]

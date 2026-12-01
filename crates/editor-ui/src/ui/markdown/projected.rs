@@ -51,7 +51,7 @@ struct CellLeaves<'a> {
     order: &'a [u64],
     ids: &'a [SelectionSourceId],
     text_key: &'a dyn Fn(SelectionSourceId) -> String,
-    opacity: &'a [Vec<aqua_core::scene::GpuiTextOpacityRange>],
+    opacity: &'a [Vec<aqua_core::scene::TextOpacityRange>],
 }
 type ProjectedRender = (
     Element,
@@ -594,14 +594,14 @@ fn render_leaf(
     } else {
         None
     };
-    let opacity: Vec<Vec<aqua_core::scene::GpuiTextOpacityRange>> = if let Some(reveal) = reveal {
+    let opacity: Vec<Vec<aqua_core::scene::TextOpacityRange>> = if let Some(reveal) = reveal {
         reveal.set_tail(tail);
         text.iter()
             .map(|leaf| {
                 reveal
                     .fades(leaf.slot, &leaf.text)
                     .into_iter()
-                    .map(|fade| aqua_core::scene::GpuiTextOpacityRange {
+                    .map(|fade| aqua_core::scene::TextOpacityRange {
                         bytes: fade.range,
                         opacity: fade.opacity,
                     })
@@ -721,8 +721,7 @@ fn render_leaf(
         target.content,
         IndexedLeafContent::Block(Block::Code(_))
     ));
-    let mut frame = ui::Box::new()
-        .layout("column")
+    let mut frame = ui::Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().max_width(measure).padding_insets(Insets {
             left: crate::ui::rich::charts::scale::f32_of_count(indent)
@@ -759,14 +758,14 @@ fn render_leaf(
         };
         let mut marker = ui::Text::new(marker)
             .text_style(style)
-            .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+            .hsl_color(theme.colors.text_muted.to_reference_text_color())
             .wrap(false)
             .build();
         if level.task.is_some() {
             marker = marker.aria_hidden();
         }
         frame = frame.child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(Style::new().absolute_at(
                     Some(
                         crate::ui::rich::charts::scale::f32_of_count(depth)
@@ -961,14 +960,14 @@ fn table_row(
     } = leaves;
     let count = alignments.len();
     if count == 0 {
-        return Ok(ui::Box::new().build());
+        return Ok(ui::Container::new().build());
     }
     #[expect(
         clippy::cast_precision_loss,
         reason = "the preview bounds table columns"
     )]
     let width = 100.0 / count as f32;
-    let mut grid = ui::Box::new().layout("row").width(Length::Pct(100.0));
+    let mut grid = ui::Container::row().width(Length::Pct(100.0));
     for (column, alignment) in alignments.iter().enumerate() {
         let align = match alignment {
             TableAlignment::Unset | TableAlignment::Left => aqua_ui::AlignItems::START,
@@ -989,7 +988,7 @@ fn table_row(
             style = style.justify(aqua_ui::JustifyContent::END);
         }
         if continues {
-            style = style.gpui_border(
+            style = style.hsla_border(
                 Insets {
                     bottom: 1.0,
                     ..Insets::default()
@@ -998,7 +997,7 @@ fn table_row(
                 false,
             );
         }
-        let mut cell = ui::Box::new().layout("column").style(style);
+        let mut cell = ui::Container::column().style(style);
         if let (Some(value), Some(id)) = (cells.get(column), ids.get(column)) {
             let mut order = order.to_vec();
             order.push(column as u64);

@@ -109,7 +109,7 @@ impl RowFactory {
                             .width(aqua_ui::style::Length::Pct(100.0))
                             .min_width(aqua_ui::style::Length::Pct(0.0)),
                     )
-                    .gpui_source_color(theme.colors.text.to_reference_text_color())
+                    .hsl_color(theme.colors.text.to_reference_text_color())
                     .selection_source_in(
                         services.document,
                         editor_sources::source_slice(id, 0..text.len()),

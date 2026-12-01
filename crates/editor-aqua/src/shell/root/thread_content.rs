@@ -452,9 +452,7 @@ impl RootViews {
             None
         } else {
             let mut column = crate::ui::kit::Spaced::spaced(
-                aqua_ui::element::Box::new()
-                    .layout("column")
-                    .width(aqua_ui::style::Length::Pct(100.0)),
+                aqua_ui::element::Container::column().width(aqua_ui::style::Length::Pct(100.0)),
                 crate::ui::kit::Space::S8,
             );
             for control in controls {
@@ -483,7 +481,7 @@ impl RootViews {
             let body = match &workspace.conversation.load_error {
                 Some(_) => {
                     self.thread_loading.reset();
-                    view::centered_body(aqua_ui::element::Box::new().build())
+                    view::centered_body(aqua_ui::element::Container::new().build())
                 }
                 None if loading => view::centered_body(self.thread_loading.build(
                     theme,
@@ -493,7 +491,7 @@ impl RootViews {
                 )),
                 None if unavailable.is_some() => {
                     self.thread_loading.reset();
-                    view::centered_body(aqua_ui::element::Box::new().build())
+                    view::centered_body(aqua_ui::element::Container::new().build())
                 }
                 None => {
                     self.thread_loading.reset();
@@ -537,7 +535,7 @@ impl RootViews {
             });
             if workspace.conversation.is_landing() {
                 overlays.push(
-                    aqua_ui::element::Box::new()
+                    aqua_ui::element::Container::new()
                         .width(aqua_ui::style::Length::Pct(100.0))
                         .height(aqua_ui::style::Length::Pct(100.0))
                         .style(aqua_ui::style::Style::new().absolute_at(

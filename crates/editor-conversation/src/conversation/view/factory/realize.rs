@@ -543,15 +543,14 @@ impl RowFactory {
             ..
         } = *cx;
         Ok({
-            use aqua_ui::element::Box as UiBox;
+            use aqua_ui::element::Container;
             use aqua_ui::style::{Length, Style};
             let item = row
                 .model
                 .items
                 .get(id)
                 .ok_or(RealizeRowError::Unavailable(Part::Item))?;
-            let mut root = UiBox::new()
-                .layout("column")
+            let mut root = Container::column()
                 .width(Length::Pct(100.0))
                 .spaced(Space::S8)
                 .style(Style::new().align(aqua_ui::AlignItems::END));
@@ -660,8 +659,7 @@ impl RowFactory {
             }
             let image = self.blob_frame(row_owner, item, blob, None, width);
             Some(
-                aqua_ui::element::Box::new()
-                    .layout("column")
+                aqua_ui::element::Container::column()
                     .spaced(Space::S6)
                     .child(image)
                     .build(),
@@ -1026,7 +1024,7 @@ impl RowFactory {
             })
             .build()
             .exclude_from_hit_testing();
-        let element = aqua_ui::element::Box::new()
+        let element = aqua_ui::element::Container::new()
             .width(aqua_ui::style::Length::Pct(100.0))
             .child(element)
             .child(lease)

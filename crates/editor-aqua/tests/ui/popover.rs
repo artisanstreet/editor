@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use aqua::{Instant, RuntimeInput, UiApp};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     popup::PopupFocus,
 };
 use editor_aqua::ui::popover::{AnimatedPickerHost, PickerEntrance};
@@ -11,11 +11,11 @@ use editor_aqua::ui::popover::{AnimatedPickerHost, PickerEntrance};
 fn app() -> (UiApp, aqua_core::NodeId) {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(400.0)
             .height(300.0)
             .child(
-                UiBox::new()
+                Container::new()
                     .width(80.0)
                     .height(30.0)
                     .build()
@@ -33,7 +33,7 @@ fn app() -> (UiApp, aqua_core::NodeId) {
 }
 
 fn panel() -> Element {
-    UiBox::new().width(120.0).height(80.0).build()
+    Container::new().width(120.0).height(80.0).build()
 }
 
 fn open(app: &mut UiApp, owner: aqua_core::NodeId, closed: Rc<Cell<usize>>) -> AnimatedPickerHost {
@@ -110,11 +110,11 @@ fn live_content_refresh_survives_entrance_and_exit_frames() {
         }
     };
     let before = frame(&app);
-    let content = UiBox::new()
+    let content = Container::new()
         .width(120.0)
         .height(80.0)
         .child(
-            UiBox::new()
+            Container::new()
                 .width(10.0)
                 .height(10.0)
                 .build()
@@ -144,11 +144,11 @@ fn live_content_refresh_survives_entrance_and_exit_frames() {
 #[test]
 fn direct_content_is_retained_without_a_factory_during_motion() {
     let (mut app, owner) = app();
-    let content = UiBox::new()
+    let content = Container::new()
         .width(120.0)
         .height(80.0)
         .child(
-            UiBox::new()
+            Container::new()
                 .width(10.0)
                 .height(10.0)
                 .build()
@@ -255,7 +255,7 @@ fn removed_owner_generation_does_not_own_replacement_popup() {
     assert!(app.tree_mut().remove(owner));
     let mut replacement_owner = None;
     for _ in 0..32 {
-        let replacement_element = UiBox::new().width(80.0).height(30.0).build();
+        let replacement_element = Container::new().width(80.0).height(30.0).build();
         let mut specs = aqua_ui::element::lower_specs(&replacement_element).unwrap();
         let index = app.tree().get(root).unwrap().children.len();
         let node = app

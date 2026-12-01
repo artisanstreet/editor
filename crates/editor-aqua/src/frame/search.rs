@@ -7,7 +7,7 @@ use aqua_core::{
     CursorIcon, DisplayItem, InputEvent, Key as Pressed, NamedKey, Oklch, PointerButton, Role,
     Transform2D,
 };
-use aqua_ui::element::{Box as UiBox, Canvas, Element};
+use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
@@ -27,12 +27,11 @@ const BAR_FADE: f32 = 0.4;
 
 #[must_use]
 pub(crate) fn bar(theme: &ArtisanTheme, editor: Element, emit: Rc<dyn Fn(Event)>) -> Element {
-    let content = UiBox::new()
-        .layout("row")
+    let content = Container::row()
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
         .child(
-            UiBox::new()
+            Container::new()
                 .style(Style::new().flex_shrink(0.0))
                 .child(IconSize::Md.glyph(
                     AssetId::TABLER_SEARCH,
@@ -42,8 +41,7 @@ pub(crate) fn bar(theme: &ArtisanTheme, editor: Element, emit: Rc<dyn Fn(Event)>
                 .exclude_from_hit_testing(),
         )
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(editor)
                 .build(),
@@ -74,7 +72,7 @@ pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
     let lip = key_lip(RAIL_KEY);
     let search = Rc::clone(emit);
     let create = Rc::clone(emit);
-    let glyph = UiBox::new()
+    let glyph = Container::new()
         .style(
             Style::new()
                 .flex_grow(1.0)
@@ -93,7 +91,7 @@ pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
         ))
         .build()
         .exclude_from_hit_testing();
-    let field = UiBox::new()
+    let field = Container::new()
         .width(edge + lip)
         .height(edge)
         .style(Style::new().flex_shrink(0.0))
@@ -110,8 +108,7 @@ pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
             .cursor(CursorIcon::Pointer),
         )
         .build();
-    UiBox::new()
-        .layout("row")
+    Container::row()
         .child(field)
         .child(field_key(
             theme,
@@ -158,9 +155,12 @@ impl std::fmt::Debug for Overlay {
     reason = "the field grows out of the rail key, so its radius sits on the absolutely placed box that animates"
 )]
 pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
-    let root = UiBox::new()
-        .layout("column")
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+    let root = Container::column().style(Style::new().absolute_at(
+        Some(0.0),
+        Some(0.0),
+        Some(0.0),
+        Some(0.0),
+    ));
     let Overlay {
         progress,
         anchor,
@@ -175,7 +175,7 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
     let top = (RAIL_KEY.edge() - height).mul_add(0.5, anchor.top);
     let reveal = ((progress - RESULTS_DELAY) / (1.0 - RESULTS_DELAY)).clamp(0.0, 1.0);
     let fill = (progress / BAR_FADE).min(1.0);
-    let field = UiBox::new()
+    let field = Container::new()
         .width((anchor.width - rail_width()).mul_add(progress, rail_width()))
         .height(height)
         .style(
@@ -185,8 +185,7 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
                 .clip(true),
         )
         .child(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .width(anchor.width)
                 .style(
                     Style::new()
@@ -209,8 +208,7 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
     if reveal < 0.99 {
         list = list.content_blur(RESULTS_BLUR * (1.0 - reveal));
     }
-    let list = UiBox::new()
-        .layout("column")
+    let list = Container::column()
         .width(anchor.width)
         .style(list)
         .child(
@@ -218,8 +216,7 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
                 .build(
                     theme,
                     vec![
-                        UiBox::new()
-                            .layout("column")
+                        Container::column()
                             .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
                             .children(results)
                             .build(),
@@ -229,7 +226,7 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
         )
         .build();
     let escape = Rc::clone(&emit);
-    let scope = UiBox::new()
+    let scope = Container::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .child(scrim(theme, progress, emit))
         .child(list)

@@ -2,8 +2,8 @@ pub mod live;
 
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
-use aqua_core::{GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop};
-use aqua_ui::style::{GpuiShadowLayer, Style};
+use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace};
+use aqua_ui::style::{HslaShadowLayer, Style};
 use std::time::{Duration, Instant};
 
 const SMOOTH_OUT: CubicBezier = CubicBezier::new(0.22, 1.0, 0.36, 1.0);
@@ -33,16 +33,16 @@ pub struct Material {
 
 impl Material {
     #[must_use]
-    fn fill(self) -> GpuiBackground {
-        GpuiBackground::LinearGradient {
+    fn fill(self) -> BackgroundPaint {
+        BackgroundPaint::LinearGradient {
             angle: 180.0,
-            color_space: GpuiGradientColorSpace::Oklab,
+            color_space: GradientColorSpace::Oklab,
             stops: [
-                GpuiGradientStop {
+                BackgroundStop {
                     percentage: 0.0,
                     color: self.top.to_reference_paint(),
                 },
-                GpuiGradientStop {
+                BackgroundStop {
                     percentage: 1.0,
                     color: self.bottom.to_reference_paint(),
                 },
@@ -51,8 +51,8 @@ impl Material {
     }
 
     #[must_use]
-    fn ring(self) -> GpuiShadowLayer {
-        GpuiShadowLayer {
+    fn ring(self) -> HslaShadowLayer {
+        HslaShadowLayer {
             dx: 0.0,
             dy: 0.0,
             blur: 0.0,
@@ -65,8 +65,8 @@ impl Material {
     #[must_use]
     fn style(self) -> Style {
         Style::new()
-            .gpui_background(self.fill())
-            .gpui_shadows(vec![self.ring()])
+            .background_paint(self.fill())
+            .hsla_shadows(vec![self.ring()])
     }
 }
 

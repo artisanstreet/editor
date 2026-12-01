@@ -1,8 +1,8 @@
 use aqua::UiApp;
-use aqua_core::{DisplayItem, scene::GpuiTextShimmer};
+use aqua_core::{DisplayItem, scene::HslTextShimmer};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
-    element::{Box as UiBox, Key},
+    element::{Container, Key},
     tree::hash_key,
 };
 use editor_aqua::{
@@ -38,12 +38,12 @@ fn node(app: &UiApp, key: &str) -> aqua_core::NodeId {
 
 const CLOCK: u64 = 41;
 
-fn scopes(app: &mut UiApp) -> Vec<GpuiTextShimmer> {
+fn scopes(app: &mut UiApp) -> Vec<HslTextShimmer> {
     app.tree_mut()
         .emit_scene()
         .into_iter()
         .filter_map(|(_, item)| {
-            if let DisplayItem::PushGpuiTextShimmer(shimmer) = item {
+            if let DisplayItem::PushHslTextShimmer(shimmer) = item {
                 Some(shimmer)
             } else {
                 None
@@ -63,7 +63,7 @@ fn label_shimmers_only_while_it_reads_as_running() {
     let theme = ArtisanTheme::resolved();
     let mut app = app();
     let render = |phase, current, clock| {
-        UiBox::new()
+        Container::new()
             .width(400.0)
             .height(40.0)
             .child(compaction::label(phase, None, current, &theme, clock))
@@ -121,7 +121,7 @@ fn a_rebuilt_model_switch_label_never_paints_a_frame_without_its_shimmer() {
     let render = |pulse: f32| {
         let mut current = frame(None);
         current.pulse = Some(pulse);
-        UiBox::new()
+        Container::new()
             .width(400.0)
             .height(40.0)
             .child(compaction::label(

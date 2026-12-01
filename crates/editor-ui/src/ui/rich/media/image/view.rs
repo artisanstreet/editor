@@ -11,7 +11,7 @@ use std::{
 use aqua::images::{ImageHandle, ImageStatus};
 use aqua_core::{InputEvent, PointerButton};
 use aqua_ui::{
-    element::{Box as UiBox, Media, Text},
+    element::{Container, Media, Text},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
     tree::AccessibilityRequest,
@@ -158,8 +158,7 @@ impl ImageState {
             return Err("Image gallery needs its measured content width.");
         }
         let gallery = block.images.len() > 1;
-        let mut root = UiBox::new()
-            .layout("column")
+        let mut root = Container::column()
             .width(Length::Pct(100.0))
             .spaced(Space::S8);
         let mut index = 0;
@@ -170,7 +169,7 @@ impl ImageState {
                 .mul_add(-(f32::from(columns) - 1.0), width)
                 .max(0.0)
                 / f32::from(columns);
-            let mut row = UiBox::new().width(width).spaced(Space::S8);
+            let mut row = Container::new().width(width).spaced(Space::S8);
             for _ in 0..count {
                 let picture = &block.images[index];
                 let loaded = &self.loaded[index];
@@ -400,8 +399,7 @@ impl ImageState {
                         MediaLoadError::Invalid | MediaLoadError::TooLarge,
                     )) => {}
                 }
-                let mut column = UiBox::new()
-                    .layout("column")
+                let mut column = Container::column()
                     .width(shown_width)
                     .spaced(Space::S8)
                     .child(frame);
@@ -414,7 +412,7 @@ impl ImageState {
                     column = column.child(
                         TextRole::Caption
                             .text(theme, caption.to_owned())
-                            .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
                             .build(),
                     );
                 }
@@ -451,12 +449,12 @@ fn content(
     retry: Option<aqua_ui::element::Element>,
 ) -> aqua_ui::element::Element {
     match image {
-        Loaded::Ready(image) => UiBox::new()
+        Loaded::Ready(image) => Container::new()
             .width(width)
             .height(height)
             .clip(true)
             .child(
-                UiBox::new()
+                Container::new()
                     .width(width + 96.0)
                     .height(height + 96.0)
                     .style(
@@ -483,8 +481,7 @@ fn content(
             )
             .build(),
         Loaded::Loading | Loaded::Failed(_) => {
-            let mut panel = UiBox::new()
-                .layout("column")
+            let mut panel = Container::column()
                 .width(width)
                 .height(height)
                 .spaced(Space::S4)
@@ -493,14 +490,14 @@ fn content(
                     Style::new()
                         .align(aqua_ui::AlignItems::CENTER)
                         .justify(aqua_ui::JustifyContent::CENTER)
-                        .gpui_background(aqua_core::GpuiBackground::Solid(
+                        .background_paint(aqua::style::BackgroundPaint::Solid(
                             theme.colors.surface.to_reference_paint(),
                         )),
                 );
             let text = |value: String, color: crate::ui::theme::Oklch| {
                 Text::new(value)
                     .text_style(TextRole::Label.style(theme))
-                    .gpui_source_color(color.to_reference_text_color())
+                    .hsl_color(color.to_reference_text_color())
                     .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                     .build()
             };

@@ -1,7 +1,7 @@
 use super::{ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, ModelMenuFrame, ModelMenuItem};
 use aqua_core::Role;
 use aqua_ui::{
-    element::{Box as UiBox, Element, Scroll},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -117,12 +117,12 @@ fn model_menu_tab(
     header: f32,
 ) -> Element {
     use aqua_core::{
-        DisplayItem, GpuiBackground, Transform2D,
-        vector::{FillRule, GpuiPath, GpuiPathStyle, LineCap, LineJoin},
+        BackgroundPaint, DisplayItem, Transform2D,
+        vector::{FillRule, LineCap, LineJoin, PathPaint, VectorPath},
     };
     use aqua_ui::element::Canvas;
-    let fill = GpuiBackground::Solid(theme.colors.background.to_reference_paint());
-    let rim = GpuiBackground::Solid(theme.colors.text.at(Opacity::Hairline).to_reference_paint());
+    let fill = BackgroundPaint::Solid(theme.colors.background.to_reference_paint());
+    let rim = BackgroundPaint::Solid(theme.colors.text.at(Opacity::Hairline).to_reference_paint());
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_paint(move |bounds| {
@@ -132,9 +132,9 @@ fn model_menu_tab(
                 split: MODEL_SIDE_WIDTH,
                 radius,
             };
-            let item = |commands, style, background| DisplayItem::GpuiPath {
+            let item = |commands, style, background| DisplayItem::VectorPath {
                 transformed_window_logical_bounds: bounds,
-                path: std::sync::Arc::new(GpuiPath {
+                path: std::sync::Arc::new(VectorPath {
                     commands_local: commands,
                     origin_window_logical: bounds.origin(),
                     element_transform: Transform2D::IDENTITY,
@@ -145,14 +145,14 @@ fn model_menu_tab(
             vec![
                 item(
                     tab.cutout(shape, header, MODEL_PANE_INSET),
-                    GpuiPathStyle::Fill {
+                    PathPaint::Fill {
                         rule: FillRule::EvenOdd,
                     },
                     fill,
                 ),
                 item(
                     tab.outline(shape),
-                    GpuiPathStyle::Stroke {
+                    PathPaint::Stroke {
                         width: 1.0,
                         cap: LineCap::Butt,
                         join: LineJoin::Round,
@@ -175,7 +175,7 @@ fn model_engine_bar(
     tooltip_target: (editor_core::HostInstance, u64),
     dispatch: &Dispatch,
 ) -> Element {
-    let mut bar = UiBox::new()
+    let mut bar = Container::new()
         .height(MODEL_BAR_HEIGHT)
         .spaced(MODEL_BAR_GAP)
         .style(
@@ -271,8 +271,7 @@ pub(super) fn model_gate_row(
     gate: super::super::picker::Gate,
     dispatch: &Dispatch,
 ) -> Element {
-    let mut body = UiBox::new()
-        .layout("column")
+    let mut body = Container::column()
         .height(super::super::model_list::gate_row_height(theme))
         .padded(super::super::model_list::GATE_PADDING)
         .spaced(super::super::model_list::GATE_GAP)
@@ -283,7 +282,7 @@ pub(super) fn model_gate_row(
                     theme,
                     format!("{} is not ready: {}.", engine.display_name(), gate.reason()),
                 )
-                .gpui_source_color(theme.colors.text_muted.to_reference_text_color())
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .wrap(true)
                 .build(),
         );
@@ -324,8 +323,7 @@ fn model_list_pane(
     use super::super::model_list::{ROW_GAP, SECTION_SPACER, group_row_height, model_row_height};
     use super::super::picker::ModelRow;
     let muted = theme.colors.text_muted;
-    let mut rows = UiBox::new()
-        .layout("column")
+    let mut rows = Container::column()
         .padded(MODEL_PANE_PADDING)
         .spaced(ROW_GAP)
         .style(Style::new().flex_shrink(0.0));
@@ -334,7 +332,7 @@ fn model_list_pane(
         let engine = entry.engine();
         if section.is_some_and(|previous| previous != engine) {
             rows = rows.child(
-                UiBox::new()
+                Container::new()
                     .height(SECTION_SPACER)
                     .style(Style::new().flex_shrink(0.0))
                     .build(),
@@ -356,7 +354,7 @@ fn model_list_pane(
             }
             ModelRow::Gap(_) => {
                 rows = rows.child(
-                    UiBox::new()
+                    Container::new()
                         .height(model_row_height(theme))
                         .style(Style::new().flex_shrink(0.0))
                         .build(),
@@ -467,8 +465,7 @@ fn model_list_pane(
             }
         }
     }
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .height(MODEL_LIST_HEIGHT)
         .clip(true)
         .style(Style::new().flex_shrink(0.0))
@@ -503,8 +500,7 @@ fn model_axis_pane(
     keyboard_cursor: Option<usize>,
     dispatch: &Dispatch,
 ) -> Element {
-    let mut rows = UiBox::new()
-        .layout("column")
+    let mut rows = Container::column()
         .padded(MODEL_PANE_PADDING)
         .spaced(Space::S2)
         .style(Style::new().flex_shrink(0.0));
@@ -625,8 +621,7 @@ pub(crate) fn model_menu(
         "composer-panes",
         "Model settings",
         Orientation::Vertical,
-        UiBox::new()
-            .layout("column")
+        Container::column()
             .width(MODEL_SIDE_WIDTH - MODEL_ITEM_GUTTER)
             .gap(MODEL_ITEM_GAP)
             .style(Style::new().flex_shrink(0.0)),
@@ -666,8 +661,7 @@ pub(crate) fn model_menu(
         }
         buttons = buttons.tab(element, !item.locked && target == pane);
     }
-    let mut pane_body = UiBox::new()
-        .layout("column")
+    let mut pane_body = Container::column()
         .height(MODEL_PANE_HEIGHT)
         .clip(true)
         .style(Radius::Panel.style())
@@ -726,7 +720,7 @@ pub(crate) fn model_menu(
         })
     });
     let mut children = vec![
-        UiBox::new()
+        Container::new()
             .height(model_side_height(theme, items.len()))
             .child(model_menu_tab(
                 theme,
@@ -740,7 +734,7 @@ pub(crate) fn model_menu(
             ))
             .child(buttons.build(theme))
             .child(
-                UiBox::new()
+                Container::new()
                     .width(MODEL_ITEM_GUTTER)
                     .style(Style::new().flex_shrink(0.0))
                     .build(),
@@ -750,8 +744,7 @@ pub(crate) fn model_menu(
     ];
     if let Some(note) = resolution_note {
         children.push(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .padded(MODEL_PANE_PADDING)
                 .style(Style::new().min_width(Length::Pct(0.0)))
                 .child(TextRole::Caption.text(theme, note).wrap(true).build())

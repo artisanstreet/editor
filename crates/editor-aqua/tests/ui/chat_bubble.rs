@@ -3,7 +3,7 @@ use aqua_core::Rect;
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
     AlignItems,
-    element::{Box as UiBox, Key},
+    element::{Container, Key},
     style::{Axis, Length, Style},
     tree::hash_key,
 };
@@ -32,12 +32,12 @@ fn segments_join_and_resize_to_the_available_width() {
     let theme = ArtisanTheme::resolved();
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        let mut root = UiBox::new()
+        let mut root = Container::new()
             .width(Length::Pct(100.0))
             .height(240.0)
             .style(Style::new().axis(Axis::Column).align(AlignItems::END));
         for index in 0..3 {
-            let content = UiBox::new().height(20.0).build();
+            let content = Container::new().height(20.0).build();
             let segment =
                 ChatBubbleSegment::new(theme, SegmentPosition::for_index(index, 3), content)
                     .build()

@@ -1,5 +1,5 @@
 use aqua_ui::{
-    element::{Box as UiBox, Element},
+    element::{Container, Element},
     style::Style,
 };
 
@@ -38,7 +38,7 @@ impl From<GlassShadow> for aqua::ShadowLayer {
     }
 }
 
-impl From<GlassShadow> for aqua_ui::style::GpuiShadowLayer {
+impl From<GlassShadow> for aqua_ui::style::HslaShadowLayer {
     fn from(shadow: GlassShadow) -> Self {
         Self {
             dx: shadow.offset_x,
@@ -124,7 +124,7 @@ const COMPOSER_PADDING: f32 = Inset::Frame.px();
 const COMPOSER_RADIUS: f32 = Radius::Well.px();
 fn on_glass(content: Element) -> Element {
     use aqua_ui::style::{Axis, Length};
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .style(Style::new().axis(Axis::Column))
         .child(content)
@@ -163,7 +163,7 @@ impl ComposerFrame {
         if self.nested {
             on_glass(self.content)
         } else {
-            UiBox::new()
+            Container::new()
                 .width(Length::Pct(100.0))
                 .padding(COMPOSER_PADDING)
                 .radius(radius)

@@ -5,7 +5,7 @@ use crate::conversation::fold::RunSummary;
 use crate::conversation::phase;
 use aqua_core::Role;
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Box as UiBox, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{Item, ItemId, ItemKind, RunId, Status, TextContent, Timestamp};
 use editor_ui::kit::{HitArea, IconSize, Space, Spaced, TextRole};
@@ -26,17 +26,17 @@ pub(crate) const fn line_role(mono: bool) -> TextRole {
 fn label(
     text: impl Into<String>,
     theme: &ArtisanTheme,
-    foreground: aqua_core::GpuiTextColor,
+    foreground: aqua::style::HslTextColor,
     mono: bool,
 ) -> Element {
     line_role(mono)
         .text(theme, text.into())
-        .gpui_source_color(foreground)
+        .hsl_color(foreground)
         .build()
 }
 
 fn spacer(space: Space) -> Element {
-    UiBox::new()
+    Container::new()
         .width(Length::Pct(100.0))
         .height(space.px())
         .style(Style::new().flex_shrink(0.0))
@@ -89,8 +89,7 @@ pub(crate) fn header(
     }
     let summary = summary?;
     let controlled = !summary.live() && run.is_some() && has_work;
-    let mut near = UiBox::new()
-        .layout("row")
+    let mut near = Container::row()
         .spaced(Space::S4)
         .style(
             Style::new()
@@ -101,8 +100,7 @@ pub(crate) fn header(
     if controlled {
         near = near.child(chevron(summary.open));
     }
-    let near = UiBox::new()
-        .layout("column")
+    let near = Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Pct(0.0)))
         .child(near.build())
@@ -134,8 +132,8 @@ pub(crate) fn chain(
     items: &HashMap<ItemId, std::sync::Arc<Item>>,
     open: bool,
     theme: &ArtisanTheme,
-    phrase: impl FnOnce(String, aqua_core::GpuiTextColor) -> Element,
-    chevron: impl FnOnce(bool, aqua_core::GpuiHsla) -> Element,
+    phrase: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
+    chevron: impl FnOnce(bool, aqua::style::Hsla) -> Element,
     dispatch: Dispatch,
 ) -> Option<Element> {
     let first = ids.first()?.clone();
@@ -150,8 +148,7 @@ pub(crate) fn chain(
     } else {
         theme.colors.text_muted
     };
-    let child = UiBox::new()
-        .layout("row")
+    let child = Container::row()
         .width(Length::Pct(100.0))
         .spaced(Space::S4)
         .style(
@@ -180,7 +177,7 @@ pub(crate) fn chain(
 pub(crate) fn agent(
     item: &Item,
     theme: &ArtisanTheme,
-    truncate: impl FnOnce(String, aqua_core::GpuiTextColor) -> Element,
+    truncate: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
     dispatch: Dispatch,
 ) -> Option<Element> {
     let ItemKind::Agent { description, .. } = &item.kind else {
@@ -191,8 +188,7 @@ pub(crate) fn agent(
         TextContent::Stored(_) => "Stored task. Open the agent to read it.".to_owned(),
     };
     let id = item.id.clone();
-    let content = UiBox::new()
-        .layout("row")
+    let content = Container::row()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(
@@ -229,7 +225,7 @@ pub(crate) fn activity_row<E>(
     expanded: bool,
     agents: &HashMap<ItemId, String>,
     theme: &ArtisanTheme,
-    truncate: impl FnOnce(String, aqua_core::GpuiTextColor, bool) -> Element,
+    truncate: impl FnOnce(String, aqua::style::HslTextColor, bool) -> Element,
     dispatch: Dispatch,
     stored_failure: impl FnOnce() -> Result<Element, E>,
     details: impl FnOnce(Element) -> Element,
@@ -256,8 +252,7 @@ pub(crate) fn activity_row<E>(
     };
     let has_details = failure.is_some()
         || activity::agent_message(item).is_some_and(|message| message.text.byte_len() > 0);
-    let line = UiBox::new()
-        .layout("row")
+    let line = Container::row()
         .spaced(Space::S8)
         .style(
             Style::new()
@@ -291,7 +286,7 @@ pub(crate) fn activity_row<E>(
             },
         )
     } else {
-        UiBox::new()
+        Container::new()
             .width(Length::Pct(100.0))
             .style(Style::new().min_width(Length::Pct(0.0)))
             .child(line)
@@ -299,21 +294,17 @@ pub(crate) fn activity_row<E>(
     };
     Ok(match failure.filter(|_| expanded && has_details) {
         Some(error) => Some(
-            UiBox::new()
-                .layout("column")
+            Container::column()
                 .width(Length::Pct(100.0))
                 .child(sentence)
                 .child(details(
-                    UiBox::new()
-                        .layout("column")
+                    Container::column()
                         .width(Length::Pct(100.0))
                         .child(match error {
                             TextContent::Stored(_) => stored_failure()?,
                             TextContent::Inline(error) => TextRole::Label
                                 .text(theme, error.trim().to_owned())
-                                .gpui_source_color(
-                                    theme.colors.destructive_text.to_reference_text_color(),
-                                )
+                                .hsl_color(theme.colors.destructive_text.to_reference_text_color())
                                 .build(),
                         })
                         .child(spacer(FAILURE_TAIL))
@@ -329,7 +320,7 @@ pub(crate) fn plan_entry(item: &Item, theme: &ArtisanTheme) -> Option<Element> {
     let ItemKind::Plan { approval, .. } = &item.kind else {
         return None;
     };
-    let mut content = UiBox::new().layout("column").width(Length::Pct(100.0));
+    let mut content = Container::column().width(Length::Pct(100.0));
     if let Some(decision) = approval.as_ref().and_then(|approval| approval.decision) {
         let text = match decision {
             artisan_api::Decision::AllowOnce => "You approved this request.",
