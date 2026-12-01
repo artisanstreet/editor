@@ -231,22 +231,6 @@ impl RootViews {
             for candidate in candidates {
                 candidate.acknowledge(&workspace.conversation, &mut shell.core, &markdown);
             }
-            let watch = read_watch::ReadWatch::of(&workspace.conversation, &shell.core, active);
-            if watch.wants_recheck(self.read_watch.as_ref()) {
-                for painted in self.transcript.observations.on_screen(ui) {
-                    if let Some(candidate) = painted.capture(
-                        &workspace.conversation,
-                        &shell.core,
-                        &markdown,
-                        rows.scope(),
-                        clip,
-                        active,
-                    ) {
-                        candidate.acknowledge(&workspace.conversation, &mut shell.core, &markdown);
-                    }
-                }
-            }
-            self.read_watch = Some(watch);
             let _tm_viewports = crate::shell::application::Tm::new("fc.viewports");
             let landing_before = workspace.conversation.landing.is_some();
             for event in events.viewports {
@@ -301,6 +285,32 @@ impl RootViews {
             if landing_before && workspace.conversation.landing.is_none() {
                 changed |= self.noted.note(Cause::Landed, true);
             }
+            let reveal_settled = !reveals.pending && !reveals.animating;
+            let watch = read_watch::ReadWatch::of(
+                &workspace.conversation,
+                &shell.core,
+                active,
+                reveal_settled,
+            );
+            if watch.wants_recheck(self.read_watch.as_ref()) {
+                for painted in self
+                    .transcript
+                    .observations
+                    .on_screen(ui, &workspace.conversation)
+                {
+                    if let Some(candidate) = painted.capture(
+                        &workspace.conversation,
+                        &shell.core,
+                        &markdown,
+                        rows.scope(),
+                        clip,
+                        active,
+                    ) {
+                        candidate.acknowledge(&workspace.conversation, &mut shell.core, &markdown);
+                    }
+                }
+            }
+            self.read_watch = Some(watch);
         }
         aqua_core::checkpoint::reach();
         let _tm_after = crate::shell::application::Tm::new("fc.after");

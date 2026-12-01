@@ -20,6 +20,7 @@ pub type InitialHeight = Rc<dyn Fn(usize, &RowKey) -> f32>;
 pub struct RowSnapshot {
     pub row: Row,
     pub version: u64,
+    pub end: f32,
     pub item_seq: Option<Seq>,
     pub source: Option<Rc<str>>,
     pub active: Rc<std::cell::Cell<bool>>,
@@ -232,18 +233,31 @@ impl TranscriptObservations {
         std::mem::take(&mut self.0.borrow_mut().events)
     }
 
-    pub fn on_screen(&self, app: &aqua::UiApp) -> Vec<Rc<PaintedRow>> {
-        let state = self.0.borrow();
-        state
-            .painted
+    pub fn on_screen(&self, app: &aqua::UiApp, conversation: &Conversation) -> Vec<Rc<PaintedRow>> {
+        let mut state = self.0.borrow_mut();
+        state.sync_keys(conversation.rows_epoch(), &conversation.rows);
+        let ObservationState {
+            painted,
+            key_hashes,
+            current_versions,
+            ..
+        } = &mut *state;
+        painted
             .iter()
             .filter(|(key, painted)| {
                 painted.snapshot.active.get()
-                    && state.current_versions.get(*key) == Some(&painted.snapshot.version)
+                    && current_versions.get(*key) == Some(&painted.snapshot.version)
             })
             .filter_map(|(key, painted)| {
-                let node = app.tree().last_node_with_key(*state.key_hashes.get(key)?)?;
+                let hash = *key_hashes
+                    .entry(key.clone())
+                    .or_insert_with(|| row_key_hash(key));
+                let node = app.tree().last_node_with_key(hash)?;
                 let bounds = app.tree().pre_transform_rect(node)?;
+                let bounds = aqua_core::Rect {
+                    h: (bounds.h - painted.snapshot.end).max(0.0),
+                    ..bounds
+                };
                 Some(Rc::new(PaintedRow {
                     bounds,
                     ..PaintedRow::clone(painted)
@@ -442,9 +456,23 @@ enum ReadProof {
         std::rc::Weak<RefCell<crate::conversation::stored::StoredConversation>>,
         Box<crate::conversation::stored::StoredProof>,
     ),
+    Row,
 }
 
+fn is_last_row_for_item(conversation: &Conversation, row: &Row, item: &artisan_api::Item) -> bool {
+    conversation.row_position(&row.key()).is_some_and(|index| {
+        !conversation.rows[index + 1..]
+            .iter()
+            .any(|(later, _)| later.last_anchor() == Some(&item.id))
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "verifying a painted row snapshot against its conversation, presentation scope, and proof"
+)]
 fn prepared_snapshot(
+    conversation: &Conversation,
     row: &Row,
     item: &artisan_api::Item,
     snapshot: &RowSnapshot,
@@ -462,30 +490,33 @@ fn prepared_snapshot(
     {
         return false;
     }
-    let ReadProof::Inline(proof) = proof else {
-        let ReadProof::Stored(owner, proof) = proof else {
-            return false;
-        };
-        return owner
+    match proof {
+        ReadProof::Stored(owner, proof) => owner
             .upgrade()
-            .is_some_and(|owner| proof.accepts(&owner.borrow(), scope, row, item));
-    };
-    let Some(source) = snapshot.source.as_deref() else {
-        return false;
-    };
-    snapshot.active.get()
-        && snapshot
-            .reveal_ready
-            .as_ref()
-            .is_none_or(|ready| ready.get())
-        && matches!(row.semantic(), Row::Text { id, slot: Slot::Prose, .. } if *id == item.id)
-        && snapshot.item_seq == Some(item.seq)
-        && (if snapshot.live.is_some() {
+            .is_some_and(|owner| proof.accepts(&owner.borrow(), scope, row, item)),
+        ReadProof::Inline(proof) => {
+            let Some(source) = snapshot.source.as_deref() else {
+                return false;
+            };
+            matches!(row.semantic(), Row::Text { id, slot: Slot::Prose, .. } if *id == item.id)
+                && (if snapshot.live.is_some() {
+                    live_current
+                } else {
+                    matches!(&item.kind, artisan_api::ItemKind::AssistantMessage { text: artisan_api::TextContent::Inline(text), .. } if text == source)
+                })
+                && markdown.accepts_projected(scope, proof, source)
+        }
+        ReadProof::Row => {
             live_current
-        } else {
-            matches!(&item.kind, artisan_api::ItemKind::AssistantMessage { text: artisan_api::TextContent::Inline(text), .. } if text == source)
-        })
-        && markdown.accepts_projected(scope, proof, source)
+                && !matches!(
+                    row.semantic(),
+                    Row::Text { slot, .. }
+                        if matches!(slot, Slot::Prose)
+                            || matches!(slot.text(item), Some(artisan_api::TextContent::Stored(_)))
+                )
+                && is_last_row_for_item(conversation, row, item)
+        }
+    }
 }
 
 impl PaintedRow {
@@ -514,7 +545,7 @@ impl PaintedRow {
         let proof = match (stored, inline) {
             (Some((owner, proof)), _) => ReadProof::Stored(owner, Box::new(proof)),
             (None, Some(proof)) => ReadProof::Inline(proof),
-            (None, None) => return None,
+            (None, None) => ReadProof::Row,
         };
         let key = self.snapshot.row.key();
         let (row, version) = conversation.rows.get(conversation.row_position(&key)?)?;
@@ -529,6 +560,7 @@ impl PaintedRow {
         let candidate =
             crate::conversation::read::capture(conversation, core, row, |row, item| {
                 prepared_snapshot(
+                    conversation,
                     row,
                     item,
                     &self.snapshot,
@@ -575,6 +607,7 @@ impl ObservedRead {
             .is_none_or(|live| live.complete(conversation, core));
         crate::conversation::read::acknowledge(&self.candidate, conversation, core, |row, item| {
             prepared_snapshot(
+                conversation,
                 row,
                 item,
                 &self.snapshot,

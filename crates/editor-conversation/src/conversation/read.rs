@@ -28,9 +28,7 @@ pub fn evidence(
     row: &Row,
     prepared: impl FnOnce(&Row, &Item) -> bool,
 ) -> Option<Seq> {
-    let Row::Text { id, .. } = row.semantic() else {
-        return None;
-    };
+    let id = row.last_anchor()?;
     let item = conversation.view.as_ref()?.item(id)?;
     if !prepared(row, item) {
         return None;

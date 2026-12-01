@@ -128,7 +128,7 @@ pub(crate) fn row_frame(
     content: Option<Element>,
     theme: &ArtisanTheme,
 ) -> Element {
-    row_frame_with_body_observer(model, disclosure, held, content, theme, None)
+    row_frame_with_body_observer(model, disclosure, held, content, theme, None, None)
 }
 
 fn row_frame_with_body_observer(
@@ -138,6 +138,7 @@ fn row_frame_with_body_observer(
     content: Option<Element>,
     theme: &ArtisanTheme,
     body_observer: Option<Rc<dyn Fn(aqua_core::Rect)>>,
+    painted: Option<Rc<dyn Fn(aqua_core::Rect)>>,
 ) -> Element {
     let gap = disclosure.gap.unwrap_or(model.gap);
     let deferred = disclosure.clip.is_none() && disclosure.fraction.is_none() && disclosure.hidden;
@@ -206,24 +207,15 @@ fn row_frame_with_body_observer(
     }
     column = column.child(spacer(tail));
     if let Some(observer) = body_observer {
-        column = column.child(
-            aqua_ui::element::Canvas::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-                .on_observe(move |tree, node| {
-                    if let Some(bounds) = tree.pre_transform_rect(node) {
-                        observer(bounds);
-                    }
-                })
-                .build()
-                .exclude_from_hit_testing(),
-        );
+        column = column.child(bounds_probe(observer));
     }
     let mut body = UiBox::new()
         .layout("column")
         .width(Length::Pct(100.0))
         .child(column.build());
+    if let Some(painted) = painted {
+        body = body.child(bounds_probe(painted));
+    }
     if let Some(clip) = disclosure.clip {
         body = body.height(clip.height).clip(true).opacity(clip.opacity);
     } else if held || deferred {
@@ -237,6 +229,20 @@ fn row_frame_with_body_observer(
         .build()
 }
 
+fn bounds_probe(observer: Rc<dyn Fn(aqua_core::Rect)>) -> Element {
+    aqua_ui::element::Canvas::new()
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_observe(move |tree, node| {
+            if let Some(bounds) = tree.pre_transform_rect(node) {
+                observer(bounds);
+            }
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
 fn measured_row_frame(
     model: &RowModel,
     disclosure: RowDisclosure,
@@ -246,24 +252,15 @@ fn measured_row_frame(
     body_observer: Rc<dyn Fn(aqua_core::Rect)>,
     painted: Rc<dyn Fn(aqua_core::Rect)>,
 ) -> Element {
-    let frame =
-        row_frame_with_body_observer(model, disclosure, held, content, theme, Some(body_observer));
-    let probe = aqua_ui::element::Canvas::new()
-        .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .on_observe(move |tree, node| {
-            if let Some(bounds) = tree.pre_transform_rect(node) {
-                painted(bounds);
-            }
-        })
-        .build()
-        .exclude_from_hit_testing();
-    UiBox::new()
-        .width(Length::Pct(100.0))
-        .child(frame)
-        .child(probe)
-        .build()
+    row_frame_with_body_observer(
+        model,
+        disclosure,
+        held,
+        content,
+        theme,
+        Some(body_observer),
+        Some(painted),
+    )
 }
 
 pub const TRANSCRIPT_FRAME: &str = "conversation-transcript-frame";
