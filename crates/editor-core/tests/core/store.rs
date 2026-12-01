@@ -372,3 +372,40 @@ fn turning_the_relay_off_disconnects_relayed_forges_until_it_is_turned_back_on()
         core.host(host).is_some_and(editor_core::HostData::is_live)
     });
 }
+
+#[test]
+fn a_relayed_forge_whose_key_changed_is_refused_instead_of_reconnected() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    test_support::editor::core::change_machine_key(
+        &stubbed.core,
+        &stubbed.host,
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    );
+    stubbed.core.account_mut().set_relay_enabled(false);
+    stubbed.settle("the relayed Forge to disconnect", |core, host| {
+        core.host(host).is_none()
+    });
+    stubbed.core.account_mut().refresh();
+    stubbed.settle("the account to list the new key", |core, host| {
+        core.account().profile().is_some_and(|profile| {
+            profile.machines.iter().any(|machine| {
+                machine.id == host.0
+                    && machine.public_key.x == "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+            })
+        })
+    });
+    stubbed.core.account_mut().set_relay_enabled(true);
+    stubbed.settle("the changed key to be refused", |core, _| {
+        core.account()
+            .last_error()
+            .is_some_and(|problem| problem.headline().contains("key changed"))
+    });
+    assert!(
+        stubbed.core.host(&stubbed.host).is_none()
+            && !stubbed.core.machine_connecting(&stubbed.host.0),
+        "the Editor dialed a Forge whose key no longer matches the one it pinned"
+    );
+}

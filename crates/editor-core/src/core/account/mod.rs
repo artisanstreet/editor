@@ -16,7 +16,7 @@ use artisan_account::network::{
 pub use enrollment::LocalForge;
 use enrollment::{AeBinding, BindForgeError};
 use serde::{Deserialize, Serialize};
-use std::{num::NonZeroUsize, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 
 const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
@@ -156,6 +156,16 @@ struct AccountFile {
     profile: Option<AccountProfile>,
     #[serde(default = "relay_on_by_default")]
     relay_enabled: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    machine_keys: BTreeMap<String, String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("machine {machine} presented key {presented}, not the key {pinned} this Editor first saw")]
+pub(crate) struct MachineKeyChanged {
+    machine: String,
+    pinned: String,
+    presented: String,
 }
 
 impl Default for AccountFile {
@@ -165,6 +175,7 @@ impl Default for AccountFile {
             session_token: None,
             profile: None,
             relay_enabled: true,
+            machine_keys: BTreeMap::new(),
         }
     }
 }
@@ -226,6 +237,7 @@ pub struct Account {
     last_error: Option<crate::core::Problem>,
     relay_enabled: bool,
     relay_quota: Option<RelayQuota>,
+    machine_keys: BTreeMap<String, String>,
     delivery: Delivery<Message>,
     sign_in: Option<AbortOnDropHandle<()>>,
     sync: Option<AbortOnDropHandle<()>>,
@@ -303,6 +315,7 @@ impl Account {
             last_error: None,
             relay_enabled: stored.relay_enabled,
             relay_quota: None,
+            machine_keys: stored.machine_keys,
             delivery: Delivery::with_order(
                 NonZeroUsize::new(64)
                     .expect("invariant: the account delivery capacity is non-zero"),
@@ -403,6 +416,28 @@ impl Account {
     pub fn relay_quota(&self) -> Option<&RelayQuota> {
         self.relay_quota.as_ref()
     }
+    pub(crate) fn pin_machine_key(
+        &mut self,
+        machine: &str,
+        presented: &str,
+    ) -> Result<(), MachineKeyChanged> {
+        match self.machine_keys.get(machine) {
+            Some(pinned) if pinned == presented => Ok(()),
+            Some(pinned) => Err(MachineKeyChanged {
+                machine: machine.to_owned(),
+                pinned: pinned.clone(),
+                presented: presented.to_owned(),
+            }),
+            None => {
+                self.machine_keys
+                    .insert(machine.to_owned(), presented.to_owned());
+                if let Err(error) = self.persist() {
+                    self.report("Couldn't save this computer's key on this device.", &error);
+                }
+                Ok(())
+            }
+        }
+    }
     fn persist(&self) -> Result<(), config_file::WriteConfigError> {
         config_file::write(
             &self.files.dir.join("account.json"),
@@ -411,6 +446,7 @@ impl Account {
                 session_token: self.session.as_ref().map(|token| token.as_str().to_owned()),
                 profile: self.profile().cloned(),
                 relay_enabled: self.relay_enabled,
+                machine_keys: self.machine_keys.clone(),
             },
         )
     }

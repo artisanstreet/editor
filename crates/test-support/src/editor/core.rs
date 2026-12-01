@@ -1,5 +1,6 @@
 use super::account::{
-    ScriptedAe, StubRelay, account_url, add_machine, machine, open_account, unenrolled_ae,
+    ScriptedAe, StubRelay, account_url, add_machine, machine, open_account, present_machine_key,
+    unenrolled_ae,
 };
 use super::forge::StubForge;
 use editor_core::{
@@ -105,6 +106,15 @@ fn client(core: &Core, config: &HostConfig) -> ForgeClient {
         .expect("invariant: a component-test Core has an identity");
     ForgeClient::new(&config.address, &config.fingerprint, identity)
         .unwrap_or_else(|error| panic!("build a client for host {}: {error:#}", config.id))
+}
+
+pub fn change_machine_key(core: &Core, id: &HostId, key: &str) {
+    let account = &core
+        .account()
+        .profile()
+        .expect("invariant: a component-test Core is signed in")
+        .account_id;
+    present_machine_key(account, &id.0, key);
 }
 
 pub fn connect(core: &mut Core, config: &HostConfig) {

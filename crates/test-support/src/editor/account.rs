@@ -276,6 +276,23 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
     profile
 }
 
+pub(crate) fn present_machine_key(account_id: &str, machine_id: &str, key: &str) {
+    let mut sessions = sessions();
+    let machine = sessions
+        .get_mut(account_id)
+        .and_then(|session| {
+            session
+                .profile
+                .machines
+                .iter_mut()
+                .find(|machine| machine.id == machine_id)
+        })
+        .unwrap_or_else(|| {
+            panic!("invariant: the fixture listed machine {machine_id} for account {account_id}")
+        });
+    key.clone_into(&mut machine.public_key.x);
+}
+
 pub(crate) fn add_machine(account_id: &str, entry: MachineEntry, client: ForgeClient) {
     let mut sessions = sessions();
     let session = sessions
