@@ -195,6 +195,136 @@ fn a_wsl_forge_that_cannot_be_reached_offers_to_start_it() {
             "{expected:?} in {texts:?}"
         );
     }
+    assert!(
+        texts
+            .iter()
+            .all(|text| !text.contains("taking more time than expected")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn starting_stopped_wsl_clears_stale_unreachable_and_does_not_claim_forge_is_stopped() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_core(directory.path());
+    let config = HostConfig {
+        id: HostId("wsl-stopped".into()),
+        name: "Forge".into(),
+        address: forge_that_drops_every_connection(),
+        fingerprint: "00".repeat(32),
+        kind: HostKind::Remote,
+    };
+    connect(&mut core, &config);
+    test_support::wait::wait_until("the host goes offline", Duration::from_secs(20), || {
+        core.drain_with(|_, _| {});
+        matches!(
+            core.host(&config.id).unwrap().status,
+            ConnectionStatus::Offline { .. }
+        )
+    });
+    core.host_mut(&config.id).unwrap().wsl = Some(WslStatus {
+        distro: "Ubuntu".into(),
+        running: false,
+        starting: false,
+        error: None,
+    });
+    let theme = ArtisanTheme::resolved();
+    let mut presenter = ConnectionPresenter::default();
+    let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
+    let clock = manual.clock();
+    assert!(
+        presenter
+            .build(core.host(&config.id).unwrap(), &theme, &clock, true)
+            .is_some()
+    );
+    manual.advance(Duration::from_secs(6));
+    let status = presenter
+        .build(core.host(&config.id).unwrap(), &theme, &clock, true)
+        .expect("stopped WSL has a status");
+    let mut app = test_support::editor::ui::mounted(900.0, 700.0, status);
+    let texts = test_support::editor::ui::painted_texts(&app);
+    assert!(
+        texts
+            .iter()
+            .any(|text| { text == "WSL isn't running, so Forge in Ubuntu can't be reached." }),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|text| text == "Start Ubuntu"), "{texts:?}");
+    test_support::editor::ui::click(&mut app, "start-wsl-forge");
+    presenter.dispatch(&mut core);
+    let host = core.host_mut(&config.id).unwrap();
+    host.status = ConnectionStatus::Reconnecting { attempt: 1 };
+    host.wsl = Some(WslStatus {
+        distro: "Ubuntu".into(),
+        running: true,
+        starting: false,
+        error: None,
+    });
+    let status = presenter
+        .build(core.host(&config.id).unwrap(), &theme, &clock, true)
+        .expect("reconnecting host has a status");
+    let after = test_support::editor::ui::painted_texts(&test_support::editor::ui::mounted(
+        900.0, 700.0, status,
+    ));
+    assert!(
+        after
+            .iter()
+            .any(|text| text.ends_with("Connecting to Artisan Forge…")),
+        "{after:?}"
+    );
+    assert!(
+        after
+            .iter()
+            .all(|text| !text.contains("isn't running") && text != "Start Forge"),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn connecting_to_forge_fills_the_window_with_the_wordmark_centred() {
+    let forge = forge_that_never_answers();
+    let config = HostConfig {
+        id: HostId("full-screen-connect".into()),
+        name: "Forge".into(),
+        address: forge.address().to_owned(),
+        fingerprint: forge.fingerprint().to_owned(),
+        kind: HostKind::Remote,
+    };
+    let host = config.id.clone();
+    let mut opened = ThreadShell::open_on(config, "first-thread", Motion::Reduced);
+    opened.shell.core.navigate(Screen::NewThread {
+        host,
+        project: None,
+    });
+    let window = opened.window("connecting-screen");
+    let element = RootViews::default()
+        .build(&mut opened.shell, &mut opened.resources.ui, &window)
+        .expect("build the shell");
+    let ui = &mut opened.resources.ui;
+    ui.mount(|_| element).expect("mount the shell");
+    ui.build_frame().expect("lay out the shell");
+    assert!(
+        ui.find_debug_selector("connection-screen").is_some(),
+        "connecting screen renders full-screen"
+    );
+    assert!(
+        ui.find_debug_selector("artisan-thread-sheet").is_none(),
+        "connecting screen is not inside the workspace card"
+    );
+    assert!(
+        ui.find_debug_selector("artisan-sidebar-wordmark").is_none(),
+        "connecting screen hides the sidebar"
+    );
+    let mark = ui
+        .find_debug_selector("forge-connecting")
+        .expect("Artisan wordmark is mounted");
+    let rect = ui.tree().rect(mark).expect("wordmark has layout bounds");
+    let centre = f64::from(rect.x + rect.w / 2.0);
+    let window_centre = window.inner_size.width / 2.0;
+    assert!(
+        (centre - window_centre).abs() <= 1.0,
+        "wordmark centre {centre} should match the window centre {window_centre}"
+    );
 }
 
 const LOST: &str = "Lost the connection to Forge. Reconnecting…";

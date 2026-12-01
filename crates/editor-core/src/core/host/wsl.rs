@@ -157,6 +157,10 @@ impl HostData {
         wsl.starting = true;
         wsl.error = None;
         let distro = wsl.distro.clone();
+        if self.wsl_target == WslTarget::Default {
+            self.wsl_target = WslTarget::Distro(distro.clone());
+        }
+        self.keep_wsl_awake();
         self.pending_events.push(HostEvent::Changed);
         let sender = self.delivery.sender().map(HostMessage::completion);
         let task = crate::core::runtime::runtime().spawn(async move {
@@ -181,14 +185,12 @@ impl HostData {
             });
         }
         if let Some(error) = &failure {
+            self.wsl_awake = None;
             tracing::warn!(
                 distro,
                 "couldn't start Forge in WSL: {}",
                 ::diagnostics::chain(&error)
             );
-        }
-        if self.wsl_target == WslTarget::Default {
-            self.wsl_target = WslTarget::Distro(distro.to_owned());
         }
         self.retry_now();
         self.probe_wsl();

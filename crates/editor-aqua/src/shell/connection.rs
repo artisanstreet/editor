@@ -93,6 +93,7 @@ impl WordmarkLoader {
             })
             .build()
             .with_key(key)
+            .debug_selector(key)
             .role(Role::ProgressIndicator)
             .aria_label("Loading")
     }
@@ -178,7 +179,7 @@ impl ConnectionPresenter {
             .is_some_and(|failure| failure.fault == Some(ForgeFault::Unreachable));
         match &host.wsl {
             Some(wsl) if !wsl.running => Diagnosis::WslStopped(wsl),
-            Some(wsl) if unreachable => Diagnosis::ForgeStopped(wsl),
+            Some(wsl) if wsl.starting || unreachable => Diagnosis::ForgeStopped(wsl),
             Some(_) | None => Diagnosis::Waiting,
         }
     }
@@ -231,18 +232,20 @@ impl ConnectionPresenter {
             .build(theme, clock, reduced_motion, "forge-connecting")
     }
 
-    pub fn dispatch(&self, core: &mut Core) {
+    pub fn dispatch(&mut self, core: &mut Core) {
         for (id, instance, command) in std::mem::take(&mut *self.commands.borrow_mut()) {
             if self.host.as_ref() != Some(&(id.clone(), instance)) {
                 continue;
             }
             match command {
                 Command::StartWsl => {
+                    self.last_failure = None;
                     if let Some(host) = core.host_mut_if_instance(&id, instance) {
                         host.start_wsl();
                     }
                 }
                 Command::RetryNow => {
+                    self.last_failure = None;
                     if let Some(host) = core.host_if_instance(&id, instance) {
                         host.retry_now();
                     }
@@ -384,19 +387,19 @@ impl ConnectionPresenter {
                 )),
                 Diagnosis::Waiting => None,
             };
-            let (detail, action) = if let Some((wsl, detail, label)) = stopped {
+            let (message, action) = if let Some((wsl, detail, button_label)) = stopped {
                 let action = command_button(
                     "start-wsl-forge",
                     theme,
                     ButtonTone::Primary,
-                    label,
+                    button_label,
                     &self.commands,
                     &identity,
                     Command::StartWsl,
                 )
                 .disabled(wsl.starting)
                 .build();
-                (detail, vec![action])
+                (label(theme, &detail, theme.colors.text_muted), vec![action])
             } else {
                 let unresponsive = self
                     .last_failure
@@ -433,21 +436,8 @@ impl ConnectionPresenter {
                         .build(),
                     ]
                 });
-                (detail.to_owned(), actions.unwrap_or_default())
+                (taking_longer(theme, detail), actions.unwrap_or_default())
             };
-            let first = "This is taking more time than expected…";
-            let typography = TextRole::Label.style(theme);
-            let color = theme.colors.text_muted.to_reference_text_color();
-            let color = [
-                color.hue_degrees,
-                color.saturation,
-                color.lightness,
-                color.alpha,
-            ];
-            let spans = vec![
-                StyledSpan::new(first, TextRole::LabelStrong.style(theme)).hsl_color(color),
-                StyledSpan::new(format!(" {detail}"), typography).hsl_color(color),
-            ];
             let mut line = Container::column()
                 .spaced(Space::S12)
                 .style(
@@ -455,7 +445,7 @@ impl ConnectionPresenter {
                         .align(AlignItems::CENTER)
                         .max_width(Length::Px(TEXT_WIDTH)),
                 )
-                .child(Text::new(format!("{first} {detail}")).spans(spans).build());
+                .child(message);
             if let Some(error) = host.wsl.as_ref().and_then(|wsl| wsl.error.as_ref()) {
                 line = line.child(
                     crate::ui::kit::ProblemNotice::new("wsl-start-problem", *theme, error).build(),
@@ -509,6 +499,22 @@ impl ConnectionPresenter {
                         && now < since + REASSURANCE_DELAY + REASSURANCE_FADE
                 }))
     }
+}
+
+fn taking_longer(theme: &ArtisanTheme, detail: &str) -> Element {
+    let first = "This is taking more time than expected…";
+    let color = theme.colors.text_muted.to_reference_text_color();
+    let color = [
+        color.hue_degrees,
+        color.saturation,
+        color.lightness,
+        color.alpha,
+    ];
+    let spans = vec![
+        StyledSpan::new(first, TextRole::LabelStrong.style(theme)).hsl_color(color),
+        StyledSpan::new(format!(" {detail}"), TextRole::Label.style(theme)).hsl_color(color),
+    ];
+    Text::new(format!("{first} {detail}")).spans(spans).build()
 }
 
 fn label(theme: &ArtisanTheme, value: &str, ink: crate::ui::theme::Oklch) -> Element {

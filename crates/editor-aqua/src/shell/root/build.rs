@@ -8,6 +8,11 @@ use aqua::{AppCtx, UiApp};
 use aqua_ui::element::Element;
 use std::rc::Rc;
 
+enum Center {
+    Workspace(Element),
+    Connection(Element),
+}
+
 impl RootViews {
     #[expect(
         clippy::too_many_lines,
@@ -90,16 +95,18 @@ impl RootViews {
         };
         let mut connection_held = false;
         let center = match &screen {
-            Screen::Home => workspace.home_view(&shell.core, &theme),
-            Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
-            Screen::Usage => workspace.usage_view(&shell.core, &theme),
+            Screen::Home => Center::Workspace(workspace.home_view(&shell.core, &theme)),
+            Screen::Marketplace => {
+                Center::Workspace(workspace.marketplace_view(&shell.core, &theme))
+            }
+            Screen::Usage => Center::Workspace(workspace.usage_view(&shell.core, &theme)),
             Screen::Thread { .. } => {
                 workspace.conversation.sync_screen(&mut shell.core);
                 if reduced {
                     workspace.conversation.skip_reveal();
                 }
                 if workspace.conversation.host_is_current(&shell.core) {
-                    self.thread_content(
+                    Center::Workspace(self.thread_content(
                         workspace,
                         &shell.core,
                         ui,
@@ -113,22 +120,38 @@ impl RootViews {
                             now,
                             transcript_only: false,
                         },
-                    )?
+                    )?)
                 } else {
                     self.transcript.replace_rows(None);
-                    if let Screen::Thread { host, thread } = &screen {
-                        self.connection
-                            .hold(Some(crate::shell::connection::Owner::Thread(
-                                host.clone(),
-                                thread.clone(),
-                            )));
-                    }
                     connection_held = true;
-                    view::centered_conversation(self.connection.waiting(
-                        &theme,
-                        shell.core.clock(),
-                        reduced,
-                    ))
+                    let status = match &screen {
+                        Screen::Thread { host, thread } => {
+                            self.connection
+                                .hold(Some(crate::shell::connection::Owner::Thread(
+                                    host.clone(),
+                                    thread.clone(),
+                                )));
+                            shell.core.host(host).and_then(|host| {
+                                self.connection
+                                    .build(host, &theme, shell.core.clock(), reduced)
+                            })
+                        }
+                        Screen::Home
+                        | Screen::Marketplace
+                        | Screen::Usage
+                        | Screen::NewThread { .. }
+                        | Screen::Settings(_) => None,
+                    };
+                    status.map_or_else(
+                        || {
+                            Center::Workspace(view::centered_body(self.connection.waiting(
+                                &theme,
+                                shell.core.clock(),
+                                reduced,
+                            )))
+                        },
+                        Center::Connection,
+                    )
                 }
             }
             Screen::NewThread { host, .. } => {
@@ -145,11 +168,11 @@ impl RootViews {
                     self.connection
                         .build(host, &theme, shell.core.clock(), reduced)
                 {
-                    view::centered_conversation(status)
+                    Center::Connection(status)
                 } else {
                     let (questionnaires, attachments) =
                         workspace.composer_content(ui, &theme, reduced)?;
-                    view::new_conversation(
+                    Center::Workspace(view::new_conversation(
                         workspace,
                         &shell.core,
                         &theme,
@@ -171,29 +194,35 @@ impl RootViews {
                             .composer_glide
                             .sky_shown(now)
                             .then_some(&sky),
-                    )?
+                    )?)
                 }
             }
             Screen::Settings(_) => {
                 unreachable!("invariant: the Settings screen is drawn as Home behind its sheet")
             }
         };
-        let center = match &screen {
-            Screen::Thread { .. } => view::under_setting_sky(
-                &theme,
-                Rc::clone(&self.composer_measurement),
-                reduced,
-                self.navigation_views
-                    .composer_glide
-                    .sky_setting(now)
-                    .then_some(&sky),
+        let center = match (&screen, center) {
+            (Screen::Thread { .. }, Center::Workspace(center)) => {
+                Center::Workspace(view::under_setting_sky(
+                    &theme,
+                    Rc::clone(&self.composer_measurement),
+                    reduced,
+                    self.navigation_views
+                        .composer_glide
+                        .sky_setting(now)
+                        .then_some(&sky),
+                    center,
+                ))
+            }
+            (
+                Screen::Thread { .. }
+                | Screen::Home
+                | Screen::NewThread { .. }
+                | Screen::Settings(_)
+                | Screen::Marketplace
+                | Screen::Usage,
                 center,
-            ),
-            Screen::Home
-            | Screen::NewThread { .. }
-            | Screen::Settings(_)
-            | Screen::Marketplace
-            | Screen::Usage => center,
+            ) => center,
         };
         let connection_lost = match &screen {
             Screen::Thread { host, .. } => shell
@@ -442,7 +471,6 @@ impl RootViews {
             }
         };
         aqua_core::checkpoint::reach();
-        let titlebar = shell.titlebar.workspace(&theme, window, strip, None, None);
         let image_preview = self.media_views.image_preview.as_ref().map(|preview| {
             let events = Rc::clone(&self.media_views.preview_actions);
             preview.view.view(
@@ -455,35 +483,43 @@ impl RootViews {
                 }),
             )
         });
-        let body = crate::frame::view::body(
-            &theme,
-            titlebar,
-            self.sidebar_model(&theme, search, tree, account.as_ref(), now),
-            overlay,
-            vec![
-                aqua::ui::Container::row()
-                    .styles([aqua::style::Style::new()
-                        .flex_grow(1.0)
-                        .min_width(aqua::pct(0.0))
-                        .min_height(aqua::pct(0.0))])
-                    .child(
-                        aqua::ui::Container::column()
+        let body = match center {
+            Center::Connection(status) => {
+                view::connection_screen(&theme, shell.titlebar.entry(&theme, window), status)
+            }
+            Center::Workspace(center) => {
+                let titlebar = shell.titlebar.workspace(&theme, window, strip, None, None);
+                crate::frame::view::body(
+                    &theme,
+                    titlebar,
+                    self.sidebar_model(&theme, search, tree, account.as_ref(), now),
+                    overlay,
+                    vec![
+                        aqua::ui::Container::row()
                             .styles([aqua::style::Style::new()
                                 .flex_grow(1.0)
-                                .min_width(aqua::pct(0.0))])
-                            .child(center)
-                            .children(connection_lost)
+                                .min_width(aqua::pct(0.0))
+                                .min_height(aqua::pct(0.0))])
+                            .child(
+                                aqua::ui::Container::column()
+                                    .styles([aqua::style::Style::new()
+                                        .flex_grow(1.0)
+                                        .min_width(aqua::pct(0.0))])
+                                    .child(center)
+                                    .children(connection_lost)
+                                    .build(),
+                            )
+                            .children(overview)
                             .build(),
-                    )
-                    .children(overview)
-                    .build(),
-            ],
-            crate::frame::seam::Seam {
-                motion: Rc::clone(&self.sidebar_views.seam),
-                clock: shell.core.clock().clone(),
-            },
-            reduced,
-        );
+                    ],
+                    crate::frame::seam::Seam {
+                        motion: Rc::clone(&self.sidebar_views.seam),
+                        clock: shell.core.clock().clone(),
+                    },
+                    reduced,
+                )
+            }
+        };
         Ok(view::workspace(
             workspace.selections.key,
             &theme,
