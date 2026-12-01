@@ -282,7 +282,8 @@ pub(crate) async fn pair_this_machine(
     Ok(HostConfig { id, ..config })
 }
 
-const AE_IN_WSL: &str = r#"exec "$HOME/.local/bin/ae" "$@""#;
+const AE_IN_WSL: &str = r#"if [ -x "$HOME/.local/bin/ae" ]; then exec "$HOME/.local/bin/ae" "$@"; else exec ae "$@"; fi"#;
+const KEEP_WSL_AWAKE: &str = "while :; do sleep 3600; done";
 
 fn wsl_exe() -> tokio::process::Command {
     let mut command = tokio::process::Command::new("wsl.exe");
@@ -409,7 +410,7 @@ pub(crate) async fn start_wsl_forge(distro: String) -> Result<(), StartWslForgeE
 pub(crate) fn keep_wsl_awake(distro: &str) -> Result<tokio::process::Child, KeepWslAwakeError> {
     let _runtime = runtime().enter();
     wsl_exe()
-        .args(["-d", distro, "--exec", "sleep", "infinity"])
+        .args(["-d", distro, "--exec", "sh", "-c", KEEP_WSL_AWAKE])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

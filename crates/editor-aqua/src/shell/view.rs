@@ -214,6 +214,41 @@ pub(crate) fn centered_body(content: Element) -> Element {
         .build()
 }
 
+pub(crate) fn connection_screen(
+    theme: &ArtisanTheme,
+    titlebar: Element,
+    content: Element,
+) -> Element {
+    Container::column()
+        .style(
+            frame(theme)
+                .width(Length::Pct(100.0))
+                .height(Length::Pct(100.0)),
+        )
+        .style(TextRole::Label.inherit(theme))
+        .child(titlebar)
+        .child(
+            Container::column()
+                .padded(Space::S24)
+                .style(
+                    Style::new()
+                        .flex_grow(1.0)
+                        .min_height(Length::Pct(0.0))
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER),
+                )
+                .child(content)
+                .child(
+                    Container::new()
+                        .height(crate::shell::layout::TITLEBAR_HEIGHT)
+                        .build(),
+                )
+                .build(),
+        )
+        .build()
+        .debug_selector("connection-screen")
+}
+
 pub(crate) fn conversation_edge_style(edge: crate::ui::scroll_edge::Edge) -> Style {
     let radius = concentric(Radius::Shell.px(), EDGE_INSET);
     let (top, bottom, corners) = match edge {
@@ -314,7 +349,7 @@ pub(crate) fn under_setting_sky(
         .build()
 }
 
-pub(crate) fn centered_conversation(content: Element) -> Element {
+fn centered_conversation(content: Element) -> Element {
     Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
