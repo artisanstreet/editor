@@ -395,7 +395,7 @@ impl Workspace {
         }
     }
 
-    fn reclaim_cancelled(&mut self, host: &crate::core::HostId, item: &artisan_api::Item) {
+    fn reclaim_cancelled(&mut self, host: &crate::core::HostData, item: &artisan_api::Item) {
         if let Some(owner) = &self.composer
             && owner
                 .controller
@@ -448,7 +448,7 @@ impl Workspace {
                             self.notifications.sync_connection(host);
                             effects.badge = Some(Self::attention(core));
                         }
-                        HostEvent::Item(item) => self.reclaim_cancelled(id, item),
+                        HostEvent::Item(item) => self.reclaim_cancelled(host, item),
                         HostEvent::ImagesChanged
                         | HostEvent::EngineInstall { .. }
                         | HostEvent::ThreadSummaryChanged { .. }

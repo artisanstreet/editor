@@ -123,6 +123,44 @@ fn stop_ends_the_turn_and_continue_picks_the_work_back_up() {
 }
 
 #[test]
+fn stopping_returns_a_queued_message_to_the_composer_instead_of_dropping_it() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "stop-with-queued-message")
+        .thread("thread-a", "Parser")
+        .open(Opening::Thread("thread-a"));
+    editor.click(Role::TextInput, COMPOSER);
+    editor.type_text("Refactor the parser");
+    editor.press(Key::Named(NamedKey::Enter), Modifiers::NONE);
+    editor.settle("the turn to start", |view| {
+        view.find(Role::Button, "Stop").is_some()
+    });
+    editor.type_text("Also rename the module");
+    editor.press(Key::Named(NamedKey::Enter), Modifiers::NONE);
+    editor.settle(
+        "Claude to work with the second message still unread",
+        |view| {
+            view.shows("Reading the parser before changing it.")
+                && view
+                    .find(Role::TextInput, COMPOSER)
+                    .is_some_and(|composer| composer.value.as_deref().is_none_or(str::is_empty))
+        },
+    );
+    editor.click(Role::Button, "Stop");
+    editor.settle("the queued message to come back", |view| {
+        view.shows("Stopped after")
+            && view.shows("Not sent")
+            && view
+                .find(Role::TextInput, COMPOSER)
+                .is_some_and(|composer| composer.value.as_deref() == Some("Also rename the module"))
+            && view.find(Role::Button, "Send message").is_some()
+    });
+    assert_eq!(
+        editor.engine().launches(),
+        1,
+        "stopping with a queued message runs no further turn"
+    );
+}
+
+#[test]
 fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
     let mut editor = Scenario::replaying(EngineId::OpenCode, "permission")
         .thread("thread-a", "Echo")

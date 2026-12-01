@@ -801,18 +801,40 @@ fn typing_after_sending_while_an_image_uploads_keeps_the_message_unsent() {
     );
 }
 
+const STOPPED_RUN_CUTOFF: u64 = 5;
+
+fn stopped_run(forge: &mut test_support::editor::core::StubbedHost) {
+    forge.forge.publish(artisan_api::Event::Run {
+        run: artisan_api::Run {
+            config: None,
+            id: artisan_api::RunId("run".into()),
+            thread_id: ThreadId("chat".into()),
+            engine: artisan_api::EngineId::Claude,
+            model: None,
+            input_cutoff: STOPPED_RUN_CUTOFF,
+            state: artisan_api::RunState::Running,
+            usage: artisan_api::Usage::default(),
+            session_id: None,
+            seq: 6,
+            started_at: 1,
+            continuation: None,
+        },
+    });
+    forge.apply_published();
+}
+
 fn cancelled_user_item(
     id: &str,
-    thread: &str,
+    position: u64,
     text: &str,
     images: Vec<artisan_api::BlobHash>,
 ) -> artisan_api::Item {
     artisan_api::Item {
         id: artisan_api::ItemId(id.to_owned()),
-        thread_id: ThreadId(thread.to_owned()),
+        thread_id: ThreadId("chat".to_owned()),
         run_id: None,
         parent_id: None,
-        position: 1,
+        position,
         status: artisan_api::Status::Cancelled,
         kind: artisan_api::ItemKind::UserMessage {
             text: artisan_api::TextContent::Inline(text.to_owned()),
@@ -828,27 +850,33 @@ fn cancelled_user_item(
 }
 
 #[test]
-fn stop_reclaims_undelivered_cancelled_message_and_images_into_empty_composer() {
+fn stop_reclaims_queued_cancelled_messages_and_images_into_empty_composer() {
     use artisan_api::BlobHash;
     let (mut forge, mut sessions, _directory) = chat_host();
     let mut composer = super::Composer::new(&forge.core, &mut sessions, chat_target(&forge));
     load_chat_draft(&mut forge, &mut composer);
+    stopped_run(&mut forge);
     let host_id = forge.host.clone();
 
-    let item = cancelled_user_item(
+    let queued = cancelled_user_item(
         "m1",
-        "chat",
+        STOPPED_RUN_CUTOFF + 1,
         "This should be Add new...",
         vec![BlobHash("a".repeat(64))],
     );
+    let host = forge.core.host(&host_id).unwrap();
     assert!(
-        !composer.reclaim_cancelled_item(&host_id, &item),
+        !composer.reclaim_cancelled_item(host, &queued),
         "without a stop, cancelled items are not reclaimed"
     );
 
-    let host = forge.core.host(&host_id).unwrap();
     assert!(composer.stop(host).is_some());
-    assert!(composer.reclaim_cancelled_item(&host_id, &item));
+    let opening = cancelled_user_item("m0", STOPPED_RUN_CUTOFF, "Refactor the parser", vec![]);
+    assert!(
+        !composer.reclaim_cancelled_item(host, &opening),
+        "the stopped run's own input is left for Continue to send again"
+    );
+    assert!(composer.reclaim_cancelled_item(host, &queued));
     assert_eq!(composer.editor.borrow().text(), "This should be Add new...");
     assert_eq!(
         composer
@@ -858,12 +886,12 @@ fn stop_reclaims_undelivered_cancelled_message_and_images_into_empty_composer() 
         Some(vec![BlobHash("a".repeat(64))])
     );
     assert!(
-        !composer.reclaim_cancelled_item(&host_id, &item),
+        !composer.reclaim_cancelled_item(host, &queued),
         "duplicate cancelled item events are ignored"
     );
 
-    let second = cancelled_user_item("m2", "chat", "also fix spacing", vec![]);
-    assert!(composer.reclaim_cancelled_item(&host_id, &second));
+    let second = cancelled_user_item("m2", STOPPED_RUN_CUTOFF + 2, "also fix spacing", vec![]);
+    assert!(composer.reclaim_cancelled_item(host, &second));
     assert_eq!(
         composer.editor.borrow().text(),
         "This should be Add new...\n\nalso fix spacing"
@@ -875,25 +903,25 @@ fn stop_does_not_overwrite_existing_or_new_draft_when_reclaiming() {
     let (mut forge, mut sessions, _directory) = chat_host();
     let mut composer = super::Composer::new(&forge.core, &mut sessions, chat_target(&forge));
     load_chat_draft(&mut forge, &mut composer);
+    stopped_run(&mut forge);
     let host_id = forge.host.clone();
+    let host = forge.core.host(&host_id).unwrap();
 
     composer.editor.borrow_mut().set_text("already typing");
-    let host = forge.core.host(&host_id).unwrap();
     assert!(composer.stop(host).is_some());
-    let item = cancelled_user_item("m1", "chat", "cancelled text", vec![]);
-    assert!(!composer.reclaim_cancelled_item(&host_id, &item));
+    let item = cancelled_user_item("m1", STOPPED_RUN_CUTOFF + 1, "cancelled text", vec![]);
+    assert!(!composer.reclaim_cancelled_item(host, &item));
     assert_eq!(composer.editor.borrow().text(), "already typing");
 
     composer.editor.borrow_mut().set_text("");
     composer.edited();
     composer.cancelling = false;
-    let host = forge.core.host(&host_id).unwrap();
     assert!(composer.stop(host).is_some());
     composer
         .editor
         .borrow_mut()
         .set_text("typed while stopping");
     composer.edited();
-    assert!(!composer.reclaim_cancelled_item(&host_id, &item));
+    assert!(!composer.reclaim_cancelled_item(host, &item));
     assert_eq!(composer.editor.borrow().text(), "typed while stopping");
 }

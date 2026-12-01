@@ -840,7 +840,7 @@ impl Composer {
                 .is_some_and(|text| !text.is_empty())
     }
 
-    pub fn reclaim_cancelled_item(&mut self, host: &HostId, item: &Item) -> bool {
+    pub fn reclaim_cancelled_item(&mut self, host: &HostData, item: &Item) -> bool {
         let ComposerTarget::Thread {
             host: target_host,
             thread,
@@ -848,8 +848,13 @@ impl Composer {
         else {
             return false;
         };
-        if target_host != host
+        let queued_behind_stopped_run = host
+            .runs
+            .get(thread)
+            .is_some_and(|run| item.position > run.input_cutoff);
+        if *target_host != host.id
             || item.thread_id != *thread
+            || !queued_behind_stopped_run
             || item.parent_id.is_some()
             || item.status != Status::Cancelled
             || item.id.as_str().starts_with("answer-")
