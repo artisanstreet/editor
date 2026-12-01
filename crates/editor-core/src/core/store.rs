@@ -656,15 +656,14 @@ impl Core {
             .iter()
             .find(|config| config.id == *id)
             .cloned();
-        let paired_directly = saved
-            .as_ref()
-            .is_some_and(|config| matches!(config.kind, HostKind::Local | HostKind::Wsl { .. }));
         let reading = self.account.reading_local_forge();
-        if reading && !paired_directly {
+        if reading && !self.paired_directly(id) {
             return;
         }
-        let direct = matches!(self.account.local_forge(), LocalForge::Enrolled { machine_id } if machine_id == machine.id)
-            || (reading && paired_directly);
+        let direct = self.dials_directly(id);
+        if !direct && !self.account.relay_enabled() {
+            return;
+        }
         let account_id = profile.account_id.clone();
         let generation = self.dial_generations.entry(id.clone()).or_default();
         *generation += 1;
@@ -784,6 +783,15 @@ impl Core {
         }
         self.events.push(CoreEvent::HostsChanged);
     }
+    fn paired_directly(&self, id: &HostId) -> bool {
+        self.hosts_file.hosts.iter().any(|config| {
+            config.id == *id && matches!(config.kind, HostKind::Local | HostKind::Wsl { .. })
+        })
+    }
+    fn dials_directly(&self, id: &HostId) -> bool {
+        matches!(self.account.local_forge(), LocalForge::Enrolled { machine_id } if machine_id == id.0)
+            || (self.account.reading_local_forge() && self.paired_directly(id))
+    }
     fn drop_hosts(&mut self, ids: &[HostId]) {
         if ids.is_empty() {
             return;
@@ -843,6 +851,7 @@ impl Core {
             | LocalForge::OtherAccount => None,
         };
         let onboarded = self.account.onboarded_machine().map(str::to_owned);
+        let relay_enabled = self.account.relay_enabled();
         let stale: Vec<_> = self
             .hosts
             .keys()
@@ -852,13 +861,23 @@ impl Core {
                     .iter()
                     .any(|machine| machine.id == id.0 && machine.revoked_at.is_some())
                     || (self.relay_configs.contains_key(*id)
-                        && access::live_machine(&profile, &id.0).is_none())
+                        && (!relay_enabled || access::live_machine(&profile, &id.0).is_none()))
             })
             .cloned()
             .collect();
         self.drop_hosts(&stale);
-        self.dials
-            .retain(|id, _| access::live_machine(&profile, &id.0).is_some());
+        let unreachable: Vec<_> = self
+            .dials
+            .keys()
+            .filter(|id| {
+                access::live_machine(&profile, &id.0).is_none()
+                    || (!relay_enabled && !self.dials_directly(id))
+            })
+            .cloned()
+            .collect();
+        for id in &unreachable {
+            self.dials.remove(id);
+        }
         if let Some(machine_id) = local.filter(|_| !reading) {
             self.dial(&HostId(machine_id));
         }

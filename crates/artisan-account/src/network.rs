@@ -112,6 +112,45 @@ pub struct MachineEntry {
     pub last_seen_at: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlanTier {
+    Free,
+    Go,
+    Pro,
+    Ultra,
+}
+
+impl PlanTier {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Free => "Free",
+            Self::Go => "Go",
+            Self::Pro => "Pro",
+            Self::Ultra => "Ultra",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RelayQuota {
+    pub plan: PlanTier,
+    pub period: String,
+    pub bytes_used: u64,
+    pub bytes_limit: u64,
+}
+
+impl RelayQuota {
+    #[must_use]
+    pub fn used_percent(&self) -> u64 {
+        self.bytes_used
+            .saturating_mul(100)
+            .checked_div(self.bytes_limit)
+            .map_or(100, |percent| percent.min(100))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProfile {
     pub account_id: String,
@@ -354,6 +393,11 @@ impl CoreSessionClient {
             .ok_or(NetworkError::NoSession { action })?;
         let finalized: MagicFinalizeResponse = Self::read(response, action).await?;
         Ok((finalized, SessionToken::new(token)))
+    }
+
+    pub async fn relay_quota(&self, session: &SessionToken) -> Result<RelayQuota, NetworkError> {
+        self.get("/v1/relay/quota", Some(session), "load the Relay quota")
+            .await
     }
 
     pub async fn me(&self, session: &SessionToken) -> Result<AccountProfile, NetworkError> {

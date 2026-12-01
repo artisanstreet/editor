@@ -98,6 +98,7 @@ impl SettingsPlatformEffect {
             | ViewAction::SetFrameRate(_)
             | ViewAction::SetVsync(_)
             | ViewAction::SetNotifications(_)
+            | ViewAction::SetRelayEnabled(_)
             | ViewAction::ReloadSettings
             | ViewAction::SetHostSetting(..)
             | ViewAction::RetryHostSetting(_)

@@ -353,3 +353,22 @@ fn settings_edit_the_forge_on_screen_when_the_last_forge_cannot_be_saved() {
         "a failed save of the last Forge must not move Settings to another Forge"
     );
 }
+
+#[test]
+fn turning_the_relay_off_disconnects_relayed_forges_until_it_is_turned_back_on() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    assert!(stubbed.core.machine_uses_relay(&stubbed.host.0));
+
+    stubbed.core.account_mut().set_relay_enabled(false);
+    stubbed.settle("the relayed Forge to disconnect", |core, host| {
+        core.host(host).is_none() && !core.machine_connecting(&host.0)
+    });
+
+    stubbed.core.account_mut().set_relay_enabled(true);
+    stubbed.settle("the Forge to reconnect through the Relay", |core, host| {
+        core.host(host).is_some_and(editor_core::HostData::is_live)
+    });
+}

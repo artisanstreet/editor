@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use artisan_account::network::{
-    AccountProfile, CoreSessionClient, GrantIssueRequest, Jwk, SessionToken,
+    AccountProfile, CoreSessionClient, GrantIssueRequest, Jwk, PlanTier, SessionToken,
 };
 use axum::http::{HeaderMap, StatusCode, Uri, header::AUTHORIZATION};
 use axum::routing::get;
@@ -141,4 +141,32 @@ fn a_logged_grant_never_shows_its_token() {
         serde_json::from_value(serde_json::json!({ "token": "grant-secret-7f3a" })).unwrap();
     let logged = format!("{grant:?}");
     assert!(!logged.contains("grant-secret-7f3a"), "{logged}");
+}
+
+#[tokio::test]
+async fn the_relay_quota_reads_cores_monthly_usage_and_caps_the_share_used() {
+    let router = axum::Router::new().route(
+        "/v1/relay/quota",
+        get(|headers: HeaderMap| async move {
+            assert!(authorized(&headers), "the quota is read with the session");
+            serde_json::json!({
+                "plan": "pro",
+                "period": "2026-11",
+                "bytes_used": 120_000_000_000_u64,
+                "bytes_limit": 107_374_182_400_u64,
+                "bytes_remaining": 0,
+                "resets_at": "2026-12-01T00:00:00.000Z",
+            })
+            .to_string()
+        }),
+    );
+    let server = StubServer::serve(router).await;
+    let quota = CoreSessionClient::new(server.url())
+        .unwrap()
+        .relay_quota(&SessionToken::new("session".into()))
+        .await
+        .unwrap();
+    assert_eq!(quota.plan, PlanTier::Pro);
+    assert_eq!(quota.period, "2026-11");
+    assert_eq!(quota.used_percent(), 100);
 }
