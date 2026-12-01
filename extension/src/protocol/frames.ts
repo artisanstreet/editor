@@ -3,9 +3,9 @@ import { CallError, ErrorKind } from "./call-error.ts";
 
 const kind = <T extends string>(name: T) => Schema.tag(name).pipe(Schema.fromKey("type"));
 
-export const RefusalReason = Schema.Literal("bad_code", "expired_code", "unpaired", "bad_key", "malformed", "outdated");
+export const RefusalReason = Schema.Literal("bad_code", "expired_code", "unpaired", "bad_key", "malformed", "outdated", "replaced");
 
-export const protocol_version = 1;
+export const protocol_version = 2;
 export type RefusalReason = typeof RefusalReason.Type;
 
 export const Thread = Schema.Struct({ id: Schema.String.pipe(Schema.minLength(1)), title: Schema.String });
@@ -14,15 +14,15 @@ export type Thread = typeof Thread.Type;
 export const Paired = Schema.Struct({
   _tag: kind("paired"),
   browser: Schema.String.pipe(Schema.minLength(1)),
-  key: Schema.String.pipe(Schema.minLength(1)),
-  forge_version: Schema.String,
+  forge: Schema.String.pipe(Schema.minLength(1)),
+  share: Schema.String.pipe(Schema.minLength(1)),
   proof: Schema.String.pipe(Schema.minLength(1)),
 });
 
 export const Challenge = Schema.Struct({
   _tag: kind("challenge"),
-  nonce: Schema.String.pipe(Schema.minLength(1)),
-  proof: Schema.String.pipe(Schema.minLength(1)),
+  share: Schema.String.pipe(Schema.minLength(1)),
+  signature: Schema.String.pipe(Schema.minLength(1)),
 });
 
 export const Welcome = Schema.Struct({ _tag: kind("welcome"), forge_version: Schema.String });
@@ -51,7 +51,8 @@ export type Inbound = typeof Inbound.Type;
 export const Pair = Schema.Struct({
   _tag: kind("pair"),
   protocol: Schema.Literal(protocol_version),
-  nonce: Schema.String,
+  share: Schema.String,
+  identity: Schema.String,
   code_proof: Schema.String,
   name: Schema.String,
   product: Schema.String,
@@ -62,11 +63,11 @@ export const Hello = Schema.Struct({
   _tag: kind("hello"),
   protocol: Schema.Literal(protocol_version),
   browser: Schema.String,
-  nonce: Schema.String,
+  share: Schema.String,
   product: Schema.String,
 });
 
-export const Prove = Schema.Struct({ _tag: kind("prove"), proof: Schema.String });
+export const Prove = Schema.Struct({ _tag: kind("prove"), signature: Schema.String });
 
 export const Ping = Schema.Struct({ _tag: kind("ping") });
 

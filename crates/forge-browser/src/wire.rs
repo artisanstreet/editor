@@ -3,7 +3,7 @@ use artisan_api::{BrowserId, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(crate) const PROTOCOL: u32 = 1;
+pub(crate) const PROTOCOL: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CallId(pub(crate) u64);
@@ -35,8 +35,8 @@ impl std::fmt::Display for CallId {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct PairRequest {
-    pub(crate) protocol: u32,
-    pub(crate) nonce: String,
+    pub(crate) share: String,
+    pub(crate) identity: String,
     pub(crate) code_proof: String,
     pub(crate) name: String,
     pub(crate) product: String,
@@ -45,18 +45,60 @@ pub(crate) struct PairRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct HelloRequest {
+    pub(crate) browser: BrowserId,
+    pub(crate) share: String,
+    pub(crate) product: String,
+}
+
+#[derive(Deserialize)]
+struct Versioned {
+    protocol: u32,
+}
+
+pub(crate) enum Introduction {
+    Pair(PairRequest),
+    Hello(HelloRequest),
+    OtherProtocol,
+    Unreadable,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum IntroductionFrame {
+    Pair(PairRequest),
+    Hello(HelloRequest),
+}
+
+impl Introduction {
+    pub(crate) fn parse(text: &str) -> Self {
+        match serde_json::from_str::<Versioned>(text) {
+            Ok(Versioned { protocol }) if protocol != PROTOCOL => return Self::OtherProtocol,
+            Ok(_) | Err(_) => {}
+        }
+        match serde_json::from_str::<IntroductionFrame>(text) {
+            Ok(IntroductionFrame::Pair(request)) => Self::Pair(request),
+            Ok(IntroductionFrame::Hello(request)) => Self::Hello(request),
+            Err(error) => {
+                tracing::info!(
+                    category = category(&error),
+                    "unreadable introduction from a browser"
+                );
+                Self::Unreadable
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ProveFrame {
+    Prove { signature: String },
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Frame {
-    Pair(PairRequest),
-    Hello {
-        protocol: u32,
-        browser: BrowserId,
-        nonce: String,
-        product: String,
-    },
-    Prove {
-        proof: String,
-    },
     Ping,
     Result {
         id: CallId,
@@ -125,21 +167,8 @@ pub(crate) enum Outcome {
 
 #[derive(Debug)]
 pub(crate) enum FromBrowser {
-    Pair(PairRequest),
-    Hello {
-        protocol: u32,
-        browser: BrowserId,
-        nonce: String,
-        product: String,
-    },
-    Prove {
-        proof: String,
-    },
     Ping,
-    Answer {
-        id: CallId,
-        outcome: Outcome,
-    },
+    Answer { id: CallId, outcome: Outcome },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -166,12 +195,7 @@ impl FrameError {
 
     pub(crate) fn category(&self) -> &'static str {
         match self {
-            Self::Shape(source) | Self::Garbled { source, .. } => match source.classify() {
-                serde_json::error::Category::Io => "io",
-                serde_json::error::Category::Syntax => "syntax",
-                serde_json::error::Category::Data => "data",
-                serde_json::error::Category::Eof => "eof",
-            },
+            Self::Shape(source) | Self::Garbled { source, .. } => category(source),
             Self::Answer { .. } => "answer",
         }
     }
@@ -181,6 +205,15 @@ impl FrameError {
             kind: FailureKind::Browser,
             message: format!("the browser's answer to call {id} couldn't be read"),
         })
+    }
+}
+
+pub(crate) fn category(error: &serde_json::Error) -> &'static str {
+    match error.classify() {
+        serde_json::error::Category::Io => "io",
+        serde_json::error::Category::Syntax => "syntax",
+        serde_json::error::Category::Data => "data",
+        serde_json::error::Category::Eof => "eof",
     }
 }
 
@@ -203,19 +236,6 @@ impl FromBrowser {
                     Ok(_) | Err(_) => FrameError::Shape(source),
                 },
             )? {
-                Frame::Pair(request) => Self::Pair(request),
-                Frame::Hello {
-                    protocol,
-                    browser,
-                    nonce,
-                    product,
-                } => Self::Hello {
-                    protocol,
-                    browser,
-                    nonce,
-                    product,
-                },
-                Frame::Prove { proof } => Self::Prove { proof },
                 Frame::Ping => Self::Ping,
                 Frame::Result { id, ok, error } => Self::Answer {
                     id,
@@ -241,6 +261,7 @@ pub(crate) enum Refusal {
     BadKey,
     Malformed,
     Outdated,
+    Replaced,
 }
 
 #[derive(Debug, Serialize)]
@@ -254,13 +275,13 @@ pub(crate) struct ThreadRef<'a> {
 pub(crate) enum ToBrowser<'a> {
     Paired {
         browser: &'a BrowserId,
-        key: &'a str,
-        forge_version: &'a str,
+        forge: &'a str,
+        share: &'a str,
         proof: &'a str,
     },
     Challenge {
-        nonce: &'a str,
-        proof: &'a str,
+        share: &'a str,
+        signature: &'a str,
     },
     Welcome {
         forge_version: &'a str,
