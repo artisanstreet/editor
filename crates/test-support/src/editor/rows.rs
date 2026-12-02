@@ -71,6 +71,7 @@ pub fn service_parts(core: &editor_core::Core, scope: &PresentationScope) -> Row
             .host_if_instance(&scope.host, scope.instance)
             .expect("invariant: a test presentation scope names a connected host")
             .blob_images(),
+        scale: 1.0,
         on_blob: Rc::new(|_, _, _| {}),
     }
 }

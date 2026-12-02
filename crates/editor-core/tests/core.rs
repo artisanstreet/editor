@@ -18,6 +18,8 @@ mod editor_settings;
 mod host;
 #[path = "core/hosts.rs"]
 mod hosts;
+#[path = "core/host/images.rs"]
+mod images;
 #[path = "core/host/inspector_outline.rs"]
 mod inspector_outline;
 #[path = "core/mcp_sign_in.rs"]

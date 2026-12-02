@@ -1318,6 +1318,117 @@ async fn private_images_are_never_stored_by_shared_caches() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
+async fn images_asked_for_at_an_edge_come_back_display_sized() {
+    let (dir, address, store) = forge().await;
+    let invite = invite(&store).await.unwrap();
+    let editor = device(&invite.forge_certificate, address);
+    let paired = editor
+        .http
+        .post(editor.url("/pair"))
+        .json(&PairRequest {
+            code: invite.code,
+            device_name: "display sizes".into(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(paired.status().is_success());
+    let lossless = |width: u32, height: u32| {
+        let pixels = vec![90; usize::try_from(width * height * 3).unwrap()];
+        webp::Encoder::from_rgb(&pixels, width, height)
+            .encode_lossless()
+            .to_vec()
+    };
+    let size = |bytes: &[u8]| {
+        let image = webp::Decoder::new(bytes).decode().expect("a WebP image");
+        (image.width(), image.height())
+    };
+    let blob: artisan_api::BlobRef = editor
+        .http
+        .put(editor.url("/blobs"))
+        .body(lossless(3000, 1500))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let blob_url = editor.url(&format!("/blobs/{}", blob.hash));
+    let fitted = editor
+        .http
+        .get(&blob_url)
+        .query(&[("edge", "700")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fitted.status(), 200);
+    assert_eq!(fitted.headers()["content-type"], "image/webp");
+    assert_eq!(size(&fitted.bytes().await.unwrap()), (768, 384));
+    let original = editor.http.get(&blob_url).send().await.unwrap();
+    assert_eq!(size(&original.bytes().await.unwrap()), (3000, 1500));
+
+    let project_dir = dir.path().join("display-sized-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let small = lossless(200, 100);
+    std::fs::write(project_dir.join("large.webp"), lossless(1600, 3200)).unwrap();
+    std::fs::write(project_dir.join("small.webp"), &small).unwrap();
+    let project = CreateProject {
+        id: ProjectId::new(),
+        path: project_dir.display().to_string(),
+        name: None,
+    };
+    assert!(
+        editor
+            .http
+            .post(editor.url("/projects"))
+            .json(&project)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let thread = CreateThread {
+        id: ThreadId::new(),
+        project_id: project.id,
+        config: EngineConfig::new(EngineId::Claude),
+        title: None,
+        parent_thread_id: None,
+        spawned_by: None,
+    };
+    assert!(
+        editor
+            .http
+            .post(editor.url("/threads"))
+            .json(&thread)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let endpoint = editor.url(&format!("/threads/{}/resource", thread.id));
+    let resource = |path: &'static str, edge: Option<&'static str>| {
+        let mut request = editor.http.get(&endpoint).query(&[("path", path)]);
+        if let Some(edge) = edge {
+            request = request.query(&[("edge", edge)]);
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200, "{path} at {edge:?}");
+            response.bytes().await.unwrap()
+        }
+    };
+    assert_eq!(
+        size(&resource("large.webp", Some("1000")).await),
+        (512, 1024)
+    );
+    assert_eq!(size(&resource("large.webp", None).await), (1600, 3200));
+    assert_eq!(&resource("small.webp", Some("1000")).await[..], &small[..]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn failed_late_bind_leaves_pending_inputs_and_releases_startup_owners() {
     use std::sync::Arc;
     let directory = tempfile::tempdir().unwrap();

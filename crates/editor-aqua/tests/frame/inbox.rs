@@ -275,7 +275,7 @@ fn a_failed_project_icon_offers_try_again_which_downloads_it_again() {
     );
     forge.settle("the icon image fails", |core, host| {
         core.host(host)
-            .and_then(|data| data.image(&icon))
+            .and_then(|data| data.image(&icon, artisan_api::Edge::SMALLEST))
             .is_some_and(|image| matches!(image, BlobImage::Failed(_)))
     });
 

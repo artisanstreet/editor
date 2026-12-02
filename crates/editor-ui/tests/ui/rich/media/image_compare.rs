@@ -2,6 +2,8 @@ use super::*;
 use aqua::images::ImageAssets;
 use std::sync::Arc;
 
+const SHOWN: ImageSize = ImageSize::Fit(artisan_api::Edge::fit(768));
+
 fn fetcher() -> MediaFetcher {
     MediaFetcher::new("test", |_| {
         Box::pin(async { Err(MediaLoadError::Fetch(MediaFailure::Missing)) })
@@ -15,7 +17,7 @@ fn model() -> ImageCompare {
 
 #[test]
 fn slider_keyboard_drag_and_toggle_follow_source_rules() {
-    let mut state = CompareState::new(&model(), fetcher(), Images::new());
+    let mut state = CompareState::new(&model(), fetcher(), Images::new(), SHOWN);
     assert!(state.dispatch(Action::Key {
         key: Key::Named(NamedKey::Right),
         shift: false
@@ -85,14 +87,14 @@ fn data_images_use_asset_decoder_and_release_leases_on_scope_change() {
     let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let loader = Images::new();
     let fetcher = fetcher();
-    let mut state = CompareState::new(&model, fetcher.clone(), loader.clone());
+    let mut state = CompareState::new(&model, fetcher.clone(), loader.clone(), SHOWN);
     test_support::wait::wait_until(
         "both images to decode",
         test_support::wait::LIVENESS,
         || {
             loader.drain(&assets);
             state.refresh();
-            state.images.iter().all(|image| matches!(image, ImageState::Decoding(handle) if matches!(handle.status(), ImageStatus::Ready { width: 2, height: 1 })))
+            state.images.iter().all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { width: 2, height: 1 })))
         },
     );
     assert_eq!(frame_size(&state.images, model.hint), (2.0, 48.0));
@@ -128,7 +130,7 @@ fn a_failed_side_offers_retry_that_refetches_only_that_side() {
     .unwrap();
     let loader = Images::new();
     let assets = ImageAssets::default();
-    let mut state = CompareState::new(&model, fetcher, loader.clone());
+    let mut state = CompareState::new(&model, fetcher, loader.clone(), SHOWN);
     test_support::wait::wait_until("both sides to fail", test_support::wait::LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -210,7 +212,7 @@ fn the_comparison_frame_is_a_named_slider_or_switch_that_assistive_tech_operates
         r#"{"before":{"src":"","label":"Old"},"after":{"src":"","label":"New"}}"#,
     )
     .unwrap();
-    let mut state = CompareState::new(&model, fetcher(), Images::new());
+    let mut state = CompareState::new(&model, fetcher(), Images::new(), SHOWN);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let render = |state: &CompareState| {
         let sink = Rc::clone(&actions);
@@ -333,7 +335,7 @@ fn evicted_compare_images_stay_ready_without_refetching() {
     .unwrap();
     let loader = Images::new();
     let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = CompareState::new(&model, fetcher.clone(), loader.clone());
+    let mut state = CompareState::new(&model, fetcher.clone(), loader.clone(), SHOWN);
     test_support::wait::wait_until(
         "both comparison images to load",
         test_support::wait::LIVENESS,
@@ -343,12 +345,17 @@ fn evicted_compare_images_stay_ready_without_refetching() {
             state
                 .images
                 .iter()
-                .all(|image| matches!(image, ImageState::Decoding(handle) if matches!(handle.status(), ImageStatus::Ready { .. })))
+                .all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. })))
         },
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     for side in [Side::Before, Side::After] {
-        let key = cache_key(&fetcher, state.source(side), CompareState::part(side));
+        let key = cache_key(
+            &fetcher,
+            state.source(side),
+            CompareState::part(side),
+            SHOWN,
+        );
         fetcher.resources().forget::<ImageLoader>(&key);
     }
     assert!(!state.refresh());
@@ -356,7 +363,7 @@ fn evicted_compare_images_stay_ready_without_refetching() {
         state
             .images
             .iter()
-            .all(|image| matches!(image, ImageState::Decoding(handle) if matches!(handle.status(), ImageStatus::Ready { .. })))
+            .all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. })))
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

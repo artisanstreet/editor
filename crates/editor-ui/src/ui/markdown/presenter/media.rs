@@ -94,6 +94,7 @@ impl MarkdownPresenter {
             services.fetcher.scope(),
             services.fetcher.asset_owner("image", false)
         );
+        let shown = services.shown_size();
         let state = {
             let mut states = self.images.borrow_mut();
             let state = states.entry(block_id.clone()).or_insert_with(|| {
@@ -101,6 +102,7 @@ impl MarkdownPresenter {
                     model,
                     services.fetcher.clone(),
                     services.images.clone(),
+                    shown,
                 );
                 state.wake_mailbox().set_waker(Arc::clone(&services.wake));
                 (
@@ -114,6 +116,7 @@ impl MarkdownPresenter {
                     model,
                     services.fetcher.clone(),
                     services.images.clone(),
+                    shown,
                 );
                 replacement
                     .wake_mailbox()
@@ -131,7 +134,11 @@ impl MarkdownPresenter {
                 .set_waker(Arc::clone(&services.wake));
             Rc::clone(&state.2)
         };
-        state.borrow_mut().refresh();
+        let mut image_state = state.borrow_mut();
+        if !image_state.resize(shown) {
+            image_state.refresh();
+        }
+        drop(image_state);
         let event_state = Rc::downgrade(&state);
         let event_id = block_id.clone();
         let effect = Rc::clone(&services.effect);
@@ -254,6 +261,7 @@ impl MarkdownPresenter {
             services.fetcher.scope(),
             services.fetcher.asset_owner("before", false)
         );
+        let shown = services.shown_size();
         let state = {
             let mut states = self.image_comparisons.borrow_mut();
             let entry = states.entry(block_id.clone()).or_insert_with(|| {
@@ -261,6 +269,7 @@ impl MarkdownPresenter {
                     model,
                     services.fetcher.clone(),
                     services.images.clone(),
+                    shown,
                 );
                 state.wake_mailbox().set_waker(Arc::clone(&services.wake));
                 (scope_key.clone(), Rc::new(RefCell::new(state)))
@@ -278,7 +287,11 @@ impl MarkdownPresenter {
                 .set_waker(Arc::clone(&services.wake));
             Rc::clone(&entry.1)
         };
-        state.borrow_mut().refresh();
+        let mut compare_state = state.borrow_mut();
+        if !compare_state.resize(shown) {
+            compare_state.refresh();
+        }
+        drop(compare_state);
         let state_for_events = Rc::downgrade(&state);
         let refresh = Rc::clone(invalidate);
         let emit = Rc::new(move |action| {

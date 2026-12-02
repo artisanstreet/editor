@@ -84,6 +84,7 @@ impl Transcript {
                     .host_if_instance(&self.scope.host, self.scope.instance)
                     .expect("the stub host is connected")
                     .blob_images(),
+                scale: 1.0,
                 on_blob: Rc::new(|_, _, _| {}),
             },
         )

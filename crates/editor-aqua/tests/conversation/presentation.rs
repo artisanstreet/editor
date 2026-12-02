@@ -638,7 +638,7 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
     assert!(blob_events.borrow().is_empty());
     user_app.build_frame().unwrap();
     assert!(blob_events.borrow().iter().any(|(id, seq, action)| {
-        id == &user_id && *seq == 2 && matches!(action, editor_aqua::conversation::view::factory::BlobAction::Load { hash, retry: false } if hash.0 == "user-image")
+        id == &user_id && *seq == 2 && matches!(action, editor_aqua::conversation::view::factory::BlobAction::Load { hash, retry: false, .. } if hash.0 == "user-image")
     }));
     assert_eq!(user_ids.get(), 102);
     let key = BodyKey {
@@ -696,7 +696,7 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
     assert!(empty_events.borrow().is_empty());
     empty_app.build_frame().unwrap();
     assert!(empty_events.borrow().iter().any(|(id, seq, action)| {
-        id == &user_id && *seq == 2 && matches!(action, editor_aqua::conversation::view::factory::BlobAction::Load { hash, retry: false } if hash.0 == "user-image")
+        id == &user_id && *seq == 2 && matches!(action, editor_aqua::conversation::view::factory::BlobAction::Load { hash, retry: false, .. } if hash.0 == "user-image")
     }));
     assert!(
         markdown
