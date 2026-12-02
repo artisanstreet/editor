@@ -1,7 +1,6 @@
-#[path = "../../../src/ui/sky/sample.rs"]
-mod sample;
+use super::super::sample;
 
-fn parameters(width: f32, height: f32, scale: f32, time: f32) -> [f32; 36] {
+fn parameters(width: f32, height: f32, scale: f32, time: f32) -> [f32; 40] {
     [
         width,
         height,
@@ -36,6 +35,10 @@ fn parameters(width: f32, height: f32, scale: f32, time: f32) -> [f32; 36] {
         0.99,
         16.4,
         0.4,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
         0.0,
         0.0,
         0.0,
@@ -200,5 +203,30 @@ fn the_foreground_tracks_the_card_color_without_a_second_surface_gradient() {
             let color = sample::shade(&p, uv);
             assert!((0..3).all(|c| (color[c] - background[c]).abs() < 0.002));
         }
+    }
+}
+
+#[test]
+fn a_framed_strip_paints_the_same_pixels_as_the_full_sky_beneath_it() {
+    let (width, height, scale, time) = (1288.0, 666.0, 2.0, 7.25);
+    let full = parameters(width * scale, height * scale, scale, time);
+    let strip = [412.0, 290.0, 160.0, 48.0];
+    let mut framed = parameters(strip[2] * scale, strip[3] * scale, scale, time);
+    framed[36..40].copy_from_slice(&[strip[0], strip[1], width, height]);
+    for (u, v) in [
+        (0.0, 0.0),
+        (0.25, 0.5),
+        (0.5, 0.31),
+        (0.9, 0.95),
+        (0.61, 0.07),
+    ] {
+        let along = f32::mul_add(u, strip[2], strip[0]) / width;
+        let down = f32::mul_add(v, strip[3], strip[1]) / height;
+        let expected = sample::shade(&full, [along, down]);
+        let painted = sample::shade(&framed, [u, v]);
+        assert!(
+            (0..4).all(|c| (expected[c] - painted[c]).abs() < 1e-4),
+            "strip pixel ({u}, {v}) drifted from the sky: {painted:?} vs {expected:?}"
+        );
     }
 }
