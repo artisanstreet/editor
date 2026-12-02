@@ -4,8 +4,8 @@ use crate::core::runtime::runtime;
 use artisan_api::tls::Identity;
 use artisan_api::{
     Answer, ApiError, BlobHash, BlobRef, CreateProject, CreateThread, DirListing, EngineId,
-    EngineStatus, Item, ItemId, ItemsPage, ItemsQuery, PairRequest, PairResponse, Project,
-    ProjectId, SendMessage, State, Thread, ThreadId, UpdateThread,
+    EngineStatus, ImageSize, Item, ItemId, ItemsPage, ItemsQuery, PairRequest, PairResponse,
+    Project, ProjectId, SendMessage, State, Thread, ThreadId, UpdateThread,
 };
 pub use error::{
     CallError, CallFailure, CopyContentError, ExportContentError, ForgeFault, NewClientError,
@@ -319,6 +319,7 @@ impl ForgeClient {
         path: &str,
         from_home: bool,
         item: Option<&str>,
+        size: ImageSize,
     ) -> Result<Vec<u8>, CallError> {
         let shown = item.map(|item| ("item", item));
         self.call_bytes(
@@ -327,7 +328,14 @@ impl ForgeClient {
                     ("path", path),
                     ("from_home", if from_home { "true" } else { "false" }),
                 ])
-                .query(&shown.into_iter().collect::<Vec<_>>()),
+                .query(&shown.into_iter().collect::<Vec<_>>())
+                .query(
+                    &size
+                        .edge()
+                        .map(|edge| ("edge", edge))
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                ),
             BodyLimit::RESOURCE,
         )
         .await
@@ -911,9 +919,16 @@ impl ForgeClient {
             .await
     }
 
-    pub async fn blob(&self, hash: &BlobHash) -> Result<Vec<u8>, CallError> {
+    pub async fn blob(&self, hash: &BlobHash, size: ImageSize) -> Result<Vec<u8>, CallError> {
         self.call_bytes(
-            self.request(reqwest::Method::GET, &format!("/blobs/{hash}")),
+            self.request(reqwest::Method::GET, &format!("/blobs/{hash}"))
+                .query(
+                    &size
+                        .edge()
+                        .map(|edge| ("edge", edge))
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                ),
             BodyLimit::BLOB,
         )
         .await

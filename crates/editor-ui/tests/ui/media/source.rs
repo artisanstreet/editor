@@ -46,7 +46,7 @@ async fn a_remote_image_cannot_redirect_into_this_machine_or_its_network() {
             ))]),
         );
         let source = MediaSource::from(format!("http://127.0.0.1:{outer}/pixel.png"));
-        let result = load_image_bytes(&source, None, &http).await;
+        let result = load_image_bytes(&source, None, &http, artisan_api::ImageSize::Original).await;
         let Err(MediaLoadError::Fetch(failure @ MediaFailure::ServerUnreachable(_))) = &result
         else {
             panic!("following {target} gave {result:?}");
@@ -77,7 +77,7 @@ async fn an_image_server_error_keeps_its_status_as_the_cause() {
             vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))],
         ));
     let source = MediaSource::from(format!("http://127.0.0.1:{port}/pixel.png"));
-    let result = load_image_bytes(&source, None, &http).await;
+    let result = load_image_bytes(&source, None, &http, artisan_api::ImageSize::Original).await;
     let Err(MediaLoadError::Fetch(failure @ MediaFailure::Unreadable(_))) = &result else {
         panic!("a 503 gave {result:?}");
     };
@@ -154,7 +154,7 @@ async fn a_failed_remote_image_never_writes_its_url_credentials_to_the_log() {
         let source = MediaSource::from(format!(
             "http://user:{SENTINEL}@127.0.0.1:{port}/{SENTINEL}/pixel.png?sig={SENTINEL}"
         ));
-        let result = load_image_bytes(&source, None, &http).await;
+        let result = load_image_bytes(&source, None, &http, artisan_api::ImageSize::Original).await;
         let Err(MediaLoadError::Fetch(failure)) = &result else {
             panic!("the load on port {port} gave {result:?}");
         };
