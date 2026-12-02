@@ -3,8 +3,12 @@ on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
   schedule:
-    - cron: '0 22 * * *'
-    - cron: '0 23 * * *'
+    - cron: '17 22 * * *'
+    - cron: '17 23 * * *'
+    - cron: '17 0 * * *'
+    - cron: '17 1 * * *'
+    - cron: '17 2 * * *'
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       release_ref:

@@ -44,7 +44,9 @@ class Release(unittest.TestCase):
         self.assertFalse(release.night_in_oslo(utc(1, 22)))
         self.assertTrue(release.night_in_oslo(utc(1, 23)))
         self.assertTrue(release.night_in_oslo(utc(1, 3)))
-        self.assertFalse(release.night_in_oslo(utc(1, 5)))
+        self.assertTrue(release.night_in_oslo(utc(1, 6)))
+        self.assertFalse(release.night_in_oslo(utc(1, 7)))
+        self.assertFalse(release.night_in_oslo(utc(7, 6)))
 
     def test_gate_rejects_pr_runs_and_newer_failed_or_pending_runs(self):
         sha = "a" * 40
