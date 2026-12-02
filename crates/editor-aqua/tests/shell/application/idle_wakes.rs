@@ -7,13 +7,14 @@ use crate::ui::media::source::{MediaFailure, MediaFetcher, MediaLoadError, Media
 use aqua::images::ImageHandle;
 use aqua::prelude::{AquaWindowId, ObservedWindowState, WindowOptions};
 use aqua::{Aqua, AquaConfig};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 use test_support::wait::LIVENESS;
 
 const SHELL_THREAD: &str = "idle-wakes-shell";
-const IDLE_WAKES: u32 = 5;
+const IDLE_WAKES: usize = 5;
 const NOTIFICATION_BATCH: usize = 1024;
 
 fn settled(core: &Core) -> bool {
@@ -24,15 +25,6 @@ fn settled(core: &Core) -> bool {
             account.phase(),
             AccountPhase::Authenticated { verified: true, .. }
         )
-}
-
-fn pixel(shade: u8) -> MediaSource {
-    use base64::Engine as _;
-    format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(test_support::editor::forge::png(shade))
-    )
-    .into()
 }
 
 struct Harness {
@@ -102,7 +94,7 @@ impl Harness {
     }
 
     fn load(&mut self, images: &Images, fetcher: &MediaFetcher, shade: u8) -> ImageHandle {
-        let source = pixel(shade);
+        let source = MediaSource::from(test_support::editor::forge::png_data_url(shade));
         let wake: aqua::mailbox::Wake = Arc::new(|| {});
         let loaded: Result<ImageHandle, ImageError> =
             self.pump_until(&format!("the image of shade {shade} to load"), |_| {
@@ -141,15 +133,18 @@ fn idle_shell_after_loading_images() {
     let inbox = harness.aqua.inbox();
     inbox.account_posts(true);
     inbox.take_post_counts();
-    for _ in 0..IDLE_WAKES {
-        harness.aqua.dispatch_wake(&mut harness.app, harness.id);
-    }
     let here = format!("{SHELL_THREAD}#");
-    let loops: Vec<_> = inbox
-        .take_post_counts()
-        .into_iter()
-        .filter(|((_, poster), count)| poster.starts_with(&here) && *count >= IDLE_WAKES)
-        .collect();
+    let loops = (0..IDLE_WAKES)
+        .map(|_| {
+            harness.aqua.dispatch_wake(&mut harness.app, harness.id);
+            inbox
+                .take_post_counts()
+                .into_keys()
+                .filter(|(_, poster)| poster.starts_with(&here))
+                .collect::<BTreeSet<_>>()
+        })
+        .reduce(|looping, posted| looping.intersection(&posted).cloned().collect())
+        .expect("invariant: at least one idle wake is dispatched");
     assert!(
         loops.is_empty(),
         "every idle wake woke the window again: {loops:?}"

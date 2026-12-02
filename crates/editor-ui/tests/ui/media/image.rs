@@ -57,15 +57,6 @@ fn retained_loader_publishes_after_consumer_drops_and_releases_cache_lease() {
     assert_eq!(assets.stats().images, 0);
 }
 
-fn shaded_source(shade: u8) -> MediaSource {
-    use base64::Engine as _;
-    format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(test_support::editor::forge::png(shade))
-    )
-    .into()
-}
-
 #[test]
 fn a_drained_loader_wakes_once_per_image_and_stays_quiet_when_rebound() {
     let loader = Images::new();
@@ -90,7 +81,7 @@ fn a_drained_loader_wakes_once_per_image_and_stays_quiet_when_rebound() {
             loader
                 .request(
                     &fetcher,
-                    &shaded_source(shade),
+                    &MediaSource::from(test_support::editor::forge::png_data_url(shade)),
                     "image",
                     waiter,
                     Arc::clone(&wake)
@@ -101,14 +92,12 @@ fn a_drained_loader_wakes_once_per_image_and_stays_quiet_when_rebound() {
             .recv_timeout(test_support::wait::LIVENESS)
             .expect("a finished fetch wakes the window");
         assert!(loader.drain(&assets));
-        for _ in 0..3 {
-            bind();
-        }
         assert_eq!(
-            signals.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty),
+            test_support::editor::wake::rebinding_wakes(loader.state.borrow().delivery.mailbox()),
+            0,
             "rebinding a drained loader woke the window"
         );
+        bind();
     }
 }
 

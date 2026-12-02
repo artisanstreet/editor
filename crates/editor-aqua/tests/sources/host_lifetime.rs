@@ -328,17 +328,6 @@ fn a_clipboard_that_refuses_the_copy_shows_the_failure_in_the_source() {
     assert_eq!(view.shown_error(), None);
 }
 
-fn rebinding_wakes(mailbox: &aqua::mailbox::Mailbox<()>) -> usize {
-    let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    for _ in 0..3 {
-        let count = std::sync::Arc::clone(&wakes);
-        mailbox.set_waker(std::sync::Arc::new(move || {
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }));
-    }
-    wakes.load(std::sync::atomic::Ordering::SeqCst)
-}
-
 #[test]
 fn a_source_whose_forge_went_away_stops_waking_the_window() {
     use artisan_api::CollectionRef;
@@ -378,6 +367,12 @@ fn a_source_whose_forge_went_away_stops_waking_the_window() {
     core.remove_host(&config.id).unwrap();
     assert!(text.drain(&core).is_none());
     assert!(!records.drain(&core));
-    assert_eq!(rebinding_wakes(text.window().wake_mailbox()), 0);
-    assert_eq!(rebinding_wakes(records.window().wake_mailbox()), 0);
+    assert_eq!(
+        test_support::editor::wake::rebinding_wakes(text.window().wake_mailbox()),
+        0
+    );
+    assert_eq!(
+        test_support::editor::wake::rebinding_wakes(records.window().wake_mailbox()),
+        0
+    );
 }
