@@ -327,3 +327,57 @@ fn a_clipboard_that_refuses_the_copy_shows_the_failure_in_the_source() {
     );
     assert_eq!(view.shown_error(), None);
 }
+
+fn rebinding_wakes(mailbox: &aqua::mailbox::Mailbox<()>) -> usize {
+    let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for _ in 0..3 {
+        let count = std::sync::Arc::clone(&wakes);
+        mailbox.set_waker(std::sync::Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+    }
+    wakes.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn a_source_whose_forge_went_away_stops_waking_the_window() {
+    use artisan_api::CollectionRef;
+    use editor_aqua::sources::CollectionBrowser;
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let forge = forge();
+    let config = connected(&mut core, &forge);
+    let content = ContentRef::from_text("stored content");
+    let mut text = ContentText::new(core.host(&config.id).unwrap(), content.clone());
+    let text_page = Delivered::watch(text.window().wake_mailbox());
+    forge.take("GET", &format!("/content/{}", content.id)).fail(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "internal",
+        "source unavailable",
+    );
+    text_page.wait("the source page");
+    let mut records = CollectionBrowser::<String>::new(
+        core.host(&config.id).unwrap(),
+        CollectionRef {
+            source: ContentRef::from_text("records"),
+            count: 1,
+        },
+    );
+    let records_page = Delivered::watch(records.window().wake_mailbox());
+    forge
+        .take(
+            "GET",
+            &format!("/content/{}/records", records.window().source().source.id),
+        )
+        .fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "internal",
+            "records unavailable",
+        );
+    records_page.wait("the records page");
+    core.remove_host(&config.id).unwrap();
+    assert!(text.drain(&core).is_none());
+    assert!(!records.drain(&core));
+    assert_eq!(rebinding_wakes(text.window().wake_mailbox()), 0);
+    assert_eq!(rebinding_wakes(records.window().wake_mailbox()), 0);
+}

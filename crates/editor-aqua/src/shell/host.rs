@@ -166,7 +166,7 @@ impl Shell {
                 ctx.bind_mailbox(window, mailbox);
             }
             workspace.markdown.borrow().bind_media(ctx, window);
-            ctx.bind_mailbox(window, workspace.images.wake_mailbox());
+            workspace.images.bind(ctx, window);
             for (_, _, content) in workspace.conversation.sources.iter() {
                 ctx.bind_mailbox(window, content.action_wake());
                 ctx.bind_mailbox(window, content.window().wake_mailbox());

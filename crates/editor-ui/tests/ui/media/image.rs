@@ -57,6 +57,61 @@ fn retained_loader_publishes_after_consumer_drops_and_releases_cache_lease() {
     assert_eq!(assets.stats().images, 0);
 }
 
+fn shaded_source(shade: u8) -> MediaSource {
+    use base64::Engine as _;
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(test_support::editor::forge::png(shade))
+    )
+    .into()
+}
+
+#[test]
+fn a_drained_loader_wakes_once_per_image_and_stays_quiet_when_rebound() {
+    let loader = Images::new();
+    let fetcher = fetcher().owned_by(&[1], 1);
+    let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+    let (signal, signals) = std::sync::mpsc::channel();
+    let bind = || {
+        let signal = signal.clone();
+        loader
+            .state
+            .borrow()
+            .delivery
+            .mailbox()
+            .set_waker(Arc::new(move || match signal.send(()) {
+                Ok(()) | Err(std::sync::mpsc::SendError(())) => {}
+            }));
+    };
+    let wake: aqua::mailbox::Wake = Arc::new(|| {});
+    bind();
+    for (waiter, shade) in [(1, 10), (2, 20)] {
+        assert!(
+            loader
+                .request(
+                    &fetcher,
+                    &shaded_source(shade),
+                    "image",
+                    waiter,
+                    Arc::clone(&wake)
+                )
+                .is_none()
+        );
+        signals
+            .recv_timeout(test_support::wait::LIVENESS)
+            .expect("a finished fetch wakes the window");
+        assert!(loader.drain(&assets));
+        for _ in 0..3 {
+            bind();
+        }
+        assert_eq!(
+            signals.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty),
+            "rebinding a drained loader woke the window"
+        );
+    }
+}
+
 #[test]
 fn same_source_shares_pending_work_and_stops_when_the_last_owner_goes() {
     let loader = Images::new();

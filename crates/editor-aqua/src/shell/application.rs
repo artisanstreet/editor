@@ -1648,3 +1648,7 @@ pub(crate) fn begin_theme_transition(
         tracing::warn!(%error, "could not start theme transition");
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/shell/application/idle_wakes.rs"]
+mod idle_wakes;
