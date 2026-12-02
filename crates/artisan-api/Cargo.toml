@@ -23,10 +23,12 @@ zeroize.workspace = true
 hex.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
+tokio-rustls.workspace = true
 test-support = { workspace = true, features = ["logs"] }
 
 [features]
-tls = ["dep:rcgen", "dep:rustls"]
+tls = ["dep:rcgen", "dep:rustls", "rustls/aws_lc_rs"]
 
 [lints]
 workspace = true
