@@ -106,7 +106,7 @@ def version_for(reference, sha, date):
 
 
 def night_in_oslo(moment):
-    return moment.astimezone(ZoneInfo("Europe/Oslo")).hour < 6
+    return moment.astimezone(ZoneInfo("Europe/Oslo")).hour < 8
 
 
 def ci_green(runs, sha):
