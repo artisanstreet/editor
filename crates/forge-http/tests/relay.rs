@@ -54,6 +54,72 @@ async fn stub_core(check: PeerCheck) -> test_support::http::StubServer {
     test_support::http::StubServer::serve(axum::Router::new().route("/v1/relay/peer", peer)).await
 }
 
+#[tokio::test]
+async fn forge_rejects_an_untrusted_relay_certificate_without_panicking() {
+    use tokio_rustls::rustls::{CertificateError, Error, ServerConfig, crypto::ring};
+
+    let identity = artisan_api::tls::Identity::generate("localhost")
+        .expect("generate a self-signed Relay identity");
+    let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default TLS protocols")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![
+                identity
+                    .certificate_der()
+                    .expect("decode Relay certificate"),
+            ],
+            identity.key_der().expect("decode Relay key"),
+        )
+        .expect("configure Relay TLS");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listen on a loopback port");
+    let port = listener
+        .local_addr()
+        .expect("read the Relay address")
+        .port();
+    let relay = async {
+        let (stream, _) = listener
+            .accept()
+            .await
+            .expect("accept Forge TCP connection");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        assert!(
+            acceptor.accept(stream).await.is_err(),
+            "Forge must not complete TLS with an untrusted Relay"
+        );
+    };
+    let forge = serve_channel(Tunnel {
+        ws_url: format!("wss://localhost:{port}/v1/route/{ACCOUNT}/{MACHINE}"),
+        ticket: "rtk_forge".into(),
+        machine_secret: FORGE_SECRET,
+        account: ACCOUNT.into(),
+        machine: MACHINE.into(),
+        core: crate::core::CoreClient::new("http://127.0.0.1:1")
+            .expect("configure unused Core endpoint"),
+        app: test_app(),
+    });
+    let (error, ()) = tokio::time::timeout(WAIT, async { tokio::join!(forge, relay) })
+        .await
+        .expect("certificate rejection completes without a timeout");
+    let ServeChannelError::Connect { source, .. } = error.expect_err("Forge must reject the Relay")
+    else {
+        panic!("expected a Relay connection error");
+    };
+    let WsError::Io(io) = *source else {
+        panic!("expected a TLS I/O error, got {source}");
+    };
+    assert!(
+        matches!(
+            io.get_ref().and_then(|cause| cause.downcast_ref::<Error>()),
+            Some(Error::InvalidCertificate(CertificateError::UnknownIssuer))
+        ),
+        "expected rejection by the certificate verifier, got {io:?}",
+    );
+}
+
 struct StubRelay {
     sink: StubSink,
     source: StubSource,
