@@ -37,6 +37,55 @@ pub enum RecordError {
     },
 }
 
+#[cfg(feature = "profile")]
+mod profiler {
+    use tracing_subscriber::field::RecordFields;
+    use tracing_subscriber::fmt::FormatFields;
+    use tracing_subscriber::fmt::format::{DefaultFields, Writer};
+
+    #[derive(Default)]
+    pub(super) struct ZoneFields(DefaultFields);
+
+    impl<'writer> FormatFields<'writer> for ZoneFields {
+        fn format_fields<R: RecordFields>(
+            &self,
+            writer: Writer<'writer>,
+            fields: R,
+        ) -> std::fmt::Result {
+            self.0.format_fields(writer, fields)
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct Zones(ZoneFields);
+
+    impl tracing_tracy::Config for Zones {
+        type Formatter = ZoneFields;
+
+        fn formatter(&self) -> &ZoneFields {
+            &self.0
+        }
+    }
+
+    pub(super) fn layer() -> diagnostics::ExtraLayer {
+        diagnostics::ExtraLayer {
+            layer: Box::new(tracing_tracy::TracyLayer::new(Zones::default())),
+            target: crate::core::diagnostics::PROFILE_TARGET,
+            listening: tracy_client::Client::is_connected,
+        }
+    }
+}
+
+fn subscribe<W>(writer: W) -> Result<RecentLines, SubscribeError>
+where
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Send + Sync + 'static,
+{
+    #[cfg(feature = "profile")]
+    return diagnostics::subscribe_with(DEFAULT_FILTER, writer, profiler::layer());
+    #[cfg(not(feature = "profile"))]
+    diagnostics::subscribe(DEFAULT_FILTER, writer)
+}
+
 fn path(data: &Path) -> PathBuf {
     data.join("logs").join("editor.log")
 }
@@ -64,12 +113,9 @@ fn open(data: Option<&Path>) -> LogFile {
 
 pub(crate) fn init(data: Option<&Path>) -> Result<RecentLines, SubscribeError> {
     match open(data) {
-        LogFile::Usual(file) => {
-            diagnostics::subscribe(DEFAULT_FILTER, std::io::stderr.and(Mutex::new(file)))
-        }
+        LogFile::Usual(file) => subscribe(std::io::stderr.and(Mutex::new(file))),
         LogFile::Fallback { file, path, usual } => {
-            let recent =
-                diagnostics::subscribe(DEFAULT_FILTER, std::io::stderr.and(Mutex::new(file)))?;
+            let recent = subscribe(std::io::stderr.and(Mutex::new(file)))?;
             let error = usual.as_ref().map(|usual| -> &dyn Error { usual });
             tracing::error!(
                 error,
@@ -79,7 +125,7 @@ pub(crate) fn init(data: Option<&Path>) -> Result<RecentLines, SubscribeError> {
             Ok(recent)
         }
         LogFile::Missing { usual, fallback } => {
-            let recent = diagnostics::subscribe(DEFAULT_FILTER, std::io::stderr)?;
+            let recent = subscribe(std::io::stderr)?;
             let error = usual.as_ref().map(|usual| -> &dyn Error { usual });
             let fallback_error: &dyn Error = &fallback;
             tracing::error!(error, fallback_error, "the Editor has no log file");

@@ -125,6 +125,12 @@ class Staging(DevLauncher):
                 self.assertEqual(result.returncode, 31)
                 self.assertFalse(any(stage.exists() for stage in stages))
 
+    def test_forge_mode_rejects_tracy_before_building(self):
+        result, calls = self.run_dev("forge", "--tracy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--tracy profiles the Editor", result.stderr)
+        self.assertEqual([name for name, _ in calls], ["git"])
+
 
 @unittest.skipUnless(WSL, "client-only launching requires WSL")
 class ClientOnly(DevLauncher):
@@ -174,6 +180,13 @@ class ClientOnly(DevLauncher):
         result, calls = self.run_dev("build", "--client-only")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([name for name, _ in calls], ["git", "nix"])
+
+    def test_tracy_builds_the_editor_with_the_profile_feature(self):
+        result, calls = self.run_dev("build", "--client-only", "--tracy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [arguments for name, arguments in calls if name == "nix"]
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(builds[0][-2:], ["--features", "profile"])
 
     def test_forge_mode_rejects_client_only_before_building(self):
         result, calls = self.run_dev("forge", "--client-only")

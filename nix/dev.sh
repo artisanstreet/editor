@@ -25,6 +25,20 @@ build     Build without installing.
                and Forge keep running. With build, skip opening the client.
 
 --dhat    Enable Forge heap profiling (Forge-only builds).
+--tracy   Build the Editor with the Tracy profiler (Editor builds). While a
+          local Tracy viewer is connected it records zones, frame plots,
+          the backend's GPU frame times as messages, and every Rust heap
+          allocation with its call stack. Allocations made before the
+          viewer connected and native GPU memory are not tracked. The
+          `profile` tracing target is reserved for Tracy and is silent
+          while no viewer is connected, even under RUST_LOG. The first
+          profiled Editor listens on 127.0.0.1:8086 and later ones on the
+          next free port up to 8105; TRACY_PORT set on Windows pins one,
+          and a pinned port that is taken leaves that Editor unprofiled.
+          Call stacks resolve offline: save the capture, keep a copy of
+          the editor-aqua.exe it came from, and run
+          tracy-update -r -p '.*\.exe;<that copy>' <capture> <resolved>
+          with addr2line on PATH.
 --linux   Forge-only builds on Linux; the Aqua Editor requires Windows.
 
 Replacement readiness is checked before traffic is handed over. A failed
@@ -37,6 +51,7 @@ USAGE
 command=run
 linux=false
 dhat=false
+tracy=false
 client_only=false
 while (($#)); do
     case "$1" in
@@ -44,6 +59,7 @@ while (($#)); do
         --client-only) client_only=true ;;
         --linux) linux=true ;;
         --dhat) dhat=true ;;
+        --tracy) tracy=true ;;
         -h | --help | help) usage ;;
         *) die "unknown argument '$1' (see \`nix run .#dev -- --help\`)" ;;
     esac
@@ -107,6 +123,12 @@ editor_args=(-p editor-aqua --bin editor-aqua)
 if [[ "$client_only" == false ]]; then editor_args+=(--features capture); fi
 if [[ "$want_editor" == true && "$windows" == false ]]; then die "the native Aqua Editor requires Windows; use 'forge' for a Forge-only build"; fi
 if [[ "$dhat" == true && "$want_editor" == true ]]; then die "--dhat is supported only for Forge builds"; fi
+if [[ "$tracy" == true && "$want_editor" == false ]]; then die "--tracy profiles the Editor and cannot be combined with forge"; fi
+if [[ "$tracy" == true ]]; then
+    editor_args+=(--features profile)
+    export CXXSTDLIB_x86_64_pc_windows_gnu=static:-bundle=stdc++
+    export CXXFLAGS_x86_64_pc_windows_gnu=-DTRACY_SYMBOL_OFFLINE_RESOLVE
+fi
 
 if [[ "$client_only" == true ]]; then
     [[ "$command" != forge ]] || die "--client-only cannot be combined with forge"
