@@ -330,7 +330,7 @@ fn row_model_from(
             | LiveTarget::Shell { item_id }
             | LiveTarget::Progress { item_id } => items.contains_key(item_id),
             LiveTarget::Reasoning { run_id } | LiveTarget::Status { run_id } => {
-                row.run() == Some(run_id)
+                matches!(row.semantic(), Row::Status(run) if run == run_id)
             }
         })
         .map(|(target, live)| (target.clone(), Arc::clone(&live.text)))
@@ -480,3 +480,7 @@ pub fn agent_names(conversation: &Conversation) -> HashMap<ItemId, String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "../../tests/conversation/adapter.rs"]
+mod tests;
