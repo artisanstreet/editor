@@ -101,8 +101,12 @@ async fn forge_rejects_an_untrusted_relay_certificate_without_panicking() {
             .expect("configure unused Core endpoint"),
         app: test_app(),
     });
-    let exchange = Box::pin(tokio::time::timeout(WAIT, async { tokio::join!(forge, relay) }));
-    let (error, ()) = exchange.await.expect("certificate rejection completes without a timeout");
+    let exchange = Box::pin(tokio::time::timeout(WAIT, async {
+        tokio::join!(forge, relay)
+    }));
+    let (error, ()) = exchange
+        .await
+        .expect("certificate rejection completes without a timeout");
     let ServeChannelError::Connect { source, .. } = error.expect_err("Forge must reject the Relay")
     else {
         panic!("expected a Relay connection error");
