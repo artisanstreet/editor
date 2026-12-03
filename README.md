@@ -10,8 +10,6 @@
 
 **Very fast, and very small.** Artisan Editor is built on [Aqua](https://github.com/artisanstreet/aqua), a GUI framework by Artisan Street.
 
-*And of course, the Artisan experience.* Every interaction, every pixel is carefully placed. The usual.
-
 <p align="center">
   <br>
   <a href="https://artisan.st/auth"><img src="assets/repo-buttons/syf632g96tr4ry7u8fc21rb5.svg" alt="Create your account"></a>
