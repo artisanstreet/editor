@@ -48,19 +48,14 @@ impl<T> OwnedDelivery<T> {
     pub const fn mailbox(&self) -> &Mailbox<()> {
         &self.mailbox
     }
-}
 
-impl<T> std::ops::Deref for OwnedDelivery<T> {
-    type Target = Delivery<T>;
-
-    fn deref(&self) -> &Delivery<T> {
-        &self.delivery
+    pub fn sender(&self) -> DeliverySender<T> {
+        self.delivery.sender()
     }
-}
 
-impl<T> std::ops::DerefMut for OwnedDelivery<T> {
-    fn deref_mut(&mut self) -> &mut Delivery<T> {
-        &mut self.delivery
+    pub fn drain(&mut self) -> Vec<T> {
+        self.mailbox.drain();
+        self.delivery.drain()
     }
 }
 
@@ -170,15 +165,10 @@ impl<T> Delivery<T> {
         if let Some(wake) = &mut self.wake {
             wake.drain();
         }
-        let mut messages = Vec::new();
-        for _ in 0..self.receiver.max_capacity() {
-            match self.front.take().or_else(|| self.receiver.try_recv().ok()) {
-                Some(item) => messages.push(item.message),
-                None => return messages,
-            }
-        }
-        self.wake();
-        messages
+        let limit = self.receiver.max_capacity();
+        std::iter::from_fn(|| self.drain_one())
+            .take(limit)
+            .collect()
     }
 }
 impl<T> DeliverySender<T> {
