@@ -30,23 +30,30 @@ runs:
         endpoint="$SCCACHE_ENDPOINT"
         [[ "$endpoint" == http* ]] || endpoint="https://$endpoint"
         object="s3://$SCCACHE_BUCKET/target/$NAME-$KEY.tar.zst"
-        s3() { aws --endpoint-url "$endpoint" --region auto s3 "$@"; }
+        s3() { timeout 600 aws --endpoint-url "$endpoint" --region auto s3 "$@"; }
+        sources=("$HOME/.cargo/registry/index" "$HOME/.cargo/registry/cache" "$HOME/.cargo/git/db")
         case "$ACTION" in
           restore)
             mkdir -p "$TARGET"
-            if s3 cp --quiet "$object" - | zstd -d -T0 | tar -xP; then
+            if ! s3 ls "$object" > /dev/null; then
+              echo "::notice::no build cache at $object yet"
+            elif s3 cp --quiet "$object" - | zstd -d -T0 | tar -xP; then
               echo "restored $object ($(du -sh "$TARGET" | cut -f1))"
             else
-              echo "::notice::no build cache at $object yet"
+              echo "::warning::restoring $object failed or took over 10 minutes, building cold"
+              rm -rf "$TARGET" "${sources[@]}"
+              mkdir -p "$TARGET"
             fi
             python3 src/mtimes.py restore "$TARGET"
             ;;
           save)
             python3 src/mtimes.py record "$TARGET"
-            sources=("$HOME/.cargo/registry/index" "$HOME/.cargo/registry/cache" "$HOME/.cargo/git/db")
             existing=()
             for path in "$(realpath "$TARGET")" "${sources[@]}"; do [[ -e "$path" ]] && existing+=("$path"); done
-            tar -cP "${existing[@]}" | zstd -T0 -3 | s3 cp --quiet --expected-size 30000000000 - "$object"
-            echo "saved $object ($(du -sh "$TARGET" | cut -f1))"
+            if tar -cP "${existing[@]}" | zstd -T0 -3 | s3 cp --quiet --expected-size 30000000000 - "$object"; then
+              echo "saved $object ($(du -sh "$TARGET" | cut -f1))"
+            else
+              echo "::warning::saving $object failed or took over 10 minutes, the next run builds from the previous cache"
+            fi
             ;;
         esac
