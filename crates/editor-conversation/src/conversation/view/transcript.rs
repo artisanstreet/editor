@@ -163,17 +163,21 @@ impl TranscriptObservations {
         let version = snapshot.version;
         let height_active = Rc::clone(&snapshot.active);
         let height = Rc::new(move |bounds: aqua_core::Rect| {
-            height_events
-                .0
-                .borrow_mut()
-                .events
-                .heights
-                .push(HeightObservation {
-                    key: height_key.clone(),
-                    version,
-                    height: bounds.h,
-                    active: Rc::clone(&height_active),
-                });
+            let observation = HeightObservation {
+                key: height_key.clone(),
+                version,
+                height: bounds.h,
+                active: Rc::clone(&height_active),
+            };
+            let mut state = height_events.0.borrow_mut();
+            let heights = &mut state.events.heights;
+            let seen = heights.iter().position(|seen| {
+                seen.key == observation.key && Rc::ptr_eq(&seen.active, &observation.active)
+            });
+            match seen {
+                Some(index) => heights[index] = observation,
+                None => heights.push(observation),
+            }
         });
         let paint_events = self.clone();
         let paint_key = snapshot.row.key();
@@ -224,7 +228,15 @@ impl TranscriptObservations {
                     state.painted.insert(paint_key.clone(), Rc::clone(&painted));
                 }
             }
-            state.events.painted.push(painted);
+            let queued = &mut state.events.painted;
+            let seen = queued.iter().position(|seen| {
+                Rc::ptr_eq(&seen.snapshot.active, &painted.snapshot.active)
+                    && seen.snapshot.row.key() == paint_key
+            });
+            match seen {
+                Some(index) => queued[index] = painted,
+                None => queued.push(painted),
+            }
         });
         (height, painted)
     }
@@ -894,3 +906,7 @@ fn transcript_overscan_pixels(conversation: &Conversation) -> f32 {
         settled
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/conversation/view/transcript.rs"]
+mod tests;
