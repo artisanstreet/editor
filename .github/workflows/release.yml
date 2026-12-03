@@ -55,22 +55,25 @@ jobs:
           python3 - <<'PY'
           import datetime
           import os
-          from src.release import night_in_oslo, version_for, run
+          import subprocess
+          from src.release import nightly_cutoff, version_for, run
           reference = os.environ['RELEASE_REF']
           now = datetime.datetime.now(datetime.timezone.utc)
           version_for(reference, '0' * 40, '20000101000000')
           sha = run('git', 'rev-parse', f'{reference}^{{commit}}')
+          if os.environ['GITHUB_EVENT_NAME'] == 'schedule':
+              sha = run('git', 'rev-list', '-1', '--first-parent', f'--before={nightly_cutoff(now).isoformat()}', sha)
           run('git', 'merge-base', '--is-ancestor', sha, 'origin/master')
           version, tag = version_for(reference, sha, now.strftime('%Y%m%d%H%M%S'))
-          skip = os.environ['GITHUB_EVENT_NAME'] == 'schedule' and not night_in_oslo(now)
+          skip = False
           if tag == 'nightly':
               refs = run('git', 'ls-remote', 'origin', 'refs/tags/nightly').split()
-              skip = skip or (bool(refs) and refs[0] == sha)
+              skip = bool(refs) and subprocess.run(['git', 'merge-base', '--is-ancestor', sha, refs[0]]).returncode == 0
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'sha={sha}\nversion={version}\ntag={tag}\nskip={str(skip).lower()}\n')
           PY
           if grep -qx 'skip=true' "$GITHUB_OUTPUT"; then exit 0; fi
-          sha="$(git rev-parse "$RELEASE_REF^{commit}")"
+          sha="$(sed -n 's/^sha=//p' "$GITHUB_OUTPUT")"
           python3 src/release.py gate --repository "$GITHUB_REPOSITORY" --sha "$sha"
   advisories:
     needs: select
