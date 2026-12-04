@@ -13,6 +13,7 @@ fn shipped_notices_carry_the_dependency_licences_of_the_editor_and_the_programs_
         "notices/editor.txt",
         "notices/ae.txt",
         "notices/forge.txt",
+        "notices/aws-lc-LICENSE.txt",
         "notices/fff-MIT.txt",
     ] {
         assert!(

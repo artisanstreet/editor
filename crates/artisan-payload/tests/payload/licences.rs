@@ -105,3 +105,22 @@ fn crates_that_share_a_licence_text_share_one_constant() {
     );
     assert_eq!(table.matches("text: TEXT_1 }").count(), 2);
 }
+
+#[test]
+fn a_crate_shows_all_of_its_distinct_licence_notices() {
+    let notices = format!(
+        "{}==== notices/ae.txt ====\n\nCargo dependency notices.\n\n{}\nBSD License (BSD-3-Clause)\n\nUsed by:\n- serde 1.0.228\n\nA distinct BSD attribution",
+        notices(),
+        "=".repeat(80),
+    );
+    let licences = catalogue(&notices);
+    let serde = licences
+        .iter()
+        .find(|entry| entry.name == "serde")
+        .expect("find serde in the licence list");
+    assert_eq!(
+        serde.text,
+        "BSD License (BSD-3-Clause)\n\nA distinct BSD attribution\n\nMIT License (MIT)\n\nCopyright (c) the serde and tokio authors",
+        "retain both distinct notices and show repeated MIT text only once",
+    );
+}
