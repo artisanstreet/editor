@@ -643,10 +643,9 @@ impl Decoder {
             .next_survey
             .filter(|_| self.subagents.iter().any(Subagent::live))
             .map(|at| (at, Due::Survey));
-        let busy = self
-            .tools
-            .values()
-            .any(|tool| !tool.status.is_terminal() && tool.lifetime != Lifetime::Daemon);
+        let busy = self.tools.values().any(|tool| {
+            !tool.status.is_terminal() && tool.lifetime != Lifetime::Daemon && !tool.backgrounded
+        });
         let wake = if self.pending.is_empty() {
             self.wake.due(self.hold(), busy)
         } else {

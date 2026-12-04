@@ -754,6 +754,11 @@ impl Turn {
         self.events.extend(self.decoder.update(change, at));
     }
 
+    fn steer(&mut self, secs: u64) {
+        let at = self.at(secs);
+        self.events.extend(self.decoder.prompted(false, at));
+    }
+
     fn end_turn(&mut self, secs: u64) {
         let at = self.at(secs);
         self.events
@@ -1058,6 +1063,15 @@ fn a_prompt_waiting_on_a_running_tool_is_never_abandoned() {
     let mut turn = Turn::prompt();
     turn.update(5, read("big", "in_progress"));
     assert_eq!(turn.idle(60 * 60, false), Run::Live);
+}
+
+#[test]
+fn a_hung_background_command_does_not_keep_a_later_silent_prompt_alive() {
+    let mut turn = backgrounded_command();
+    turn.steer(60);
+    turn.update(65, say("Rebuilding the ocean shader."));
+    assert_eq!(turn.idle(65 + 15 * 60 - 1, false), Run::Live);
+    assert_eq!(turn.idle(65 + 15 * 60, false), Run::Abandoned);
 }
 
 struct Brain {
