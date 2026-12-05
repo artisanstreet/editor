@@ -88,7 +88,8 @@ impl Inspector {
                 | HostEvent::WslDistro { .. }
                 | HostEvent::Item(_)
                 | HostEvent::Live { .. }
-                | HostEvent::EditorCall { .. } => changed,
+                | HostEvent::EditorCall { .. }
+                | HostEvent::Snapshot(_) => changed,
             },
             CoreEvent::ScreenChanged
             | CoreEvent::HostsChanged

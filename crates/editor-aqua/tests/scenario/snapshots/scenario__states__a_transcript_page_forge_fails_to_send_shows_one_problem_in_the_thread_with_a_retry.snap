@@ -6,9 +6,5 @@ expression: "settled.lines().skip_while(|line|\n!line.contains(HEADLINE)).collec
   Button "Try again"
     Label "Try again"
   Label "Details"
-  ComboBox "No model" [collapsed]
-    Label "No model"
-  ScrollView
-    TextInput "Message"
-  Button "Send message" [disabled]
-  Label "Lost the connection to Forge. Reconnecting…"
+  Label "Forge isn't running."
+  Label "We'll reconnect as soon as it's back online. Until then this thread is read-only."

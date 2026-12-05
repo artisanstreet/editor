@@ -186,6 +186,13 @@ pub enum DraftFailure {
 }
 
 impl DraftFailure {
+    fn unanswered(&self) -> bool {
+        match self {
+            Self::Load { source, .. } | Self::Save { source, .. } => source.went_unanswered(),
+            Self::Send { .. } | Self::SetAside { .. } | Self::Upload { .. } => false,
+        }
+    }
+
     fn problem(&self) -> editor_core::Problem {
         let headline = format!("{self}.");
         match self {
@@ -1008,7 +1015,7 @@ impl DraftSession {
                 Halt::Conflict { .. } => Some(editor_core::Problem::new(CONFLICT)),
                 Halt::Failed(failure) => draft
                     .set_aside_failure()
-                    .or_else(|| Some(failure.problem())),
+                    .or_else(|| (!failure.unanswered()).then(|| failure.problem())),
                 Halt::Clear => draft.set_aside_failure().or_else(|| {
                     draft
                         .adopting
@@ -1312,6 +1319,12 @@ impl DraftSession {
             .outgoing()
             .filter(|outgoing| outgoing.request.create.is_some())
             .map(|outgoing| &outgoing.request.thread)
+    }
+
+    pub(crate) fn waiting_on_forge(&self) -> bool {
+        self.draft().is_some_and(
+            |draft| matches!(&draft.halt, Halt::Failed(failure) if failure.unanswered()),
+        )
     }
 
     pub fn send_failed(&self) -> bool {

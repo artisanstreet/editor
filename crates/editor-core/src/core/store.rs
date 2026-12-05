@@ -787,6 +787,14 @@ impl Core {
             self.account.services().clock.clone(),
         );
         host.set_pairing(&config.kind, &config.address);
+        match self.files.thread_snapshot(&config.id) {
+            Ok(snapshot) => host.restore_snapshot(snapshot),
+            Err(error) => tracing::warn!(
+                host = %config.id,
+                error = %::diagnostics::chain(&error),
+                "couldn't read the host's saved thread list"
+            ),
+        }
         if let Some(assets) = &self.image_assets {
             host.set_image_assets(assets.clone());
         }
@@ -794,6 +802,23 @@ impl Core {
             self.mcp_sign_ins.end_host(&opened.id);
         }
         self.events.push(CoreEvent::HostsChanged);
+    }
+    fn save_snapshot(
+        &self,
+        host: &HostId,
+        snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
+    ) {
+        let path = self.files.snapshot_path(host);
+        let host = host.clone();
+        drop(runtime().spawn_blocking(move || {
+            if let Err(error) = crate::core::config_file::write(&path, &*snapshot) {
+                tracing::warn!(
+                    host = %host,
+                    error = %::diagnostics::chain(&error),
+                    "couldn't save the host's thread list"
+                );
+            }
+        }));
     }
     fn paired_directly(&self, id: &HostId) -> bool {
         self.hosts_file.hosts.iter().any(|config| {
@@ -1043,6 +1068,9 @@ impl Core {
                                 "couldn't save the host's WSL distribution"
                             ),
                         }
+                    }
+                    if let HostEvent::Snapshot(snapshot) = &event {
+                        self.save_snapshot(&id, std::sync::Arc::clone(snapshot));
                     }
                     if let HostEvent::EditorCall { id: call_id, call } = &event {
                         self.editor_call(&id, call_id.clone(), call.clone());

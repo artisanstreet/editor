@@ -2216,6 +2216,7 @@ dependencies = [
  "aqua-media",
  "aqua-text",
  "aqua-ui",
+ "artisan-account",
  "artisan-api",
  "artisan-mentions",
  "axum",

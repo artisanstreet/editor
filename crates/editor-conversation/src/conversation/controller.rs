@@ -745,7 +745,19 @@ impl Conversation {
                 self.retain_row_heights();
             }
             self.disclosures.index_disclosure_rows(&self.rows);
-            self.runs = Shared::new(folded.runs);
+            let reachable =
+                self.open
+                    .as_ref()
+                    .zip(self.host_instance)
+                    .is_some_and(|((host, _), instance)| {
+                        core.host_if_instance(host, instance)
+                            .is_some_and(|host| host.status == editor_core::ConnectionStatus::Live)
+                    });
+            self.runs = Shared::new(if reachable {
+                folded.runs
+            } else {
+                fold::frozen(folded.runs, core.clock().timestamp())
+            });
             self.turns = Shared::new(folded.turns);
             super::open_timing::rebuilt(
                 caller_line,
@@ -1545,7 +1557,8 @@ impl Conversation {
             | HostEvent::WslDistro { .. }
             | HostEvent::ThreadChanged { .. }
             | HostEvent::Live { .. }
-            | HostEvent::EditorCall { .. } => {}
+            | HostEvent::EditorCall { .. }
+            | HostEvent::Snapshot(_) => {}
         }
     }
 

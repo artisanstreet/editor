@@ -2,6 +2,7 @@ pub mod composer_glide;
 pub mod connection;
 pub mod context_meter;
 pub mod layout;
+pub mod lost;
 pub use crate::ui::menu_keys;
 pub mod resource_preview;
 

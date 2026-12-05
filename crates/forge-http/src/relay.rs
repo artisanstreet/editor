@@ -16,7 +16,7 @@ type WsSink = futures::stream::SplitSink<
 >;
 
 const QUEUED_BYTES: usize = 64 * 1024 * 1024;
-const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(15);
+const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
 const RELAY_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
 const RELAY_PING: &str = "ping";
 const RELAY_PONG: &str = "pong";

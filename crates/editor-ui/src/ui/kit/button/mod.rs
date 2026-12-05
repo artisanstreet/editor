@@ -172,7 +172,7 @@ impl Button {
     }
 
     #[must_use]
-    pub fn debug_selector(mut self, selector: impl Into<String>) -> Self {
+    pub(crate) fn debug_selector(mut self, selector: impl Into<String>) -> Self {
         self.debug_selector = Some(selector.into());
         self
     }

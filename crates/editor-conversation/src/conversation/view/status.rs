@@ -117,7 +117,7 @@ pub(crate) fn run<T>(
     let live = model
         .run
         .as_ref()
-        .is_none_or(super::super::fold::RunSummary::live);
+        .is_none_or(super::super::fold::RunSummary::animating);
     Some(render(text, live, *theme))
 }
 
