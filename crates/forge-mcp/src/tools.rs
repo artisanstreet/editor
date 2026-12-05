@@ -254,7 +254,7 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "message_thread",
-            description: "Sends a message to another thread: it starts a turn, or steers the running one. It shows as sent by this thread's agent; reaching a full-access thread from an auto one asks the user first.",
+            description: "Sends a message to another thread: it starts a turn, or steers the running one. It shows as sent by this thread's agent.",
             properties: || {
                 json!({
                     "thread": { "type": "string" },

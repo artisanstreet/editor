@@ -1,10 +1,7 @@
-use crate::approvals::ApprovalError;
 use crate::error::{self, ErrorClass};
 use crate::{Hub, SendAsAgentError};
-use artisan_api::{ItemId, Permissions, SendMessage, ThreadId};
+use artisan_api::{ItemId, ThreadId};
 use forge_store::coordination::{Content, MessageState, Record, Update, WatchState};
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
@@ -54,8 +51,6 @@ enum CoordinationDeliveryError {
     Get(#[from] forge_store::coordination::CoordinationGetError),
     #[error(transparent)]
     Update(#[from] forge_store::coordination::CoordinationUpdateError),
-    #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
     #[error("send the receipt of coordination message {id} to thread {owner}")]
     Receipt {
         id: String,
@@ -63,36 +58,6 @@ enum CoordinationDeliveryError {
         #[source]
         source: Box<SendAsAgentError>,
     },
-}
-
-#[derive(Clone, Default)]
-struct InFlight(Arc<Mutex<HashSet<String>>>);
-
-impl InFlight {
-    fn claim(&self, key: String) -> Option<InFlightGuard> {
-        let mut active = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if !active.insert(key.clone()) {
-            return None;
-        }
-        Some(InFlightGuard {
-            active: Arc::clone(&self.0),
-            key,
-        })
-    }
-}
-
-struct InFlightGuard {
-    active: Arc<Mutex<HashSet<String>>>,
-    key: String,
-}
-
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        self.active
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
-    }
 }
 
 impl Hub {
@@ -195,14 +160,13 @@ impl Hub {
             let mut changed = hub.store().watch_coordination();
             let mut overlap = hub.generation().map(crate::runtime::Generation::watch);
             let mut deferred = Deferred::default();
-            let in_flight = InFlight::default();
             loop {
                 changed.borrow_and_update();
                 if hub
                     .generation()
                     .is_none_or(crate::runtime::Generation::accepting)
                 {
-                    hub.deliver_coordination(&mut deferred, &in_flight).await;
+                    hub.deliver_coordination(&mut deferred).await;
                 }
                 let retry = deferred.next_retry();
                 tokio::select! {
@@ -215,39 +179,14 @@ impl Hub {
         });
     }
 
-    async fn crosses_to_full(
-        &self,
-        source: &ThreadId,
-        target: &ThreadId,
-    ) -> Result<Option<String>, forge_store::ReadThreadError> {
-        let Some(from) = self.store().thread(source).await? else {
-            return Ok(None);
-        };
-        let Some(to) = self.store().thread(target).await? else {
-            return Ok(None);
-        };
-        if to.config.permissions == Permissions::Full
-            && self.acting_config(&from).permissions == Permissions::Auto
-        {
-            Ok(Some(
-                from.title.unwrap_or_else(|| format!("thread {source}")),
-            ))
-        } else {
-            Ok(None)
-        }
-    }
-
-    async fn deliver_coordination(&self, deferred: &mut Deferred, in_flight: &InFlight) {
+    async fn deliver_coordination(&self, deferred: &mut Deferred) {
         let now = tokio::time::Instant::now();
         deferred.pass = None;
-        if let Err(error) = self.deliver_work_watches(deferred, in_flight, now).await {
+        if let Err(error) = self.deliver_work_watches(deferred, now).await {
             tracing::warn!("coordination watches: {}", diagnostics::chain(&error));
             deferred.pass_failed(now);
         }
-        if let Err(error) = self
-            .deliver_coordination_receipts(deferred, in_flight, now)
-            .await
-        {
+        if let Err(error) = self.deliver_coordination_receipts(deferred, now).await {
             tracing::warn!("coordination receipts: {}", diagnostics::chain(&error));
             deferred.pass_failed(now);
         }
@@ -257,7 +196,6 @@ impl Hub {
     async fn deliver_work_watches(
         &self,
         deferred: &mut Deferred,
-        in_flight: &InFlight,
         now: tokio::time::Instant,
     ) -> Result<(), CoordinationDeliveryError> {
         for mut watch in self.store().coordination_watches().await? {
@@ -323,19 +261,6 @@ impl Hub {
             };
             let text = text.clone();
             let (id, revision) = (watch.id.clone(), watch.revision);
-            if let Some(source_label) = self.crosses_to_full(&target, &watch.owner).await? {
-                if let Some(guard) = in_flight.claim(format!("watch:{id}:{revision}")) {
-                    self.spawn_watch_approval(
-                        guard,
-                        watch.owner,
-                        watch.id,
-                        revision,
-                        source_label,
-                        text,
-                    );
-                }
-                continue;
-            }
             let item_id = ItemId::from(format!("coordination-watch:{}", watch.id));
             match self
                 .send_as_agent_with_id(&target, &watch.owner, text.clone(), item_id)
@@ -363,7 +288,6 @@ impl Hub {
     async fn deliver_coordination_receipts(
         &self,
         deferred: &mut Deferred,
-        in_flight: &InFlight,
         now: tokio::time::Instant,
     ) -> Result<(), CoordinationDeliveryError> {
         for record in self
@@ -372,7 +296,7 @@ impl Hub {
             .await?
         {
             let (id, revision) = (record.id.clone(), record.revision);
-            match self.deliver_receipt(record, in_flight).await {
+            match self.deliver_receipt(record).await {
                 Ok(()) => deferred.delivered(&id),
                 Err(error) => {
                     let retry = deferred.failed(&id, revision, now);
@@ -383,11 +307,7 @@ impl Hub {
         Ok(())
     }
 
-    async fn deliver_receipt(
-        &self,
-        record: Record,
-        in_flight: &InFlight,
-    ) -> Result<(), CoordinationDeliveryError> {
+    async fn deliver_receipt(&self, record: Record) -> Result<(), CoordinationDeliveryError> {
         let Content::Message {
             recipient,
             state,
@@ -403,21 +323,6 @@ impl Hub {
             record.id,
             reply.as_deref().unwrap_or("No additional reply.")
         );
-        if let Some(source_label) = self.crosses_to_full(&recipient, &record.owner).await? {
-            if let Some(guard) =
-                in_flight.claim(format!("receipt:{}:{}", record.id, record.revision))
-            {
-                self.spawn_receipt_approval(
-                    guard,
-                    record.owner,
-                    record.id,
-                    record.revision,
-                    source_label,
-                    text,
-                );
-            }
-            return Ok(());
-        }
         self.send_as_agent_with_id(
             &recipient,
             &record.owner,
@@ -442,182 +347,6 @@ impl Hub {
             )
             .await?;
         Ok(())
-    }
-
-    fn spawn_watch_approval(
-        &self,
-        guard: InFlightGuard,
-        owner: ThreadId,
-        watch_id: String,
-        revision: u64,
-        source_label: String,
-        text: String,
-    ) {
-        let hub = self.clone();
-        self.inner.tasks.spawn(async move {
-            let _guard = guard;
-            let description = format!(
-                "Deliver work completion from {source_label} (auto) to this full-access thread"
-            );
-            match hub
-                .ask_user_on(
-                    forge_engines::ARTISAN_MCP,
-                    &owner,
-                    "coordination_watch",
-                    description,
-                )
-                .await
-            {
-                Ok(()) => {
-                    let delivered = hub
-                        .accept_message(
-                            &owner,
-                            SendMessage {
-                                id: ItemId::from(format!("coordination-watch:{watch_id}")),
-                                text: text.clone(),
-                                images: Vec::new(),
-                                config: None,
-                                draft: None,
-                                steer: artisan_api::Steer::Queue,
-                            },
-                            forge_store::Acceptance {
-                                title: None,
-                                remember_config: false,
-                                from_agent: None,
-                                sender: None,
-                            },
-                        )
-                        .await;
-                    match delivered {
-                        Ok(_) => {
-                            if let Err(error) = hub
-                                .store()
-                                .coordination_update(
-                                    owner,
-                                    watch_id.clone(),
-                                    revision,
-                                    Update::FinishWatch {
-                                        state: WatchState::Delivered,
-                                        outcome: text,
-                                    },
-                                )
-                                .await
-                            {
-                                tracing::warn!(watch = %watch_id, "finish approved coordination watch: {}", diagnostics::chain(&error));
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(watch = %watch_id, "deliver approved coordination watch: {}", diagnostics::chain(&error));
-                        }
-                    }
-                }
-                Err(ApprovalError::Declined { .. }) => {
-                    if let Err(error) = hub
-                        .store()
-                        .coordination_update(
-                            owner,
-                            watch_id.clone(),
-                            revision,
-                            Update::FinishWatch {
-                                state: WatchState::Cancelled,
-                                outcome: "User declined delivery from auto thread".to_owned(),
-                            },
-                        )
-                        .await
-                    {
-                        tracing::warn!(watch = %watch_id, "cancel declined coordination watch: {}", diagnostics::chain(&error));
-                    }
-                }
-                Err(error) => {
-                    tracing::debug!(watch = %watch_id, "coordination watch approval unanswered: {}", diagnostics::chain(&error));
-                }
-            }
-        });
-    }
-
-    fn spawn_receipt_approval(
-        &self,
-        guard: InFlightGuard,
-        owner: ThreadId,
-        id: String,
-        revision: u64,
-        source_label: String,
-        text: String,
-    ) {
-        let hub = self.clone();
-        self.inner.tasks.spawn(async move {
-            let _guard = guard;
-            let description = format!(
-                "Deliver coordination receipt from {source_label} (auto) to this full-access thread"
-            );
-            match hub
-                .ask_user_on(
-                    forge_engines::ARTISAN_MCP,
-                    &owner,
-                    "coordination_receipt",
-                    description,
-                )
-                .await
-            {
-                Ok(()) => {
-                    let delivered = hub
-                        .accept_message(
-                            &owner,
-                            SendMessage {
-                                id: ItemId::from(format!("coordination-receipt:{id}:{revision}")),
-                                text,
-                                images: Vec::new(),
-                                config: None,
-                                draft: None,
-                                steer: artisan_api::Steer::Queue,
-                            },
-                            forge_store::Acceptance {
-                                title: None,
-                                remember_config: false,
-                                from_agent: None,
-                                sender: None,
-                            },
-                        )
-                        .await;
-                    match delivered {
-                        Ok(_) => {
-                            if let Err(error) = hub
-                                .store()
-                                .coordination_update(
-                                    owner,
-                                    id.clone(),
-                                    revision,
-                                    Update::ReceiptDelivered,
-                                )
-                                .await
-                            {
-                                tracing::warn!(receipt = %id, "mark approved coordination receipt delivered: {}", diagnostics::chain(&error));
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(receipt = %id, "deliver approved coordination receipt: {}", diagnostics::chain(&error));
-                        }
-                    }
-                }
-                Err(ApprovalError::Declined { .. }) => {
-                    if let Err(error) = hub
-                        .store()
-                        .coordination_update(
-                            owner,
-                            id.clone(),
-                            revision,
-                            Update::ReceiptDelivered,
-                        )
-                        .await
-                    {
-                        tracing::warn!(receipt = %id, "settle declined coordination receipt: {}", diagnostics::chain(&error));
-                    }
-                }
-                Err(error) => {
-                    tracing::debug!(receipt = %id, "coordination receipt approval unanswered: {}", diagnostics::chain(&error));
-                }
-            }
-        });
     }
 }
 
