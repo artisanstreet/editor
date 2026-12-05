@@ -446,6 +446,30 @@ pub fn build_with_account(
             "settings-search-results".to_owned(),
         );
     }
+    let forge_backed = matches!(
+        page.parent(),
+        SettingsPage::Threads | SettingsPage::Extensions | SettingsPage::Engine(_)
+    ) || page == SettingsPage::GlobalPrompt;
+    if forge_backed
+        && core
+            .active_host()
+            .is_some_and(|host| host.outage().is_some())
+    {
+        return frame(
+            controller,
+            theme,
+            ui::section(
+                theme,
+                page.label(),
+                None,
+                ui::card(
+                    theme,
+                    vec![ui::row_of(theme, ui::desc(theme, UNAVAILABLE), None, false)],
+                ),
+            ),
+            format!("settings-screen-{page:?}"),
+        );
+    }
     if page == SettingsPage::GlobalPrompt && core.active_host().is_some() {
         return frame(
             controller,
@@ -902,6 +926,8 @@ fn device_settings_error(
     )
 }
 
+const UNAVAILABLE: &str =
+    "Forge isn't reachable right now. This page comes back as soon as it reconnects.";
 const LICENCE_ROW: f32 = 56.0;
 const LICENCE_ROWS: u8 = 10;
 

@@ -293,6 +293,8 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
                 == Some((&host, instance))
             {
                 sidebar.open_thread(core, thread);
+            } else if core.host_if_instance(&host, instance).is_some() {
+                core.navigate(Screen::Thread { host, thread });
             }
         }
         ViewAction::NewThread(project) => sidebar.new_thread(core, project),

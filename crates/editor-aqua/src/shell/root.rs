@@ -138,7 +138,7 @@ pub struct RootViews {
     sign_in_dirty: bool,
     work_clock: Option<std::time::Instant>,
     context_reading: Option<crate::shell::context_meter::ContextReading>,
-    connection: crate::shell::connection::ConnectionPresenter,
+    lost: crate::shell::lost::LostScreen,
     thread_loading: crate::shell::connection::WordmarkLoader,
     thread_landing: crate::shell::connection::WordmarkLoader,
     pending_stall: PendingStall,

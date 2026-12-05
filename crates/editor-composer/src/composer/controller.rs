@@ -987,6 +987,13 @@ impl Composer {
         let Some(session) = &mut self.session else {
             return Vec::new();
         };
+        if core
+            .host(self.target.host())
+            .is_some_and(|host| host.status == editor_core::ConnectionStatus::Live)
+            && session.read(DraftSession::waiting_on_forge)
+        {
+            session.retry();
+        }
         let events = session.drain_events();
         let lost = session.read(|state| state.lost().to_vec());
         let unrecovered = session.take_unrecovered();

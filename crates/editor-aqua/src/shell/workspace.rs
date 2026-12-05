@@ -454,7 +454,8 @@ impl Workspace {
                         | HostEvent::ThreadSummaryChanged { .. }
                         | HostEvent::WslDistro { .. }
                         | HostEvent::Live { .. }
-                        | HostEvent::EditorCall { .. } => {}
+                        | HostEvent::EditorCall { .. }
+                        | HostEvent::Snapshot(_) => {}
                     }
                 }
             }

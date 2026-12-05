@@ -6,8 +6,6 @@ mod action_failure;
 mod application;
 #[path = "shell/browser.rs"]
 mod browser;
-#[path = "shell/connection.rs"]
-mod connection;
 #[path = "shell/dialogs.rs"]
 mod dialogs;
 #[path = "shell/entry.rs"]
@@ -20,6 +18,8 @@ mod host;
 mod lifetime;
 #[path = "shell/live_throttle.rs"]
 mod live_throttle;
+#[path = "shell/lost.rs"]
+mod lost;
 #[path = "shell/menu_keys.rs"]
 mod menu_keys;
 #[path = "shell/navigation_viewport.rs"]

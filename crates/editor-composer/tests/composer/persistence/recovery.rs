@@ -378,7 +378,9 @@ fn a_send_that_fails_before_the_pairing_is_removed_keeps_the_text_typed_after_it
         )
         .unwrap();
     type_into(&lease, "typed after sending");
-    wait_until(&lease, || lease.read(|state| state.error().is_some()));
+    wait_until(&lease, || {
+        lease.read(|state| state.waiting_on_forge() || state.error().is_some())
+    });
 
     device.core.remove_host(&device.host).unwrap();
     sessions.retain_hosts(&device.core);

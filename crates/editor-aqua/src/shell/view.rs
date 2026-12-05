@@ -134,16 +134,19 @@ fn measured_composer(
     let host = instance
         .and_then(|instance| core.host_if_instance(&host_id, instance))
         .ok_or(BuildError::ComposerHostGone { host: host_id })?;
-    let card = owner.surface(
-        theme,
-        host,
-        placeholder,
-        parts.questionnaires,
-        parts.attachments,
-        parts.mention_overlay,
-        parts.thread_error,
-        core.clock().now(),
-    );
+    let card = match crate::shell::lost::read_only_note(theme, host) {
+        Some(note) => note,
+        None => owner.surface(
+            theme,
+            host,
+            placeholder,
+            parts.questionnaires,
+            parts.attachments,
+            parts.mention_overlay,
+            parts.thread_error,
+            core.clock().now(),
+        ),
+    };
     let measure = aqua_ui::element::Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_prepaint(move |tree, node| {
@@ -214,11 +217,7 @@ pub(crate) fn centered_body(content: Element) -> Element {
         .build()
 }
 
-pub(crate) fn connection_screen(
-    theme: &ArtisanTheme,
-    titlebar: Element,
-    content: Element,
-) -> Element {
+pub(crate) fn lost_screen(theme: &ArtisanTheme, titlebar: Element, cover: Element) -> Element {
     Container::column()
         .style(
             frame(theme)
@@ -226,27 +225,38 @@ pub(crate) fn connection_screen(
                 .height(Length::Pct(100.0)),
         )
         .style(TextRole::Label.inherit(theme))
+        .child(cover)
         .child(titlebar)
-        .child(
-            Container::column()
-                .padded(Space::S24)
-                .style(
-                    Style::new()
-                        .flex_grow(1.0)
-                        .min_height(Length::Pct(0.0))
-                        .align(AlignItems::CENTER)
-                        .justify(JustifyContent::CENTER),
-                )
-                .child(content)
-                .child(
-                    Container::new()
-                        .height(crate::shell::layout::TITLEBAR_HEIGHT)
-                        .build(),
-                )
-                .build(),
-        )
         .build()
-        .debug_selector("connection-screen")
+}
+
+pub(crate) fn under_cover(
+    body: Element,
+    transform: aqua_core::Transform2D,
+    opacity: f32,
+    cover: Option<Element>,
+    interactive: bool,
+) -> Element {
+    let body = Container::row()
+        .style(
+            Style::new()
+                .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .opacity(opacity)
+                .transform(transform),
+        )
+        .child(body)
+        .build();
+    let body = if interactive {
+        body
+    } else {
+        body.exclude_from_hit_testing().aria_hidden()
+    };
+    Container::new()
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .child(body)
+        .children(cover.map(|cover| cover.exclude_from_hit_testing().aria_hidden()))
+        .build()
 }
 
 pub(crate) fn conversation_edge_style(edge: crate::ui::scroll_edge::Edge) -> Style {

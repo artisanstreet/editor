@@ -5,7 +5,7 @@ use crate::shell::layout::{CONTROL_INK_INSET, CONTROL_INSET_X, TITLEBAR_HEIGHT};
 use crate::shell::titlebar::{LEAD, WORDMARK};
 use crate::ui::chrome::account::{AVATAR_INSET, TRIGGER_HEIGHT};
 use crate::ui::kit::{HitArea, Space, Spaced, TextRole};
-use crate::ui::theme::ArtisanTheme;
+use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::Role;
 use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::{Length, Style};
@@ -102,7 +102,7 @@ fn placed(child: Element, left: f32, top: f32, right: f32, bottom: f32) -> Eleme
 
 pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
     let mark = wordmark(theme, &sidebar);
-    let mark_top = TITLEBAR_HEIGHT + WORDMARK_INK_RISE;
+    let (_, mark_top) = wordmark_origin();
     let footer_height = match sidebar.footer {
         Some(_) => TRIGGER_HEIGHT + SHEET_PADDING,
         None => SHEET_PADDING,
@@ -202,21 +202,37 @@ fn reveal(width: f32) -> f32 {
     ((width - COLLAPSED_WIDTH) / (OPEN_WIDTH - COLLAPSED_WIDTH)).clamp(0.0, 1.0)
 }
 
+#[must_use]
+pub(crate) const fn wordmark_origin() -> (f32, f32) {
+    (
+        INK_X - WORDMARK_INK_LEFT,
+        TITLEBAR_HEIGHT + WORDMARK_INK_RISE,
+    )
+}
+
+#[must_use]
+pub(crate) const fn wordmark_size() -> (f32, f32) {
+    (WORDMARK_WIDTH, WORDMARK_HEIGHT)
+}
+
+#[must_use]
+pub(crate) fn wordmark_ink(theme: &ArtisanTheme, rows: &Rows, ink: Oklch) -> Element {
+    Container::column()
+        .style(Style::new().align(AlignItems::CENTER))
+        .children(
+            rows.iter().zip(LINE_HEIGHTS).map(|(row, line_height)| {
+                wordmark_row(theme, row, line_height * WORDMARK_SIZE, ink)
+            }),
+        )
+        .build()
+        .aria_hidden()
+}
+
 fn wordmark(theme: &ArtisanTheme, sidebar: &Sidebar) -> Element {
     let hover = Rc::clone(&sidebar.emit);
     let focus = Rc::clone(&sidebar.emit);
     let toggle = Rc::clone(&sidebar.emit);
-    let rows = Container::column()
-        .style(Style::new().align(AlignItems::CENTER))
-        .children(
-            sidebar
-                .wordmark
-                .iter()
-                .zip(LINE_HEIGHTS)
-                .map(|(row, line_height)| wordmark_row(theme, row, line_height * WORDMARK_SIZE)),
-        )
-        .build()
-        .aria_hidden();
+    let rows = wordmark_ink(theme, &sidebar.wordmark, theme.colors.text);
     let label = if sidebar.open {
         "Hide sidebar"
     } else {
@@ -242,13 +258,18 @@ fn wordmark(theme: &ArtisanTheme, sidebar: &Sidebar) -> Element {
     clippy::disallowed_methods,
     reason = "the wordmark is a logotype set in its own face, not UI text"
 )]
-fn wordmark_row(theme: &ArtisanTheme, row: &[Option<char>], line_height: f32) -> Element {
+fn wordmark_row(
+    theme: &ArtisanTheme,
+    row: &[Option<char>],
+    line_height: f32,
+    ink: Oklch,
+) -> Element {
     let mut style = TextRole::Heading.style(theme);
     style.families = vec![aqua_text::FontFamily::Named(WORDMARK_FAMILY.to_owned())];
     style.size_px = WORDMARK_SIZE;
     style.line_height_px = line_height;
     style.letter_spacing_em = Some(WORDMARK_TRACKING);
-    let color = theme.colors.text.to_reference_text_color();
+    let color = ink.to_reference_text_color();
     Container::row()
         .height(line_height)
         .style(Style::new().justify(JustifyContent::CENTER))

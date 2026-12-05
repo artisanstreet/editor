@@ -15,13 +15,15 @@ pub use settings::{
     DEFAULT_ENGINE_CONFIG_KEY, HostSettingError, HostSettings, HostSwitch, MCP_SERVERS_KEY,
     McpServersError, Restaged, Staging,
 };
+mod snapshot;
 pub mod stopping;
 mod wsl;
 pub use database_rollback::RollbackNotice;
 pub use overlay::{EditReport, EditThreadError, PostGate, ThreadEdit};
 pub use pages::{LoadThreadError, ThreadPage, ThreadPageDirection, ThreadUnavailable};
 pub use sending::{HandBack, LocalSend, NewThread, SendAttempt, SendReceipt, SendSettlement};
-pub use wsl::WslStatus;
+pub use snapshot::ThreadSnapshot;
+pub use wsl::{Outage, WslMachine, WslRecovery, WslStatus};
 
 use crate::core::{
     ForgeClient,
@@ -144,6 +146,7 @@ pub enum HostEvent {
         id: String,
         call: artisan_api::EditorCall,
     },
+    Snapshot(Arc<ThreadSnapshot>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -252,9 +255,9 @@ pub(super) enum HostCompletion {
     WslProbe(
         u64,
         wsl::WslTarget,
-        Result<Vec<crate::core::hosts::WslDistro>, crate::core::hosts::WslStateError>,
+        Result<crate::core::hosts::WslProbe, crate::core::hosts::WslStateError>,
     ),
-    WslStarted(String, Result<(), crate::core::hosts::StartWslForgeError>),
+    WslStarted(String, Result<(), crate::core::hosts::RecoverWslError>),
     RollbackDismissed(Result<(), crate::core::client::CallError>),
     ThreadPage {
         archived: bool,
@@ -385,6 +388,9 @@ pub struct HostData {
     wsl_start: Option<AbortOnDropHandle<()>>,
     wsl_awake: Option<tokio::process::Child>,
     wsl_generation: u64,
+    wsl_attempted: Option<std::time::Instant>,
+    remote: bool,
+    last_fault: Option<crate::core::client::ForgeFault>,
     live: HashMap<ThreadId, HashMap<LiveTarget, LiveSnapshot>>,
     live_streams: u64,
     suggestions: HashMap<ThreadId, String>,
@@ -489,6 +495,9 @@ impl HostData {
             wsl_start: None,
             wsl_awake: None,
             wsl_generation: 0,
+            wsl_attempted: None,
+            remote: false,
+            last_fault: None,
             live: HashMap::new(),
             live_streams: 0,
             suggestions: HashMap::new(),
@@ -552,7 +561,7 @@ impl HostData {
         self.connection.abort();
         self.client.close_relay();
     }
-    pub fn retry_now(&self) {
+    pub(crate) fn retry_now(&self) {
         self.retry.notify_one();
     }
     pub fn attention(&self) -> Attention {
@@ -1037,6 +1046,17 @@ impl HostData {
         match update {
             Update::Status(status) => {
                 if self.status != status {
+                    if self.is_live() {
+                        self.publish_snapshot();
+                    }
+                    match &status {
+                        ConnectionStatus::Live => self.last_fault = None,
+                        ConnectionStatus::Offline { fault, .. } => {
+                            self.last_fault =
+                                Some(fault.unwrap_or(crate::core::client::ForgeFault::Unreachable));
+                        }
+                        ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. } => {}
+                    }
                     self.status = status;
                     if !self.is_live() {
                         self.prompt_load = Projection::default();
@@ -1142,6 +1162,7 @@ impl HostData {
             self.release_creation_edits(thread);
         }
         self.reset_thread_summary();
+        self.publish_snapshot();
         events.push(HostEvent::Reset);
         events.push(HostEvent::Changed);
     }

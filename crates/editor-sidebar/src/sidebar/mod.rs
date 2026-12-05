@@ -1,6 +1,7 @@
 pub mod drag_preview;
 pub mod geometry;
 pub mod list;
+pub mod machines;
 pub mod overlay;
 pub mod picker;
 pub mod usage;

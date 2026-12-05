@@ -1,4 +1,4 @@
-use super::core::{connect, remote_host, stub_host, test_core_with_clock};
+use super::core::{connect, stub_host, test_core_with_clock};
 use super::forge::StubForge;
 use artisan_api::ThreadId;
 use editor_aqua::core::{Clock, Core, EditorFiles, HostConfig, Screen};
@@ -20,28 +20,41 @@ pub struct ThreadShell {
     pub host: HostConfig,
     pub thread: ThreadId,
     pub directory: TempDir,
+    pub forge: Option<StubForge>,
 }
 
 impl ThreadShell {
     pub fn open(host: &str, thread: &str, motion: Motion) -> Self {
-        Self::open_with(host, thread, motion, |_, _| {})
+        Self::open_live(host, thread, motion, Clock::system())
     }
 
     pub fn open_at(host: &str, thread: &str, motion: Motion, clock: Clock) -> Self {
-        Self::open_with_clock(remote_host(host), thread, motion, clock, |_, _| {})
+        Self::open_live(host, thread, motion, clock)
+    }
+
+    fn open_live(host: &str, thread: &str, motion: Motion, clock: Clock) -> Self {
+        let forge = editor_aqua::core::runtime::runtime().block_on(StubForge::serve(
+            super::forge::empty_state(),
+            axum::Router::new(),
+        ));
+        let config = stub_host(host, "Forge", &forge);
+        let mut opened = Self::open_with_clock(config, thread, motion, clock, |core, host| {
+            crate::wait::wait_until("the stub Forge to go live", crate::wait::LIVENESS, || {
+                core.drain_with(|_, _| {});
+                core.host(&host.id)
+                    .is_some_and(editor_aqua::core::HostData::is_live)
+            });
+        });
+        opened.forge = Some(forge);
+        opened
     }
 
     pub fn open_on(host: HostConfig, thread: &str, motion: Motion) -> Self {
         Self::open_with_clock(host, thread, motion, Clock::system(), |_, _| {})
     }
 
-    fn open_with(
-        host: &str,
-        thread: &str,
-        motion: Motion,
-        prepare: impl FnOnce(&mut Core, &HostConfig),
-    ) -> Self {
-        Self::open_with_clock(remote_host(host), thread, motion, Clock::system(), prepare)
+    pub fn open_on_at(host: HostConfig, thread: &str, motion: Motion, clock: Clock) -> Self {
+        Self::open_with_clock(host, thread, motion, clock, |_, _| {})
     }
 
     pub fn open_stubbed(forge: &StubForge, host: &str, thread: &str, motion: Motion) -> Self {
@@ -89,6 +102,7 @@ impl ThreadShell {
             host,
             thread,
             directory,
+            forge: None,
         }
     }
 
@@ -136,6 +150,7 @@ impl ThreadShell {
             host,
             thread,
             directory,
+            forge: None,
         }
     }
 

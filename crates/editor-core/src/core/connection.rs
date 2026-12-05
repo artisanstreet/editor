@@ -8,6 +8,7 @@ use futures::StreamExt as _;
 use sse_core::{SseDecoder, SseEvent, SseStream, SseStreamError};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio_util::task::AbortOnDropHandle;
@@ -51,14 +52,50 @@ enum End {
 #[derive(Clone, Copy, Debug)]
 pub struct Deadlines {
     pub open: Duration,
-    pub heartbeat: Duration,
+    pub unannounced_silence: Duration,
 }
 
 impl Deadlines {
     pub const FORGE: Self = Self {
         open: Duration::from_secs(30),
-        heartbeat: Duration::from_secs(45),
+        unannounced_silence: Duration::from_secs(45),
     };
+}
+
+const SILENCE_MARGIN: Duration = Duration::from_secs(5);
+
+fn silence_cutoff(heartbeat: Duration) -> Duration {
+    heartbeat.saturating_mul(2).saturating_add(SILENCE_MARGIN)
+}
+
+#[derive(Clone, Debug)]
+struct Silence(Arc<AtomicU64>);
+
+impl Silence {
+    fn new(cutoff: Duration) -> Self {
+        Self(Arc::new(AtomicU64::new(millis(cutoff))))
+    }
+
+    fn cutoff(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Relaxed))
+    }
+
+    fn learn(&self, event: &Event) {
+        if let Event::Hello {
+            heartbeat_ms: Some(heartbeat),
+            ..
+        } = event
+        {
+            self.0.store(
+                millis(silence_cutoff(Duration::from_millis(*heartbeat))),
+                Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -95,14 +132,15 @@ impl SessionError {
     fn timed_out(&self) -> bool {
         match self {
             Self::Silent { .. } | Self::OpenTimedOut { .. } => true,
-            Self::Open(error) | Self::Read(error) => error.is_timeout(),
-            Self::State(error) => error.timed_out(),
+            Self::State(error) => error.fault() == ForgeFault::Unresponsive,
             Self::Refused(_)
+            | Self::ProtocolChanged { .. }
+            | Self::Subscribe(_)
+            | Self::Open(_)
+            | Self::Read(_)
             | Self::FrameTooLarge { .. }
             | Self::InvalidEvent(_)
             | Self::UnsequencedSetting { .. }
-            | Self::ProtocolChanged { .. }
-            | Self::Subscribe(_)
             | Self::RelayEvent(_)
             | Self::Encode(_) => false,
         }
@@ -225,8 +263,12 @@ pub async fn run(
                 None,
             ),
             Err(error) => {
-                let fault = if error.timed_out() && client.accepts_connections().await {
-                    Some(ForgeFault::Unresponsive)
+                let fault = if error.timed_out() {
+                    Some(if client.accepts_connections().await {
+                        ForgeFault::Unresponsive
+                    } else {
+                        ForgeFault::Unreachable
+                    })
                 } else {
                     error.fault()
                 };
@@ -367,8 +409,9 @@ async fn session(
         return Ok(End::Dropped);
     }
     cursor.live_since = Some(tokio::time::Instant::now());
+    let silence = Silence::new(deadlines.unannounced_silence);
     let mut stream = SseStream::with_decoder(SseDecoder::with_limit(FRAME_LIMIT));
-    stream.attach(with_heartbeat(response.bytes_stream(), deadlines.heartbeat));
+    stream.attach(with_heartbeat(response.bytes_stream(), silence.clone()));
     loop {
         let event = tokio::select! {
             event = stream.next() => event,
@@ -385,7 +428,7 @@ async fn session(
             }
             Err(SseStreamError::Inner(Transport::Silent)) => {
                 return Err(SessionError::Silent {
-                    silent_for: deadlines.heartbeat,
+                    silent_for: silence.cutoff(),
                 });
             }
             Err(SseStreamError::PayloadTooLarge(_)) => {
@@ -399,6 +442,7 @@ async fn session(
             continue;
         };
         let envelope = decode_envelope(&message.data, &mut cursor.since)?;
+        silence.learn(&envelope.event);
         let Some(admitted) = admit(
             envelope,
             message.data.len(),
@@ -442,15 +486,18 @@ impl std::fmt::Display for Transport {
 
 fn with_heartbeat<B: Send + 'static>(
     bytes: impl futures::Stream<Item = reqwest::Result<B>> + Send + 'static,
-    deadline: Duration,
+    silence: Silence,
 ) -> futures::stream::BoxStream<'static, Result<B, Transport>> {
-    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| async move {
-        let mut bytes = bytes?;
-        match tokio::time::timeout(deadline, bytes.next()).await {
-            Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
-            Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
-            Ok(None) => None,
-            Err(_elapsed) => Some((Err(Transport::Silent), None)),
+    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| {
+        let cutoff = silence.cutoff();
+        async move {
+            let mut bytes = bytes?;
+            match tokio::time::timeout(cutoff, bytes.next()).await {
+                Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
+                Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
+                Ok(None) => None,
+                Err(_elapsed) => Some((Err(Transport::Silent), None)),
+            }
         }
     })
     .boxed()
@@ -541,9 +588,10 @@ async fn relay_session(
         return Ok(End::Dropped);
     }
     cursor.live_since = Some(tokio::time::Instant::now());
+    let silence = Silence::new(deadlines.unannounced_silence);
     loop {
         let next = tokio::select! {
-            next = stream.next_event(deadlines.heartbeat) => next,
+            next = stream.next_event(silence.cutoff()) => next,
             () = retry.notified() => {
                 unsubscribe(&mut stream).await;
                 return Ok(End::Observation);
@@ -556,6 +604,7 @@ async fn relay_session(
         let Some(envelope) = next.map_err(SessionError::RelayEvent)? else {
             return Ok(End::Closed);
         };
+        silence.learn(&envelope.event);
         let bytes = serde_json::to_vec(&envelope)
             .map_err(SessionError::Encode)?
             .len();
