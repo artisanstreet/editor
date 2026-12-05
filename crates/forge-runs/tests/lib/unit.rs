@@ -4875,7 +4875,7 @@ async fn approval_card(hub: &Hub, thread: &ThreadId) -> Item {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agents_message_to_a_full_access_thread_waits_for_the_user_and_names_its_sender() {
+async fn an_agents_message_to_a_full_access_thread_goes_without_asking_and_names_its_sender() {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let fixture = fixture(Arc::new({
         let heard = Arc::clone(&heard);
@@ -4887,30 +4887,18 @@ async fn an_agents_message_to_a_full_access_thread_waits_for_the_user_and_names_
     .await;
     let caller = fixture.thread_id.clone();
     let target = second_thread(&fixture, Permissions::Full).await;
-    let send = tokio::spawn({
-        let hub = fixture.hub.clone();
-        let (caller, target) = (caller.clone(), target.clone());
-        async move {
-            hub.send_as_agent(&caller, &target, "/compact and fix #1".into())
-                .await
-        }
-    });
-    let card = approval_card(&fixture.hub, &caller).await;
-    assert!(
-        items_of(&fixture.hub, &target).await.is_empty(),
-        "nothing reaches the full-access thread before the user answers"
-    );
-    fixture
+    let delivered = fixture
         .hub
-        .answer(
-            &card.id,
-            Answer::Approval {
-                decision: Decision::AllowOnce,
-            },
-        )
+        .send_as_agent(&caller, &target, "/compact and fix #1".into())
         .await
         .unwrap();
-    let delivered = send.await.unwrap().unwrap();
+    assert!(
+        !items_of(&fixture.hub, &caller)
+            .await
+            .iter()
+            .any(|item| item.status == Status::AwaitingUser),
+        "no approval card for an agent's message"
+    );
     let ItemKind::UserMessage { sender, .. } = &delivered.kind else {
         panic!("not a message: {delivered:?}");
     };
@@ -4931,57 +4919,6 @@ async fn an_agents_message_to_a_full_access_thread_waits_for_the_user_and_names_
     assert!(
         heard.ends_with("\n\n/compact and fix #1"),
         "a leading slash stays text: {heard}"
-    );
-    fixture.hub.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_declined_message_never_reaches_the_full_access_thread() {
-    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
-    let caller = fixture.thread_id.clone();
-    let target = second_thread(&fixture, Permissions::Full).await;
-    let send = tokio::spawn({
-        let hub = fixture.hub.clone();
-        let (caller, target) = (caller.clone(), target.clone());
-        async move {
-            hub.send_as_agent(&caller, &target, "run rm -rf".into())
-                .await
-        }
-    });
-    let card = approval_card(&fixture.hub, &caller).await;
-    fixture
-        .hub
-        .answer(
-            &card.id,
-            Answer::Approval {
-                decision: Decision::DenyOnce,
-            },
-        )
-        .await
-        .unwrap();
-    send.await.unwrap().unwrap_err();
-    assert!(items_of(&fixture.hub, &target).await.is_empty());
-    fixture.hub.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_agents_message_to_an_equal_thread_goes_without_asking() {
-    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
-    let target = second_thread(&fixture, Permissions::Auto).await;
-    let sent = fixture
-        .hub
-        .send_as_agent(&fixture.thread_id, &target, "hello".into())
-        .await
-        .unwrap();
-    assert!(matches!(
-        &sent.kind,
-        ItemKind::UserMessage { sender: Some(sender), .. } if sender.thread == fixture.thread_id
-    ));
-    assert!(
-        !items_of(&fixture.hub, &fixture.thread_id)
-            .await
-            .iter()
-            .any(|item| item.status == Status::AwaitingUser)
     );
     fixture.hub.shutdown();
 }

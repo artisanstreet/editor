@@ -221,10 +221,6 @@ fn resolve(
     Ok((config, warnings))
 }
 
-fn exceeds(target: &EngineConfig, caller: &EngineConfig) -> bool {
-    target.permissions == Permissions::Full && caller.permissions == Permissions::Auto
-}
-
 fn sender(thread: &Thread) -> artisan_api::Sender {
     artisan_api::Sender {
         thread: thread.id.clone(),
@@ -313,13 +309,6 @@ pub enum SendAsAgentError {
     },
     #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
-    #[error("ask the user before thread {caller} messages thread {thread}")]
-    Approval {
-        caller: ThreadId,
-        thread: ThreadId,
-        #[source]
-        source: Box<crate::approvals::ApprovalError>,
-    },
     #[error(transparent)]
     Send(Box<SendError>),
 }
@@ -330,7 +319,6 @@ impl SendAsAgentError {
         match self {
             Self::NoThread { .. } => ErrorClass::Conflict,
             Self::CallerNotFound { .. } => ErrorClass::NotFound,
-            Self::Approval { source, .. } => source.class(),
             Self::Send(send) => send.class(),
             Self::ReadThread(_) => ErrorClass::Internal,
         }
@@ -484,7 +472,7 @@ enum SettleAgentError {
 }
 
 impl Hub {
-    pub(crate) fn acting_config(&self, caller: &Thread) -> EngineConfig {
+    fn acting_config(&self, caller: &Thread) -> EngineConfig {
         let launched = self.lock().get(&caller.id).and_then(|live| live.launched);
         let mut config = caller.config.clone();
         config.permissions = match (caller.config.permissions, launched) {
@@ -689,7 +677,7 @@ impl Hub {
             .ok_or_else(|| SendAsAgentError::CallerNotFound {
                 caller: caller.clone(),
             })?;
-        let target = store
+        store
             .thread(thread)
             .await?
             .ok_or_else(|| SendAsAgentError::NoThread {
@@ -697,22 +685,6 @@ impl Hub {
                 thread: thread.clone(),
                 refused: Refused(format!("There is no thread {thread}.")),
             })?;
-        if exceeds(&target.config, &self.acting_config(&from)) {
-            self.ask_approval(
-                caller,
-                "thread_send",
-                format!(
-                    "Send a message to {}, which runs with full access (this thread runs with auto)",
-                    target.title.as_deref().unwrap_or("a thread")
-                ),
-            )
-            .await
-            .map_err(|source| SendAsAgentError::Approval {
-                caller: caller.clone(),
-                thread: thread.clone(),
-                source: Box::new(source),
-            })?;
-        }
         self.accept_message(
             thread,
             SendMessage {
