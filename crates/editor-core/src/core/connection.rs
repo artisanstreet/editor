@@ -247,6 +247,8 @@ pub async fn run(
         let (reason, fault) = match result {
             Ok(End::Reset) => {
                 cursor.since = None;
+                cursor.engines_revision = None;
+                cursor.browsers_revision = None;
                 opening = Opening::Fresh;
                 continue;
             }
@@ -337,7 +339,20 @@ impl Opening {
 #[derive(Debug, Default)]
 struct Cursor {
     since: Option<Seq>,
+    engines_revision: Option<u64>,
+    browsers_revision: Option<u64>,
     live_since: Option<tokio::time::Instant>,
+}
+
+impl Cursor {
+    fn note_revisions(&mut self, event: &Event) {
+        if let Some(revision) = event.engines_revision() {
+            self.engines_revision = Some(revision);
+        }
+        if let Some(revision) = event.browsers_revision() {
+            self.browsers_revision = Some(revision);
+        }
+    }
 }
 
 fn backoff(attempt: u32) -> Duration {
@@ -347,13 +362,23 @@ fn backoff(attempt: u32) -> Duration {
 async fn open_events(
     client: &ForgeClient,
     head: Seq,
+    cursor: &Cursor,
     observed: &mut watch::Receiver<Option<ThreadId>>,
     deadlines: Deadlines,
 ) -> Result<reqwest::Response, SessionError> {
     let observation = observed.borrow_and_update().clone();
-    let mut query = vec![("summary", "true".to_owned())];
+    let mut query = vec![
+        ("summary", "true".to_owned()),
+        ("deltas", "true".to_owned()),
+    ];
     if let Some(thread) = observation {
         query.push(("thread", thread.to_string()));
+    }
+    if let Some(revision) = cursor.engines_revision {
+        query.push(("engines_since", revision.to_string()));
+    }
+    if let Some(revision) = cursor.browsers_revision {
+        query.push(("browsers_since", revision.to_string()));
     }
     tokio::time::timeout(deadlines.open, async {
         let response = client
@@ -388,10 +413,14 @@ async fn session(
     } else {
         let state = client.state().await.map_err(SessionError::State)?;
         let head = state.head;
+        let engines_revision = state.engines_revision;
+        let browsers_revision = state.browsers_revision;
         if !updates.deliver(Update::State(Box::new(state))).await {
             return Ok(End::Dropped);
         }
         cursor.since = Some(head);
+        cursor.engines_revision = engines_revision;
+        cursor.browsers_revision = browsers_revision;
         head
     };
     if client.is_relay() {
@@ -400,7 +429,7 @@ async fn session(
         )
         .await;
     }
-    let response = open_events(client, head, observed, deadlines).await?;
+    let response = open_events(client, head, cursor, observed, deadlines).await?;
     if !updates
         .deliver(Update::Status(ConnectionStatus::Live))
         .await
@@ -458,6 +487,7 @@ async fn session(
             Admitted::Reset => return Ok(End::Reset),
             Admitted::Event(envelope, permit) => {
                 let seq = envelope.seq;
+                cursor.note_revisions(&envelope.event);
                 if !updates.deliver(Update::Event(envelope, permit)).await {
                     return Ok(End::Dropped);
                 }
@@ -571,10 +601,18 @@ async fn relay_session(
             .expect("invariant: a relay session runs only for a Relay client"),
     );
     let observation = observed.borrow_and_update().clone();
-    let mut path = format!("/events?since={head}&summary=true&browsers=true");
+    let mut path = format!("/events?since={head}&summary=true&browsers=true&deltas=true");
     if let Some(thread) = observation {
         path.push_str("&thread=");
         path.push_str(&thread.to_string());
+    }
+    if let Some(revision) = cursor.engines_revision {
+        path.push_str("&engines_since=");
+        path.push_str(&revision.to_string());
+    }
+    if let Some(revision) = cursor.browsers_revision {
+        path.push_str("&browsers_since=");
+        path.push_str(&revision.to_string());
     }
     let mut stream = relay
         .subscribe(&path)
@@ -617,6 +655,7 @@ async fn relay_session(
             Admitted::Reset => return Ok(End::Reset),
             Admitted::Event(envelope, permit) => {
                 let seq = envelope.seq;
+                cursor.note_revisions(&envelope.event);
                 if !updates.deliver(Update::Event(envelope, permit)).await {
                     return Ok(End::Dropped);
                 }

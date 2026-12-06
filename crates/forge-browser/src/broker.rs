@@ -154,6 +154,7 @@ struct Inner {
     writes: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     next: AtomicU64,
+    revision: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -194,7 +195,13 @@ impl Broker {
                 working_in: HashMap::new(),
             }),
             next: AtomicU64::new(1),
+            revision: AtomicU64::new(1),
         }))
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.0.revision.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -307,8 +314,10 @@ impl Broker {
     fn changed(&self) {
         let offered = !self.state().pairings.is_empty();
         self.0.hub.offer_browser(offered);
+        let revision = self.0.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.0.hub.store().publish_live(Event::Browsers {
             browsers: self.browsers(),
+            revision: Some(revision),
         });
     }
 

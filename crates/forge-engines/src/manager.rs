@@ -5,6 +5,7 @@ use artisan_api::{
     EngineId, EngineStatus, InstallState, Integrity, Model, PublishedVersion, SlashCommand,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -29,6 +30,18 @@ pub enum EngineChange {
         engine: EngineId,
         install: InstallState,
     },
+    Usage {
+        engine: EngineId,
+        usage: Option<artisan_api::UsageLimits>,
+    },
+    Discovery {
+        engine: EngineId,
+        discovery: artisan_api::DiscoveryState,
+    },
+    SignIn {
+        engine: EngineId,
+        sign_in: artisan_api::SignInState,
+    },
 }
 
 #[derive(Debug)]
@@ -36,6 +49,7 @@ struct Inner {
     layout: Layout,
     http: reqwest::Client,
     statuses: broadcast::Sender<EngineChange>,
+    revision: AtomicU64,
     slots: [Slot; EngineId::ALL.len()],
     usage: crate::UsageCache,
 }
@@ -263,6 +277,7 @@ impl Engines {
                 layout,
                 http,
                 statuses: broadcast::channel(64).0,
+                revision: AtomicU64::new(1),
                 slots,
                 usage: crate::UsageCache::new(accounts::USAGE_TTL),
             }),
@@ -293,7 +308,18 @@ impl Engines {
             usage: self.inner.usage.cached(engine),
             integrity: integrity(engine),
             versions: self.published(engine),
+            partial_models: false,
+            partial_commands: false,
         }
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.inner.revision.load(Ordering::Acquire)
+    }
+
+    fn bump_revision(&self) {
+        self.inner.revision.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn changed(&self, engine: EngineId) {
@@ -304,7 +330,26 @@ impl Engines {
         install::view(lock(&self.slot(engine).install).state())
     }
 
-    fn commands(&self, engine: EngineId) -> Arc<[SlashCommand]> {
+    #[must_use]
+    pub fn discovery_state(&self, engine: EngineId) -> artisan_api::DiscoveryState {
+        lock(&self.slot(engine).models).discovery.clone()
+    }
+
+    #[must_use]
+    pub fn sign_in_state(&self, engine: EngineId) -> artisan_api::SignInState {
+        with_plan(
+            self.slot(engine).sign_in.state(),
+            self.inner.usage.plan(engine),
+        )
+    }
+
+    #[must_use]
+    pub fn usage_limits(&self, engine: EngineId) -> Option<artisan_api::UsageLimits> {
+        self.inner.usage.cached(engine)
+    }
+
+    #[must_use]
+    pub fn commands(&self, engine: EngineId) -> Arc<[SlashCommand]> {
         let reported = lock(&self.slot(engine).commands).clone();
         let own: Vec<SlashCommand> = crate::commands::own(engine)
             .into_iter()
@@ -387,15 +432,48 @@ impl Engines {
     }
 
     fn publish(&self, engine: EngineId) {
+        self.bump_revision();
         let _no_listeners = self
             .inner
             .statuses
             .send(EngineChange::Full(self.status(engine)));
     }
 
+    fn publish_usage(
+        &self,
+        engine: EngineId,
+        usage: Option<artisan_api::UsageLimits>,
+        changed: bool,
+    ) {
+        if changed {
+            self.bump_revision();
+        }
+        let _no_listeners = self
+            .inner
+            .statuses
+            .send(EngineChange::Usage { engine, usage });
+    }
+
+    fn publish_discovery(&self, engine: EngineId, discovery: artisan_api::DiscoveryState) {
+        self.bump_revision();
+        let _no_listeners = self
+            .inner
+            .statuses
+            .send(EngineChange::Discovery { engine, discovery });
+    }
+
+    fn publish_sign_in(&self, engine: EngineId, sign_in: artisan_api::SignInState) {
+        self.bump_revision();
+        let _no_listeners = self
+            .inner
+            .statuses
+            .send(EngineChange::SignIn { engine, sign_in });
+    }
+
     fn apply(&self, engine: EngineId, event: &Event) {
         lock(&self.slot(engine).install).handle(event);
         if matches!(event, Event::Progress { .. }) {
+            self.bump_revision();
             let _no_listeners = self.inner.statuses.send(EngineChange::Install {
                 engine,
                 install: self.install_state(engine),
@@ -648,8 +726,9 @@ impl Engines {
         let account = slot.sign_in.context_generation();
         let generation = lock(&slot.models).generation;
         let last_success_at = lock(&slot.models).discovery.last_success_at();
-        lock(&slot.models).discovery = artisan_api::DiscoveryState::Refreshing { last_success_at };
-        self.publish(engine);
+        let refreshing = artisan_api::DiscoveryState::Refreshing { last_success_at };
+        lock(&slot.models).discovery = refreshing.clone();
+        self.publish_discovery(engine, refreshing);
         let lease = self.lease(engine);
         let binary = lease.as_ref().map(|lease| lease.path().to_owned());
         let home = self.home(engine);
@@ -661,45 +740,18 @@ impl Engines {
         };
         let result = catalog::list(engine, program, &self.inner.http).await;
         let same_binary = self.binary(engine) == binary;
-        let committed = slot
-            .sign_in
-            .with_context(account, || {
-                let mut cache = lock(&slot.models);
-                if !same_binary || cache.generation != generation {
-                    return None;
-                }
-                cache.reads += 1;
-                match result {
-                    Ok(mut listing) => {
-                        if let Some(commands) = listing.commands.take() {
-                            *lock(&slot.commands) = crate::commands::reported(commands).into();
-                        }
-                        let listing = CachedListing::from(listing);
-                        let models = Arc::clone(&listing.models);
-                        cache.error = None;
-                        cache.discovery = artisan_api::DiscoveryState::Fresh {
-                            observed_at: artisan_api::now(),
-                        };
-                        cache.listing = Some(listing);
-                        Some(Ok(models))
-                    }
-                    Err(error) => {
-                        let error = Arc::new(error);
-                        cache.discovery = cache.discovery.failed(&diagnostics::chain(&*error));
-                        cache.error = Some(Arc::clone(&error));
-                        Some(Err(RefreshModelsError {
-                            engine,
-                            source: error,
-                        }))
-                    }
-                }
-            })
-            .flatten();
-        committed.map_or_else(
+        let committed = slot.sign_in.with_context(account, || {
+            commit_model_refresh(slot, engine, same_binary, generation, result)
+        });
+        committed.flatten().map_or_else(
             || Ok(Arc::from([])),
-            |result| {
-                self.publish(engine);
-                result
+            |outcome| {
+                if let Some(discovery) = outcome.discovery_only {
+                    self.publish_discovery(engine, discovery);
+                } else {
+                    self.publish(engine);
+                }
+                outcome.result
             },
         )
     }
@@ -723,6 +775,67 @@ impl Engines {
                 tracing::debug!(%engine, error = diagnostics::chain(&error), "model refresh after install failed");
             }
         });
+    }
+}
+
+struct ModelRefreshOutcome {
+    result: Result<Arc<[Model]>, RefreshModelsError>,
+    discovery_only: Option<artisan_api::DiscoveryState>,
+}
+
+fn commit_model_refresh(
+    slot: &Slot,
+    engine: EngineId,
+    same_binary: bool,
+    generation: u64,
+    result: Result<Listing, catalog::ListModelsError>,
+) -> Option<ModelRefreshOutcome> {
+    let mut cache = lock(&slot.models);
+    if !same_binary || cache.generation != generation {
+        return None;
+    }
+    cache.reads += 1;
+    match result {
+        Ok(mut listing) => {
+            let commands_changed = listing.commands.take().is_some_and(|commands| {
+                let next: Arc<[SlashCommand]> = crate::commands::reported(commands).into();
+                let mut current = lock(&slot.commands);
+                let changed = *current != next;
+                if changed {
+                    *current = next;
+                }
+                changed
+            });
+            let listing = CachedListing::from(listing);
+            let listing_changed = cache.listing.as_ref().is_none_or(|previous| {
+                previous.models != listing.models || previous.default != listing.default
+            });
+            let models = Arc::clone(&listing.models);
+            let discovery = artisan_api::DiscoveryState::Fresh {
+                observed_at: artisan_api::now(),
+            };
+            cache.error = None;
+            cache.discovery = discovery.clone();
+            cache.listing = Some(listing);
+            let discovery_only = (!(listing_changed || commands_changed)).then_some(discovery);
+            Some(ModelRefreshOutcome {
+                result: Ok(models),
+                discovery_only,
+            })
+        }
+        Err(error) => {
+            let error = Arc::new(error);
+            let discovery = cache.discovery.failed(&diagnostics::chain(&*error));
+            cache.discovery = discovery.clone();
+            cache.error = Some(Arc::clone(&error));
+            Some(ModelRefreshOutcome {
+                result: Err(RefreshModelsError {
+                    engine,
+                    source: error,
+                }),
+                discovery_only: Some(discovery),
+            })
+        }
     }
 }
 

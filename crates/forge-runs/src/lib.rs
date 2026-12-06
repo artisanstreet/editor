@@ -1583,6 +1583,8 @@ impl Hub {
         let store = self.inner.store.clone();
         let stop = self.inner.shutdown.clone();
         self.inner.tasks.spawn(async move {
+            let mut last_usage: HashMap<EngineId, Option<artisan_api::UsageLimits>> =
+                HashMap::new();
             loop {
                 let received = tokio::select! {
                     () = stop.cancelled() => break,
@@ -1590,20 +1592,57 @@ impl Hub {
                 };
                 match received {
                     Ok(forge_engines::EngineChange::Full(status)) => {
-                        store.publish_live(Event::Engine { status });
+                        last_usage.insert(status.engine, status.usage.clone());
+                        store.publish_live(Event::Engine {
+                            status,
+                            revision: Some(engines.revision()),
+                        });
                     }
                     Ok(forge_engines::EngineChange::Install { engine, install }) => {
-                        store.publish_live(Event::EngineInstall { engine, install });
+                        store.publish_live(Event::EngineInstall {
+                            engine,
+                            install,
+                            revision: Some(engines.revision()),
+                        });
+                    }
+                    Ok(forge_engines::EngineChange::Usage { engine, usage }) => {
+                        if last_usage
+                            .get(&engine)
+                            .map_or_else(|| usage.is_none(), |known| *known == usage)
+                        {
+                            continue;
+                        }
+                        last_usage.insert(engine, usage.clone());
+                        store.publish_live(Event::EngineUsage {
+                            engine,
+                            usage,
+                            revision: Some(engines.revision()),
+                        });
+                    }
+                    Ok(forge_engines::EngineChange::Discovery { engine, discovery }) => {
+                        store.publish_live(Event::EngineDiscovery {
+                            engine,
+                            discovery,
+                            revision: Some(engines.revision()),
+                        });
+                    }
+                    Ok(forge_engines::EngineChange::SignIn { engine, sign_in }) => {
+                        store.publish_live(Event::EngineSignIn {
+                            engine,
+                            sign_in,
+                            revision: Some(engines.revision()),
+                        });
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
                         tracing::debug!(
                             missed,
                             "engine statuses lagged; publishing every engine's current one"
                         );
+                        let revision = Some(engines.revision());
                         for engine in EngineId::ALL {
-                            store.publish_live(Event::Engine {
-                                status: engines.status(engine),
-                            });
+                            let status = engines.status(engine);
+                            last_usage.insert(engine, status.usage.clone());
+                            store.publish_live(Event::Engine { status, revision });
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -1651,6 +1690,9 @@ fn snapshot_key(event: &Event) -> (Option<&ThreadId>, Option<&LiveTarget>, Optio
         | Event::Suggestion { .. }
         | Event::Engine { .. }
         | Event::EngineInstall { .. }
+        | Event::EngineUsage { .. }
+        | Event::EngineDiscovery { .. }
+        | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
         | Event::Reset => (event.thread_id(), None, None),
     }

@@ -437,7 +437,7 @@ async fn clients_catch_up_on_engine_statuses_after_a_burst_of_changes() {
 
     tokio::time::timeout(test_support::wait::LIVENESS, async {
         loop {
-            if let Event::Engine { status } = events.recv().await.unwrap().event
+            if let Event::Engine { status, .. } = events.recv().await.unwrap().event
                 && status.engine == EngineId::Codex
             {
                 return;
@@ -3444,6 +3444,9 @@ fn previewed(fixture: &Fixture, target: &LiveTarget) -> String {
             | Event::Suggestion { .. }
             | Event::Engine { .. }
             | Event::EngineInstall { .. }
+            | Event::EngineUsage { .. }
+            | Event::EngineDiscovery { .. }
+            | Event::EngineSignIn { .. }
             | Event::Browsers { .. }
             | Event::EditorCall { .. }
             | Event::Reset => None,

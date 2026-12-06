@@ -88,3 +88,99 @@ fn rereading_an_unchanged_repository_leaves_the_window_alone() {
         );
     }
 }
+
+#[test]
+fn engine_deltas_update_in_place_and_models_and_commands_load_on_demand() {
+    use artisan_api::{
+        DiscoveryState, EngineId, EngineStatus, Event, InstallState, Model, SignInState,
+        SlashCommand, UsageLimits,
+    };
+
+    let mut state = empty_state();
+    state.engines.push(EngineStatus {
+        discovery: DiscoveryState::Unknown,
+        engine: EngineId::Claude,
+        install: InstallState::Installed {
+            version: "1.0.0".into(),
+            update: None,
+        },
+        sign_in: SignInState::Unknown,
+        models: std::sync::Arc::from([Model {
+            id: "claude-default".into(),
+            name: "Default".into(),
+            ..Model::default()
+        }]),
+        default_model: Some("claude-default".into()),
+        commands: std::sync::Arc::from([]),
+        usage: None,
+        integrity: None,
+        versions: std::sync::Arc::from([]),
+        partial_models: true,
+        partial_commands: true,
+    });
+    let mut forge = StubbedHost::start(state, axum::Router::new());
+
+    forge.forge.publish(Event::EngineSignIn {
+        engine: EngineId::Claude,
+        sign_in: SignInState::SignedIn {
+            account: Some("user@example.com".into()),
+            plan: None,
+        },
+        revision: Some(2),
+    });
+    forge.forge.publish(Event::EngineDiscovery {
+        engine: EngineId::Claude,
+        discovery: DiscoveryState::Fresh { observed_at: 42 },
+        revision: Some(3),
+    });
+    forge.forge.publish(Event::EngineUsage {
+        engine: EngineId::Claude,
+        usage: Some(UsageLimits {
+            windows: Vec::new(),
+            spend: None,
+            read_at: 99,
+        }),
+        revision: Some(4),
+    });
+    forge.apply_published();
+    let claude = forge.host().engines[&EngineId::Claude].clone();
+    assert!(matches!(claude.sign_in, SignInState::SignedIn { .. }));
+    assert_eq!(claude.discovery, DiscoveryState::Fresh { observed_at: 42 });
+    assert_eq!(claude.usage.as_ref().map(|u| u.read_at), Some(99));
+
+    forge.host_mut().load_engine_models();
+    let req = forge.forge.take("GET", "/engines");
+    let mut full = claude;
+    full.models = std::sync::Arc::from([
+        Model {
+            id: "claude-default".into(),
+            name: "Default".into(),
+            ..Model::default()
+        },
+        Model {
+            id: "claude-extra".into(),
+            name: "Extra".into(),
+            ..Model::default()
+        },
+    ]);
+    full.partial_models = false;
+    req.respond(vec![full]);
+    forge.settle("full models arrive", |core, host| {
+        core.host(host)
+            .and_then(|data| data.engines.get(&EngineId::Claude))
+            .is_some_and(|status| !status.partial_models && status.models.len() == 2)
+    });
+
+    forge.host_mut().load_engine_commands(EngineId::Claude);
+    let cmd_req = forge.forge.take("GET", "/engines/claude/commands");
+    cmd_req.respond(vec![SlashCommand {
+        name: "compact".into(),
+        description: "Compact context".into(),
+        hint: None,
+    }]);
+    forge.settle("slash commands arrive", |core, host| {
+        core.host(host)
+            .and_then(|data| data.engines.get(&EngineId::Claude))
+            .is_some_and(|status| !status.partial_commands && status.commands.len() == 1)
+    });
+}

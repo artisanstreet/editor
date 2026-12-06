@@ -156,6 +156,7 @@ fn pairing_a_browser_shows_a_copyable_code_until_the_browser_appears_in_the_list
                 ),
             ],
         },
+        revision: None,
     });
     page.stubbed.apply_published();
     let texts = page.texts();
@@ -188,6 +189,7 @@ fn an_unpaired_forge_says_so_and_names_why_browsers_cannot_connect() {
             },
             paired: vec![helium()],
         },
+        revision: None,
     });
     page.stubbed.apply_published();
     let texts = page.texts();

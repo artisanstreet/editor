@@ -122,6 +122,12 @@ pub(crate) struct Since {
     thread: Option<ThreadId>,
     #[serde(default)]
     browsers: bool,
+    #[serde(default)]
+    deltas: bool,
+    #[serde(rename = "engines_since")]
+    engines_revision: Option<u64>,
+    #[serde(rename = "browsers_since")]
+    browsers_revision: Option<u64>,
 }
 
 impl Since {
@@ -238,10 +244,6 @@ pub(crate) async fn stream(
     Sse::new(futures::stream::select(events, heartbeats))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one stream: backlog, live snapshot, engine statuses, then live changes"
-)]
 pub(crate) async fn forward(
     app: &App,
     scope: &Since,
@@ -291,6 +293,9 @@ pub(crate) async fn forward(
                 | Event::Suggestion { .. }
                 | Event::Engine { .. }
                 | Event::EngineInstall { .. }
+                | Event::EngineUsage { .. }
+                | Event::EngineDiscovery { .. }
+                | Event::EngineSignIn { .. }
                 | Event::Browsers { .. }
                 | Event::EditorCall { .. }
                 | Event::Reset => {}
@@ -318,25 +323,7 @@ pub(crate) async fn forward(
                 if !cursor.accept(&envelope) {
                     continue;
                 }
-                match &mut envelope.event {
-                    Event::Engine { status } => *status = app.hub.engines().status(status.engine),
-                    Event::EngineInstall { engine, install } => {
-                        *install = app.hub.engines().install_state(*engine);
-                    }
-                    Event::Browsers { browsers } => *browsers = app.browsers.browsers(),
-                    Event::Hello { .. }
-                    | Event::Project { .. }
-                    | Event::Thread { .. }
-                    | Event::ThreadRemoved { .. }
-                    | Event::Item { .. }
-                    | Event::Run { .. }
-                    | Event::ItemState { .. }
-                    | Event::Setting { .. }
-                    | Event::Live { .. }
-                    | Event::Suggestion { .. }
-                    | Event::EditorCall { .. }
-                    | Event::Reset => {}
-                }
+                refresh_live_event(app, scope, &mut envelope.event);
                 let reset = matches!(envelope.event, Event::Reset);
                 if let Some(envelope) = scoped(envelope, scope) {
                     sender.send(envelope).await.map_err(sent("change"))?;
@@ -394,22 +381,121 @@ async fn send_live_snapshot(
     Ok(cursor)
 }
 
+fn refresh_live_event(app: &App, scope: &Since, event: &mut Event) {
+    match event {
+        Event::Engine { status, revision } => {
+            let rev = app.hub.engines().revision();
+            let current = app.hub.engines().status(status.engine);
+            *status = if scope.deltas {
+                crate::routes::compact_engine_status(current, None, false)
+            } else {
+                current
+            };
+            *revision = scope.deltas.then_some(rev);
+        }
+        Event::EngineInstall {
+            engine,
+            install,
+            revision,
+        } => {
+            let rev = app.hub.engines().revision();
+            *install = app.hub.engines().install_state(*engine);
+            *revision = scope.deltas.then_some(rev);
+        }
+        Event::EngineUsage {
+            engine,
+            usage,
+            revision,
+        } => {
+            let engine = *engine;
+            if scope.deltas {
+                let rev = app.hub.engines().revision();
+                *usage = app.hub.engines().usage_limits(engine);
+                *revision = Some(rev);
+            } else {
+                *event = Event::Engine {
+                    status: app.hub.engines().status(engine),
+                    revision: None,
+                };
+            }
+        }
+        Event::EngineDiscovery {
+            engine,
+            discovery,
+            revision,
+        } => {
+            let engine = *engine;
+            if scope.deltas {
+                let rev = app.hub.engines().revision();
+                *discovery = app.hub.engines().discovery_state(engine);
+                *revision = Some(rev);
+            } else {
+                *event = Event::Engine {
+                    status: app.hub.engines().status(engine),
+                    revision: None,
+                };
+            }
+        }
+        Event::EngineSignIn {
+            engine,
+            sign_in,
+            revision,
+        } => {
+            let engine = *engine;
+            if scope.deltas {
+                let rev = app.hub.engines().revision();
+                *sign_in = app.hub.engines().sign_in_state(engine);
+                *revision = Some(rev);
+            } else {
+                *event = Event::Engine {
+                    status: app.hub.engines().status(engine),
+                    revision: None,
+                };
+            }
+        }
+        Event::Browsers { browsers, revision } => {
+            let rev = app.browsers.revision();
+            *browsers = app.browsers.browsers();
+            *revision = scope.deltas.then_some(rev);
+        }
+        Event::Hello { .. }
+        | Event::Project { .. }
+        | Event::Thread { .. }
+        | Event::ThreadRemoved { .. }
+        | Event::Item { .. }
+        | Event::Run { .. }
+        | Event::ItemState { .. }
+        | Event::Setting { .. }
+        | Event::Live { .. }
+        | Event::Suggestion { .. }
+        | Event::EditorCall { .. }
+        | Event::Reset => {}
+    }
+}
+
 async fn send_engine_statuses(
     app: &App,
     scope: &Since,
     sender: &impl EnvelopeSink,
 ) -> Result<(), SinkError> {
-    for engine in artisan_api::EngineId::ALL {
-        send(
-            sender,
-            None,
-            Event::Engine {
-                status: app.hub.engines().status(engine),
-            },
-        )
-        .await?;
+    let engines_rev = app.hub.engines().revision();
+    if scope.engines_revision != Some(engines_rev) {
+        let revision = scope.deltas.then_some(engines_rev);
+        for engine in artisan_api::EngineId::ALL {
+            let status = app.hub.engines().status(engine);
+            let status = if scope.deltas {
+                crate::routes::compact_engine_status(status, None, false)
+            } else {
+                status
+            };
+            send(sender, None, Event::Engine { status, revision }).await?;
+        }
     }
     if !scope.browsers {
+        return Ok(());
+    }
+    let browsers_rev = app.browsers.revision();
+    if scope.browsers_revision == Some(browsers_rev) {
         return Ok(());
     }
     send(
@@ -417,6 +503,7 @@ async fn send_engine_statuses(
         None,
         Event::Browsers {
             browsers: app.browsers.browsers(),
+            revision: scope.deltas.then_some(browsers_rev),
         },
     )
     .await
@@ -450,6 +537,9 @@ impl Cursor {
                 | Event::Suggestion { .. }
                 | Event::Engine { .. }
                 | Event::EngineInstall { .. }
+                | Event::EngineUsage { .. }
+                | Event::EngineDiscovery { .. }
+                | Event::EngineSignIn { .. }
                 | Event::Browsers { .. }
                 | Event::EditorCall { .. }
                 | Event::Reset => None,
@@ -503,6 +593,9 @@ impl Cursor {
             | Event::Setting { .. }
             | Event::Engine { .. }
             | Event::EngineInstall { .. }
+            | Event::EngineUsage { .. }
+            | Event::EngineDiscovery { .. }
+            | Event::EngineSignIn { .. }
             | Event::Browsers { .. }
             | Event::EditorCall { .. }
             | Event::Reset => true,
@@ -582,6 +675,9 @@ fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
         | Event::Suggestion { .. }
         | Event::Engine { .. }
         | Event::EngineInstall { .. }
+        | Event::EngineUsage { .. }
+        | Event::EngineDiscovery { .. }
+        | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
         | Event::EditorCall { .. }
         | Event::Reset => {}

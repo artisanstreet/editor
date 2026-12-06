@@ -927,6 +927,22 @@ impl ForgeClient {
         .await
     }
 
+    pub(crate) async fn engines_compact(&self) -> Result<Vec<EngineStatus>, CallError> {
+        self.call(
+            self.request(reqwest::Method::GET, "/engines")
+                .query(&[("compact", "true")]),
+        )
+        .await
+    }
+
+    pub(crate) async fn engine_commands(
+        &self,
+        engine: EngineId,
+    ) -> Result<Vec<artisan_api::SlashCommand>, CallError> {
+        self.call(self.request(reqwest::Method::GET, &format!("/engines/{engine}/commands")))
+            .await
+    }
+
     pub async fn engine_action(
         &self,
         engine: EngineId,

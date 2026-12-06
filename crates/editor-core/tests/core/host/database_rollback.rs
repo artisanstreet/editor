@@ -24,6 +24,7 @@ fn state() -> State {
         runs: Vec::new(),
         settings: serde_json::Map::new(),
         engines: Vec::new(),
+        engines_revision: None,
         waiting: Vec::new(),
         turn_holders: Vec::new(),
         account: None,
@@ -36,6 +37,7 @@ fn state() -> State {
         browsers: Some(artisan_api::Browsers::Starting {
             address: "127.0.0.1:47901".into(),
         }),
+        browsers_revision: None,
     }
 }
 

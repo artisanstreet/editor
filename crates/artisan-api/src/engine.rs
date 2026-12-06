@@ -238,6 +238,10 @@ pub struct EngineStatus {
     pub integrity: Option<Integrity>,
     #[serde(default, skip_serializing_if = "<[PublishedVersion]>::is_empty")]
     pub versions: std::sync::Arc<[PublishedVersion]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_models: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_commands: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

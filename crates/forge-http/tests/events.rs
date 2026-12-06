@@ -102,7 +102,7 @@ async fn only_editors_that_ask_for_browsers_are_sent_them() {
     let last_engine = *artisan_api::EngineId::ALL
         .last()
         .expect("invariant: Forge knows at least one engine");
-    let is_last_engine = |envelope: &Envelope| matches!(&envelope.event, Event::Engine { status } if status.engine == last_engine);
+    let is_last_engine = |envelope: &Envelope| matches!(&envelope.event, Event::Engine { status, .. } if status.engine == last_engine);
     let released = editor
         .http()
         .get(editor.url("/events?since=0"))
@@ -116,6 +116,7 @@ async fn only_editors_that_ask_for_browsers_are_sent_them() {
                 browsers: artisan_api::Browsers::Starting {
                     address: "127.0.0.1:1".to_owned(),
                 },
+                revision: None,
             });
             store.publish_live(Event::Setting {
                 key: "after_browsers".to_owned(),
@@ -151,4 +152,99 @@ async fn only_editors_that_ask_for_browsers_are_sent_them() {
         matches!(envelope.event, Event::Browsers { .. })
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gate_granular_events()
+{
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "delta-client").await;
+    let warmup = editor
+        .http()
+        .get(editor.url("/events?since=0&browsers=true&deltas=true"))
+        .send()
+        .await
+        .unwrap();
+    read_events(warmup, "browser listener settled", |envelope| {
+        matches!(
+            &envelope.event,
+            Event::Browsers { browsers, .. }
+                if !matches!(browsers, artisan_api::Browsers::Starting { .. })
+        )
+    })
+    .await;
+    let state: artisan_api::State = editor
+        .http()
+        .get(editor.url("/state?compact=true"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let engines_rev = state.engines_revision.expect("engines_revision");
+    let browsers_rev = state.browsers_revision.expect("browsers_revision");
+    let publish = |rev| {
+        store.publish_live(Event::EngineDiscovery {
+            engine: artisan_api::EngineId::Claude,
+            discovery: artisan_api::DiscoveryState::Refreshing {
+                last_success_at: None,
+            },
+            revision: Some(rev),
+        });
+        store.publish_live(Event::Setting {
+            key: "after_delta".to_owned(),
+            value: serde_json::Value::Null,
+        });
+    };
+    let sentinel = |envelope: &Envelope| matches!(&envelope.event, Event::Setting { key, .. } if key == "after_delta");
+
+    let delta_url = format!(
+        "/events?since={}&summary=true&browsers=true&deltas=true&engines_since={engines_rev}&browsers_since={browsers_rev}",
+        state.head
+    );
+    let stream = editor
+        .http()
+        .get(editor.url(&delta_url))
+        .send()
+        .await
+        .unwrap();
+    let received = read_events(stream, "delta events", |envelope| {
+        if matches!(envelope.event, Event::Hello { .. }) {
+            publish(engines_rev + 1);
+        }
+        sentinel(envelope)
+    })
+    .await;
+    assert!(
+        !received
+            .iter()
+            .any(|e| matches!(e.event, Event::Engine { .. } | Event::Browsers { .. }))
+    );
+    assert!(received.iter().any(|e| matches!(
+        e.event,
+        Event::EngineDiscovery {
+            engine: artisan_api::EngineId::Claude,
+            revision: Some(_),
+            ..
+        }
+    )));
+
+    let legacy = editor
+        .http()
+        .get(editor.url(&format!("/events?since={}", state.head)))
+        .send()
+        .await
+        .unwrap();
+    let legacy_events = read_events(legacy, "legacy translated engine event", |envelope| {
+        if matches!(envelope.event, Event::Hello { .. }) {
+            publish(engines_rev + 2);
+        }
+        sentinel(envelope)
+    })
+    .await;
+    assert!(!legacy_events.iter().any(|e| matches!(
+        e.event,
+        Event::EngineDiscovery { .. } | Event::EngineUsage { .. } | Event::EngineSignIn { .. }
+    )));
 }

@@ -2227,3 +2227,44 @@ async fn compact_queries_strip_done_runs_and_unused_run_fields_while_legacy_keep
     );
     assert_eq!(transcript_run.usage.context_used, Some(8_000));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compact_state_omits_commands_and_commands_route_supplies_them_on_demand() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "commands-test").await;
+
+    let legacy: State = get_json(&editor, "/state").await;
+    let legacy_claude = legacy
+        .engines
+        .iter()
+        .find(|status| status.engine == EngineId::Claude)
+        .expect("Claude is listed");
+    assert!(
+        !legacy_claude.commands.is_empty(),
+        "legacy /state keeps built-in slash commands"
+    );
+    assert!(!legacy_claude.partial_commands);
+
+    let compact: State = get_json(&editor, "/state?compact=true").await;
+    let compact_claude = compact
+        .engines
+        .iter()
+        .find(|status| status.engine == EngineId::Claude)
+        .expect("Claude is listed in compact state");
+    assert!(compact_claude.commands.is_empty());
+    assert!(compact_claude.partial_commands);
+
+    let commands: Vec<artisan_api::SlashCommand> =
+        get_json(&editor, "/engines/claude/commands").await;
+    assert_eq!(commands.as_slice(), legacy_claude.commands.as_ref());
+
+    let compact_engines: Vec<artisan_api::EngineStatus> =
+        get_json(&editor, "/engines?compact=true").await;
+    let engines_claude = compact_engines
+        .iter()
+        .find(|status| status.engine == EngineId::Claude)
+        .expect("Claude is listed in /engines?compact=true");
+    assert!(!engines_claude.partial_models);
+    assert!(engines_claude.commands.is_empty());
+    assert!(engines_claude.partial_commands);
+}
