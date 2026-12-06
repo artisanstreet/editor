@@ -103,6 +103,7 @@ fn the_pairing_code_stays_until_a_new_browser_pairs_with_it() {
     );
     forge.forge.publish(Event::Browsers {
         browsers: listening(vec![connected.clone()]),
+        revision: None,
     });
     forge.apply_published();
     assert!(
@@ -130,6 +131,7 @@ fn the_pairing_code_stays_until_a_new_browser_pairs_with_it() {
     );
     forge.forge.publish(Event::Browsers {
         browsers: listening(vec![connected, chrome]),
+        revision: None,
     });
     forge.apply_published();
     assert_eq!(

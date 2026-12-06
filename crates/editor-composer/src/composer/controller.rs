@@ -660,6 +660,9 @@ impl Composer {
         };
         self.mentions.refresh(host, engine, own);
         self.sync_mentions();
+        if self.picker.menu == Some(Menu::Model) {
+            self.refresh_picker(host);
+        }
     }
 
     pub(crate) fn sync_mentions(&mut self) {

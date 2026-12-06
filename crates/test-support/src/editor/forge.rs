@@ -223,6 +223,7 @@ pub fn empty_state() -> State {
         runs: Vec::new(),
         settings: serde_json::Map::new(),
         engines: Vec::new(),
+        engines_revision: None,
         waiting: Vec::new(),
         turn_holders: Vec::new(),
         account: None,
@@ -231,6 +232,7 @@ pub fn empty_state() -> State {
             address: "127.0.0.1:47901".into(),
             paired: Vec::new(),
         }),
+        browsers_revision: None,
     }
 }
 

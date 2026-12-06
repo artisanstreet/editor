@@ -17,7 +17,11 @@ pub struct State {
     pub settings: serde_json::Map<String, serde_json::Value>,
     pub engines: Vec<EngineStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engines_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browsers: Option<crate::Browsers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browsers_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<PendingItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

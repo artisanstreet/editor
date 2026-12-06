@@ -30,6 +30,8 @@ fn antigravity() -> EngineStatus {
         usage: None,
         integrity: None,
         versions: std::sync::Arc::from([]),
+        partial_models: false,
+        partial_commands: false,
     }
 }
 

@@ -58,10 +58,33 @@ pub enum Event {
     },
     Engine {
         status: EngineStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     EngineInstall {
         engine: crate::EngineId,
         install: crate::InstallState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    EngineUsage {
+        engine: crate::EngineId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<crate::UsageLimits>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    EngineDiscovery {
+        engine: crate::EngineId,
+        discovery: crate::DiscoveryState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    EngineSignIn {
+        engine: crate::EngineId,
+        sign_in: crate::SignInState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     EditorCall {
         id: String,
@@ -69,6 +92,8 @@ pub enum Event {
     },
     Browsers {
         browsers: crate::Browsers,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     Reset,
 }
@@ -112,8 +137,59 @@ impl Event {
             | Self::Setting { .. }
             | Self::Engine { .. }
             | Self::EngineInstall { .. }
+            | Self::EngineUsage { .. }
+            | Self::EngineDiscovery { .. }
+            | Self::EngineSignIn { .. }
             | Self::EditorCall { .. }
             | Self::Browsers { .. }
+            | Self::Reset => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn engines_revision(&self) -> Option<u64> {
+        match self {
+            Self::Engine { revision, .. }
+            | Self::EngineInstall { revision, .. }
+            | Self::EngineUsage { revision, .. }
+            | Self::EngineDiscovery { revision, .. }
+            | Self::EngineSignIn { revision, .. } => *revision,
+            Self::Hello { .. }
+            | Self::Project { .. }
+            | Self::Thread { .. }
+            | Self::ThreadRemoved { .. }
+            | Self::Item { .. }
+            | Self::Run { .. }
+            | Self::ItemState { .. }
+            | Self::Setting { .. }
+            | Self::Live { .. }
+            | Self::Suggestion { .. }
+            | Self::EditorCall { .. }
+            | Self::Browsers { .. }
+            | Self::Reset => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn browsers_revision(&self) -> Option<u64> {
+        match self {
+            Self::Browsers { revision, .. } => *revision,
+            Self::Hello { .. }
+            | Self::Project { .. }
+            | Self::Thread { .. }
+            | Self::ThreadRemoved { .. }
+            | Self::Item { .. }
+            | Self::Run { .. }
+            | Self::ItemState { .. }
+            | Self::Setting { .. }
+            | Self::Live { .. }
+            | Self::Suggestion { .. }
+            | Self::Engine { .. }
+            | Self::EngineInstall { .. }
+            | Self::EngineUsage { .. }
+            | Self::EngineDiscovery { .. }
+            | Self::EngineSignIn { .. }
+            | Self::EditorCall { .. }
             | Self::Reset => None,
         }
     }
