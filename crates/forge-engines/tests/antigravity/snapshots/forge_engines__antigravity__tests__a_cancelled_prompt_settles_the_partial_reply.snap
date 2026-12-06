@@ -93,6 +93,7 @@ expression: "replay(\"cancel\", Permissions::Auto)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: None,
                 context_used: Some(
                     0,
                 ),
@@ -138,6 +139,7 @@ expression: "replay(\"cancel\", Permissions::Auto)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: None,
                 context_used: Some(
                     9006,
                 ),
@@ -171,6 +173,7 @@ expression: "replay(\"cancel\", Permissions::Auto)"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     9006,
                 ),

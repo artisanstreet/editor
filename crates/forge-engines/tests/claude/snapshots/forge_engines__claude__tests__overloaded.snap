@@ -19,6 +19,7 @@ expression: "(events, outcome)"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: None,
                 context_window: None,
                 cost_usd: None,

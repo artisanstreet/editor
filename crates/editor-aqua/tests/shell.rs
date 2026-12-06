@@ -6,6 +6,8 @@ mod action_failure;
 mod application;
 #[path = "shell/browser.rs"]
 mod browser;
+#[path = "shell/cache_banner.rs"]
+mod cache_banner;
 #[path = "shell/dialogs.rs"]
 mod dialogs;
 #[path = "shell/entry.rs"]

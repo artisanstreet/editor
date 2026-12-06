@@ -1,6 +1,5 @@
 ---
 source: crates/forge-engines/src/claude.rs
-assertion_line: 928
 expression: "(events, outcome)"
 ---
 (

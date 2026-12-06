@@ -69,6 +69,7 @@ expression: "replay(\"steer\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     12196,
                 ),
@@ -127,6 +128,7 @@ expression: "replay(\"steer\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     12259,
                 ),

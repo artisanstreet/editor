@@ -568,3 +568,47 @@ fn a_steer_interrupts_only_while_a_foreground_command_holds_the_turn() {
         "once the command ends the steer must not cut off Claude's reply"
     );
 }
+
+#[test]
+fn claude_cache_ttl_comes_from_root_cache_creation_buckets() {
+    let mut five_min = ClaudeDecoder::default();
+    five_min
+        .feed(r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":10,"cache_creation":{"ephemeral_5m_input_tokens":500,"ephemeral_1h_input_tokens":0}}}}}"#)
+        .unwrap();
+    let events = five_min
+        .feed(r#"{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":500,"cache_creation":{"ephemeral_5m_input_tokens":500,"ephemeral_1h_input_tokens":0}}}"#)
+        .unwrap();
+    let usage = events
+        .iter()
+        .find_map(|event| {
+            if let crate::EngineEvent::Usage(usage) = event {
+                Some(usage)
+            } else {
+                None
+            }
+        })
+        .expect("result emits usage");
+    assert_eq!(usage.cache_ttl_seconds, Some(300));
+
+    let mut one_hour = ClaudeDecoder::default();
+    one_hour
+        .feed(r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":10,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":466}}}}}"#)
+        .unwrap();
+    one_hour
+        .feed(r#"{"type":"assistant","parent_tool_use_id":"sub1","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":0}}}}"#)
+        .unwrap();
+    let events = one_hour
+        .feed(r#"{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":20,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":666,"cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":466}}}"#)
+        .unwrap();
+    let usage = events
+        .iter()
+        .find_map(|event| {
+            if let crate::EngineEvent::Usage(usage) = event {
+                Some(usage)
+            } else {
+                None
+            }
+        })
+        .expect("result emits usage");
+    assert_eq!(usage.cache_ttl_seconds, Some(3_600));
+}

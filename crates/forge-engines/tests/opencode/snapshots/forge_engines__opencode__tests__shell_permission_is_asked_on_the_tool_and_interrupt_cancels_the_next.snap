@@ -210,6 +210,7 @@ expression: "replay(\"permission\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     9792,
                 ),
@@ -306,6 +307,7 @@ expression: "replay(\"permission\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     9848,
                 ),
@@ -389,6 +391,7 @@ expression: "replay(\"permission\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     10059,
                 ),

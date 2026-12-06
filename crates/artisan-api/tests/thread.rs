@@ -154,3 +154,19 @@ fn lean_wire_omits_default_fields_and_round_trips() {
         run
     );
 }
+
+#[test]
+fn usage_omits_absent_cache_ttl_and_round_trips_present_ttl() {
+    let legacy: Run =
+        serde_json::from_value(stored("done", None, Some(250))).expect("legacy run without ttl");
+    assert_eq!(legacy.usage.cache_ttl_seconds, None);
+    let legacy_wire = serde_json::to_value(&legacy).expect("encode legacy");
+    assert!(legacy_wire["usage"].get("cache_ttl_seconds").is_none());
+
+    let mut with_ttl = legacy;
+    with_ttl.usage.cache_ttl_seconds = Some(300);
+    let encoded = serde_json::to_value(&with_ttl).expect("encode with ttl");
+    assert_eq!(encoded["usage"]["cache_ttl_seconds"], json!(300));
+    let decoded: Run = serde_json::from_value(encoded).expect("decode with ttl");
+    assert_eq!(decoded.usage.cache_ttl_seconds, Some(300));
+}

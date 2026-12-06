@@ -45,6 +45,9 @@ expression: "(events, outcome)"
                 cache_write: Some(
                     22298,
                 ),
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: None,
                 context_window: Some(
                     1000000,

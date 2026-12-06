@@ -38,6 +38,9 @@ expression: "(events, outcome)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: Some(
                     25700,
                 ),
@@ -168,6 +171,9 @@ expression: "(events, outcome)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: Some(
                     27916,
                 ),
@@ -183,6 +189,9 @@ expression: "(events, outcome)"
                 cache_read: 40340,
                 cache_write: Some(
                     13272,
+                ),
+                cache_ttl_seconds: Some(
+                    3600,
                 ),
                 context_used: Some(
                     27916,
