@@ -10,5 +10,29 @@
   "unreachable_generation_wakeups_per_ten_minutes": {
     "limit": 1500,
     "reason": "following a listed generation whose live events can't be fetched retries after 100 ms, doubling to one try every 10 s; each try re-reads the registry, so about 66 tries measured 645 to 743 wakeups, while retrying every 100 ms measured about 24,700"
+  },
+  "app_load_raw_bytes": {
+    "limit": 60000,
+    "reason": "compact GET /state for 25 projects, 180 top-level + 150 child threads, 180 done + 3 active runs, and a 16 KiB global prompt; measured ~45.7 KiB raw (well below T3Code's 170 KiB production bootstrap)"
+  },
+  "app_load_zstd_bytes": {
+    "limit": 7500,
+    "reason": "zstd-compressed compact GET /state wire transfer for the same workspace; measured ~4.8 KiB"
+  },
+  "thread_switch_sse_burst_bytes": {
+    "limit": 320,
+    "reason": "reconnecting /events with current engines_since and browsers_since revisions sends only Hello and Reset (measured 116 B, zero engine/browser snapshot bytes instead of the legacy 76 KiB burst)"
+  },
+  "sidebar_page_zstd_bytes": {
+    "limit": 6000,
+    "reason": "zstd-compressed compact GET /threads?archived=false&limit=100 page containing 100 top-level threads and zero child subagent rows; measured ~3.7 KiB"
+  },
+  "thread_open_zstd_bytes": {
+    "limit": 3000,
+    "reason": "zstd-compressed compact GET /threads/{id}/transcript?limit=40 page with 40 transcript items, 40 collapsed tool items, and stripped latest run; measured ~1.6 KiB"
+  },
+  "live_stream_burst_zstd_bytes": {
+    "limit": 3500,
+    "reason": "flushed streaming zstd /events wire bytes over a heavy 90 s workload (30 observed run usage ticks, 60 background run usage ticks, 80 background item lifecycles, 2 waiting questions, and 10 engine deltas); measured ~1.7 KiB"
   }
 }
