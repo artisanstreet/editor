@@ -364,6 +364,7 @@ pub struct HostData {
     pub client: ForgeClient,
     pub status: ConnectionStatus,
     pub forge_version: Option<String>,
+    cached_snapshot: bool,
     rollback_notice: RollbackNotice,
     pub projects: BTreeMap<ProjectId, Project>,
     pub threads: HashMap<ThreadId, Thread>,
@@ -434,6 +435,10 @@ impl HostData {
     pub(crate) fn revoke_source_providers(&self) {
         *self.source_authority.borrow_mut() = Rc::new(());
     }
+    #[must_use]
+    pub const fn has_cached_workspace(&self) -> bool {
+        self.cached_snapshot || self.forge_version.is_some()
+    }
     pub(crate) fn new(
         id: HostId,
         name: String,
@@ -474,6 +479,7 @@ impl HostData {
             client,
             status: ConnectionStatus::Connecting,
             forge_version: None,
+            cached_snapshot: false,
             rollback_notice: RollbackNotice::Hidden,
             projects: BTreeMap::new(),
             threads: HashMap::new(),

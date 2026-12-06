@@ -250,10 +250,11 @@ impl LostScreen {
     pub fn advance(&mut self, core: &Core, now: Instant, reduced: bool) -> Phase {
         let reach = reach(core);
         self.ever_live |= reach == Reach::Live;
-        let phase =
-            self.phase
-                .unwrap_or(Phase::Connected)
-                .next(reach, self.ever_live, now, reduced);
+        let warm = self.ever_live || has_warm_connecting_host(core);
+        let phase = self
+            .phase
+            .unwrap_or(Phase::Connected)
+            .next(reach, warm, now, reduced);
         self.phase = Some(phase);
         phase
     }
@@ -368,6 +369,11 @@ fn reach(core: &Core) -> Reach {
     } else {
         Reach::Down
     }
+}
+
+fn has_warm_connecting_host(core: &Core) -> bool {
+    core.hosts()
+        .any(|(_, host)| host.status == ConnectionStatus::Connecting && host.has_cached_workspace())
 }
 
 const BACK: &str = "We're doing everything we can to get it back online.";

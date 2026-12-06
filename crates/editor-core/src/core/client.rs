@@ -22,11 +22,18 @@ pub enum SettingAck {
     Unversioned,
 }
 
+#[derive(Debug)]
+enum InitialState {
+    Empty,
+    Ready(Box<State>),
+    Pending(tokio::sync::oneshot::Receiver<Result<State, CallError>>),
+}
+
 #[derive(Debug, Clone)]
 pub struct ForgeClient {
     http: reqwest::Client,
     transport: Transport,
-    initial_state: Arc<std::sync::Mutex<Option<State>>>,
+    initial_state: Arc<std::sync::Mutex<InitialState>>,
 }
 
 #[derive(Clone)]
@@ -119,7 +126,7 @@ impl ForgeClient {
         Ok(Self {
             http,
             transport: Transport::Direct(format!("https://{address}")),
-            initial_state: Arc::new(std::sync::Mutex::new(None)),
+            initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
     }
 
@@ -262,15 +269,32 @@ impl ForgeClient {
             .map_err(failed)
     }
 
-    pub async fn state(&self) -> Result<State, CallError> {
-        let initial = self
-            .initial_state
-            .lock()
-            .expect("invariant: initial_state mutex is never poisoned")
-            .take();
-        if let Some(state) = initial {
-            return Ok(state);
+    pub(crate) fn prefetch_state(&self) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut slot = self
+                .initial_state
+                .lock()
+                .expect("invariant: initial_state mutex is never poisoned");
+            if !matches!(*slot, InitialState::Empty) {
+                return;
+            }
+            *slot = InitialState::Pending(rx);
         }
+        let client = Self {
+            http: self.http.clone(),
+            transport: self.transport.clone(),
+            initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
+        };
+        runtime().spawn(async move {
+            let result = client.fetch_state().await;
+            if tx.send(result).is_err() {
+                tracing::debug!("startup state prefetch completed after the client dropped");
+            }
+        });
+    }
+
+    async fn fetch_state(&self) -> Result<State, CallError> {
         self.call_decoded(
             self.request(reqwest::Method::GET, "/state")
                 .query(&[("compact", "true")]),
@@ -279,6 +303,24 @@ impl ForgeClient {
             |bytes| decode_state(&bytes),
         )
         .await
+    }
+
+    pub async fn state(&self) -> Result<State, CallError> {
+        let initial = std::mem::replace(
+            &mut *self
+                .initial_state
+                .lock()
+                .expect("invariant: initial_state mutex is never poisoned"),
+            InitialState::Empty,
+        );
+        match initial {
+            InitialState::Ready(state) => Ok(*state),
+            InitialState::Pending(rx) => match rx.await {
+                Ok(result) => result,
+                Err(_dropped) => self.fetch_state().await,
+            },
+            InitialState::Empty => self.fetch_state().await,
+        }
     }
 
     pub async fn transcript(
@@ -1166,7 +1208,7 @@ impl ForgeClient {
         Ok(Self {
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(relay)),
-            initial_state: Arc::new(std::sync::Mutex::new(Some(state))),
+            initial_state: Arc::new(std::sync::Mutex::new(InitialState::Ready(Box::new(state)))),
         })
     }
 }

@@ -97,6 +97,10 @@ impl EditorFiles {
         Ok(Self { dir })
     }
 
+    pub(crate) fn existing_identity(&self) -> Result<Option<Identity>, ReadConfigError> {
+        config_file::read(&self.dir.join("identity.json"))
+    }
+
     pub fn identity(&self) -> Result<Identity, IdentityError> {
         let path = self.dir.join("identity.json");
         if let Some(identity) =

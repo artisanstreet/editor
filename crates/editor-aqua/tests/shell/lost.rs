@@ -354,3 +354,110 @@ fn a_turn_that_loses_its_forge_stops_its_clock_at_the_drop_and_keeps_that_time()
         "a rebuild during the outage keeps the time the turn lost its Forge"
     );
 }
+
+#[test]
+fn a_saved_snapshot_shows_the_workspace_on_frame_one_while_connecting_and_falls_back_after_grace() {
+    use editor_aqua::core::{Core, EditorFiles, Services};
+
+    let directory = tempfile::tempdir().unwrap();
+    let files = EditorFiles {
+        dir: directory.path().to_owned(),
+    };
+    let _identity = files.identity().unwrap();
+    let machine = "mch-cached-start";
+    let profile = serde_json::json!({
+        "account_id": "acct_cached",
+        "email": "cached@example.invalid",
+        "display_name": "Cached",
+        "totp_enrolled": false,
+        "machines": [{
+            "id": machine,
+            "label": "Local Forge",
+            "public_key": {"kty": "OKP", "crv": "Ed25519", "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+            "created_at": "2026-01-01T00:00:00.000Z"
+        }]
+    });
+    std::fs::write(
+        files.dir.join("account.json"),
+        serde_json::json!({
+            "base_url": "http://127.0.0.1:1",
+            "session_token": "cached-session",
+            "profile": profile,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    std::fs::write(
+        files.dir.join("hosts.json"),
+        serde_json::json!({
+            "hosts": [HostConfig {
+                id: HostId(machine.into()),
+                name: "Local Forge".into(),
+                address,
+                fingerprint: "0".repeat(64),
+                kind: HostKind::Local,
+            }],
+            "last": machine,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let snapshots = files.dir.join("snapshots");
+    std::fs::create_dir_all(&snapshots).unwrap();
+    std::fs::write(
+        snapshots.join(format!("{machine}.json")),
+        serde_json::json!({
+            "projects": [{
+                "id": "proj-1",
+                "path": "/repo",
+                "name": "repo",
+                "seq": 1,
+                "created_at": 1_700_000_000_000_i64,
+                "removed": false
+            }],
+            "threads": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
+    let services = Services::new(
+        "http://127.0.0.1:1",
+        editor_aqua::core::Ae::new(test_support::editor::account::ScriptedAe::new(|_| {
+            Err(editor_aqua::core::ae::AeError::Failed {
+                command: "account status".to_owned(),
+                detail: "offline".to_owned(),
+            })
+        })),
+        editor_aqua::core::RelayRoute::Off,
+        manual.clock(),
+    );
+    let core = Core::with_services(files, services).unwrap();
+    let host = core
+        .host(&HostId(machine.into()))
+        .expect("saved local host attaches synchronously");
+    assert_eq!(host.status, ConnectionStatus::Connecting);
+    assert!(host.has_cached_workspace());
+
+    let mut screen = LostScreen::default();
+    let start = manual.clock().now();
+    let first = screen.advance(&core, start, false);
+    assert_eq!(first, Phase::Suspect { since: start });
+    assert_eq!(
+        first.workspace(start, false),
+        Phase::Connected.workspace(start, false),
+        "cached workspace renders at full visibility on frame 1"
+    );
+
+    let after_grace = screen.advance(&core, start + GRACE, false);
+    assert_eq!(
+        after_grace,
+        Phase::Away {
+            since: start + GRACE
+        }
+    );
+    drop(listener);
+}

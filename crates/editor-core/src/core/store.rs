@@ -153,6 +153,102 @@ pub struct Core {
     events: Effects,
     draining: std::rc::Rc<std::cell::Cell<bool>>,
     snapshots: tokio::sync::mpsc::UnboundedSender<SnapshotWrite>,
+    prefetched: StartupPrefetch,
+}
+
+#[derive(Debug)]
+struct PrefetchedHost {
+    address: String,
+    fingerprint: String,
+    client: ForgeClient,
+}
+
+#[derive(Debug, Default)]
+pub struct StartupPrefetch {
+    hosts: std::sync::Arc<std::sync::Mutex<HashMap<HostId, PrefetchedHost>>>,
+    _task: Option<AbortOnDropHandle<()>>,
+}
+
+impl StartupPrefetch {
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn start(files: EditorFiles) -> Self {
+        let hosts = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let target = std::sync::Arc::clone(&hosts);
+        let task = runtime().spawn(async move {
+            let identity = match files.existing_identity() {
+                Ok(Some(identity)) => identity,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::debug!(
+                        error = %::diagnostics::chain(&error),
+                        "skipped startup prefetch: identity could not be read"
+                    );
+                    return;
+                }
+            };
+            let hosts_file = match files.hosts() {
+                Ok(hosts_file) => hosts_file,
+                Err(error) => {
+                    tracing::debug!(
+                        error = %::diagnostics::chain(&error),
+                        "skipped startup prefetch: hosts could not be read"
+                    );
+                    return;
+                }
+            };
+            for config in hosts_file.hosts {
+                if !matches!(config.kind, HostKind::Local | HostKind::Wsl { .. }) {
+                    continue;
+                }
+                let client = match ForgeClient::new(&config.address, &config.fingerprint, &identity)
+                {
+                    Ok(client) => client,
+                    Err(error) => {
+                        tracing::debug!(
+                            host = %config.id,
+                            error = %::diagnostics::chain(&error),
+                            "skipped startup prefetch for host"
+                        );
+                        continue;
+                    }
+                };
+                client.prefetch_state();
+                target
+                    .lock()
+                    .expect("invariant: startup prefetch map mutex is never poisoned")
+                    .insert(
+                        config.id,
+                        PrefetchedHost {
+                            address: config.address,
+                            fingerprint: config.fingerprint,
+                            client,
+                        },
+                    );
+            }
+        });
+        Self {
+            hosts,
+            _task: Some(AbortOnDropHandle::new(task)),
+        }
+    }
+
+    fn take(&self, id: &HostId, address: &str, fingerprint: &str) -> Option<ForgeClient> {
+        let mut guard = self
+            .hosts
+            .lock()
+            .expect("invariant: startup prefetch map mutex is never poisoned");
+        let matches = guard
+            .get(id)
+            .is_some_and(|entry| entry.address == address && entry.fingerprint == fingerprint);
+        matches
+            .then(|| guard.remove(id).map(|entry| entry.client))
+            .flatten()
+    }
 }
 
 struct SnapshotWrite {
@@ -213,9 +309,21 @@ impl Core {
     pub fn with_services(files: EditorFiles, services: Services) -> Result<Self, OpenCoreError> {
         let identity = files.identity().map_err(OpenCoreError::Identity)?;
         let hosts_file = files.hosts().map_err(OpenCoreError::Hosts)?;
-        Ok(Self::assemble(files, services, Some(identity), hosts_file))
+        Ok(Self::assemble(
+            files,
+            services,
+            Some(identity),
+            hosts_file,
+            StartupPrefetch::empty(),
+        ))
     }
     pub fn init(files: EditorFiles) -> (Self, Vec<OpenCoreError>) {
+        Self::init_with_prefetch(files, StartupPrefetch::empty())
+    }
+    pub fn init_with_prefetch(
+        files: EditorFiles,
+        prefetched: StartupPrefetch,
+    ) -> (Self, Vec<OpenCoreError>) {
         let mut failures = Vec::new();
         let identity = match files.identity() {
             Ok(identity) => Some(identity),
@@ -235,7 +343,13 @@ impl Core {
             tracing::error!(error = %::diagnostics::chain(failure), "opening the Editor's files");
         }
         (
-            Self::assemble(files, Services::installed(), identity, hosts_file),
+            Self::assemble(
+                files,
+                Services::installed(),
+                identity,
+                hosts_file,
+                prefetched,
+            ),
             failures,
         )
     }
@@ -244,6 +358,7 @@ impl Core {
         services: Services,
         identity: Option<Identity>,
         hosts_file: HostsFile,
+        prefetched: StartupPrefetch,
     ) -> Self {
         let settings = Settings::read(files.settings());
         if let Some(error) = settings.unreadable() {
@@ -297,6 +412,7 @@ impl Core {
             events,
             draining,
             snapshots: snapshot_writer(),
+            prefetched,
         };
         core.reconcile();
         core
@@ -715,6 +831,10 @@ impl Core {
             );
             return;
         }
+        if direct && let Some(config) = saved {
+            self.dial_saved_direct(&config);
+            return;
+        }
         let generation = self.dial_generations.entry(id.clone()).or_default();
         *generation += 1;
         let generation = *generation;
@@ -815,6 +935,38 @@ impl Core {
             }
         }
         self.dials.remove(&opened.id);
+        self.attach_host(&config, client);
+    }
+    fn dial_saved_direct(&mut self, config: &HostConfig) {
+        let result = match self.identity.as_ref() {
+            Some(identity) => {
+                match self
+                    .prefetched
+                    .take(&config.id, &config.address, &config.fingerprint)
+                {
+                    Some(client) => Ok(client),
+                    None => ForgeClient::new(&config.address, &config.fingerprint, identity)
+                        .map_err(|source| DialError::Client {
+                            host: config.id.clone(),
+                            source,
+                        }),
+                }
+            }
+            None => Err(DialError::NoIdentity {
+                host: config.id.clone(),
+            }),
+        };
+        match result {
+            Ok(client) => self.attach_host(config, client),
+            Err(error) => {
+                self.dials.insert(config.id.clone(), Dial::Failed);
+                self.account
+                    .report("Couldn't connect to this Forge.", &error);
+            }
+        }
+    }
+    fn attach_host(&mut self, config: &HostConfig, client: ForgeClient) {
+        let id = config.id.clone();
         let mut host = HostData::new(
             config.id.clone(),
             config.name.clone(),
@@ -836,8 +988,8 @@ impl Core {
         if let Some(assets) = &self.image_assets {
             host.set_image_assets(assets.clone());
         }
-        if self.hosts.insert(opened.id.clone(), host).is_some() {
-            self.mcp_sign_ins.end_host(&opened.id);
+        if self.hosts.insert(id.clone(), host).is_some() {
+            self.mcp_sign_ins.end_host(&id);
         }
         self.events.push(CoreEvent::HostsChanged);
     }
