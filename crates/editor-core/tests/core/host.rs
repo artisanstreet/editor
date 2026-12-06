@@ -215,6 +215,7 @@ fn run_usage_delta_updates_active_run_in_place() {
             reasoning: 0,
             cache_read: 400,
             cache_write: None,
+            cache_ttl_seconds: None,
             context_used: Some(900),
             context_window: Some(200_000),
             cost_usd: Some(0.01),
