@@ -985,6 +985,17 @@ impl ComposerOwner {
         self.editor.set_tokenizer(Some(tokenizer));
     }
 
+    #[must_use]
+    pub fn wants_skill_catalog(&self) -> bool {
+        self.controller
+            .borrow()
+            .editor
+            .borrow()
+            .text()
+            .split_whitespace()
+            .any(|word| word.starts_with('$'))
+    }
+
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         self.reduced_motion = reduced;
     }

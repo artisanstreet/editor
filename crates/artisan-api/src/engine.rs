@@ -68,7 +68,9 @@ impl FromStr for EngineId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub engine: EngineId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default)]
     pub permissions: Permissions,
@@ -76,7 +78,7 @@ pub struct EngineConfig {
     pub speed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub options: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -120,21 +122,23 @@ pub enum Permissions {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::ModelEvidence::is_empty")]
     pub evidence: crate::ModelEvidence,
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effort_notes: Vec<EffortNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_windows: Vec<ContextWindow>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_images: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speeds: Vec<Speed>,
@@ -152,7 +156,7 @@ pub struct Model {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffortNote {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub special: bool,
     pub effort: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,7 +171,7 @@ pub struct Speed {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default: bool,
 }
 
@@ -218,17 +222,19 @@ pub struct Variant {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EngineStatus {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::DiscoveryState::is_unknown")]
     pub discovery: crate::DiscoveryState,
     pub engine: EngineId,
     pub install: InstallState,
     pub sign_in: SignInState,
     pub models: std::sync::Arc<[Model]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
     #[serde(default, skip_serializing_if = "<[SlashCommand]>::is_empty")]
     pub commands: std::sync::Arc<[SlashCommand]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageLimits>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrity: Option<Integrity>,
     #[serde(default, skip_serializing_if = "<[PublishedVersion]>::is_empty")]
     pub versions: std::sync::Arc<[PublishedVersion]>,
@@ -237,7 +243,7 @@ pub struct EngineStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlashCommand {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
@@ -255,11 +261,11 @@ pub enum Integrity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishedVersion {
     pub version: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub installed: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub current: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsupported: bool,
 }
 
@@ -270,6 +276,7 @@ pub enum InstallState {
     Downloading {
         version: String,
         received: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         total: Option<u64>,
     },
     Verifying {
@@ -277,6 +284,7 @@ pub enum InstallState {
     },
     Installed {
         version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         update: Option<String>,
     },
     Failed {
@@ -290,12 +298,15 @@ pub enum SignInState {
     Unknown,
     SignedOut,
     LoggingIn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         accepts_code: bool,
     },
     SignedIn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<String>,
@@ -316,7 +327,7 @@ pub struct UsageLimits {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageSpend {
     pub periods: Vec<SpendLine>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<SpendLine>,
 }
 
@@ -342,9 +353,10 @@ pub struct UsageWindow {
     pub label: String,
     #[serde(default)]
     pub cadence: UsageCadence,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<crate::Timestamp>,
 }
 

@@ -678,6 +678,23 @@ impl HostData {
         self.runs.insert(thread, run);
         true
     }
+
+    pub fn adopt_runs(&mut self, runs: &[Run]) {
+        let mut changed = false;
+        for run in runs {
+            let previous = self.runs.get(&run.thread_id).cloned();
+            if self.remember_run(run.clone()) && previous.as_ref() != self.runs.get(&run.thread_id)
+            {
+                self.pending_events.push(HostEvent::ThreadChanged {
+                    thread_id: run.thread_id.clone(),
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            self.pending_events.push(HostEvent::Changed);
+        }
+    }
     #[must_use]
     pub fn skill_catalog(&self) -> Option<&Arc<[artisan_api::CatalogSkill]>> {
         match &self.skill_catalog {

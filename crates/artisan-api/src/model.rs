@@ -122,6 +122,13 @@ pub struct ModelEvidence {
     pub sources: Vec<FieldSource>,
 }
 
+impl ModelEvidence {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldSource {
     pub field: String,
@@ -150,6 +157,11 @@ pub enum DiscoveryState {
 }
 
 impl DiscoveryState {
+    #[must_use]
+    pub(crate) const fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+
     pub const fn last_success_at(&self) -> Option<Timestamp> {
         match self {
             Self::Fresh { observed_at } => Some(*observed_at),

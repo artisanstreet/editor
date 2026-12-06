@@ -216,3 +216,169 @@ async fn the_starting_state_carries_an_unread_thread_older_than_its_first_page()
         "the inbox shows the unread thread without paging the whole history"
     );
 }
+
+#[tokio::test]
+async fn state_and_thread_pages_exclude_child_threads_and_global_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id.clone(),
+            config: EngineConfig::new(EngineId::Claude),
+            title: Some("Parent thread".into()),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let child = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id.clone(),
+            config: EngineConfig::new(EngineId::Claude),
+            title: Some("Child thread".into()),
+            parent_thread_id: Some(parent.id.clone()),
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    store
+        .set_setting(
+            "global_prompt".into(),
+            serde_json::Value::String("very long global prompt".into()),
+        )
+        .await
+        .unwrap();
+
+    let state = store.state_compact().await.unwrap();
+    assert!(state.threads.iter().any(|listed| listed.id == parent.id));
+    assert!(!state.threads.iter().any(|listed| listed.id == child.id));
+    assert!(!state.settings.contains_key("global_prompt"));
+    assert_eq!(
+        store.setting("global_prompt").await.unwrap(),
+        Some(serde_json::Value::String("very long global prompt".into()))
+    );
+
+    let page = store
+        .threads_page_compact(ThreadsQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(page.threads.len(), 1);
+    assert_eq!(page.threads[0].id, parent.id);
+}
+
+fn finished_run(
+    thread_id: &ThreadId,
+    outcome: artisan_api::RunOutcome,
+    context_used: Option<u64>,
+) -> artisan_api::Run {
+    artisan_api::Run {
+        id: artisan_api::RunId::new(),
+        thread_id: thread_id.clone(),
+        engine: EngineId::Claude,
+        model: Some("claude-opus".into()),
+        config: Some(EngineConfig::new(EngineId::Claude)),
+        input_cutoff: 0,
+        state: artisan_api::RunState::Finished {
+            outcome,
+            error: (outcome == artisan_api::RunOutcome::Failed).then(|| "boom".into()),
+            ended_at: 200,
+        },
+        usage: artisan_api::Usage {
+            context_used,
+            context_window: context_used.map(|_| 200_000),
+            ..artisan_api::Usage::default()
+        },
+        session_id: Some("sess".into()),
+        seq: 0,
+        started_at: 100,
+        continuation: None,
+    }
+}
+
+#[tokio::test]
+async fn compact_state_omits_done_runs_and_transcript_tail_supplies_the_latest_run() {
+    use artisan_api::{ItemId, ItemKind, ItemsQuery, PlanStep, RunOutcome, Status, StepStatus};
+    use forge_store::NewItem;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/app")).await.unwrap();
+    let done_thread = store.create_thread(thread(&project.id)).await.unwrap();
+    let failed_thread = store.create_thread(thread(&project.id)).await.unwrap();
+    let done_run = store
+        .upsert_run(finished_run(
+            &done_thread.id,
+            RunOutcome::Done,
+            Some(12_000),
+        ))
+        .await
+        .unwrap();
+    let failed_run = store
+        .upsert_run(finished_run(&failed_thread.id, RunOutcome::Failed, None))
+        .await
+        .unwrap();
+
+    let compact = store.state_compact().await.unwrap();
+    assert!(!compact.runs.iter().any(|run| run.id == done_run.id));
+    assert!(compact.runs.iter().any(|run| run.id == failed_run.id));
+
+    let legacy = store.state().await.unwrap();
+    assert!(legacy.runs.iter().any(|run| run.id == done_run.id));
+    assert!(legacy.runs.iter().any(|run| run.id == failed_run.id));
+
+    let transcript = store
+        .transcript_rows(
+            &done_thread.id,
+            ItemsQuery {
+                before: None,
+                after: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(transcript.runs.iter().any(|run| run.id == done_run.id));
+
+    store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: done_thread.id.clone(),
+            run_id: Some(done_run.id.clone()),
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::Plan {
+                steps: artisan_api::Collection::Inline(vec![PlanStep {
+                    text: "Done step".into(),
+                    status: StepStatus::Done,
+                }]),
+                proposal: None,
+                approval: None,
+            },
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: done_thread.id.clone(),
+            run_id: Some(done_run.id.clone()),
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::UserMessage {
+                text: "Next question".into(),
+                images: Vec::new(),
+                steer: false,
+                from_agent: None,
+                sender: None,
+            },
+        })
+        .await
+        .unwrap();
+    let inspector = store.inspector(&done_thread.id).await.unwrap();
+    assert!(inspector.plan.inline().is_some_and(<[PlanStep]>::is_empty));
+}

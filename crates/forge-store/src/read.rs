@@ -649,7 +649,14 @@ pub(crate) fn transcript_page(
         (far(items.first()).unwrap_or(after), before)
     };
     let mut work = crate::work_spans::between(conn, thread_id, from, to)?;
-    let runs = page_runs(conn, &items, &work)?;
+    let mut runs = page_runs(conn, &items, &work)?;
+    if query.before.is_none()
+        && query.after.is_none()
+        && let Some(latest) = latest_run(conn, thread_id)?
+        && !runs.iter().any(|run| run.id == latest.id)
+    {
+        runs.push(latest);
+    }
     budget.items = DEFAULT_PAGE;
     for run in runs.iter().filter(|run| run.status().is_live()) {
         for span in work
@@ -1088,9 +1095,16 @@ pub enum ThreadsPageFailure {
     Storage(#[from] StorageError),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunInclusion {
+    All,
+    ActiveOnly,
+}
+
 pub(crate) fn threads_page(
     conn: &Connection,
     query: &artisan_api::ThreadsQuery,
+    runs: RunInclusion,
 ) -> Result<artisan_api::ThreadsPage, ThreadsPageFailure> {
     let limit = query.limit.unwrap_or(100).clamp(1, 200) as usize;
     let (newer, cursor, id) = match &query.window {
@@ -1160,12 +1174,17 @@ pub(crate) fn threads_page(
         None
     };
     let ids = to_body(&threads.iter().map(|thread| &thread.id).collect::<Vec<_>>())?;
-    let runs = many(
-        conn,
-        "state/latest_runs.sql",
-        include_str!("sql/state/latest_runs.sql"),
-        [ids],
-    )?;
+    let (runs_step, runs_sql) = match runs {
+        RunInclusion::All => (
+            "state/latest_runs.sql",
+            include_str!("sql/state/latest_runs.sql"),
+        ),
+        RunInclusion::ActiveOnly => (
+            "state/latest_active_runs.sql",
+            include_str!("sql/state/latest_active_runs.sql"),
+        ),
+    };
+    let runs = many(conn, runs_step, runs_sql, [ids])?;
     Ok(artisan_api::ThreadsPage {
         threads,
         runs,

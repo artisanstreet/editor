@@ -1097,8 +1097,15 @@ impl Workspace {
         core: &mut Core,
         theme: &crate::ui::theme::ArtisanTheme,
     ) {
-        if let (Some(_), Some((target, Some(instance)))) = (&self.composer, &self.composer_target)
+        if let (Some(owner), Some((target, Some(instance)))) =
+            (&self.composer, &self.composer_target)
+            && owner.wants_skill_catalog()
             && let Some(host) = core.host_mut_if_instance(target.host(), *instance)
+        {
+            host.load_skill_catalog(false);
+        }
+        if let Some((host_id, instance)) = self.conversation.wants_skill_catalog()
+            && let Some(host) = core.host_mut_if_instance(host_id, instance)
         {
             host.load_skill_catalog(false);
         }

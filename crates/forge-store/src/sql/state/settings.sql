@@ -1,1 +1,1 @@
-SELECT key, value FROM kv
+SELECT key, value FROM kv WHERE key != 'global_prompt'

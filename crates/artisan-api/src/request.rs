@@ -11,20 +11,20 @@ pub struct State {
     pub protocol: u32,
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads_next: Option<ThreadCursor>,
     pub runs: Vec<Run>,
     pub settings: serde_json::Map<String, serde_json::Value>,
     pub engines: Vec<EngineStatus>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browsers: Option<crate::Browsers>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<PendingItem>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turn_holders: Vec<PendingItem>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_rollback: Option<DatabaseRollback>,
 }
 
@@ -102,7 +102,7 @@ pub struct ItemsQuery {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ItemsPage {
     pub items: Vec<Item>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<Run>,
     pub more: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -111,6 +111,7 @@ pub struct ItemsPage {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WorkSpan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
     pub first: Seq,
     pub last: Seq,
@@ -222,8 +223,9 @@ pub struct ThreadCursor {
 pub struct ThreadsPage {
     pub threads: Vec<Thread>,
     pub runs: Vec<Run>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<ThreadCursor>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub newer: bool,
 }
 
@@ -318,18 +320,19 @@ pub struct SettleThread {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectorSummary {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<ThreadGoal>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<ThreadQuestionnaire>,
     pub revision: Seq,
     pub terminals: Vec<InspectorTerminal>,
     pub agents: Vec<InspectorAgent>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflows: Vec<InspectorWorkflow>,
     pub plan: Collection<PlanStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edits: Option<EditTotals>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outline: Vec<OutlineEntry>,
     #[serde(default)]
     pub outline_revision: Seq,
@@ -375,17 +378,19 @@ pub struct ThreadQuestionnaire {
 pub struct InspectorTerminal {
     pub id: ItemId,
     pub command: crate::TextContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub status: crate::Status,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub watch: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectorWorkflow {
     pub id: ItemId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub status: crate::Status,
 }
@@ -404,7 +409,7 @@ pub struct InspectorAgent {
     pub config: Option<EngineConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
 }
 

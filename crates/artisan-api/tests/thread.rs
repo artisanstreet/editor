@@ -56,3 +56,101 @@ fn a_running_run_cannot_carry_an_ending_or_an_error() {
     serde_json::from_value::<Run>(stored("running", Some("boom"), None))
         .expect_err("a live run has no error");
 }
+
+fn assert_omitted(value: &serde_json::Value, keys: &[&str]) {
+    let object = value.as_object().expect("JSON object");
+    for key in keys {
+        assert!(
+            !object.contains_key(*key),
+            "default wire field {key} should be omitted"
+        );
+    }
+}
+
+#[test]
+fn lean_wire_omits_default_fields_and_round_trips() {
+    use artisan_api::{
+        EngineConfig, EngineId, Item, ItemId, ItemKind, ProjectId, Status, Thread, ThreadId,
+    };
+
+    let thread = Thread {
+        id: ThreadId::from("t1"),
+        project_id: ProjectId::from("p1"),
+        title: None,
+        config: EngineConfig::new(EngineId::Claude),
+        archived: false,
+        read_seq: 5,
+        marked_unread: false,
+        activity_seq: 5,
+        activity_at: 100,
+        settled_seq: 0,
+        seq: 5,
+        created_at: 100,
+        updated_at: 100,
+        parent_thread_id: None,
+        spawned_by: None,
+        parked_until: None,
+    };
+    let encoded_thread = serde_json::to_value(&thread).expect("encode thread");
+    assert_omitted(
+        &encoded_thread,
+        &[
+            "title",
+            "archived",
+            "marked_unread",
+            "settled_seq",
+            "parent_thread_id",
+            "spawned_by",
+            "parked_until",
+        ],
+    );
+    assert_omitted(&encoded_thread["config"], &["model", "effort", "options"]);
+    assert_eq!(
+        serde_json::from_value::<Thread>(encoded_thread).expect("decode lean thread"),
+        thread
+    );
+
+    let item = Item {
+        id: ItemId::from("i1"),
+        thread_id: ThreadId::from("t1"),
+        position: 1,
+        seq: 1,
+        run_id: None,
+        parent_id: None,
+        status: Status::Done,
+        created_at: 10,
+        updated_at: 10,
+        kind: ItemKind::UserMessage {
+            text: "hi".into(),
+            images: Vec::new(),
+            steer: false,
+            from_agent: None,
+            sender: None,
+        },
+    };
+    let encoded_item = serde_json::to_value(&item).expect("encode item");
+    assert_omitted(&encoded_item, &["run_id", "parent_id"]);
+    assert_omitted(
+        &encoded_item["kind"],
+        &["images", "steer", "from_agent", "sender"],
+    );
+    assert_eq!(
+        serde_json::from_value::<Item>(encoded_item).expect("decode lean item"),
+        item
+    );
+
+    let run: Run = serde_json::from_value(stored("running", None, None)).expect("running run");
+    let encoded_run = serde_json::to_value(&run).expect("encode run");
+    assert_omitted(
+        &encoded_run,
+        &["model", "config", "session_id", "error", "ended_at"],
+    );
+    assert_omitted(
+        &encoded_run["usage"],
+        &["cache_write", "context_used", "context_window", "cost_usd"],
+    );
+    assert_eq!(
+        serde_json::from_value::<Run>(encoded_run).expect("decode lean run"),
+        run
+    );
+}
