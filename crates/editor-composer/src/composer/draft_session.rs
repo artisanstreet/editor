@@ -31,6 +31,11 @@ impl Submission {
         self
     }
 
+    fn steered(mut self, steer: artisan_api::Steer) -> Self {
+        self.message.steer = steer;
+        self
+    }
+
     fn resends(&self, other: &Self) -> bool {
         let same_thread = match (&self.create, &other.create) {
             (None, None) => self.thread == other.thread,
@@ -1369,7 +1374,9 @@ impl DraftSession {
             return Err(SendRefusal::AlreadySending);
         }
         let request = match std::mem::replace(&mut draft.send, Send::Idle) {
-            Send::Outgoing(failed) if failed.request.resends(&submission) => failed.request,
+            Send::Outgoing(failed) if failed.request.resends(&submission) => {
+                failed.request.steered(submission.message.steer)
+            }
             Send::Outgoing(failed) => submission.retrying(&failed.request),
             Send::Idle | Send::Accepted(_) => submission,
         };
