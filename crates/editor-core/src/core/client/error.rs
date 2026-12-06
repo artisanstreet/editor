@@ -173,6 +173,8 @@ pub enum RelayClientError {
     Connect(#[source] artisan_account::relay_client::ConnectRelayError),
     #[error("read the Forge's protocol through the Relay")]
     State(#[source] artisan_account::relay_client::RelayCallError),
+    #[error("decode the Forge's initial state through the Relay")]
+    DecodeState(#[source] serde_json::Error),
     #[error("the Forge behind the Relay speaks protocol {protocol:?}; update Forge or the Editor")]
     Incompatible { protocol: Option<u64> },
     #[error("the Relay dial task stopped")]

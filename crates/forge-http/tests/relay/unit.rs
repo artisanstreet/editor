@@ -27,6 +27,7 @@ async fn a_channel_runs_a_bounded_number_of_requests_and_closing_it_cancels_them
                 account: ACCOUNT.into(),
             },
             stream: None,
+            stream_encoder: None,
             requests: tokio::task::JoinSet::new(),
         },
     )]);
@@ -109,7 +110,7 @@ async fn a_quiet_tunneled_stream_still_sends_a_heartbeat_the_editor_can_time() {
     for beat in 0..3_u32 {
         let (channel, frame) = rx.recv().await.expect("the stream keeps beating");
         assert_eq!(channel, channel_one());
-        let StreamMsg::Frame(Charged { bytes, .. }) = frame else {
+        let StreamMsg::Event(Charged { bytes, .. }) = frame else {
             panic!("a heartbeat is an ordinary frame on the stream");
         };
         assert_eq!(
