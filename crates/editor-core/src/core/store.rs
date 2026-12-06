@@ -317,9 +317,6 @@ impl Core {
             StartupPrefetch::empty(),
         ))
     }
-    pub fn init(files: EditorFiles) -> (Self, Vec<OpenCoreError>) {
-        Self::init_with_prefetch(files, StartupPrefetch::empty())
-    }
     pub fn init_with_prefetch(
         files: EditorFiles,
         prefetched: StartupPrefetch,
