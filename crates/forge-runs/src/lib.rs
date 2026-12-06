@@ -1685,6 +1685,7 @@ fn snapshot_key(event: &Event) -> (Option<&ThreadId>, Option<&LiveTarget>, Optio
         | Event::ThreadRemoved { .. }
         | Event::Item { .. }
         | Event::Run { .. }
+        | Event::RunUsage { .. }
         | Event::ItemState { .. }
         | Event::Setting { .. }
         | Event::Suggestion { .. }

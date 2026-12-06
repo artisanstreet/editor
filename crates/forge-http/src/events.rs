@@ -1,11 +1,15 @@
 use crate::routes::App;
 use artisan_api::{DeviceId, Envelope, Event, LiveTarget, Seq, ThreadId};
+use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Query, State};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::sse::{Event as SseEvent, Sse};
-use futures::Stream;
+use axum::response::{IntoResponse as _, Response};
+use futures::{Stream, StreamExt as _};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
@@ -102,6 +106,8 @@ pub(crate) enum ForwardError {
     #[error(transparent)]
     Backlog(#[from] forge_store::ChangesSinceError),
     #[error(transparent)]
+    Seed(#[from] forge_store::StreamSeedError),
+    #[error(transparent)]
     Snapshot(#[from] forge_runs::runtime::SnapshotError),
 }
 
@@ -153,12 +159,18 @@ impl EnvelopeSink for mpsc::Sender<Envelope> {
     }
 }
 
+enum StreamFrame {
+    Event(Queued),
+    Heartbeat,
+}
+
 pub(crate) async fn stream(
     State(app): State<App>,
     Query(scope): Query<Since>,
+    headers: HeaderMap,
     Extension(client): Extension<crate::routes::Client>,
     Extension(device): Extension<DeviceId>,
-) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+) -> Response {
     let (sender, receiver) = mpsc::channel(64);
     let sender = Queue {
         sender,
@@ -206,13 +218,7 @@ pub(crate) async fn stream(
                 stop.cancel();
                 return None;
             };
-            let mut event = SseEvent::default();
-            if let Some(seq) = queued.seq {
-                event = event.id(seq.to_string());
-            }
-            let event = event.data(&queued.data);
-            drop(queued);
-            Some((Ok(event), (receiver, stop)))
+            Some((StreamFrame::Event(queued), (receiver, stop)))
         });
     let heartbeats = futures::stream::unfold(
         (heartbeat_store, heartbeat_stop, heartbeat_device),
@@ -225,7 +231,7 @@ pub(crate) async fn stream(
                 }
                 match tokio::time::timeout(HEARTBEAT_READ, store.reads_get_through()).await {
                     Ok(Ok(())) => {
-                        return Some((Ok(SseEvent::default().comment("")), (store, stop, device)));
+                        return Some((StreamFrame::Heartbeat, (store, stop, device)));
                     }
                     Ok(Err(error)) => tracing::warn!(
                         %device,
@@ -241,7 +247,111 @@ pub(crate) async fn stream(
             }
         },
     );
-    Sse::new(futures::stream::select(events, heartbeats))
+    let frames = futures::stream::select(events, heartbeats);
+    if wants_zstd(&headers) {
+        return zstd_sse_response(frames);
+    }
+    plain_sse_response(frames)
+}
+
+fn plain_sse_response(frames: impl Stream<Item = StreamFrame> + Send + 'static) -> Response {
+    let mut response = Sse::new(frames.map(|frame| {
+        Ok::<SseEvent, Infallible>(match frame {
+            StreamFrame::Event(queued) => {
+                let mut event = SseEvent::default();
+                if let Some(seq) = queued.seq {
+                    event = event.id(seq.to_string());
+                }
+                let event = event.data(&queued.data);
+                drop(queued);
+                event
+            }
+            StreamFrame::Heartbeat => SseEvent::default().comment(""),
+        })
+    }))
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    response
+}
+
+fn wants_zstd(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|header| header.split(','))
+        .any(accepts_zstd_entry)
+}
+
+fn accepts_zstd_entry(entry: &str) -> bool {
+    let mut parts = entry.split(';');
+    let Some(encoding) = parts.next() else {
+        return false;
+    };
+    if !encoding.trim().eq_ignore_ascii_case("zstd") {
+        return false;
+    }
+    for param in parts {
+        if let Some((key, value)) = param.split_once('=')
+            && key.trim().eq_ignore_ascii_case("q")
+        {
+            return value.trim().parse::<f32>().is_ok_and(|q| q > 0.0);
+        }
+    }
+    true
+}
+
+fn zstd_sse_response(frames: impl Stream<Item = StreamFrame> + Send + 'static) -> Response {
+    let encoder = zstd::stream::write::Encoder::new(Vec::new(), 3)
+        .expect("invariant: zstd level 3 encoder always initializes");
+    let compressed = futures::stream::unfold(
+        (Box::pin(frames), Some(encoder)),
+        |(mut frames, encoder)| async move {
+            let mut encoder = encoder?;
+            let Some(frame) = frames.next().await else {
+                let trailer = encoder
+                    .finish()
+                    .expect("invariant: finishing an in-memory zstd stream never fails");
+                return (!trailer.is_empty()).then_some((
+                    Ok::<Bytes, Infallible>(Bytes::from(trailer)),
+                    (frames, None),
+                ));
+            };
+            match frame {
+                StreamFrame::Event(queued) => {
+                    if let Some(seq) = queued.seq {
+                        writeln!(encoder, "id: {seq}")
+                            .expect("invariant: writing to an in-memory zstd stream never fails");
+                    }
+                    write!(encoder, "data: {}\n\n", queued.data)
+                        .expect("invariant: writing to an in-memory zstd stream never fails");
+                    drop(queued);
+                }
+                StreamFrame::Heartbeat => {
+                    encoder
+                        .write_all(b":\n\n")
+                        .expect("invariant: writing to an in-memory zstd stream never fails");
+                }
+            }
+            encoder
+                .flush()
+                .expect("invariant: flushing an in-memory zstd stream never fails");
+            let chunk = std::mem::take(encoder.get_mut());
+            Some((
+                Ok::<Bytes, Infallible>(Bytes::from(chunk)),
+                (frames, Some(encoder)),
+            ))
+        },
+    );
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CONTENT_ENCODING, "zstd")
+        .header(header::VARY, "accept-encoding")
+        .body(Body::from_stream(compressed))
+        .expect("invariant: zstd SSE response headers are always valid")
 }
 
 pub(crate) async fn forward(
@@ -252,6 +362,11 @@ pub(crate) async fn forward(
     let since = scope.since;
     let store = app.hub.store();
     let mut changes = store.subscribe();
+    let mut filter = if scope.deltas {
+        StreamFilter::seed(store.stream_seed().await?, since)
+    } else {
+        StreamFilter::empty()
+    };
     send(
         sender,
         None,
@@ -274,34 +389,9 @@ pub(crate) async fn forward(
         .await?
     {
         for envelope in backlog {
-            match &envelope.event {
-                Event::Item { item } if item.status.is_terminal() => {
-                    completed_items.insert(item.id.clone());
-                }
-                Event::Run { run } if !run.status().is_live() => {
-                    completed_runs.insert(run.id.clone());
-                }
-                Event::Hello { .. }
-                | Event::Project { .. }
-                | Event::Thread { .. }
-                | Event::ThreadRemoved { .. }
-                | Event::Item { .. }
-                | Event::Run { .. }
-                | Event::ItemState { .. }
-                | Event::Setting { .. }
-                | Event::Live { .. }
-                | Event::Suggestion { .. }
-                | Event::Engine { .. }
-                | Event::EngineInstall { .. }
-                | Event::EngineUsage { .. }
-                | Event::EngineDiscovery { .. }
-                | Event::EngineSignIn { .. }
-                | Event::Browsers { .. }
-                | Event::EditorCall { .. }
-                | Event::Reset => {}
-            }
+            record_completed(&envelope.event, &mut completed_items, &mut completed_runs);
             last = last.max(envelope.seq.unwrap_or(last));
-            if let Some(envelope) = scoped(envelope, scope) {
+            if let Some(envelope) = filter.apply(envelope, scope, false) {
                 sender.send(envelope).await.map_err(sent("backlog"))?;
             }
         }
@@ -325,7 +415,7 @@ pub(crate) async fn forward(
                 }
                 refresh_live_event(app, scope, &mut envelope.event);
                 let reset = matches!(envelope.event, Event::Reset);
-                if let Some(envelope) = scoped(envelope, scope) {
+                if let Some(envelope) = filter.apply(envelope, scope, true) {
                     sender.send(envelope).await.map_err(sent("change"))?;
                 }
                 if reset {
@@ -340,6 +430,40 @@ pub(crate) async fn forward(
             }
             Err(RecvError::Closed) => return Ok(()),
         }
+    }
+}
+
+fn record_completed(
+    event: &Event,
+    completed_items: &mut HashSet<artisan_api::ItemId>,
+    completed_runs: &mut HashSet<artisan_api::RunId>,
+) {
+    match event {
+        Event::Item { item } if item.status.is_terminal() => {
+            completed_items.insert(item.id.clone());
+        }
+        Event::Run { run } if !run.status().is_live() => {
+            completed_runs.insert(run.id.clone());
+        }
+        Event::Hello { .. }
+        | Event::Project { .. }
+        | Event::Thread { .. }
+        | Event::ThreadRemoved { .. }
+        | Event::Item { .. }
+        | Event::Run { .. }
+        | Event::RunUsage { .. }
+        | Event::ItemState { .. }
+        | Event::Setting { .. }
+        | Event::Live { .. }
+        | Event::Suggestion { .. }
+        | Event::Engine { .. }
+        | Event::EngineInstall { .. }
+        | Event::EngineUsage { .. }
+        | Event::EngineDiscovery { .. }
+        | Event::EngineSignIn { .. }
+        | Event::Browsers { .. }
+        | Event::EditorCall { .. }
+        | Event::Reset => {}
     }
 }
 
@@ -464,6 +588,7 @@ fn refresh_live_event(app: &App, scope: &Since, event: &mut Event) {
         | Event::ThreadRemoved { .. }
         | Event::Item { .. }
         | Event::Run { .. }
+        | Event::RunUsage { .. }
         | Event::ItemState { .. }
         | Event::Setting { .. }
         | Event::Live { .. }
@@ -532,6 +657,7 @@ impl Cursor {
                 | Event::ThreadRemoved { .. }
                 | Event::Item { .. }
                 | Event::Run { .. }
+                | Event::RunUsage { .. }
                 | Event::ItemState { .. }
                 | Event::Setting { .. }
                 | Event::Suggestion { .. }
@@ -589,6 +715,7 @@ impl Cursor {
             | Event::ThreadRemoved { .. }
             | Event::Item { .. }
             | Event::Run { .. }
+            | Event::RunUsage { .. }
             | Event::ItemState { .. }
             | Event::Setting { .. }
             | Event::Engine { .. }
@@ -647,6 +774,198 @@ async fn still_authorized(
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct RunMeta {
+    thread_id: ThreadId,
+    engine: artisan_api::EngineId,
+    model: Option<String>,
+    input_cutoff: Seq,
+    state: artisan_api::RunState,
+    continuation: Option<artisan_api::Continuation>,
+}
+
+impl From<&artisan_api::Run> for RunMeta {
+    fn from(run: &artisan_api::Run) -> Self {
+        Self {
+            thread_id: run.thread_id.clone(),
+            engine: run.engine,
+            model: run.model.clone(),
+            input_cutoff: run.input_cutoff,
+            state: run.state.clone(),
+            continuation: run.continuation,
+        }
+    }
+}
+
+struct TrackedRun {
+    meta: RunMeta,
+    usage: artisan_api::Usage,
+}
+
+struct StreamFilter {
+    runs: HashMap<artisan_api::RunId, TrackedRun>,
+    waiting: HashMap<ThreadId, HashSet<artisan_api::ItemId>>,
+    turn_holders: HashMap<ThreadId, HashSet<artisan_api::ItemId>>,
+}
+
+impl StreamFilter {
+    fn empty() -> Self {
+        Self {
+            runs: HashMap::new(),
+            waiting: HashMap::new(),
+            turn_holders: HashMap::new(),
+        }
+    }
+
+    fn seed(seed: forge_store::StreamSeed, since: Seq) -> Self {
+        let mut runs = HashMap::new();
+        if since > 0 {
+            for run in seed.active_runs {
+                if run.seq <= since && run.status().is_live() {
+                    runs.insert(
+                        run.id.clone(),
+                        TrackedRun {
+                            meta: RunMeta::from(&run),
+                            usage: run.usage,
+                        },
+                    );
+                }
+            }
+        }
+        let mut waiting: HashMap<ThreadId, HashSet<artisan_api::ItemId>> = HashMap::new();
+        for item in seed.waiting {
+            waiting.entry(item.thread_id).or_default().insert(item.id);
+        }
+        let mut turn_holders: HashMap<ThreadId, HashSet<artisan_api::ItemId>> = HashMap::new();
+        for item in seed.turn_holders {
+            turn_holders
+                .entry(item.thread_id)
+                .or_default()
+                .insert(item.id);
+        }
+        Self {
+            runs,
+            waiting,
+            turn_holders,
+        }
+    }
+
+    fn apply(&mut self, envelope: Envelope, scope: &Since, is_live: bool) -> Option<Envelope> {
+        let mut envelope = scoped(envelope, scope)?;
+        if !scope.deltas {
+            return Some(envelope);
+        }
+        match envelope.event {
+            Event::Run { mut run } => {
+                run.session_id = None;
+                run.config = None;
+                let meta = RunMeta::from(&run);
+                let observed = !scope.summary || scope.thread.as_ref() == Some(&run.thread_id);
+                if run.status().is_live() {
+                    if let Some(previous) = self.runs.get_mut(&run.id)
+                        && previous.meta == meta
+                    {
+                        if previous.usage == run.usage {
+                            return None;
+                        }
+                        previous.usage = run.usage.clone();
+                        if !observed {
+                            return None;
+                        }
+                        envelope.event = Event::RunUsage {
+                            id: run.id,
+                            thread_id: run.thread_id,
+                            usage: run.usage,
+                        };
+                        return Some(envelope);
+                    }
+                    self.runs.insert(
+                        run.id.clone(),
+                        TrackedRun {
+                            meta,
+                            usage: run.usage.clone(),
+                        },
+                    );
+                } else {
+                    self.runs.remove(&run.id);
+                    self.turn_holders.remove(&run.thread_id);
+                }
+                envelope.event = Event::Run { run };
+                Some(envelope)
+            }
+            Event::ItemState {
+                ref id,
+                ref thread_id,
+                status,
+            } if scope.summary && scope.thread.as_ref() != Some(thread_id) => {
+                let changed = self.apply_item_state(thread_id, id, status);
+                if is_live && !changed {
+                    return None;
+                }
+                Some(envelope)
+            }
+            Event::ThreadRemoved { ref thread_id } => {
+                self.waiting.remove(thread_id);
+                self.turn_holders.remove(thread_id);
+                Some(envelope)
+            }
+            Event::Hello { .. }
+            | Event::Project { .. }
+            | Event::Thread { .. }
+            | Event::Item { .. }
+            | Event::RunUsage { .. }
+            | Event::ItemState { .. }
+            | Event::Setting { .. }
+            | Event::Live { .. }
+            | Event::Suggestion { .. }
+            | Event::Engine { .. }
+            | Event::EngineInstall { .. }
+            | Event::EngineUsage { .. }
+            | Event::EngineDiscovery { .. }
+            | Event::EngineSignIn { .. }
+            | Event::EditorCall { .. }
+            | Event::Browsers { .. }
+            | Event::Reset => Some(envelope),
+        }
+    }
+
+    fn apply_item_state(
+        &mut self,
+        thread_id: &ThreadId,
+        id: &artisan_api::ItemId,
+        status: artisan_api::Status,
+    ) -> bool {
+        let waiting_changed = if status == artisan_api::Status::AwaitingUser {
+            self.waiting
+                .entry(thread_id.clone())
+                .or_default()
+                .insert(id.clone())
+        } else {
+            let removed = self
+                .waiting
+                .get_mut(thread_id)
+                .is_some_and(|items| items.remove(id));
+            if self.waiting.get(thread_id).is_some_and(HashSet::is_empty) {
+                self.waiting.remove(thread_id);
+            }
+            removed
+        };
+        let holder_changed = status != artisan_api::Status::Running
+            && self
+                .turn_holders
+                .get_mut(thread_id)
+                .is_some_and(|items| items.remove(id));
+        if self
+            .turn_holders
+            .get(thread_id)
+            .is_some_and(HashSet::is_empty)
+        {
+            self.turn_holders.remove(thread_id);
+        }
+        waiting_changed || holder_changed
+    }
+}
+
 fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
     if matches!(envelope.event, Event::Browsers { .. }) && !scope.browsers {
         return None;
@@ -669,6 +988,7 @@ fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
         | Event::ThreadRemoved { .. }
         | Event::Item { .. }
         | Event::Run { .. }
+        | Event::RunUsage { .. }
         | Event::ItemState { .. }
         | Event::Setting { .. }
         | Event::Live { .. }

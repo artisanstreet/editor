@@ -208,6 +208,29 @@ pub(crate) fn held_agent_labels(
     Ok(labels)
 }
 
+#[derive(Debug)]
+pub struct StreamSeed {
+    pub active_runs: Vec<Run>,
+    pub waiting: Vec<artisan_api::PendingItem>,
+    pub turn_holders: Vec<artisan_api::PendingItem>,
+}
+
+pub(crate) fn stream_seed(conn: &Connection) -> Result<StreamSeed> {
+    let active_runs = many(
+        conn,
+        "state/live_runs.sql",
+        include_str!("sql/state/live_runs.sql"),
+        [crate::threads::LIVE_RUNS],
+    )?;
+    let waiting = items_awaiting_user(conn)?;
+    let turn_holders = items_holding_the_turn(conn)?;
+    Ok(StreamSeed {
+        active_runs,
+        waiting,
+        turn_holders,
+    })
+}
+
 pub(crate) fn items_awaiting_user(conn: &Connection) -> Result<Vec<artisan_api::PendingItem>> {
     let mut statement = conn
         .prepare_cached(include_str!("sql/pending/awaiting_user.sql"))

@@ -13,7 +13,7 @@ pub const MAX_PROJECT_NAME_BYTES: usize = 256;
 pub const STATE_BYTES: usize = 24 * 1024 * 1024;
 const STATE_THREADS: u32 = 100;
 const PINNED_THREADS: usize = 200;
-const LIVE_RUNS: usize = 400;
+pub(crate) const LIVE_RUNS: usize = 400;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateProjectFailure {

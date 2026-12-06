@@ -842,7 +842,7 @@ async fn a_failing_store_answers_content_reads_as_internal_while_bad_ranges_stay
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn remote_editors_get_item_pages_zstd_compressed_but_events_stay_plain() {
+async fn remote_editors_get_item_pages_and_events_zstd_compressed() {
     let (_dir, address, store) = forge().await;
     let invite = invite(&store).await.unwrap();
     let identity = Identity::generate("artisan-editor").unwrap();
@@ -860,8 +860,16 @@ async fn remote_editors_get_item_pages_zstd_compressed_but_events_stay_plain() {
         code: invite.code,
         device_name: "compression".into(),
     };
-    let paired = editor.post(url("/pair")).json(&pair).send().await.unwrap();
-    assert!(paired.status().is_success());
+    assert!(
+        editor
+            .post(url("/pair"))
+            .json(&pair)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
     let project = store
         .create_project(CreateProject {
             id: ProjectId::new(),
@@ -900,20 +908,18 @@ async fn remote_editors_get_item_pages_zstd_compressed_but_events_stay_plain() {
             .unwrap();
     }
     let items = url(&format!("/threads/{}/items?limit=40", thread.id));
-
-    let compressed = wire.get(&items).header("accept-encoding", "zstd");
-    let compressed = compressed.send().await.unwrap();
+    let compressed = wire
+        .get(&items)
+        .header("accept-encoding", "zstd")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(compressed.headers()["content-encoding"], "zstd");
     let compressed = compressed.bytes().await.unwrap().len();
     let plain = wire.get(&items).send().await.unwrap();
     assert!(plain.headers().get("content-encoding").is_none());
     let plain = plain.bytes().await.unwrap();
-    assert!(
-        compressed * 3 < plain.len(),
-        "{compressed} compressed bytes for {} plain",
-        plain.len()
-    );
-
+    assert!(compressed * 3 < plain.len());
     let page: artisan_api::ItemsPage = editor
         .get(&items)
         .send()
@@ -923,16 +929,49 @@ async fn remote_editors_get_item_pages_zstd_compressed_but_events_stay_plain() {
         .await
         .unwrap();
     let expected: artisan_api::ItemsPage = serde_json::from_slice(&plain).unwrap();
-    assert_eq!(page.items.len(), 40);
     assert_eq!(page.items, expected.items);
 
-    let events = wire
-        .get(url("/events?since=0"))
+    let live = editor.get(url("/events?since=0")).send().await.unwrap();
+    let received = read_events(live, "flushed zstd sse", |envelope| {
+        if matches!(envelope.event, Event::Hello { .. }) {
+            store.publish_live(Event::Setting {
+                key: "zstd_live".to_owned(),
+                value: serde_json::Value::Bool(true),
+            });
+        }
+        matches!(&envelope.event, Event::Setting { key, .. } if key == "zstd_live")
+    })
+    .await;
+    assert!(received.len() >= 42);
+    assert_zstd_sse_smaller_than_plain(&wire, &url("/events?since=0"), &store).await;
+}
+
+async fn assert_zstd_sse_smaller_than_plain(wire: &reqwest::Client, url: &str, store: &Store) {
+    use futures::StreamExt as _;
+    let compressed = wire
+        .get(url)
         .header("accept-encoding", "zstd")
         .send()
         .await
         .unwrap();
-    assert!(events.headers().get("content-encoding").is_none());
+    assert_eq!(compressed.headers()["content-encoding"], "zstd");
+    let plain = wire.get(url).send().await.unwrap();
+    assert!(plain.headers().get("content-encoding").is_none());
+    let (mut compressed_stream, mut plain_stream) =
+        (compressed.bytes_stream(), plain.bytes_stream());
+    let mut compressed_len = compressed_stream.next().await.unwrap().unwrap().len();
+    let mut plain_len = plain_stream.next().await.unwrap().unwrap().len();
+    store.publish_live(Event::Reset);
+    while let Some(chunk) = compressed_stream.next().await {
+        compressed_len += chunk.unwrap().len();
+    }
+    while let Some(chunk) = plain_stream.next().await {
+        plain_len += chunk.unwrap().len();
+    }
+    assert!(
+        compressed_len * 3 < plain_len,
+        "{compressed_len} zstd SSE bytes for {plain_len} plain"
+    );
 }
 
 const EDITOR_ANSWER_BYTES: usize = 32 * 1024 * 1024;

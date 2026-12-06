@@ -36,6 +36,11 @@ pub enum Event {
     Run {
         run: Run,
     },
+    RunUsage {
+        id: RunId,
+        thread_id: ThreadId,
+        usage: crate::Usage,
+    },
     ItemState {
         id: ItemId,
         thread_id: ThreadId,
@@ -130,6 +135,7 @@ impl Event {
             Self::Run { run } => Some(&run.thread_id),
             Self::Live { thread_id, .. }
             | Self::ThreadRemoved { thread_id }
+            | Self::RunUsage { thread_id, .. }
             | Self::ItemState { thread_id, .. }
             | Self::Suggestion { thread_id, .. } => Some(thread_id),
             Self::Hello { .. }
@@ -160,6 +166,7 @@ impl Event {
             | Self::ThreadRemoved { .. }
             | Self::Item { .. }
             | Self::Run { .. }
+            | Self::RunUsage { .. }
             | Self::ItemState { .. }
             | Self::Setting { .. }
             | Self::Live { .. }
@@ -180,6 +187,7 @@ impl Event {
             | Self::ThreadRemoved { .. }
             | Self::Item { .. }
             | Self::Run { .. }
+            | Self::RunUsage { .. }
             | Self::ItemState { .. }
             | Self::Setting { .. }
             | Self::Live { .. }

@@ -2945,6 +2945,7 @@ dependencies = [
  "tracing",
  "url",
  "webp",
+ "zstd",
 ]
 
 [[package]]

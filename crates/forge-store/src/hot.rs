@@ -254,7 +254,9 @@ const fn changed_transcript(event: &Event) -> Option<&ThreadId> {
     match event {
         Event::Item { item } => Some(&item.thread_id),
         Event::Run { run } => Some(&run.thread_id),
-        Event::ItemState { thread_id, .. } | Event::ThreadRemoved { thread_id } => Some(thread_id),
+        Event::RunUsage { thread_id, .. }
+        | Event::ItemState { thread_id, .. }
+        | Event::ThreadRemoved { thread_id } => Some(thread_id),
         Event::Hello { .. }
         | Event::Project { .. }
         | Event::Thread { .. }

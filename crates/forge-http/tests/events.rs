@@ -248,3 +248,209 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         Event::EngineDiscovery { .. } | Event::EngineUsage { .. } | Event::EngineSignIn { .. }
     )));
 }
+
+#[derive(Clone)]
+struct DeltaIds {
+    observed: ThreadId,
+    background: ThreadId,
+    obs_run: artisan_api::RunId,
+    bg_run: artisan_api::RunId,
+    noop_item: ItemId,
+    wait_item: ItemId,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delta_stream_emits_run_usage_for_observed_and_drops_background_usage_and_noop_items() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "delta-filter").await;
+    let ids = seed_delta_threads(&store).await;
+    let head = store.head();
+    let url = format!(
+        "/events?since={head}&summary=true&thread={}&deltas=true",
+        ids.observed
+    );
+    let stream = editor.http().get(editor.url(&url)).send().await.unwrap();
+    let trigger = store.clone();
+    let task_ids = ids.clone();
+    let received = read_events(stream, "filtered delta stream", move |envelope| {
+        if matches!(envelope.event, Event::Hello { .. }) {
+            let s = trigger.clone();
+            let ids = task_ids.clone();
+            tokio::spawn(async move { publish_delta_workload(&s, &ids).await });
+        }
+        matches!(&envelope.event, Event::Setting { key, .. } if key == "delta_done")
+    })
+    .await;
+
+    let obs_runs: Vec<_> = received
+        .iter()
+        .filter(|e| matches!(&e.event, Event::Run { run } if run.id == ids.obs_run))
+        .collect();
+    assert_eq!(obs_runs.len(), 1);
+    assert!(
+        matches!(&obs_runs[0].event, Event::Run { run } if run.session_id.is_none() && run.config.is_none())
+    );
+    assert!(received.iter().any(|e| matches!(
+        &e.event,
+        Event::RunUsage { id, usage, .. } if *id == ids.obs_run && usage.input == 100
+    )));
+    let bg_runs = received
+        .iter()
+        .filter(|e| matches!(&e.event, Event::Run { run } if run.id == ids.bg_run))
+        .count();
+    assert_eq!(bg_runs, 2);
+    assert!(
+        !received
+            .iter()
+            .any(|e| matches!(&e.event, Event::RunUsage { id, .. } if *id == ids.bg_run))
+    );
+    assert!(
+        !received
+            .iter()
+            .any(|e| matches!(&e.event, Event::ItemState { id, .. } if *id == ids.noop_item))
+    );
+    let wait_states: Vec<_> = received
+        .iter()
+        .filter_map(|e| {
+            if let Event::ItemState { id, status, .. } = &e.event
+                && *id == ids.wait_item
+            {
+                Some(*status)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        wait_states,
+        vec![artisan_api::Status::AwaitingUser, artisan_api::Status::Done]
+    );
+}
+
+async fn seed_delta_threads(store: &forge_store::Store) -> DeltaIds {
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: "/delta-filter".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let new_thread = || artisan_api::CreateThread {
+        id: ThreadId::new(),
+        project_id: project.id.clone(),
+        title: None,
+        config: artisan_api::EngineConfig::new(artisan_api::EngineId::Claude),
+        parent_thread_id: None,
+        spawned_by: None,
+    };
+    let observed = store.create_thread(new_thread()).await.unwrap().id;
+    let background = store.create_thread(new_thread()).await.unwrap().id;
+    DeltaIds {
+        observed,
+        background,
+        obs_run: artisan_api::RunId::new(),
+        bg_run: artisan_api::RunId::new(),
+        noop_item: ItemId::new(),
+        wait_item: ItemId::new(),
+    }
+}
+
+async fn publish_delta_workload(store: &forge_store::Store, ids: &DeltaIds) {
+    let make_run =
+        |id: &artisan_api::RunId, thread_id: &ThreadId, input: u64, state| artisan_api::Run {
+            config: Some(artisan_api::EngineConfig::new(
+                artisan_api::EngineId::Claude,
+            )),
+            id: id.clone(),
+            thread_id: thread_id.clone(),
+            engine: artisan_api::EngineId::Claude,
+            model: Some("claude-sonnet-4-6".into()),
+            input_cutoff: 0,
+            state,
+            usage: artisan_api::Usage {
+                input,
+                ..artisan_api::Usage::default()
+            },
+            session_id: Some("sess_secret".into()),
+            seq: 0,
+            started_at: 1,
+            continuation: None,
+        };
+    let done = artisan_api::RunState::Finished {
+        outcome: artisan_api::RunOutcome::Done,
+        error: None,
+        ended_at: 2,
+    };
+    for (run_id, thread, input, state) in [
+        (
+            &ids.obs_run,
+            &ids.observed,
+            10,
+            artisan_api::RunState::Running,
+        ),
+        (
+            &ids.obs_run,
+            &ids.observed,
+            100,
+            artisan_api::RunState::Running,
+        ),
+        (
+            &ids.bg_run,
+            &ids.background,
+            10,
+            artisan_api::RunState::Running,
+        ),
+        (
+            &ids.bg_run,
+            &ids.background,
+            200,
+            artisan_api::RunState::Running,
+        ),
+        (&ids.bg_run, &ids.background, 300, done),
+    ] {
+        store
+            .upsert_run(make_run(run_id, thread, input, state))
+            .await
+            .unwrap();
+    }
+    for (id, statuses, kind) in [
+        (
+            &ids.noop_item,
+            [artisan_api::Status::Running, artisan_api::Status::Done],
+            artisan_api::ItemKind::AssistantMessage {
+                text: "hi".into(),
+                phase: artisan_api::Phase::Final,
+            },
+        ),
+        (
+            &ids.wait_item,
+            [artisan_api::Status::AwaitingUser, artisan_api::Status::Done],
+            artisan_api::ItemKind::Question {
+                blocking: true,
+                questions: artisan_api::Collection::Inline(Vec::new()),
+                answers: None,
+                answer_text: None,
+            },
+        ),
+    ] {
+        for status in statuses {
+            store
+                .upsert_item(forge_store::NewItem {
+                    id: id.clone(),
+                    thread_id: ids.background.clone(),
+                    run_id: None,
+                    parent_id: None,
+                    native_id: None,
+                    status,
+                    kind: kind.clone(),
+                })
+                .await
+                .unwrap();
+        }
+    }
+    store.publish_live(Event::Setting {
+        key: "delta_done".to_owned(),
+        value: serde_json::Value::Bool(true),
+    });
+}

@@ -184,3 +184,46 @@ fn engine_deltas_update_in_place_and_models_and_commands_load_on_demand() {
             .is_some_and(|status| !status.partial_commands && status.commands.len() == 1)
     });
 }
+
+#[test]
+fn run_usage_delta_updates_active_run_in_place() {
+    use artisan_api::{EngineId, Event, Run, RunId, RunState, ThreadId, Usage};
+    let mut state = empty_state();
+    let thread_id = ThreadId::from("thr_usage");
+    let run_id = RunId::from("run_usage");
+    state.runs.push(Run {
+        config: None,
+        id: run_id.clone(),
+        thread_id: thread_id.clone(),
+        engine: EngineId::Claude,
+        model: Some("claude-sonnet-4-6".into()),
+        input_cutoff: 1,
+        state: RunState::Running,
+        usage: Usage::default(),
+        session_id: None,
+        seq: 1,
+        started_at: 100,
+        continuation: None,
+    });
+    let mut forge = StubbedHost::start(state, axum::Router::new());
+    forge.forge.publish(Event::RunUsage {
+        id: run_id.clone(),
+        thread_id: thread_id.clone(),
+        usage: Usage {
+            input: 500,
+            output: 200,
+            reasoning: 0,
+            cache_read: 400,
+            cache_write: None,
+            context_used: Some(900),
+            context_window: Some(200_000),
+            cost_usd: Some(0.01),
+        },
+    });
+    forge.apply_published();
+    let run = &forge.host().runs[&thread_id];
+    assert_eq!(run.id, run_id);
+    assert_eq!(run.usage.input, 500);
+    assert_eq!(run.usage.output, 200);
+    assert_eq!(run.usage.context_used, Some(900));
+}
