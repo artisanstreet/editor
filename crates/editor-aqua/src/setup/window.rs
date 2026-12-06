@@ -41,6 +41,7 @@ pub enum SetupWindowError {
 }
 
 pub(super) fn run(setup: Setup) -> Result<(), SetupWindowError> {
+    let theme = ArtisanTheme::resolved();
     let window = aqua::window::Window::new()
         .title("Artisan Editor Setup")
         .size(
@@ -48,7 +49,8 @@ pub(super) fn run(setup: Setup) -> Result<(), SetupWindowError> {
             aqua::px(crate::measure::narrow(view::WINDOW.1)),
         )
         .resizable(false)
-        .maximizable(false);
+        .maximizable(false)
+        .appearance(aqua::theme::Theme::appearance(&theme));
     let runtime = aqua::App::new()
         .config(aqua::Config::new("com.artisanstreet.editor").window(window))
         .into_runtime()
@@ -59,7 +61,7 @@ pub(super) fn run(setup: Setup) -> Result<(), SetupWindowError> {
     runtime
         .run(SetupApplication {
             ui: resources.into_managed(),
-            theme: ArtisanTheme::resolved(),
+            theme,
             setup,
             mounted: false,
             choices: Rc::default(),
