@@ -68,7 +68,11 @@ jobs:
           skip = False
           if tag == 'nightly':
               refs = run('git', 'ls-remote', 'origin', 'refs/tags/nightly').split()
-              skip = bool(refs) and subprocess.run(['git', 'merge-base', '--is-ancestor', sha, refs[0]]).returncode == 0
+              if refs:
+                  contained = subprocess.run(['git', 'merge-base', '--is-ancestor', sha, refs[0]]).returncode
+                  if contained not in (0, 1):
+                      raise SystemExit(f'git merge-base --is-ancestor {sha} {refs[0]} exited with {contained}')
+                  skip = contained == 0
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'sha={sha}\nversion={version}\ntag={tag}\nskip={str(skip).lower()}\n')
           PY
