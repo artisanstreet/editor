@@ -46,11 +46,6 @@ impl Divider {
     }
 
     #[must_use]
-    pub const fn gap_px() -> f32 {
-        GAP.px()
-    }
-
-    #[must_use]
     pub fn height(&self, theme: &ArtisanTheme) -> f32 {
         let body = match self {
             Self::Rule => 2.0 * LINE,
