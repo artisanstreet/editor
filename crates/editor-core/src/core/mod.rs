@@ -54,5 +54,5 @@ pub use settings::{
     ThemePreference,
 };
 pub use settings_writer::{SettingsSave, SettingsShutdown, drain_settings};
-pub use store::{Core, CoreEvent, OpenCoreError};
+pub use store::{Core, CoreEvent, OpenCoreError, StartupPrefetch};
 pub mod diagnostics;

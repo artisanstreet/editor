@@ -23,6 +23,9 @@ impl HostData {
         if !self.threads.is_empty() || !self.projects.is_empty() {
             return;
         }
+        if !snapshot.projects.is_empty() || !snapshot.threads.is_empty() {
+            self.cached_snapshot = true;
+        }
         self.projects = snapshot
             .projects
             .into_iter()

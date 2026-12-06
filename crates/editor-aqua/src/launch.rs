@@ -282,6 +282,13 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         return Err(LaunchError::WindowSize { width, height });
     }
     let fit_launch = !qualifying && !source_encoded;
+    let prefetch = if fit_launch {
+        crate::core::StartupPrefetch::start(EditorFiles {
+            dir: directory.clone(),
+        })
+    } else {
+        crate::core::StartupPrefetch::empty()
+    };
     let width = crate::measure::narrow(width);
     let height = crate::measure::narrow(height);
     let theme = editor_ui::theme::ArtisanTheme::resolved();
@@ -328,6 +335,7 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         ),
         None => ShellApplication::opening(
             EditorFiles { dir: directory },
+            prefetch,
             resources,
             RootViews::default(),
             link,
@@ -336,6 +344,7 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
     #[cfg(not(feature = "qualification"))]
     let app = ShellApplication::opening(
         EditorFiles { dir: directory },
+        prefetch,
         resources,
         RootViews::default(),
         link,
