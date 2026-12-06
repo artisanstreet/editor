@@ -1,5 +1,5 @@
 ---
-source: crates/forge-engines/src/../tests/claude/unit.rs
+source: crates/forge-engines/src/claude.rs
 expression: "(events, outcome)"
 ---
 (
@@ -99,6 +99,9 @@ expression: "(events, outcome)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: Some(
                     25720,
                 ),
@@ -330,6 +333,9 @@ expression: "(events, outcome)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: Some(
                     28245,
                 ),
@@ -345,6 +351,9 @@ expression: "(events, outcome)"
                 cache_read: 40360,
                 cache_write: Some(
                     13601,
+                ),
+                cache_ttl_seconds: Some(
+                    3600,
                 ),
                 context_used: Some(
                     28245,
@@ -545,6 +554,9 @@ expression: "(events, outcome)"
                 cache_write: Some(
                     13601,
                 ),
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: Some(
                     28914,
                 ),
@@ -564,6 +576,9 @@ expression: "(events, outcome)"
                 cache_read: 68603,
                 cache_write: Some(
                     14268,
+                ),
+                cache_ttl_seconds: Some(
+                    3600,
                 ),
                 context_used: Some(
                     28914,

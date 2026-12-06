@@ -19,6 +19,7 @@ pub mod palette;
 pub use crate::core::diagnostics::rebuild_stats;
 pub use crate::ui::preferences;
 pub mod browser;
+pub mod cache_banner;
 pub mod refresh;
 pub mod repository;
 pub mod root;

@@ -272,6 +272,9 @@ enum ImageFailure {
 
 fn carried_usage(carried: Option<&Run>, config: &EngineConfig) -> Usage {
     Usage {
+        cache_ttl_seconds: carried
+            .filter(|run| run.model == config.model)
+            .and_then(|run| run.usage.cache_ttl_seconds),
         context_used: carried.and_then(|run| run.usage.context_used),
         context_window: carried
             .filter(|run| run.model == config.model)
@@ -1609,6 +1612,7 @@ async fn apply(
         EngineEvent::Commands(commands) => hub.engines().set_commands(run.engine, commands),
         EngineEvent::Usage(usage) => {
             let next = Usage {
+                cache_ttl_seconds: usage.cache_ttl_seconds.or(run.usage.cache_ttl_seconds),
                 context_used: usage.context_used.or(run.usage.context_used),
                 context_window: usage.context_window.or(run.usage.context_window),
                 ..usage

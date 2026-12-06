@@ -242,6 +242,8 @@ impl RootViews {
             let now = shell.core.clock().now();
             self.tick_work_clock(shell, ctx, window, now);
         }
+        let cache_expired = self.tick_cache_expiry(shell, ctx, window);
+        let cache_expired = self.noted.note(Cause::CacheExpiry, cache_expired);
         if self.sync_navigation(ui, ctx, window, shell.core.clock().now()) {
             crate::core::diagnostics::rebuild_stats::record_event("inv_nav_a");
             self.navigation_views.navigation_invalidated.set(true);
@@ -276,7 +278,7 @@ impl RootViews {
             shell.core.close_settings();
             true
         } else {
-            palette_changed | link_changed
+            palette_changed | link_changed | cache_expired
         }
     }
 }

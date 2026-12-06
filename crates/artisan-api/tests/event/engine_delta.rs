@@ -81,6 +81,7 @@ fn run_usage_delta_omits_zero_counters_and_round_trips() {
             reasoning: 0,
             cache_read: 0,
             cache_write: None,
+            cache_ttl_seconds: None,
             context_used: Some(1540),
             context_window: Some(200_000),
             cost_usd: None,
