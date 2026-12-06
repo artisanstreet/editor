@@ -677,11 +677,7 @@ impl<V: SectionViews> ShellApplication<V> {
             Refresh::Sections | Refresh::FrameSections => {
                 let refreshed = self.refresh_sections(ctx, id, refresh);
                 if refreshed {
-                    let _mounted = tracing::trace_span!(
-                        target: crate::core::diagnostics::PROFILE_TARGET,
-                        "sections_mounted"
-                    )
-                    .entered();
+                    let _mounted = crate::core::diagnostics::rebuild_stats::span("mounted");
                     self.shell.live.flushed(self.shell.core.clock().now());
                     self.views
                         .mounted(&mut self.shell, self.ui.ui_mut(), ctx, id);
