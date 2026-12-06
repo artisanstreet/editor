@@ -1227,3 +1227,7 @@ mod cancelled_query_tests;
 #[cfg(test)]
 #[path = "../tests/read/outline.rs"]
 mod outline_tests;
+
+#[cfg(test)]
+#[path = "../tests/read/partial_index_plans.rs"]
+mod partial_index_plans_tests;

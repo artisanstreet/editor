@@ -1,1 +1,1 @@
-SELECT body FROM items WHERE status='running' LIMIT ?1
+SELECT body FROM items INDEXED BY items_live WHERE status IN ('running','awaiting_user') AND status='running' LIMIT ?1

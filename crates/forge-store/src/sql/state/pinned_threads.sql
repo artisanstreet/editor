@@ -1,6 +1,6 @@
 SELECT body FROM threads WHERE (id IN (
     SELECT thread_id FROM runs WHERE status='running'
-    UNION SELECT thread_id FROM items WHERE status='awaiting_user')
+    UNION SELECT thread_id FROM items INDEXED BY items_awaiting_position WHERE status='awaiting_user')
   OR (COALESCE(json_extract(body,'$.archived'),0)=0
     AND json_extract(body,'$.parent_thread_id') IS NULL
     AND (COALESCE(json_extract(body,'$.marked_unread'),0)=1
