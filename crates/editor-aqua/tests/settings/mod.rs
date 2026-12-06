@@ -1704,3 +1704,50 @@ fn curated_models_overrides_both_legacy_choices_with_one_setting() {
     assert!(preferences.show_all_models.on());
     assert!(!preferences.hide_bad_model_options.on());
 }
+
+#[test]
+fn a_forge_backed_page_says_what_to_do_about_a_forge_that_refuses_this_editor() {
+    use editor_aqua::core::client::ForgeFault;
+    use editor_aqua::core::{ConnectionStatus, Problem, Screen, SettingsPage};
+    use editor_aqua::settings::controller::SettingsController;
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(dir.path());
+    let config = editor_aqua::core::HostConfig {
+        id: editor_aqua::core::HostId("desk".into()),
+        name: "Desk".into(),
+        address: "10.255.255.1:47900".into(),
+        fingerprint: "0".repeat(64),
+        kind: editor_aqua::core::HostKind::Remote,
+    };
+    test_support::editor::core::connect(&mut core, &config);
+    let render = |core: &mut editor_aqua::core::Core, fault: ForgeFault| {
+        core.host_mut(&config.id).unwrap().status = ConnectionStatus::Offline {
+            attempt: 1,
+            reason: Problem::new("Lost the connection to Forge."),
+            fault: Some(fault),
+        };
+        core.navigate(Screen::Settings(SettingsPage::Threads));
+        let mut settings = SettingsController::default();
+        settings.sync(core);
+        test_support::editor::ui::painted_texts(&render_settings(
+            &settings,
+            core,
+            std::rc::Rc::new(|_| {}),
+        ))
+    };
+    let refused = render(&mut core, ForgeFault::Unauthorized);
+    assert!(
+        refused.iter().any(|text| text.contains("Pair it again")),
+        "{refused:?}"
+    );
+    assert!(
+        !refused.iter().any(|text| text.contains("reconnects")),
+        "waiting won't fix a refused Editor: {refused:?}"
+    );
+    let away = render(&mut core, ForgeFault::Unreachable);
+    assert!(
+        away.iter()
+            .any(|text| text.contains("comes back as soon as it reconnects")),
+        "{away:?}"
+    );
+}

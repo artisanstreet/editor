@@ -17,7 +17,7 @@ impl RootViews {
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let now = shell.core.clock().now();
         if let Some(deadline) = [
-            self.connection.deadline(now, reduced),
+            self.lost.deadline(now, reduced),
             self.thread_loading.deadline(now, reduced),
             self.thread_landing.deadline(now, reduced),
         ]
@@ -31,7 +31,7 @@ impl RootViews {
             );
         }
         Self::request_landing_deadline(shell, ctx, window, now);
-        if self.connection.animating(now, reduced)
+        if self.lost.animating(reduced)
             || self.thread_loading.animating(now, reduced)
             || self.thread_landing.animating(now, reduced)
         {

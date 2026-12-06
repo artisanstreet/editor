@@ -1,6 +1,12 @@
 use super::{HostCompletion, HostData, HostEvent, HostMessage};
+use crate::core::ConnectionStatus;
+use crate::core::client::ForgeFault;
 use crate::core::hosts::{self, HostKind};
+use std::time::{Duration, Instant};
 use tokio_util::task::AbortOnDropHandle;
+
+const HUNG_BEFORE_RESTART: Duration = Duration::from_secs(60);
+const BETWEEN_RECOVERIES: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::core) enum WslTarget {
@@ -11,15 +17,48 @@ pub(in crate::core) enum WslTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WslMachine {
+    Stopped,
+    Running,
+    Hung { since: Instant },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WslRecovery {
+    Idle,
+    Starting,
+    Restarting,
+    Failed(crate::core::Problem),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WslStatus {
     pub distro: String,
-    pub running: bool,
-    pub starting: bool,
-    pub error: Option<crate::core::Problem>,
+    pub machine: WslMachine,
+    pub recovery: WslRecovery,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outage {
+    WslHung { distro: String },
+    WslStopped { distro: String },
+    ForgeStopped { restarting: bool },
+    ForgeStalled,
+    MachineOffline { machine: String },
+    Unauthorized,
+    Incompatible,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Remedy {
+    Start,
+    Restart,
 }
 
 impl HostData {
     pub(crate) fn set_pairing(&mut self, kind: &HostKind, address: &str) {
+        self.remote = matches!(kind, HostKind::Remote | HostKind::Account { .. })
+            && !hosts::is_loopback(address);
         self.wsl_target = match kind {
             HostKind::Wsl { distro } => WslTarget::Distro(distro.clone()),
             HostKind::Local | HostKind::Remote if cfg!(windows) && hosts::is_loopback(address) => {
@@ -49,8 +88,9 @@ impl HostData {
         if self.is_live() {
             self.wsl = None;
             self.wsl_probe = None;
+            self.wsl_attempted = None;
             self.keep_wsl_awake();
-        } else if matches!(self.status, crate::core::ConnectionStatus::Offline { .. }) {
+        } else if matches!(self.status, ConnectionStatus::Offline { .. }) {
             self.probe_wsl();
         }
     }
@@ -79,9 +119,13 @@ impl HostData {
         self.wsl_generation = self.wsl_generation.wrapping_add(1);
         let generation = self.wsl_generation;
         let target = self.wsl_target.clone();
+        let named = match &target {
+            WslTarget::Distro(name) => Some(name.clone()),
+            WslTarget::Default | WslTarget::None => None,
+        };
         let sender = self.delivery.sender().map(HostMessage::completion);
         let task = crate::core::runtime::runtime().spawn(async move {
-            let result = hosts::wsl_state().await;
+            let result = hosts::probe_wsl(named).await;
             sender
                 .offer(HostCompletion::WslProbe(generation, target, result))
                 .await;
@@ -92,7 +136,7 @@ impl HostData {
         &mut self,
         generation: u64,
         target: &WslTarget,
-        result: Result<Vec<hosts::WslDistro>, hosts::WslStateError>,
+        result: Result<hosts::WslProbe, hosts::WslStateError>,
     ) -> bool {
         if generation != self.wsl_generation {
             return false;
@@ -101,70 +145,104 @@ impl HostData {
         if self.is_live() {
             return false;
         }
-        let distros = match result {
-            Ok(distros) => distros,
+        let probe = match result {
+            Ok(probe) => probe,
             Err(error) => {
-                tracing::debug!(
+                tracing::warn!(
                     "couldn't read WSL's state: {}",
                     ::diagnostics::chain(&error)
                 );
                 return false;
             }
         };
-        let found = distros.into_iter().find(|distro| match target {
+        let found = probe.distros.into_iter().find(|distro| match target {
             WslTarget::Distro(name) => &distro.name == name,
             WslTarget::Default => distro.default,
             WslTarget::None => false,
         });
-        let status = found.map(|distro| WslStatus {
-            distro: distro.name,
-            running: distro.running,
-            starting: self.wsl.as_ref().is_some_and(|wsl| wsl.starting),
-            error: self.wsl.as_ref().and_then(|wsl| wsl.error.clone()),
-        });
-        if self.wsl == status {
-            return false;
-        }
-        self.wsl = status;
-        true
-    }
-    pub fn status_line(&self) -> Option<&'static str> {
-        match &self.status {
-            crate::core::ConnectionStatus::Live => None,
-            crate::core::ConnectionStatus::Connecting
-            | crate::core::ConnectionStatus::Reconnecting { .. } => Some("Connecting…"),
-            crate::core::ConnectionStatus::Offline { fault, .. } => {
-                Some(match (&self.wsl, fault) {
-                    (_, Some(crate::core::client::ForgeFault::Unresponsive)) => {
-                        "Forge not responding"
-                    }
-                    (Some(wsl), _) if !wsl.running => "WSL stopped",
-                    (Some(_), Some(crate::core::client::ForgeFault::Unreachable)) => {
-                        "Forge stopped"
-                    }
-                    (Some(_) | None, _) => "Offline",
-                })
+        let now = self.clock.now();
+        let previous = self.wsl.take();
+        let status = found.map(|distro| {
+            let machine = match (distro.running, probe.responsive) {
+                (false, _) => WslMachine::Stopped,
+                (true, Some(false)) => WslMachine::Hung {
+                    since: match previous.as_ref().map(|wsl| &wsl.machine) {
+                        Some(WslMachine::Hung { since }) => *since,
+                        Some(WslMachine::Stopped | WslMachine::Running) | None => now,
+                    },
+                },
+                (true, Some(true) | None) => WslMachine::Running,
+            };
+            WslStatus {
+                distro: distro.name,
+                machine,
+                recovery: previous
+                    .as_ref()
+                    .map_or(WslRecovery::Idle, |wsl| wsl.recovery.clone()),
             }
+        });
+        let changed = previous != status;
+        self.wsl = status;
+        self.recover();
+        changed
+    }
+    fn remedy(&self, now: Instant) -> Option<Remedy> {
+        let wsl = self.wsl.as_ref()?;
+        if self.wsl_start.is_some()
+            || self
+                .wsl_attempted
+                .is_some_and(|at| now.saturating_duration_since(at) < BETWEEN_RECOVERIES)
+        {
+            return None;
+        }
+        match (&wsl.machine, self.last_fault) {
+            (WslMachine::Stopped, _) | (WslMachine::Running, Some(ForgeFault::Unreachable)) => {
+                Some(Remedy::Start)
+            }
+            (WslMachine::Hung { since }, _)
+                if now.saturating_duration_since(*since) >= HUNG_BEFORE_RESTART =>
+            {
+                Some(Remedy::Restart)
+            }
+            (WslMachine::Hung { .. } | WslMachine::Running, _) => None,
         }
     }
-    pub fn start_wsl(&mut self) {
-        let Some(wsl) = &mut self.wsl else {
+    fn recover(&mut self) {
+        if self.is_live() {
+            return;
+        }
+        let now = self.clock.now();
+        let Some(remedy) = self.remedy(now) else {
             return;
         };
-        if wsl.starting {
-            return;
-        }
-        wsl.starting = true;
-        wsl.error = None;
+        let wsl = self
+            .wsl
+            .as_mut()
+            .expect("invariant: a remedy is only chosen for a known WSL distro");
+        wsl.recovery = match remedy {
+            Remedy::Start => WslRecovery::Starting,
+            Remedy::Restart => WslRecovery::Restarting,
+        };
         let distro = wsl.distro.clone();
+        tracing::info!(host = %self.id, distro, ?remedy, "recovering Forge in WSL");
+        self.wsl_attempted = Some(now);
         if self.wsl_target == WslTarget::Default {
             self.wsl_target = WslTarget::Distro(distro.clone());
         }
-        self.keep_wsl_awake();
+        if matches!(remedy, Remedy::Start) {
+            self.keep_wsl_awake();
+        } else {
+            self.wsl_awake = None;
+        }
         self.pending_events.push(HostEvent::Changed);
         let sender = self.delivery.sender().map(HostMessage::completion);
         let task = crate::core::runtime::runtime().spawn(async move {
-            let result = hosts::start_wsl_forge(distro.clone()).await;
+            let result = match remedy {
+                Remedy::Start => hosts::start_wsl_forge(distro.clone())
+                    .await
+                    .map_err(hosts::RecoverWslError::Start),
+                Remedy::Restart => hosts::restart_wsl_forge(distro.clone()).await,
+            };
             sender
                 .offer(HostCompletion::WslStarted(distro, result))
                 .await;
@@ -174,25 +252,96 @@ impl HostData {
     pub(super) fn finish_wsl_start(
         &mut self,
         distro: &str,
-        result: Result<(), hosts::StartWslForgeError>,
+        result: Result<(), hosts::RecoverWslError>,
     ) {
         self.wsl_start = None;
-        let failure = result.err();
+        let recovered = result.is_ok();
+        let recovery = match result {
+            Ok(()) => WslRecovery::Idle,
+            Err(error) => {
+                self.wsl_awake = None;
+                tracing::warn!(
+                    host = %self.id,
+                    distro,
+                    "couldn't recover Forge in WSL: {}",
+                    ::diagnostics::chain(&error)
+                );
+                WslRecovery::Failed(crate::core::Problem::caused_by(
+                    "Couldn't start Forge in WSL.",
+                    &error,
+                ))
+            }
+        };
         if let Some(wsl) = &mut self.wsl {
-            wsl.starting = false;
-            wsl.error = failure.as_ref().map(|error| {
-                crate::core::Problem::caused_by("Couldn't start Forge in WSL.", error)
-            });
+            wsl.recovery = recovery;
         }
-        if let Some(error) = &failure {
-            self.wsl_awake = None;
-            tracing::warn!(
-                distro,
-                "couldn't start Forge in WSL: {}",
-                ::diagnostics::chain(&error)
-            );
+        if recovered {
+            self.keep_wsl_awake();
         }
         self.retry_now();
         self.probe_wsl();
+    }
+    #[must_use]
+    pub fn outage(&self) -> Option<Outage> {
+        let fault = match &self.status {
+            ConnectionStatus::Live => return None,
+            ConnectionStatus::Offline { fault, .. } => {
+                Some(fault.unwrap_or(ForgeFault::Unreachable))
+            }
+            ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. } => self.last_fault,
+        }?;
+        match fault {
+            ForgeFault::Unauthorized => return Some(Outage::Unauthorized),
+            ForgeFault::Incompatible => return Some(Outage::Incompatible),
+            ForgeFault::Unreachable
+            | ForgeFault::Unresponsive
+            | ForgeFault::Unrecognised
+            | ForgeFault::Unreadable
+            | ForgeFault::TooLarge
+            | ForgeFault::Failed => {}
+        }
+        let unanswered = fault == ForgeFault::Unresponsive;
+        let restartable = fault == ForgeFault::Unreachable;
+        if let Some(wsl) = &self.wsl {
+            return Some(match (&wsl.machine, &wsl.recovery) {
+                (_, WslRecovery::Restarting) | (WslMachine::Hung { .. }, _) => Outage::WslHung {
+                    distro: wsl.distro.clone(),
+                },
+                (WslMachine::Stopped, _) => Outage::WslStopped {
+                    distro: wsl.distro.clone(),
+                },
+                (WslMachine::Running, _) if unanswered => Outage::ForgeStalled,
+                (WslMachine::Running, recovery) => Outage::ForgeStopped {
+                    restarting: restartable || *recovery == WslRecovery::Starting,
+                },
+            });
+        }
+        Some(match (self.remote, unanswered) {
+            (_, true) => Outage::ForgeStalled,
+            (true, false) => Outage::MachineOffline {
+                machine: self.name.clone(),
+            },
+            (false, false) => Outage::ForgeStopped {
+                restarting: restartable && self.wsl_target != WslTarget::None,
+            },
+        })
+    }
+    pub fn status_line(&self) -> Option<&'static str> {
+        match &self.status {
+            ConnectionStatus::Live => None,
+            ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. } => {
+                Some("Connecting…")
+            }
+            ConnectionStatus::Offline { .. } => Some(match self.outage() {
+                Some(Outage::ForgeStalled) => "Forge not responding",
+                Some(Outage::WslHung { .. }) => "WSL not responding",
+                Some(Outage::WslStopped { .. }) => "WSL stopped",
+                Some(Outage::ForgeStopped { .. }) => "Forge stopped",
+                Some(
+                    Outage::MachineOffline { .. } | Outage::Unauthorized | Outage::Incompatible,
+                )
+                | None => "Offline",
+            }),
+        }
     }
 }

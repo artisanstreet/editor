@@ -1110,3 +1110,33 @@ fn resending_an_edited_retry_unchanged_reuses_its_message_so_forge_keeps_one_cop
         "the unchanged resend carries the message id Forge may already hold"
     );
 }
+
+fn unanswered() -> CallError {
+    use artisan_account::relay_client::{CallFailure as Relay, RelayCallError};
+    use editor_core::client::CallFailure;
+    CallError {
+        method: reqwest::Method::PUT,
+        path: "/drafts".to_owned(),
+        failure: Box::new(CallFailure::Relay(RelayCallError {
+            method: "PUT".to_owned(),
+            path: "/drafts".to_owned(),
+            failure: Box::new(Relay::TimedOut),
+        })),
+    }
+}
+
+#[test]
+fn a_save_forge_never_answered_is_not_blamed_on_the_draft_and_is_saved_again() {
+    let mut state = loaded(1, &typed(""));
+    type_in(&mut state, typed("half a thought"));
+    let (revision, body) = write(&mut state);
+    assert_eq!((revision, body), (1, typed("half a thought")));
+    state.written(Err(unanswered()));
+    assert_eq!(state.error(), None);
+    assert!(state.waiting_on_forge());
+    state.retry();
+    load(&mut state, 1, &typed(""));
+    let (revision, body) = write(&mut state);
+    assert_eq!((revision, body), (1, typed("half a thought")));
+    assert_eq!(state.error(), None);
+}

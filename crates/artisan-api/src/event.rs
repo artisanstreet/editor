@@ -17,6 +17,8 @@ pub enum Event {
         head: Seq,
         protocol: u32,
         forge_version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat_ms: Option<u64>,
     },
     Project {
         project: Project,

@@ -14,8 +14,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 const BACKLOG_LIMIT: usize = 20_000;
 
 const QUEUE_BYTES: usize = 8 * 1024 * 1024;
-const HEARTBEAT: Duration = Duration::from_secs(15);
-const HEARTBEAT_READ: Duration = Duration::from_secs(10);
+const HEARTBEAT: Duration = Duration::from_secs(5);
+const HEARTBEAT_READ: Duration = Duration::from_secs(8);
 
 struct Queued {
     seq: Option<Seq>,
@@ -257,6 +257,10 @@ pub(crate) async fn forward(
             head: store.head(),
             protocol: artisan_api::PROTOCOL_VERSION,
             forge_version: app.forge_version.clone(),
+            heartbeat_ms: Some(
+                u64::try_from(HEARTBEAT.as_millis())
+                    .expect("invariant: the heartbeat interval fits in u64 milliseconds"),
+            ),
         },
     )
     .await

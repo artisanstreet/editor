@@ -593,6 +593,23 @@ impl RunSummary {
     pub(crate) const fn live(&self) -> bool {
         !matches!(self.phase, Phase::Unknown | Phase::Settled(_))
     }
+
+    pub(crate) const fn animating(&self) -> bool {
+        self.live() && self.ended_at.is_none()
+    }
+}
+
+#[must_use]
+pub(crate) fn frozen(
+    mut runs: BTreeMap<RunId, RunSummary>,
+    at: Timestamp,
+) -> BTreeMap<RunId, RunSummary> {
+    for summary in runs.values_mut() {
+        if summary.animating() {
+            summary.ended_at = Some(at);
+        }
+    }
+    runs
 }
 
 #[derive(Debug)]

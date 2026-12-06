@@ -34,8 +34,8 @@ fn switching_forge_from_the_palette_shows_that_forges_threads() {
             |view| {
                 view.find(Role::Dialog, "Search threads and commands")
                     .is_none()
-                    && view.find(Role::Button, "Studio work").is_some()
-                    && view.find(Role::Button, "Greeting").is_none()
+                    && view.find_showing(Role::List, "Studio work").is_some()
+                    && view.find_showing(Role::List, "Greeting").is_none()
             }
         )
     );

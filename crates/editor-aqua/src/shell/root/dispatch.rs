@@ -21,7 +21,7 @@ impl RootViews {
         use crate::ui::color_copy_menu::ColorCopyEffect;
         use crate::ui::markdown::visual::LinkAction;
         let _tm = crate::shell::application::Tm::new("v.dispatch_conv");
-        self.connection.dispatch(&mut shell.core);
+        self.lost.dispatch(&mut shell.core);
         let invalidated = self.transcript.conversation_invalidated.replace(false);
         let mut changed = self.noted.note(Cause::ConversationInvalidated, invalidated);
         let rows_invalidated = self.rows_invalidated.replace(false);

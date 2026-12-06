@@ -30,6 +30,19 @@ pub(crate) fn view(
             .thread_title_active
             .animate_to(theme.colors.text, 0.25);
     }
+    let current = sidebar.host_data(core);
+    let away = current.filter(|host| crate::sidebar::machines::offline(host));
+    let others = crate::sidebar::machines::others(sidebar, core, &theme, reduced, emit);
+    let offline_note = away.map(|host| {
+        crate::sidebar::machines::heading_line(
+            &theme,
+            "sidebar-machine-offline".to_owned(),
+            crate::sidebar::machines::offline_line(host),
+        )
+    });
+    if away.is_some() {
+        theme = crate::sidebar::machines::greyed(&theme);
+    }
     let entries = crate::sidebar::geometry::entries(&sidebar.lists, true);
     let inbox_entries = entries
         .iter()
@@ -92,7 +105,9 @@ pub(crate) fn view(
             .flex_grow(1.0)
             .min_width(pct(0.0))
             .min_height(pct(0.0))])
-        .child(inbox);
+        .children(offline_note)
+        .child(inbox)
+        .children(others);
     if !sidebar.lists.history.is_empty() {
         column = column.child(
             aqua::ui::Container::new()

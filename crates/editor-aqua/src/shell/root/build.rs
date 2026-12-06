@@ -8,11 +8,6 @@ use aqua::{AppCtx, UiApp};
 use aqua_ui::element::Element;
 use std::rc::Rc;
 
-enum Center {
-    Workspace(Element),
-    Connection(Element),
-}
-
 impl RootViews {
     #[expect(
         clippy::too_many_lines,
@@ -46,20 +41,62 @@ impl RootViews {
             .view(&shell.core, &theme, &shell.titlebar, window)
         {
             self.release_workspace_views(ui);
-            self.connection.reset();
             self.thread_loading.reset();
             self.thread_landing.reset();
+            self.lost.reset();
             shell.failures.tear_down(ui);
             self.workspace_key = None;
             self.dialogs.settings_panel = None;
             return Ok(entry);
         }
         let app_media = Self::app_media(shell, window);
+        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+        let now = shell.core.clock().now();
+        let phase = self.lost.advance(&shell.core, now, reduced);
+        let cover = crate::shell::lost::Cover {
+            theme: &theme,
+            scale: crate::measure::narrow(window.scale_factor),
+            now,
+            reduced,
+        };
         let workspace = shell.entry.workspace_mut().ok_or(BuildError::NoWorkspace)?;
         if self.workspace_key != Some(workspace.selections.key) {
             self.release_workspace_views(ui);
             self.workspace_key = Some(workspace.selections.key);
         }
+        let Some(shown) = phase.workspace(now, reduced) else {
+            self.dialogs.close_palette(ui);
+            self.dialogs.close_resource(ui);
+            self.dialogs.settings_panel = Self::settings_panel(
+                workspace,
+                &shell.core,
+                &shell.build,
+                &theme,
+                account.as_ref(),
+                &self.dialogs.settings_dismissed,
+                viewport,
+                reduced,
+                now,
+            );
+            let key = workspace.selections.key;
+            let body = view::lost_screen(
+                &theme,
+                shell.titlebar.entry(&theme, window),
+                self.lost.cover(&shell.core, &cover),
+            );
+            return Ok(view::workspace(
+                key,
+                &theme,
+                view::WorkspaceElements {
+                    body,
+                    settings_dialog: None,
+                    palette: None,
+                    resource_preview: None,
+                    copy_menu: None,
+                    image_preview: None,
+                },
+            ));
+        };
         let screen = match shell.core.workspace_screen() {
             Screen::Settings(_) => Screen::Home,
             screen @ (Screen::Home
@@ -68,8 +105,6 @@ impl RootViews {
             | Screen::Marketplace
             | Screen::Usage) => screen.clone(),
         };
-        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let now = shell.core.clock().now();
         self.sidebar_views.sidebar.fit(viewport.width, now, reduced);
         aqua_core::checkpoint::reach();
         let card_width = (viewport.width
@@ -93,20 +128,17 @@ impl RootViews {
             opacity: self.navigation_views.composer_glide.sky_opacity(now),
             transform: self.navigation_views.composer_glide.sky_transform(now),
         };
-        let mut connection_held = false;
         let center = match &screen {
-            Screen::Home => Center::Workspace(workspace.home_view(&shell.core, &theme)),
-            Screen::Marketplace => {
-                Center::Workspace(workspace.marketplace_view(&shell.core, &theme))
-            }
-            Screen::Usage => Center::Workspace(workspace.usage_view(&shell.core, &theme)),
+            Screen::Home => workspace.home_view(&shell.core, &theme),
+            Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
+            Screen::Usage => workspace.usage_view(&shell.core, &theme),
             Screen::Thread { .. } => {
                 workspace.conversation.sync_screen(&mut shell.core);
                 if reduced {
                     workspace.conversation.skip_reveal();
                 }
                 if workspace.conversation.host_is_current(&shell.core) {
-                    Center::Workspace(self.thread_content(
+                    self.thread_content(
                         workspace,
                         &shell.core,
                         ui,
@@ -120,120 +152,67 @@ impl RootViews {
                             now,
                             transcript_only: false,
                         },
-                    )?)
+                    )?
                 } else {
                     self.transcript.replace_rows(None);
-                    connection_held = true;
-                    let status = match &screen {
-                        Screen::Thread { host, thread } => {
-                            self.connection
-                                .hold(Some(crate::shell::connection::Owner::Thread(
-                                    host.clone(),
-                                    thread.clone(),
-                                )));
-                            shell.core.host(host).and_then(|host| {
-                                self.connection
-                                    .build(host, &theme, shell.core.clock(), reduced)
-                            })
-                        }
-                        Screen::Home
-                        | Screen::Marketplace
-                        | Screen::Usage
-                        | Screen::NewThread { .. }
-                        | Screen::Settings(_) => None,
-                    };
-                    status.map_or_else(
-                        || {
-                            Center::Workspace(view::centered_body(self.connection.waiting(
-                                &theme,
-                                shell.core.clock(),
-                                reduced,
-                            )))
-                        },
-                        Center::Connection,
-                    )
+                    view::centered_body(self.thread_loading.build(
+                        &theme,
+                        shell.core.clock(),
+                        reduced,
+                        "thread-waiting",
+                    ))
                 }
             }
             Screen::NewThread { host, .. } => {
-                self.connection
-                    .hold(Some(crate::shell::connection::Owner::NewThread(
-                        host.clone(),
-                    )));
-                connection_held = true;
-                let host = shell
-                    .core
-                    .host(host)
-                    .ok_or_else(|| BuildError::HostGone { host: host.clone() })?;
-                if let Some(status) =
-                    self.connection
-                        .build(host, &theme, shell.core.clock(), reduced)
-                {
-                    Center::Connection(status)
-                } else {
-                    let (questionnaires, attachments) =
-                        workspace.composer_content(ui, &theme, reduced)?;
-                    Center::Workspace(view::new_conversation(
-                        workspace,
-                        &shell.core,
-                        &theme,
-                        view::ComposerParts {
-                            questionnaires,
-                            attachments,
-                            mention_overlay: None,
-                            thread_error: None,
-                            shift: self.navigation_views.composer_glide.shift(now),
-                            measurement: Rc::clone(&self.composer_measurement),
-                            above: None,
-                        },
-                        reduced,
-                        self.navigation_views
-                            .composer_glide
-                            .launched()
-                            .then_some(card_width),
-                        self.navigation_views
-                            .composer_glide
-                            .sky_shown(now)
-                            .then_some(&sky),
-                    )?)
+                if shell.core.host(host).is_none() {
+                    return Err(BuildError::HostGone { host: host.clone() });
                 }
+                let (questionnaires, attachments) =
+                    workspace.composer_content(ui, &theme, reduced)?;
+                view::new_conversation(
+                    workspace,
+                    &shell.core,
+                    &theme,
+                    view::ComposerParts {
+                        questionnaires,
+                        attachments,
+                        mention_overlay: None,
+                        thread_error: None,
+                        shift: self.navigation_views.composer_glide.shift(now),
+                        measurement: Rc::clone(&self.composer_measurement),
+                        above: None,
+                    },
+                    reduced,
+                    self.navigation_views
+                        .composer_glide
+                        .launched()
+                        .then_some(card_width),
+                    self.navigation_views
+                        .composer_glide
+                        .sky_shown(now)
+                        .then_some(&sky),
+                )?
             }
             Screen::Settings(_) => {
                 unreachable!("invariant: the Settings screen is drawn as Home behind its sheet")
             }
         };
-        let center = match (&screen, center) {
-            (Screen::Thread { .. }, Center::Workspace(center)) => {
-                Center::Workspace(view::under_setting_sky(
-                    &theme,
-                    Rc::clone(&self.composer_measurement),
-                    reduced,
-                    self.navigation_views
-                        .composer_glide
-                        .sky_setting(now)
-                        .then_some(&sky),
-                    center,
-                ))
-            }
-            (
-                Screen::Thread { .. }
-                | Screen::Home
-                | Screen::NewThread { .. }
-                | Screen::Settings(_)
-                | Screen::Marketplace
-                | Screen::Usage,
+        let center = match &screen {
+            Screen::Thread { .. } => view::under_setting_sky(
+                &theme,
+                Rc::clone(&self.composer_measurement),
+                reduced,
+                self.navigation_views
+                    .composer_glide
+                    .sky_setting(now)
+                    .then_some(&sky),
                 center,
-            ) => center,
-        };
-        let connection_lost = match &screen {
-            Screen::Thread { host, .. } => shell
-                .core
-                .host(host)
-                .and_then(|host| crate::shell::connection::lost(&host.status)),
+            ),
             Screen::Home
             | Screen::NewThread { .. }
             | Screen::Settings(_)
             | Screen::Marketplace
-            | Screen::Usage => None,
+            | Screen::Usage => center,
         };
         aqua_core::checkpoint::reach();
         if !matches!(screen, Screen::Thread { .. }) {
@@ -251,9 +230,6 @@ impl RootViews {
             self.thread_landing.reset();
             self.scroll.smooth_scroll.cancel();
             self.scroll.scroll_request = None;
-        }
-        if !connection_held {
-            self.connection.hold(None);
         }
         if let Some(palette) = &workspace.palette {
             if self.dialogs.palette.is_none() {
@@ -298,37 +274,17 @@ impl RootViews {
         } else {
             self.dialogs.close_resource(ui);
         }
-        let settings_open = matches!(shell.core.screen(), Screen::Settings(_));
-        self.dialogs.settings_panel = settings_open.then(|| {
-            let settings_layout = layout::settings_layout(viewport);
-            let nav = workspace.settings_sidebar_view(
-                &shell.core,
-                &theme,
-                aqua_core::Size::new(settings_layout.size.width, settings_layout.size.height),
-                reduced,
-                now,
-            );
-            let Screen::Settings(current) = shell.core.screen() else {
-                unreachable!("invariant: settings panel requires a Settings screen");
-            };
-            let account_name = shell.core.account().profile().and_then(|profile| {
-                let name = profile.display_name.trim();
-                (!name.is_empty()).then(|| name.to_owned())
-            });
-            let title = settings_frame::settings_title(
-                &theme,
-                current.label(),
-                account_name.as_deref(),
-                account.as_ref(),
-            );
-            let page = workspace.settings_view(&shell.core, &theme, &shell.build, account.as_ref());
-            let dismissed = Rc::clone(&self.dialogs.settings_dismissed);
-            let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
-            let panel = settings_frame::settings_panel_with_title(
-                &theme, viewport, nav, page, title, &dismiss,
-            );
-            (panel, settings_layout.size.width)
-        });
+        self.dialogs.settings_panel = Self::settings_panel(
+            workspace,
+            &shell.core,
+            &shell.build,
+            &theme,
+            account.as_ref(),
+            &self.dialogs.settings_dismissed,
+            viewport,
+            reduced,
+            now,
+        );
         aqua_core::checkpoint::reach();
         let titlebar_scope = matches!(shell.core.screen(), Screen::Thread { .. })
             .then(|| {
@@ -483,11 +439,8 @@ impl RootViews {
                 }),
             )
         });
-        let body = match center {
-            Center::Connection(status) => {
-                view::connection_screen(&theme, shell.titlebar.entry(&theme, window), status)
-            }
-            Center::Workspace(center) => {
+        let body = {
+            {
                 let titlebar = shell.titlebar.workspace(&theme, window, strip, None, None);
                 crate::frame::view::body(
                     &theme,
@@ -506,7 +459,6 @@ impl RootViews {
                                         .flex_grow(1.0)
                                         .min_width(aqua::pct(0.0))])
                                     .child(center)
-                                    .children(connection_lost)
                                     .build(),
                             )
                             .children(overview)
@@ -520,6 +472,13 @@ impl RootViews {
                 )
             }
         };
+        let body = view::under_cover(
+            body,
+            crate::shell::lost::shrink(shown, viewport),
+            shown.opacity,
+            phase.covers().then(|| self.lost.cover(&shell.core, &cover)),
+            !matches!(phase, crate::shell::lost::Phase::Away { .. }),
+        );
         Ok(view::workspace(
             workspace.selections.key,
             &theme,
@@ -532,6 +491,54 @@ impl RootViews {
                 image_preview,
             },
         ))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the settings sheet reads the workspace, core, build and window state it shows"
+    )]
+    fn settings_panel(
+        workspace: &crate::shell::workspace::Workspace,
+        core: &crate::core::Core,
+        build: &crate::settings::about::BuildInfo,
+        theme: &crate::ui::theme::ArtisanTheme,
+        account: Option<&crate::ui::chrome::account::Account>,
+        dismissed: &Rc<std::cell::Cell<bool>>,
+        viewport: layout::Size,
+        reduced: bool,
+        now: std::time::Instant,
+    ) -> Option<(Element, f32)> {
+        let settings_open = matches!(core.screen(), Screen::Settings(_));
+        settings_open.then(|| {
+            let settings_layout = layout::settings_layout(viewport);
+            let nav = workspace.settings_sidebar_view(
+                core,
+                theme,
+                aqua_core::Size::new(settings_layout.size.width, settings_layout.size.height),
+                reduced,
+                now,
+            );
+            let Screen::Settings(current) = core.screen() else {
+                unreachable!("invariant: settings panel requires a Settings screen");
+            };
+            let account_name = core.account().profile().and_then(|profile| {
+                let name = profile.display_name.trim();
+                (!name.is_empty()).then(|| name.to_owned())
+            });
+            let title = settings_frame::settings_title(
+                theme,
+                current.label(),
+                account_name.as_deref(),
+                account,
+            );
+            let page = workspace.settings_view(core, theme, build, account);
+            let dismissed = Rc::clone(dismissed);
+            let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
+            let panel = settings_frame::settings_panel_with_title(
+                theme, viewport, nav, page, title, &dismiss,
+            );
+            (panel, settings_layout.size.width)
+        })
     }
 
     pub(super) fn after_mount(

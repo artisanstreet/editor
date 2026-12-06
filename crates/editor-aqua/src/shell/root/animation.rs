@@ -14,10 +14,9 @@ impl RootViews {
         now: std::time::Instant,
     ) -> bool {
         let working = match shell.core.screen() {
-            Screen::Thread { host, thread } => shell
-                .core
-                .host(host)
-                .is_some_and(|host| host.is_working(thread)),
+            Screen::Thread { host, thread } => shell.core.host(host).is_some_and(|host| {
+                host.status == crate::core::ConnectionStatus::Live && host.is_working(thread)
+            }),
             Screen::Home
             | Screen::NewThread { .. }
             | Screen::Settings(_)
