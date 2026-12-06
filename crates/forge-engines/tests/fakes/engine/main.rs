@@ -17,6 +17,7 @@ fn main() -> ExitCode {
         "claude-interrupt" => claude::interrupt(),
         "claude-closes-output" => claude::closes_output(),
         "claude-monitor-steer" => claude::monitor_steer(),
+        "claude-parked-closes-output" => claude::parked_closes_output(),
         "claude-coalesced-steer" => claude::coalesced_steer(),
         "claude-protocol-error" => claude::protocol_error(),
         "claude-background-agent" => claude::background_agent(),

@@ -112,6 +112,10 @@ impl Harness for ClaudeHarness {
         resident::release(thread);
     }
 
+    fn lodges(&self, thread: &ThreadId, lodging: crate::Lodging) -> bool {
+        resident::lodges(thread, lodging)
+    }
+
     fn side_query(
         &self,
         turn: Turn,
@@ -351,12 +355,15 @@ async fn run_claude_code(
                     .take_outcome()
                     .expect("invariant: Claude parks only after the turn's result");
                 let titled = decoder.titled();
+                let lodging = crate::Lodging::next();
                 io.emit(EngineEvent::Parked {
                     live: decoder.live_keys(),
+                    lodging,
                 })
                 .await;
                 resident::park(
                     turn.thread_id.clone(),
+                    lodging,
                     resident::Held {
                         engine,
                         decoder,
@@ -364,7 +371,7 @@ async fn run_claude_code(
                         heard: Vec::new(),
                     },
                     std::sync::Arc::clone(&grace),
-                    io.residency.clone(),
+                    &io.residency,
                 );
                 return titled_outcome(&turn, fresh, titled, session.as_deref(), &io, parked).await;
             }

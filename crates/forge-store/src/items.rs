@@ -382,10 +382,11 @@ impl Store {
     pub async fn settle_carried(
         &self,
         thread: ThreadId,
+        carried: Vec<String>,
         settled: Vec<(String, Status)>,
     ) -> Result<usize, SettleCarriedError> {
         let asked = thread.clone();
-        self.write(move |tx| tx.settle_carried(&thread, &settled))
+        self.write(move |tx| tx.settle_carried(&thread, &carried, &settled))
             .await
             .map_err(|cause| SettleCarriedError {
                 thread: asked,

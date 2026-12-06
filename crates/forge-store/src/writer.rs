@@ -1138,20 +1138,31 @@ impl Tx<'_> {
     pub(crate) fn settle_carried(
         &mut self,
         thread: &ThreadId,
+        carried: &[String],
         settled: &[(String, Status)],
     ) -> Result<usize, WriteFailure> {
-        let carried = read::carried(self, thread)?;
+        let step = "items/parked.sql";
+        let carried = serde_json::to_string(carried)
+            .expect("invariant: a list of native item ids encodes as JSON");
+        let open: Vec<(String, String)> = self
+            .sql
+            .prepare_cached(include_str!("sql/items/parked.sql"))
+            .at(step)?
+            .query_map(params![thread.as_str(), carried], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .at(step)?
+            .collect::<rusqlite::Result<_>>()
+            .at(step)?;
         let mut changed = 0;
-        for carried in carried {
+        for (id, native) in open {
+            let id = ItemId::from(id);
             let status = settled
                 .iter()
-                .find(|(native, _)| *native == carried.native)
+                .find(|(key, _)| *key == native)
                 .map_or(Status::Cancelled, |(_, status)| *status);
-            let Some(old) = read::item(self, &carried.id)? else {
-                unreachable!(
-                    "invariant: carried item {} of thread {thread} was just read",
-                    carried.id
-                );
+            let Some(old) = read::item(self, &id)? else {
+                unreachable!("invariant: carried item {id} of thread {thread} was just read");
             };
             let item = Item {
                 status: old.next_status(status),

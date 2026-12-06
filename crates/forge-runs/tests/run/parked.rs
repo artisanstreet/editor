@@ -34,6 +34,10 @@ impl Harness for FakeClaude {
     fn release(&self, thread: &ThreadId) {
         forge_engines::harness(EngineId::Claude).release(thread);
     }
+
+    fn lodges(&self, thread: &ThreadId, lodging: forge_engines::Lodging) -> bool {
+        forge_engines::harness(EngineId::Claude).lodges(thread, lodging)
+    }
 }
 
 fn replies(items: &[Item], text: &str) -> bool {

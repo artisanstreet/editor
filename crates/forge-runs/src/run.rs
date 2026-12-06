@@ -889,8 +889,8 @@ async fn execute(
             break;
         }
     }
-    if !items.kept.is_empty() {
-        hub.park_gateway(&run.thread_id, gateway);
+    if let Some(lodging) = items.lodging {
+        hub.park_gateway(&run.thread_id, lodging, gateway);
     }
     if let Some(config) = &mut run.config {
         config.permissions = if approvals_lock(&approvals).full {
@@ -1201,6 +1201,7 @@ struct Work {
     by_key: HashMap<String, Tracked>,
     carried: HashMap<String, RunId>,
     kept: HashSet<String>,
+    lodging: Option<forge_engines::Lodging>,
     settled: Recent<Tracked>,
     initial: Option<(ItemId, Vec<ItemId>)>,
     weighed: crate::side::Work,
@@ -1616,7 +1617,10 @@ async fn apply(
             };
             *run = store.upsert_run(run.clone()).await?;
         }
-        EngineEvent::Parked { live } => items.kept.extend(live),
+        EngineEvent::Parked { live, lodging } => {
+            items.kept.extend(live);
+            items.lodging = Some(lodging);
+        }
         EngineEvent::InputAccepted { id } => {
             let (ids, delivered) = items.initial.take_if(|(ack, _)| *ack == id).map_or_else(
                 || (vec![id], forge_store::Delivered::Steer),

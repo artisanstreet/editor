@@ -402,3 +402,107 @@ async fn a_queued_secret_holds_its_value_against_the_write_budget() {
     );
     saved.unwrap();
 }
+
+#[tokio::test]
+async fn a_closing_parked_session_settles_only_the_items_it_carried() {
+    use artisan_api::{
+        CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
+        Status, ThreadId,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(directory.path()).unwrap();
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work/app".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Claude),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let open = |native: &str, status: Status, kind: ItemKind| forge_store::NewItem {
+        id: ItemId::new(),
+        thread_id: thread.clone(),
+        run_id: None,
+        parent_id: None,
+        native_id: Some(native.to_owned()),
+        status,
+        kind,
+    };
+    let job = store
+        .upsert_item(open(
+            "bash1",
+            Status::Running,
+            ItemKind::AssistantMessage {
+                text: "render --all".into(),
+                phase: Phase::Commentary,
+            },
+        ))
+        .await
+        .unwrap();
+    let monitor = store
+        .upsert_item(open(
+            "monitor1",
+            Status::Running,
+            ItemKind::AssistantMessage {
+                text: "tail the log".into(),
+                phase: Phase::Commentary,
+            },
+        ))
+        .await
+        .unwrap();
+    let question = store
+        .upsert_item(open(
+            "q1",
+            Status::AwaitingUser,
+            ItemKind::Question {
+                blocking: false,
+                questions: Vec::new().into(),
+                answers: None,
+                answer_text: None,
+            },
+        ))
+        .await
+        .unwrap();
+
+    let changed = store
+        .settle_carried(
+            thread.clone(),
+            vec!["bash1".to_owned(), "monitor1".to_owned()],
+            vec![("bash1".to_owned(), Status::Done)],
+        )
+        .await
+        .unwrap();
+
+    let status = |id: ItemId| {
+        let store = store.clone();
+        async move { store.item(&id).await.unwrap().unwrap().status }
+    };
+    assert_eq!(changed, 2);
+    assert_eq!(
+        status(job.id).await,
+        Status::Done,
+        "the session's last word"
+    );
+    assert_eq!(
+        status(monitor.id).await,
+        Status::Cancelled,
+        "work the session never finished ends with it"
+    );
+    assert_eq!(
+        status(question.id).await,
+        Status::AwaitingUser,
+        "a question the session never carried still waits for the user"
+    );
+}

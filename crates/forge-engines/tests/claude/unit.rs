@@ -91,11 +91,11 @@ async fn done(running: &mut super::scenario::Running, what: &str) {
 }
 
 async fn woke(running: &mut super::scenario::Running, turn: &crate::Turn) {
-    assert_eq!(
-        running.news().await,
-        crate::ResidentNews::Woke {
-            thread: turn.thread_id.clone()
-        },
+    assert!(
+        matches!(
+            running.news().await,
+            crate::ResidentNews::Woke { thread, .. } if thread == turn.thread_id
+        ),
         "the parked session asks for a run once Claude starts a turn of its own"
     );
 }

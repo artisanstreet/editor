@@ -1,20 +1,18 @@
 use super::{ClaudeDecoder, EXIT_GRACE, InputGrace, counted_down};
 use crate::process::EngineProcess;
-use crate::{EngineEvent, Launch, Residency, ResidentNews, Turn};
+use crate::{EngineEvent, Launch, Lodging, Residency, ResidentNews, Turn};
 use artisan_api::{EngineConfig, Status, ThreadId};
 use futures::future::BoxFuture;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
-static RESIDENTS: LazyLock<Mutex<HashMap<ThreadId, Lodging>>> =
+static RESIDENTS: LazyLock<Mutex<HashMap<ThreadId, Room>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_LODGING: AtomicU64 = AtomicU64::new(0);
 
-struct Lodging {
-    number: u64,
+struct Room {
+    lodging: Lodging,
     claims: mpsc::Sender<oneshot::Sender<Handover>>,
 }
 
@@ -101,21 +99,33 @@ enum Leaving {
     Released,
 }
 
-pub(super) fn park(thread: ThreadId, held: Held, grace: Arc<dyn InputGrace>, residency: Residency) {
-    let number = NEXT_LODGING.fetch_add(1, Ordering::Relaxed);
+pub(super) fn park(
+    thread: ThreadId,
+    lodging: Lodging,
+    held: Held,
+    grace: Arc<dyn InputGrace>,
+    residency: &Residency,
+) {
     let (claims, claimed) = mpsc::channel(1);
-    let previous = residents().insert(thread.clone(), Lodging { number, claims });
+    let previous = residents().insert(thread.clone(), Room { lodging, claims });
     assert!(
         previous.is_none(),
         "invariant: thread {thread} parks one Claude session at a time"
     );
-    tokio::spawn(keep(thread, number, held, claimed, grace, residency));
+    residency.lodge(keep(
+        thread,
+        lodging,
+        held,
+        claimed,
+        grace,
+        residency.clone(),
+    ));
 }
 
 pub(super) async fn claim(thread: &ThreadId) -> Option<Held> {
-    let lodging = residents().remove(thread)?;
+    let room = residents().remove(thread)?;
     let (reply, answer) = oneshot::channel();
-    if lodging.claims.send(reply).await.is_err() {
+    if room.claims.send(reply).await.is_err() {
         return None;
     }
     match answer.await.unwrap_or_else(|_| {
@@ -132,14 +142,20 @@ pub(super) fn release(thread: &ThreadId) {
     residents().remove(thread);
 }
 
-fn residents() -> std::sync::MutexGuard<'static, HashMap<ThreadId, Lodging>> {
+pub(super) fn lodges(thread: &ThreadId, lodging: Lodging) -> bool {
+    residents()
+        .get(thread)
+        .is_some_and(|room| room.lodging == lodging)
+}
+
+fn residents() -> std::sync::MutexGuard<'static, HashMap<ThreadId, Room>> {
     RESIDENTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn forget(thread: &ThreadId, number: u64) -> bool {
+fn forget(thread: &ThreadId, lodging: Lodging) -> bool {
     let mut residents = residents();
     match residents.get(thread) {
-        Some(lodging) if lodging.number == number => {
+        Some(room) if room.lodging == lodging => {
             residents.remove(thread);
             true
         }
@@ -149,12 +165,13 @@ fn forget(thread: &ThreadId, number: u64) -> bool {
 
 async fn keep(
     thread: ThreadId,
-    number: u64,
+    lodging: Lodging,
     mut held: Held,
     mut claims: mpsc::Receiver<oneshot::Sender<Handover>>,
     grace: Arc<dyn InputGrace>,
     residency: Residency,
 ) {
+    let carried = held.decoder.live_keys();
     let mut stay = Stay::Working.after(Heard::of(&held.decoder));
     let mut settle: Option<BoxFuture<'static, ()>> =
         (stay == Stay::Settling).then(|| grace.countdown());
@@ -173,6 +190,7 @@ async fn keep(
                 }
                 None => break Leaving::Released,
             },
+            () = residency.closing().cancelled() => break Leaving::Released,
             line = held.engine.next_line() => {
                 let line = match line {
                     Ok(Some(line)) => line,
@@ -180,7 +198,7 @@ async fn keep(
                     Err(error) => {
                         let error: &dyn std::error::Error = &error;
                         tracing::warn!(%thread, error, "reading the parked Claude session failed");
-                        break Leaving::Exited;
+                        break Leaving::Broken;
                     }
                 };
                 match held.decoder.feed(&line) {
@@ -202,7 +220,10 @@ async fn keep(
                     (_, Stay::Woken) => {
                         settle = None;
                         held.engine.note("Claude started a turn of its own; asking Forge for a run");
-                        residency.tell(ResidentNews::Woke { thread: thread.clone() });
+                        residency.tell(ResidentNews::Woke {
+                            thread: thread.clone(),
+                            lodging,
+                        });
                     }
                     (_, Stay::Settling) => settle = Some(grace.countdown()),
                     (_, Stay::Working) => settle = None,
@@ -212,7 +233,7 @@ async fn keep(
             () = counted_down(&mut settle), if settle.is_some() => break Leaving::Settled,
         }
     };
-    if !forget(&thread, number) {
+    if !forget(&thread, lodging) {
         match (leaving, claims.recv().await) {
             (Leaving::Settled, Some(reply)) => {
                 held.engine
@@ -229,7 +250,12 @@ async fn keep(
         }
     }
     let settled = close(&thread, &mut held, leaving, grace.length()).await;
-    residency.tell(ResidentNews::Closed { thread, settled });
+    residency.tell(ResidentNews::Closed {
+        thread,
+        lodging,
+        carried,
+        settled,
+    });
 }
 
 fn hand_over(reply: oneshot::Sender<Handover>, held: Held) {
@@ -253,14 +279,9 @@ async fn close(
                 grace.as_secs(),
                 held.decoder.background_summary()
             ));
-            if tokio::time::timeout(EXIT_GRACE, held.engine.finish())
-                .await
-                .is_err()
-            {
-                held.engine.kill().await;
-            }
+            finish_within_grace(held).await;
         }
-        Leaving::Exited => held.engine.finish().await,
+        Leaving::Exited => finish_within_grace(held).await,
         Leaving::Broken | Leaving::Released => held.engine.kill().await,
     }
     let heard = std::mem::take(&mut held.heard);
@@ -268,6 +289,15 @@ async fn close(
     let settled = settled_statuses(heard.into_iter().chain(finished));
     tracing::info!(%thread, ?leaving, settled = settled.len(), "the parked Claude session closed");
     settled
+}
+
+async fn finish_within_grace(held: &mut Held) {
+    if tokio::time::timeout(EXIT_GRACE, held.engine.finish())
+        .await
+        .is_err()
+    {
+        held.engine.kill().await;
+    }
 }
 
 pub(super) fn settled_statuses(
