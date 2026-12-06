@@ -64,8 +64,15 @@ pub struct ObservationEvents {
 }
 
 #[derive(Default)]
+struct QueuedEvents {
+    viewports: Vec<ViewportObservation>,
+    heights: Vec<HeightObservation>,
+    painted: Vec<(RowKey, Rc<PaintedRow>)>,
+}
+
+#[derive(Default)]
 struct ObservationState {
-    events: ObservationEvents,
+    events: QueuedEvents,
     painted: std::collections::HashMap<RowKey, Rc<PaintedRow>>,
     key_hashes: std::collections::HashMap<RowKey, aqua_ui::tree::KeyHash>,
     keys_epoch: Option<u64>,
@@ -229,20 +236,28 @@ impl TranscriptObservations {
                 }
             }
             let queued = &mut state.events.painted;
-            let seen = queued.iter().position(|seen| {
-                Rc::ptr_eq(&seen.snapshot.active, &painted.snapshot.active)
-                    && seen.snapshot.row.key() == paint_key
+            let seen = queued.iter().position(|(key, seen)| {
+                *key == paint_key && Rc::ptr_eq(&seen.snapshot.active, &painted.snapshot.active)
             });
             match seen {
-                Some(index) => queued[index] = painted,
-                None => queued.push(painted),
+                Some(index) => queued[index].1 = painted,
+                None => queued.push((paint_key.clone(), painted)),
             }
         });
         (height, painted)
     }
 
     pub fn drain(&self) -> ObservationEvents {
-        std::mem::take(&mut self.0.borrow_mut().events)
+        let QueuedEvents {
+            viewports,
+            heights,
+            painted,
+        } = std::mem::take(&mut self.0.borrow_mut().events);
+        ObservationEvents {
+            viewports,
+            heights,
+            painted: painted.into_iter().map(|(_, painted)| painted).collect(),
+        }
     }
 
     pub fn on_screen(&self, app: &aqua::UiApp, conversation: &Conversation) -> Vec<Rc<PaintedRow>> {
