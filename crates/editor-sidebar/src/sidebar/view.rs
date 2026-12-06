@@ -180,6 +180,12 @@ pub(super) fn visible_state(sidebar: &Sidebar, core: &Core) -> impl PartialEq + 
     )
 }
 
+fn editable(sidebar: &Sidebar, core: &Core, host: &HostId, instance: HostInstance) -> bool {
+    sidebar.host_data(core).is_some_and(|current| {
+        current.id == *host && current.instance() == instance && !super::machines::offline(current)
+    })
+}
+
 pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
     match &action {
         ViewAction::ThreadViewport {
@@ -216,11 +222,7 @@ pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> b
             instance,
             position,
         } => {
-            if sidebar
-                .host_data(core)
-                .map(|host| (&host.id, host.instance()))
-                == Some((&payload.host, *instance))
-            {
+            if editable(sidebar, core, &payload.host, *instance) {
                 sidebar.drag = Some((payload.host.clone(), *instance, payload.thread.clone()));
                 sidebar
                     .effects
@@ -325,11 +327,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             thread,
             position,
         } => {
-            if sidebar
-                .host_data(core)
-                .map(|current| (&current.id, current.instance()))
-                == Some((&host, instance))
-            {
+            if editable(sidebar, core, &host, instance) {
                 sidebar.menu_generation = sidebar.menu_generation.wrapping_add(1);
                 sidebar.menu = Some(ThreadMenu { thread, position });
             }

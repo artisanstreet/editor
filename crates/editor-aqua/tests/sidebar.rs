@@ -12,3 +12,6 @@ mod geometry;
 
 #[path = "sidebar/usage/view.rs"]
 mod usage_view;
+
+#[path = "sidebar/machines.rs"]
+mod machines;

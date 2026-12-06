@@ -43,6 +43,7 @@ impl RootViews {
             self.release_workspace_views(ui);
             self.thread_loading.reset();
             self.thread_landing.reset();
+            self.lost.reset();
             shell.failures.tear_down(ui);
             self.workspace_key = None;
             self.dialogs.settings_panel = None;
@@ -64,6 +65,8 @@ impl RootViews {
             self.workspace_key = Some(workspace.selections.key);
         }
         let Some(shown) = phase.workspace(now, reduced) else {
+            self.dialogs.close_palette(ui);
+            self.dialogs.close_resource(ui);
             self.dialogs.settings_panel = Self::settings_panel(
                 workspace,
                 &shell.core,

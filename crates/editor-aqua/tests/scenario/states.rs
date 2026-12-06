@@ -1,5 +1,5 @@
 use artisan_api::EngineId;
-use test_support::scenario::{Opening, Role, Scenario};
+use test_support::scenario::{Key, Modifiers, Opening, Role, Scenario};
 
 #[test]
 fn a_thread_forge_does_not_have_says_so_without_an_empty_state_or_a_retry() {
@@ -31,7 +31,8 @@ fn a_thread_on_a_stopped_forge_turns_read_only_while_another_forge_is_live() {
     editor.stop_forge();
     let settled = editor.settle("the thread to turn read-only", |view| {
         view.shows("Until then this thread is read-only.")
-            && view.shows("Forge is offline")
+            && view.shows("Forge isn't running.")
+            && view.shows("Forge is unavailable")
             && view.find(Role::TextInput, "Message").is_none()
     });
     assert!(
@@ -57,6 +58,31 @@ fn a_window_with_no_forge_left_tells_assistive_tech_why() {
     assert!(
         !settled.contains("read-only"),
         "the loading screen replaces the whole workspace:\n{settled}"
+    );
+}
+
+#[test]
+fn the_loading_screen_closes_a_command_palette_left_open_over_the_workspace() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("thread-a", "Greeting")
+        .open(Opening::Thread("thread-a"));
+    editor.shows("No messages yet.");
+    editor.press(Key::Char('k'), Modifiers::CONTROL);
+    editor.settle("the palette to open", |view| {
+        view.part(Role::Dialog, Some("Search threads and commands"))
+            .is_some()
+    });
+    editor.stop_forge();
+    let settled = editor.settle("the loading screen to replace the palette", |view| {
+        view.part(Role::Dialog, Some("Search threads and commands"))
+            .is_none()
+            && (view.shows("We'll reconnect as soon as it's back online.")
+                || view.shows("We're doing everything we can to get it back online.")
+                || view.shows("We're starting it back up for you."))
+    });
+    assert!(
+        !settled.contains("Search threads and commands"),
+        "no palette floats over the loading screen:\n{settled}"
     );
 }
 

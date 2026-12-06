@@ -82,7 +82,7 @@ impl Silence {
 
     fn learn(&self, event: &Event) {
         if let Event::Hello {
-            heartbeat_ms: Some(heartbeat),
+            heartbeat_ms: Some(heartbeat @ 1..),
             ..
         } = event
         {
@@ -132,12 +132,11 @@ impl SessionError {
     fn timed_out(&self) -> bool {
         match self {
             Self::Silent { .. } | Self::OpenTimedOut { .. } => true,
+            Self::Open(error) | Self::Read(error) => error.is_timeout(),
             Self::State(error) => error.fault() == ForgeFault::Unresponsive,
             Self::Refused(_)
             | Self::ProtocolChanged { .. }
             | Self::Subscribe(_)
-            | Self::Open(_)
-            | Self::Read(_)
             | Self::FrameTooLarge { .. }
             | Self::InvalidEvent(_)
             | Self::UnsequencedSetting { .. }

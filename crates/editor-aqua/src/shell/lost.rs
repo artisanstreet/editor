@@ -258,6 +258,10 @@ impl LostScreen {
         phase
     }
 
+    pub(crate) const fn reset(&mut self) {
+        self.phase = None;
+    }
+
     #[must_use]
     fn phase(&self) -> Phase {
         self.phase.unwrap_or(Phase::Connected)

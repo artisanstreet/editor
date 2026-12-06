@@ -134,6 +134,12 @@ enum SendState {
     AwaitingImages,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForgeRetry {
+    Armed,
+    Spent,
+}
+
 pub struct Composer {
     pub target: ComposerTarget,
     pub editor: Rc<RefCell<Editor>>,
@@ -158,6 +164,7 @@ pub struct Composer {
     send_state: SendState,
     pub session: Option<DraftLease>,
     host_instance: Option<HostInstance>,
+    forge_retry: ForgeRetry,
     target_generation: u64,
     pub(crate) cancelling: bool,
     reclaim: ReclaimCancelled,
@@ -228,6 +235,7 @@ impl Composer {
             send_state: SendState::Idle,
             session,
             host_instance,
+            forge_retry: ForgeRetry::Armed,
             target_generation: 0,
             cancelling: false,
             reclaim: ReclaimCancelled::Idle,
@@ -987,11 +995,15 @@ impl Composer {
         let Some(session) = &mut self.session else {
             return Vec::new();
         };
-        if core
+        let live = core
             .host(self.target.host())
-            .is_some_and(|host| host.status == editor_core::ConnectionStatus::Live)
+            .is_some_and(|host| host.status == editor_core::ConnectionStatus::Live);
+        if !live {
+            self.forge_retry = ForgeRetry::Armed;
+        } else if self.forge_retry == ForgeRetry::Armed
             && session.read(DraftSession::waiting_on_forge)
         {
+            self.forge_retry = ForgeRetry::Spent;
             session.retry();
         }
         let events = session.drain_events();

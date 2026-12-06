@@ -1,4 +1,8 @@
+use artisan_api::{EngineId, Item, ItemsPage, Run, RunId, RunState, ThreadId, Timestamp, Usage};
+use editor_aqua::conversation::adapter::RowSnapshots;
+use editor_aqua::conversation::fold::RunSummary;
 use editor_aqua::core::{ConnectionStatus, HostConfig, HostId, HostKind, Screen, SettingsPage};
+use editor_aqua::core::{CoreEvent, HostEvent};
 use editor_aqua::shell::application::SectionViews as _;
 use editor_aqua::shell::lost::{
     self, Cover, EXPLAIN_AFTER, GRACE, LEAVE, LostScreen, Phase, Reach, SETTLE,
@@ -212,20 +216,141 @@ fn a_forge_that_stops_streaming_brings_the_loading_screen_only_after_the_grace()
         test_support::wait::LIVENESS,
         || {
             opened.shell.core.drain_with(|_, _| {});
-            opened
-                .shell
-                .core
-                .host(&host)
-                .is_some_and(|host| host.status != ConnectionStatus::Live)
+            let phase = screen.advance(&opened.shell.core, Instant::now(), true);
+            assert!(
+                !matches!(phase, Phase::Away { .. } | Phase::Returning { .. }),
+                "the loading screen waits out the grace, found {phase:?}"
+            );
+            matches!(phase, Phase::Suspect { .. })
         },
     );
-    let dropped = start + Duration::from_secs(1);
-    assert_eq!(
-        screen.advance(&opened.shell.core, dropped, true),
-        Phase::Suspect { since: dropped }
+    assert!(
+        opened
+            .shell
+            .core
+            .host(&host)
+            .is_some_and(|host| host.status != ConnectionStatus::Live)
     );
+    let Phase::Suspect { since } = screen.advance(&opened.shell.core, Instant::now(), true) else {
+        unreachable!("the screen stays suspect until the grace runs out");
+    };
     assert!(matches!(
-        screen.advance(&opened.shell.core, dropped + GRACE, true),
+        screen.advance(
+            &opened.shell.core,
+            since + GRACE.saturating_sub(Duration::from_millis(1)),
+            true
+        ),
+        Phase::Suspect { .. }
+    ));
+    assert!(matches!(
+        screen.advance(&opened.shell.core, since + GRACE, true),
         Phase::Away { .. }
     ));
+}
+
+fn pump(opened: &mut ThreadShell) {
+    let ThreadShell { shell, .. } = opened;
+    let workspace = shell
+        .entry
+        .workspace_mut()
+        .expect("a signed-in shell on a thread shows a workspace");
+    shell.core.drain_with(|core, event| {
+        workspace.conversation_mut().core_event(core, &event, false);
+    });
+}
+
+fn turn(opened: &mut ThreadShell) -> Option<RunSummary> {
+    let rows = RowSnapshots::capture(opened.workspace().conversation_mut(), None)?;
+    (0..)
+        .map_while(|index| rows.model(index))
+        .find_map(|model| model.run)
+}
+
+#[test]
+fn a_turn_that_loses_its_forge_stops_its_clock_at_the_drop_and_keeps_that_time() {
+    let thread = ThreadId::from("frozen");
+    let run = RunId("frozen-run".into());
+    let started: Timestamp = 1_700_000_000_000;
+    let running = Run {
+        config: None,
+        id: run.clone(),
+        thread_id: thread.clone(),
+        engine: EngineId::Claude,
+        model: None,
+        input_cutoff: 0,
+        state: RunState::Running,
+        usage: Usage::default(),
+        session_id: None,
+        seq: 2,
+        started_at: started,
+        continuation: None,
+    };
+    let mut state = empty_state();
+    state.runs.push(running.clone());
+    state.head = 2;
+    let forge = editor_aqua::core::runtime::runtime().block_on(
+        test_support::editor::forge::StubForge::serve(state, axum::Router::new()),
+    );
+    let manual = test_support::clock::ManualClock::starting_at(started + 5_000);
+    let mut opened = ThreadShell::open_stubbed_at(
+        &forge,
+        "freezing",
+        "frozen",
+        Motion::Reduced,
+        manual.clock(),
+    );
+    forge
+        .take("GET", "/threads/frozen/transcript")
+        .respond(ItemsPage {
+            items: vec![Item {
+                position: 1,
+                run_id: Some(run),
+                ..test_support::items::item(
+                    "frozen-thought",
+                    thread.clone(),
+                    1,
+                    test_support::items::assistant_reply("Weighing it up"),
+                )
+            }],
+            runs: vec![running],
+            more: false,
+            work: Vec::new(),
+        });
+    test_support::wait::wait_until(
+        "the running turn to show",
+        test_support::wait::LIVENESS,
+        || {
+            pump(&mut opened);
+            turn(&mut opened).is_some_and(|run| run.ended_at.is_none())
+        },
+    );
+    forge.stop_streaming();
+    let dropped = manual.clock().timestamp();
+    test_support::wait::wait_until(
+        "the turn's clock to stop with the dropped stream",
+        test_support::wait::LIVENESS,
+        || {
+            pump(&mut opened);
+            turn(&mut opened).is_some_and(|run| run.ended_at == Some(dropped))
+        },
+    );
+    manual.advance(Duration::from_secs(60));
+    opened.shell.core.drain_with(|_, _| {});
+    let host = opened.host.id.clone();
+    let event = CoreEvent::Host {
+        host,
+        event: HostEvent::ThreadChanged { thread_id: thread },
+    };
+    let ThreadShell { shell, .. } = &mut opened;
+    shell
+        .entry
+        .workspace_mut()
+        .expect("a signed-in shell on a thread shows a workspace")
+        .conversation_mut()
+        .core_event(&mut shell.core, &event, false);
+    assert_eq!(
+        turn(&mut opened).and_then(|run| run.ended_at),
+        Some(dropped),
+        "a rebuild during the outage keeps the time the turn lost its Forge"
+    );
 }

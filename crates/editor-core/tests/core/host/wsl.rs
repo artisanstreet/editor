@@ -126,3 +126,30 @@ fn each_way_a_forge_goes_quiet_is_named_for_what_actually_failed() {
         assert_eq!(found, expected, "{case}");
     }
 }
+
+#[test]
+fn a_forge_is_only_called_restarting_while_artisan_is_restarting_it() {
+    let cases = [
+        (
+            "a running distro whose Forge answers with something unreadable is not restarted",
+            outage(
+                "127.0.0.1:1",
+                offline(ForgeFault::Unreadable),
+                Some(distro(WslMachine::Running, WslRecovery::Idle)),
+            ),
+            Some(Outage::ForgeStopped { restarting: false }),
+        ),
+        (
+            "a running distro whose Forge is being started again",
+            outage(
+                "127.0.0.1:1",
+                offline(ForgeFault::Unreadable),
+                Some(distro(WslMachine::Running, WslRecovery::Starting)),
+            ),
+            Some(Outage::ForgeStopped { restarting: true }),
+        ),
+    ];
+    for (case, found, expected) in cases {
+        assert_eq!(found, expected, "{case}");
+    }
+}

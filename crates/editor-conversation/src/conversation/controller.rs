@@ -3,7 +3,7 @@ use super::fold::{self, Row, RowKey, RunSummary};
 use super::shared::Shared;
 use super::thread::{self, AnswerRequest, ItemAnswer, ThreadView};
 use super::viewport::{Effect, Fetch, Input, Jump};
-use artisan_api::{Answer, Item, ItemId, ItemKind, ItemsPage, RunId, Seq, ThreadId};
+use artisan_api::{Answer, Item, ItemId, ItemKind, ItemsPage, RunId, Seq, ThreadId, Timestamp};
 use editor_core::{
     Core, CoreEvent, HostEvent, HostId, HostInstance, Problem, Screen, client::CallError,
     delivery::Delivery, runtime::runtime,
@@ -163,6 +163,7 @@ pub struct Conversation {
     rows_epoch: u64,
     row_positions: RefCell<(u64, usize, HashMap<RowKey, usize>)>,
     pub(crate) runs: Shared<BTreeMap<RunId, RunSummary>>,
+    frozen_at: Option<Timestamp>,
     pub(crate) turns: Shared<fold::Turns>,
     pub disclosures: DisclosureState,
     pub question_pages: super::questions::QuestionPages,
@@ -248,6 +249,7 @@ impl Conversation {
             rows_epoch: next_rows_epoch(),
             row_positions: RefCell::new((0, 0, HashMap::new())),
             runs: Shared::default(),
+            frozen_at: None,
             turns: Shared::default(),
             disclosures: DisclosureState::default(),
             question_pages: super::questions::QuestionPages::default(),
@@ -745,18 +747,14 @@ impl Conversation {
                 self.retain_row_heights();
             }
             self.disclosures.index_disclosure_rows(&self.rows);
-            let reachable =
-                self.open
-                    .as_ref()
-                    .zip(self.host_instance)
-                    .is_some_and(|((host, _), instance)| {
-                        core.host_if_instance(host, instance)
-                            .is_some_and(|host| host.status == editor_core::ConnectionStatus::Live)
-                    });
-            self.runs = Shared::new(if reachable {
-                folded.runs
+            self.frozen_at = if self.reachable(core) {
+                None
             } else {
-                fold::frozen(folded.runs, core.clock().timestamp())
+                Some(self.frozen_at.unwrap_or_else(|| core.clock().timestamp()))
+            };
+            self.runs = Shared::new(match self.frozen_at {
+                None => folded.runs,
+                Some(at) => fold::frozen(folded.runs, at),
             });
             self.turns = Shared::new(folded.turns);
             super::open_timing::rebuilt(
@@ -1462,6 +1460,22 @@ impl Conversation {
         }
     }
 
+    fn connection_changed(&mut self, core: &Core) {
+        if self.reachable(core) == self.frozen_at.is_some() {
+            self.rebuild(core);
+        }
+    }
+
+    fn reachable(&self, core: &Core) -> bool {
+        self.open
+            .as_ref()
+            .zip(self.host_instance)
+            .is_some_and(|((host, _), instance)| {
+                core.host_if_instance(host, instance)
+                    .is_some_and(|host| host.status == editor_core::ConnectionStatus::Live)
+            })
+    }
+
     fn host_event(&mut self, core: &Core, event: &HostEvent, watched: bool) {
         if let HostEvent::ThreadChanged { thread_id } = event {
             self.fetch_once_created(core, thread_id);
@@ -1550,10 +1564,10 @@ impl Conversation {
                 self.perform(core, effects);
                 self.rebuild(core);
             }
+            HostEvent::Changed => self.connection_changed(core),
             HostEvent::ImagesChanged
             | HostEvent::EngineInstall { .. }
             | HostEvent::ThreadSummaryChanged { .. }
-            | HostEvent::Changed
             | HostEvent::WslDistro { .. }
             | HostEvent::ThreadChanged { .. }
             | HostEvent::Live { .. }

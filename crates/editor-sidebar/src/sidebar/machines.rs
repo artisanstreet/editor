@@ -3,7 +3,7 @@ use super::geometry::{Entry, ThreadLayout};
 use super::list::{Lists, RowData};
 use super::view::ViewAction;
 use aqua_ui::element::{Container, Element};
-use editor_core::{Core, HostData};
+use editor_core::{Core, HostData, Outage};
 use editor_ui::kit::{RowItem, Space, Spaced};
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
@@ -41,7 +41,18 @@ pub fn greyed(theme: &ArtisanTheme) -> ArtisanTheme {
 
 #[must_use]
 pub fn offline_line(host: &HostData) -> String {
-    format!("{} is offline", host.name)
+    let name = &host.name;
+    match host.outage() {
+        Some(Outage::Unauthorized) => format!("{name} needs pairing again"),
+        Some(Outage::Incompatible) => format!("{name} needs an update"),
+        Some(
+            Outage::WslHung { .. }
+            | Outage::WslStopped { .. }
+            | Outage::ForgeStopped { .. }
+            | Outage::ForgeStalled,
+        ) => format!("{name} is unavailable"),
+        Some(Outage::MachineOffline { .. }) | None => format!("{name} is offline"),
+    }
 }
 
 #[must_use]

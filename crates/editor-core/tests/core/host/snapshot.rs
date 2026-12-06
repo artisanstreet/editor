@@ -91,3 +91,76 @@ fn a_machine_that_is_offline_after_a_restart_still_lists_its_threads() {
             .any(|project| project.name == "island-demo")
     );
 }
+
+#[test]
+fn machines_whose_ids_differ_only_in_punctuation_keep_their_own_thread_lists() {
+    let directory = tempfile::tempdir().expect("create a test data folder");
+    let machines = [
+        ("studio/pc", "Slash work"),
+        ("studio_pc", "Underscore work"),
+    ];
+    let forges: Vec<_> = machines
+        .iter()
+        .map(|(id, title)| {
+            let state = State {
+                projects: vec![project()],
+                threads: vec![thread(id, title)],
+                ..empty_state()
+            };
+            editor_core::runtime::runtime().block_on(test_support::editor::forge::StubForge::serve(
+                state,
+                axum::Router::new(),
+            ))
+        })
+        .collect();
+    let mut core = test_core(directory.path());
+    for ((id, _), forge) in machines.iter().zip(&forges) {
+        connect(
+            &mut core,
+            &test_support::editor::core::stub_host(id, id, forge),
+        );
+    }
+    let saved = directory.path().join("snapshots");
+    wait_until(
+        "the Editor saves both machines' thread lists",
+        SAVED_WITHIN,
+        || {
+            core.drain_with(|_, _| {});
+            machines.iter().all(|(_, title)| {
+                std::fs::read_dir(&saved).is_ok_and(|entries| {
+                    entries.flatten().any(|entry| {
+                        std::fs::read_to_string(entry.path()).is_ok_and(|text| text.contains(title))
+                    })
+                })
+            })
+        },
+    );
+    drop(core);
+    drop(forges);
+
+    let mut core = test_core(directory.path());
+    for (id, _) in machines {
+        connect(
+            &mut core,
+            &HostConfig {
+                id: editor_core::HostId(id.into()),
+                name: id.into(),
+                address: "127.0.0.1:1".into(),
+                fingerprint: "0".repeat(64),
+                kind: HostKind::Remote,
+            },
+        );
+    }
+    for (id, title) in machines {
+        let host = core
+            .host(&editor_core::HostId(id.into()))
+            .expect("the machine is back in the list");
+        assert_eq!(
+            host.threads
+                .get(&ThreadId(id.into()))
+                .and_then(|thread| thread.title.as_deref()),
+            Some(title),
+            "{id} lists its own saved threads"
+        );
+    }
+}

@@ -152,12 +152,12 @@ impl EditorFiles {
     pub(crate) fn snapshot_path(&self, host: &HostId) -> PathBuf {
         let name: String = host
             .0
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                    character
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
+                    char::from(byte).to_string()
                 } else {
-                    '_'
+                    format!("_{byte:02x}")
                 }
             })
             .collect();

@@ -450,11 +450,7 @@ pub fn build_with_account(
         page.parent(),
         SettingsPage::Threads | SettingsPage::Extensions | SettingsPage::Engine(_)
     ) || page == SettingsPage::GlobalPrompt;
-    if forge_backed
-        && core
-            .active_host()
-            .is_some_and(|host| host.outage().is_some())
-    {
+    if forge_backed && let Some(outage) = core.active_host().and_then(HostData::outage) {
         return frame(
             controller,
             theme,
@@ -464,7 +460,12 @@ pub fn build_with_account(
                 None,
                 ui::card(
                     theme,
-                    vec![ui::row_of(theme, ui::desc(theme, UNAVAILABLE), None, false)],
+                    vec![ui::row_of(
+                        theme,
+                        ui::desc(theme, unavailable(&outage)),
+                        None,
+                        false,
+                    )],
                 ),
             ),
             format!("settings-screen-{page:?}"),
@@ -926,8 +927,23 @@ fn device_settings_error(
     )
 }
 
-const UNAVAILABLE: &str =
-    "Forge isn't reachable right now. This page comes back as soon as it reconnects.";
+const fn unavailable(outage: &editor_core::Outage) -> &'static str {
+    match outage {
+        editor_core::Outage::Unauthorized => {
+            "Forge didn't recognise this Editor. Pair it again under Forges to use this page."
+        }
+        editor_core::Outage::Incompatible => {
+            "Forge and the Editor are on different versions. Update both to use this page."
+        }
+        editor_core::Outage::WslHung { .. }
+        | editor_core::Outage::WslStopped { .. }
+        | editor_core::Outage::ForgeStopped { .. }
+        | editor_core::Outage::ForgeStalled
+        | editor_core::Outage::MachineOffline { .. } => {
+            "Forge isn't reachable right now. This page comes back as soon as it reconnects."
+        }
+    }
+}
 const LICENCE_ROW: f32 = 56.0;
 const LICENCE_ROWS: u8 = 10;
 

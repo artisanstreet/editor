@@ -301,6 +301,7 @@ impl HostData {
             | ForgeFault::Failed => {}
         }
         let unanswered = fault == ForgeFault::Unresponsive;
+        let restartable = fault == ForgeFault::Unreachable;
         if let Some(wsl) = &self.wsl {
             return Some(match (&wsl.machine, &wsl.recovery) {
                 (_, WslRecovery::Restarting) | (WslMachine::Hung { .. }, _) => Outage::WslHung {
@@ -310,7 +311,9 @@ impl HostData {
                     distro: wsl.distro.clone(),
                 },
                 (WslMachine::Running, _) if unanswered => Outage::ForgeStalled,
-                (WslMachine::Running, _) => Outage::ForgeStopped { restarting: true },
+                (WslMachine::Running, recovery) => Outage::ForgeStopped {
+                    restarting: restartable || *recovery == WslRecovery::Starting,
+                },
             });
         }
         Some(match (self.remote, unanswered) {
@@ -319,7 +322,7 @@ impl HostData {
                 machine: self.name.clone(),
             },
             (false, false) => Outage::ForgeStopped {
-                restarting: self.wsl_target != WslTarget::None,
+                restarting: restartable && self.wsl_target != WslTarget::None,
             },
         })
     }

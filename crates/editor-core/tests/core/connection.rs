@@ -60,6 +60,10 @@ async fn announced_hello_then_silence() -> Response {
     event_stream([announcing_hello(5_000)], StreamEnd::Hang)
 }
 
+async fn zero_heartbeat_then_silence() -> Response {
+    event_stream([announcing_hello(0)], StreamEnd::Hang)
+}
+
 async fn hello_then_close() -> Response {
     event_stream([hello()], StreamEnd::Close)
 }
@@ -183,6 +187,24 @@ fn a_forge_that_announces_its_heartbeat_is_called_silent_after_two_missed_beats(
         assert!(
             waited < Deadlines::FORGE.unannounced_silence,
             "the announced cutoff ends the wait early: {waited:?}"
+        );
+    });
+}
+
+#[test]
+fn a_forge_announcing_a_zero_heartbeat_keeps_the_unannounced_cutoff() {
+    current_thread(Duration::from_secs(600), async {
+        let mut follower = Follower::start(
+            axum::Router::new().route("/events", axum::routing::get(zero_heartbeat_then_silence)),
+            Deadlines::FORGE,
+        )
+        .await;
+        while follower.status().await != ConnectionStatus::Live {}
+        let started = tokio::time::Instant::now();
+        let (_, reason) = test_support::clock::paused(follower.offline()).await;
+        assert!(
+            started.elapsed() >= Deadlines::FORGE.unannounced_silence,
+            "a zero heartbeat doesn't shorten the wait: {reason:?}"
         );
     });
 }

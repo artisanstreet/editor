@@ -152,6 +152,43 @@ pub struct Core {
     dial_generations: HashMap<HostId, u64>,
     events: Effects,
     draining: std::rc::Rc<std::cell::Cell<bool>>,
+    snapshots: tokio::sync::mpsc::UnboundedSender<SnapshotWrite>,
+}
+
+struct SnapshotWrite {
+    path: std::path::PathBuf,
+    host: HostId,
+    snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
+}
+
+fn snapshot_writer() -> tokio::sync::mpsc::UnboundedSender<SnapshotWrite> {
+    let (sender, mut writes) = tokio::sync::mpsc::unbounded_channel::<SnapshotWrite>();
+    drop(runtime().spawn(async move {
+        while let Some(SnapshotWrite {
+            path,
+            host,
+            snapshot,
+        }) = writes.recv().await
+        {
+            let written = runtime()
+                .spawn_blocking(move || crate::core::config_file::write(&path, &*snapshot))
+                .await;
+            match written {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(
+                    host = %host,
+                    error = %::diagnostics::chain(&error),
+                    "couldn't save the host's thread list"
+                ),
+                Err(error) => tracing::warn!(
+                    host = %host,
+                    error = %error,
+                    "the host's thread list writer stopped before saving"
+                ),
+            }
+        }
+    }));
+    sender
 }
 
 struct DrainGuard(std::rc::Rc<std::cell::Cell<bool>>);
@@ -259,6 +296,7 @@ impl Core {
             dial_generations: HashMap::new(),
             events,
             draining,
+            snapshots: snapshot_writer(),
         };
         core.reconcile();
         core
@@ -808,17 +846,17 @@ impl Core {
         host: &HostId,
         snapshot: std::sync::Arc<crate::core::host::ThreadSnapshot>,
     ) {
-        let path = self.files.snapshot_path(host);
-        let host = host.clone();
-        drop(runtime().spawn_blocking(move || {
-            if let Err(error) = crate::core::config_file::write(&path, &*snapshot) {
-                tracing::warn!(
-                    host = %host,
-                    error = %::diagnostics::chain(&error),
-                    "couldn't save the host's thread list"
-                );
-            }
-        }));
+        let write = SnapshotWrite {
+            path: self.files.snapshot_path(host),
+            host: host.clone(),
+            snapshot,
+        };
+        if let Err(refused) = self.snapshots.send(write) {
+            tracing::warn!(
+                host = %refused.0.host,
+                "couldn't save the host's thread list: the snapshot writer has stopped"
+            );
+        }
     }
     fn paired_directly(&self, id: &HostId) -> bool {
         self.hosts_file.hosts.iter().any(|config| {
