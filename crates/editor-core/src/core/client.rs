@@ -26,6 +26,7 @@ pub enum SettingAck {
 pub struct ForgeClient {
     http: reqwest::Client,
     transport: Transport,
+    initial_state: Arc<std::sync::Mutex<Option<State>>>,
 }
 
 #[derive(Clone)]
@@ -118,6 +119,7 @@ impl ForgeClient {
         Ok(Self {
             http,
             transport: Transport::Direct(format!("https://{address}")),
+            initial_state: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -261,6 +263,14 @@ impl ForgeClient {
     }
 
     pub async fn state(&self) -> Result<State, CallError> {
+        let initial = self
+            .initial_state
+            .lock()
+            .expect("invariant: initial_state mutex is never poisoned")
+            .take();
+        if let Some(state) = initial {
+            return Ok(state);
+        }
         self.call_decoded(
             self.request(reqwest::Method::GET, "/state")
                 .query(&[("compact", "true")]),
@@ -1126,6 +1136,10 @@ impl ForgeClient {
         request: crate::core::services::RelayDialRequest,
         ctx: &artisan_account::relay_client::RelayDialContext,
     ) -> Result<Self, RelayClientError> {
+        #[derive(serde::Deserialize)]
+        struct Probe {
+            protocol: Option<u64>,
+        }
         let relay = artisan_account::relay_client::RelayClient::connect(
             &ctx.relay_base_url,
             &request.account_id,
@@ -1138,17 +1152,21 @@ impl ForgeClient {
         )
         .await
         .map_err(RelayClientError::Connect)?;
-        let live: serde_json::Value = relay
-            .request_json("GET", "/state", None)
+        let bytes = relay
+            .raw_bytes("GET", "/state?compact=true", None, BodyLimit::ANSWER.0)
             .await
             .map_err(RelayClientError::State)?;
-        let protocol = live.get("protocol").and_then(serde_json::Value::as_u64);
-        if protocol != Some(u64::from(artisan_api::PROTOCOL_VERSION)) {
-            return Err(RelayClientError::Incompatible { protocol });
+        let probe: Probe = serde_json::from_slice(&bytes).map_err(RelayClientError::DecodeState)?;
+        if probe.protocol != Some(u64::from(artisan_api::PROTOCOL_VERSION)) {
+            return Err(RelayClientError::Incompatible {
+                protocol: probe.protocol,
+            });
         }
+        let state: State = serde_json::from_slice(&bytes).map_err(RelayClientError::DecodeState)?;
         Ok(Self {
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(relay)),
+            initial_state: Arc::new(std::sync::Mutex::new(Some(state))),
         })
     }
 }
@@ -1213,3 +1231,7 @@ fn source_ranges() -> &'static Arc<tokio::sync::Semaphore> {
     static RANGES: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
     RANGES.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
 }
+
+#[cfg(test)]
+#[path = "../../tests/core/client/unit.rs"]
+mod tests;

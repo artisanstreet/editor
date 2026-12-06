@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::{SinkExt as _, StreamExt as _};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{self, Message as Ws};
 use tokio_util::sync::CancellationToken;
@@ -28,6 +28,9 @@ const EXCHANGE_DEADLINE: Duration = Duration::from_secs(30);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const RELAY_PING: &str = "ping";
 const RELAY_PONG: &str = "pong";
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+const STREAM_ZSTD_PREFIX: u8 = 0x01;
+const MAX_DECOMPRESSED_BYTES: usize = 48 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectRelayError {
@@ -162,6 +165,12 @@ pub enum ExchangeError {
     Answer(#[source] serde_json::Error),
     #[error("read the Forge event")]
     Event(#[source] serde_json::Error),
+    #[error("decompress the Forge's tunneled payload")]
+    Decompress(#[source] std::io::Error),
+    #[error("the Forge's decompressed payload exceeds {limit} bytes")]
+    DecompressedTooLarge { limit: usize },
+    #[error("the Forge's compressed stream frame is truncated")]
+    CorruptStreamFrame,
 }
 
 impl From<SocketError> for ExchangeError {
@@ -262,17 +271,6 @@ impl RelayClient {
         self.cancel.cancel();
     }
 
-    pub async fn request_json<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<serde_json::Value>,
-    ) -> Result<T, RelayCallError> {
-        let response = Box::pin(self.request(method, path, body)).await?;
-        serde_json::from_value(response.body)
-            .map_err(|source| failed(method, path, CallFailure::Decode(source)))
-    }
-
     pub async fn raw_bytes(
         &self,
         method: &str,
@@ -299,6 +297,7 @@ impl RelayClient {
     pub async fn subscribe(&self, path: &str) -> Result<RelayEventStream, RelayCallError> {
         let method = artisan_api::METHOD_SUBSCRIBE;
         let cancel = self.cancel.child_token();
+        let wire_path = with_zstd_query(path);
         let open = async {
             let mut conn = self
                 .route
@@ -306,7 +305,7 @@ impl RelayClient {
                 .await
                 .map_err(CallFailure::Open)?;
             let response = conn
-                .call(&request(method, path, None))
+                .call(&request(method, &wire_path, None))
                 .await
                 .map_err(CallFailure::Exchange)?;
             check_tunnel(&response).map_err(CallFailure::Refused)?;
@@ -334,7 +333,8 @@ impl RelayClient {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<TunnelResponse, RelayCallError> {
-        let request = request(method, path, body);
+        let wire_path = with_zstd_query(path);
+        let request = request(method, &wire_path, body);
         let response = self
             .cancel
             .run_until_cancelled(Box::pin(self.call(&request)))
@@ -559,6 +559,7 @@ impl Route {
             noise: NoiseChannel::initiator(&random()?, None, ctx).map_err(OpenFailure::Noise)?,
             pending: VecDeque::new(),
             reassembly: Reassembly::new(),
+            stream_decoder: None,
         };
         conn.handshake(cnf_secret, &self.forge_pub)
             .await
@@ -608,6 +609,7 @@ struct Conn {
     noise: NoiseChannel,
     pending: VecDeque<Vec<u8>>,
     reassembly: Reassembly,
+    stream_decoder: Option<StreamDecoder>,
 }
 
 impl Conn {
@@ -669,23 +671,35 @@ impl Conn {
 
     async fn next_plaintext(&mut self) -> Result<Vec<u8>, ExchangeError> {
         loop {
-            let plaintext = if let Some(plaintext) = self.pending.pop_front() {
-                plaintext
-            } else {
-                let raw = self.next_data().await?;
-                self.noise.receive_data(&raw)?
-            };
-            let chunk = match serde_json::from_slice::<TunnelChunk>(&plaintext) {
-                Ok(chunk) => chunk,
-                Err(_whole_message) => return Ok(plaintext),
-            };
-            if let Some(whole) = self
-                .reassembly
-                .feed(&self.channel.to_string(), &chunk)
-                .map_err(ExchangeError::Reassembly)?
-            {
-                return Ok(whole);
+            if let Some(plaintext) = self.pending.pop_front() {
+                return Ok(plaintext);
             }
+            let raw = self.next_data().await?;
+            let plaintext = self.noise.receive_data(&raw)?;
+            let whole = if let Ok(chunk) = serde_json::from_slice::<TunnelChunk>(&plaintext) {
+                let Some(whole) = self
+                    .reassembly
+                    .feed(&self.channel.to_string(), &chunk)
+                    .map_err(ExchangeError::Reassembly)?
+                else {
+                    continue;
+                };
+                whole
+            } else {
+                plaintext
+            };
+            if whole.starts_with(&ZSTD_MAGIC) {
+                return decompress_zstd(&whole);
+            }
+            if whole.first() == Some(&STREAM_ZSTD_PREFIX) {
+                let decoder = match self.stream_decoder.as_mut() {
+                    Some(decoder) => decoder,
+                    None => self.stream_decoder.insert(StreamDecoder::new()?),
+                };
+                decoder.push(&whole[1..], &mut self.pending)?;
+                continue;
+            }
+            return Ok(whole);
         }
     }
 
@@ -905,6 +919,115 @@ fn decode_tunnel_bytes(response: &TunnelResponse) -> Result<Vec<u8>, TunnelBytes
         return Ok(text.as_bytes().to_vec());
     }
     serde_json::to_vec(&response.body).map_err(TunnelBytesError::Json)
+}
+
+fn with_zstd_query(path: &str) -> String {
+    match path.split_once('?') {
+        Some((_, query)) if query.split('&').any(|pair| pair == "zstd=1") => path.to_owned(),
+        Some((_, "")) => format!("{path}zstd=1"),
+        Some(_) => format!("{path}&zstd=1"),
+        None => format!("{path}?zstd=1"),
+    }
+}
+
+struct BoundedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    limit_exceeded: bool,
+}
+
+impl BoundedWriter {
+    const fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+            limit_exceeded: false,
+        }
+    }
+}
+
+impl std::io::Write for BoundedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(buf.len()) > self.limit {
+            self.limit_exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "decompressed payload exceeds limit",
+            ));
+        }
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct StreamDecoder {
+    decoder: zstd::stream::write::Decoder<'static, BoundedWriter>,
+}
+
+impl std::fmt::Debug for StreamDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StreamDecoder")
+    }
+}
+
+impl StreamDecoder {
+    fn new() -> Result<Self, ExchangeError> {
+        let decoder = zstd::stream::write::Decoder::new(BoundedWriter::new(MAX_DECOMPRESSED_BYTES))
+            .map_err(ExchangeError::Decompress)?;
+        Ok(Self { decoder })
+    }
+
+    fn push(&mut self, chunk: &[u8], out: &mut VecDeque<Vec<u8>>) -> Result<(), ExchangeError> {
+        let write_result = self
+            .decoder
+            .write_all(chunk)
+            .and_then(|()| self.decoder.flush());
+        if self.decoder.get_ref().limit_exceeded {
+            return Err(ExchangeError::DecompressedTooLarge {
+                limit: MAX_DECOMPRESSED_BYTES,
+            });
+        }
+        write_result.map_err(ExchangeError::Decompress)?;
+        let buf = &mut self.decoder.get_mut().buf;
+        while buf.len() >= 4 {
+            let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+            if len > MAX_DECOMPRESSED_BYTES {
+                return Err(ExchangeError::DecompressedTooLarge {
+                    limit: MAX_DECOMPRESSED_BYTES,
+                });
+            }
+            if buf.len() < 4 + len {
+                return Err(ExchangeError::CorruptStreamFrame);
+            }
+            let message = buf[4..4 + len].to_vec();
+            buf.drain(..4 + len);
+            out.push_back(message);
+        }
+        if !buf.is_empty() {
+            return Err(ExchangeError::CorruptStreamFrame);
+        }
+        Ok(())
+    }
+}
+
+fn decompress_zstd(bytes: &[u8]) -> Result<Vec<u8>, ExchangeError> {
+    use std::io::Read as _;
+    let decoder = zstd::stream::read::Decoder::new(bytes).map_err(ExchangeError::Decompress)?;
+    let mut out = Vec::new();
+    decoder
+        .take((MAX_DECOMPRESSED_BYTES + 1) as u64)
+        .read_to_end(&mut out)
+        .map_err(ExchangeError::Decompress)?;
+    if out.len() > MAX_DECOMPRESSED_BYTES {
+        return Err(ExchangeError::DecompressedTooLarge {
+            limit: MAX_DECOMPRESSED_BYTES,
+        });
+    }
+    Ok(out)
 }
 
 fn request(method: &str, path: &str, body: Option<serde_json::Value>) -> TunnelRequest {

@@ -239,3 +239,70 @@ async fn a_slow_core_check_does_not_stall_other_channels() {
         .receive_handshake_message(&second)
         .expect("Forge keeps handshaking on other channels while Core is slow");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zstd_opt_in_compresses_unary_and_streaming_relay_frames() {
+    use std::io::Read as _;
+    let mut relay = StubRelay::admitted(PeerCheck::Answers).await;
+    let mut editor = relay.handshake(11, &ADMITTED_CLIENT).await;
+    let confirm = relay.noise(11).await;
+    editor
+        .receive_responder_confirm(&confirm, &public_key(&FORGE_SECRET))
+        .unwrap();
+
+    let send_req = |editor: &mut NoiseChannel, id: &str, method: &str, path: &str| {
+        let req = artisan_api::TunnelRequest {
+            id: id.into(),
+            method: method.into(),
+            path: path.into(),
+            body: None,
+        };
+        editor.seal(&serde_json::to_vec(&req).unwrap()).unwrap()
+    };
+
+    let sealed = send_req(&mut editor, "u1", "GET", "/state?compact=true&zstd=1");
+    relay.frame(FrameKind::Noise, 11, sealed).await;
+    let compressed = editor.receive_data(&relay.noise(11).await).unwrap();
+    assert_eq!(&compressed[..4], &[0x28, 0xB5, 0x2F, 0xFD]);
+    let mut plain = Vec::new();
+    zstd::stream::read::Decoder::new(compressed.as_slice())
+        .unwrap()
+        .read_to_end(&mut plain)
+        .unwrap();
+    assert!(compressed.len() < plain.len());
+    let response: artisan_api::TunnelResponse = serde_json::from_slice(&plain).unwrap();
+    assert_eq!((response.id.as_str(), response.status), ("u1", 200));
+
+    let sealed = send_req(
+        &mut editor,
+        "s1",
+        artisan_api::METHOD_SUBSCRIBE,
+        "/events?since=0&deltas=true&zstd=1",
+    );
+    relay.frame(FrameKind::Noise, 11, sealed).await;
+    let sub_ok: artisan_api::TunnelResponse =
+        serde_json::from_slice(&editor.receive_data(&relay.noise(11).await).unwrap()).unwrap();
+    assert_eq!((sub_ok.id.as_str(), sub_ok.status), ("s1", 200));
+
+    let mut dec = zstd::stream::write::Decoder::new(Vec::new()).unwrap();
+    let mut saw_hello = false;
+    for _ in 0..8 {
+        let stream_chunk = editor.receive_data(&relay.noise(11).await).unwrap();
+        assert_eq!(stream_chunk[0], STREAM_ZSTD_PREFIX);
+        dec.write_all(&stream_chunk[1..]).unwrap();
+        dec.flush().unwrap();
+        let buf = dec.get_mut();
+        while buf.len() >= 4 {
+            let frame_len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+            let event: serde_json::Value = serde_json::from_slice(&buf[4..4 + frame_len]).unwrap();
+            buf.drain(..4 + frame_len);
+            if event["$event"]["envelope"]["type"] == "hello" {
+                saw_hello = true;
+            }
+        }
+        if saw_hello {
+            break;
+        }
+    }
+    assert!(saw_hello, "streaming zstd relay delivered hello");
+}
