@@ -133,6 +133,7 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
         Event::Thread { thread } => thread.id != idle,
         Event::Item { item } => item.thread_id != idle,
         Event::Run { run } => run.thread_id != idle,
+        Event::RunUsage { thread_id, .. } => thread_id != &idle,
         Event::Hello { .. }
         | Event::Project { .. }
         | Event::ThreadRemoved { .. }

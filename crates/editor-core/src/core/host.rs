@@ -925,6 +925,7 @@ impl HostData {
             | Event::Project { .. }
             | Event::Thread { .. }
             | Event::ThreadRemoved { .. }
+            | Event::RunUsage { .. }
             | Event::Setting { .. }
             | Event::Live { .. }
             | Event::Suggestion { .. }
@@ -1657,6 +1658,22 @@ impl HostData {
                     self.ensure_thread(&thread_id);
                 }
                 events.push(HostEvent::ThreadChanged { thread_id });
+            }
+            Event::RunUsage {
+                id,
+                thread_id,
+                usage,
+            } => {
+                if let Some(run) = self.runs.get_mut(&thread_id)
+                    && run.id == id
+                    && seq.is_none_or(|seq| seq >= run.seq)
+                {
+                    run.usage = usage;
+                    if let Some(seq) = seq {
+                        run.seq = seq;
+                    }
+                    events.push(HostEvent::ThreadChanged { thread_id });
+                }
             }
             Event::Setting { key, value } => {
                 self.apply_setting(&key, value, seq);

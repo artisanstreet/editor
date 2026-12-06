@@ -3438,6 +3438,7 @@ fn previewed(fixture: &Fixture, target: &LiveTarget) -> String {
             | Event::ThreadRemoved { .. }
             | Event::Item { .. }
             | Event::Run { .. }
+            | Event::RunUsage { .. }
             | Event::ItemState { .. }
             | Event::Setting { .. }
             | Event::Live { .. }

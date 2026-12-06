@@ -1608,12 +1608,15 @@ async fn apply(
         }
         EngineEvent::Commands(commands) => hub.engines().set_commands(run.engine, commands),
         EngineEvent::Usage(usage) => {
-            run.usage = Usage {
+            let next = Usage {
                 context_used: usage.context_used.or(run.usage.context_used),
                 context_window: usage.context_window.or(run.usage.context_window),
                 ..usage
             };
-            *run = store.upsert_run(run.clone()).await?;
+            if next != run.usage {
+                run.usage = next;
+                *run = store.upsert_run(run.clone()).await?;
+            }
         }
         EngineEvent::Parked { live } => items.kept.extend(live),
         EngineEvent::InputAccepted { id } => {

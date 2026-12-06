@@ -66,15 +66,15 @@ pub use items::{
     ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError,
     ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
     SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
-    SpawnFailure, TakeContinueError, TranscriptPageError, TranscriptRowsError, TurnHoldersError,
-    UnparkError, UpsertItemError, ValidateAnswersError, WorkPageError,
+    SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRowsError,
+    TurnHoldersError, UnparkError, UpsertItemError, ValidateAnswersError, WorkPageError,
 };
 pub use pairing::{
     AddDeviceError, AddPairCodeError, AuthorizeError, CertificateError, Device, DeviceCertificate,
     PairCodeHash, PairCodeState, PairDeviceError, RevokeDeviceError, TouchDeviceError,
 };
 pub use progress::Progress;
-pub use read::{Carried, MAX_SEARCH_BYTES, ThreadsPageFailure, WAITING_ITEMS};
+pub use read::{Carried, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure, WAITING_ITEMS};
 pub use recall::{
     GrepCursor, GrepCursorError, GrepFailure, GrepField, GrepMatch, GrepPage, GrepQuery, Pacing,
     PrepareIndexError, RecallGrepError, RecallIndex, RecallKind, RecallScope, RecallSearchError,
