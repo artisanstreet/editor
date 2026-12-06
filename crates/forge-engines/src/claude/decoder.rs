@@ -116,6 +116,7 @@ pub(crate) struct ClaudeDecoder {
     replays: VecDeque<Replay>,
     title: Title,
     usage: Usage,
+    session_cost_usd: f64,
     limit_reached: Option<LimitReached>,
     result: TurnResult,
     turn: MainTurn,
@@ -555,6 +556,15 @@ impl ClaudeDecoder {
             TurnResult::Arrived(outcome) | TurnResult::Seen(outcome) => Some(outcome),
             TurnResult::Awaited => None,
         }
+    }
+
+    pub(crate) fn start_next_run(&mut self) {
+        self.said_since_work.clear();
+        self.usage = Usage {
+            context_used: self.usage.context_used,
+            context_window: self.usage.context_window,
+            ..Usage::default()
+        };
     }
 
     pub(crate) fn start_compaction(&mut self) -> Option<EngineEvent> {
@@ -1299,8 +1309,10 @@ impl ClaudeDecoder {
         self.usage.cache_read += count("cache_read_input_tokens");
         self.usage.cache_write =
             Some(self.usage.cache_write.unwrap_or_default() + count("cache_creation_input_tokens"));
-        if let Some(cost) = frame["total_cost_usd"].as_f64() {
-            self.usage.cost_usd = Some(self.usage.cost_usd.unwrap_or_default() + cost);
+        if let Some(session_cost) = frame["total_cost_usd"].as_f64() {
+            let turn_cost = (session_cost - self.session_cost_usd).max(0.0);
+            self.session_cost_usd = session_cost;
+            self.usage.cost_usd = Some(self.usage.cost_usd.unwrap_or_default() + turn_cost);
         }
         if let Some(window) = frame["modelUsage"].as_object().and_then(|models| {
             models

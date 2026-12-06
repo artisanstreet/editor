@@ -1,5 +1,5 @@
 ---
-source: crates/forge-engines/src/claude.rs
+source: crates/forge-engines/src/../tests/claude/unit.rs
 expression: "(events, outcome)"
 ---
 (
@@ -157,7 +157,7 @@ expression: "(events, outcome)"
                     1000000,
                 ),
                 cost_usd: Some(
-                    0.0031902500000000004,
+                    0.0029313000000000004,
                 ),
             },
         ),

@@ -350,6 +350,7 @@ async fn run_claude_code(
                 let parked = decoder
                     .take_outcome()
                     .expect("invariant: Claude parks only after the turn's result");
+                decoder.start_next_run();
                 let titled = decoder.titled();
                 io.emit(EngineEvent::Parked {
                     live: decoder.live_keys(),
