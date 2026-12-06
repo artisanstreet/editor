@@ -571,6 +571,34 @@ impl Conversation {
         ))
     }
 
+    #[must_use]
+    pub fn wants_skill_catalog(&self) -> Option<(&HostId, HostInstance)> {
+        let (host, _) = self.open.as_ref()?;
+        let instance = self.host_instance?;
+        let needs = self.view.as_ref().is_some_and(|view| {
+            view.items.values().any(|item| match &item.kind {
+                ItemKind::UserMessage {
+                    text: artisan_api::TextContent::Inline(text),
+                    ..
+                } => text.split_whitespace().any(|word| word.starts_with('$')),
+                ItemKind::UserMessage {
+                    text: artisan_api::TextContent::Stored(_),
+                    ..
+                } => true,
+                ItemKind::AssistantMessage { .. }
+                | ItemKind::Tool { .. }
+                | ItemKind::Agent { .. }
+                | ItemKind::Question { .. }
+                | ItemKind::Plan { .. }
+                | ItemKind::Image { .. }
+                | ItemKind::Compaction { .. }
+                | ItemKind::Notice { .. }
+                | ItemKind::Error { .. } => false,
+            })
+        });
+        needs.then_some((host, instance))
+    }
+
     pub(crate) fn work_idle(&self) -> bool {
         self.work_reading.is_none()
     }
@@ -1662,6 +1690,11 @@ impl Conversation {
                                 });
                             }
                             let (items, spans) = (page.items.len(), page.work.len());
+                            if let Some(host) =
+                                core.host_mut_if_instance(&origin.host, origin.instance)
+                            {
+                                host.adopt_runs(&page.runs);
+                            }
                             retire_echoes(core, &origin, &view.thread, &page.items);
                             let apply_started = Instant::now();
                             let effects = view.apply_page(fetch, page);
@@ -1710,6 +1743,11 @@ impl Conversation {
                     match result {
                         Ok(page) => {
                             self.load_error = None;
+                            if let Some(host) =
+                                core.host_mut_if_instance(&origin.host, origin.instance)
+                            {
+                                host.adopt_runs(&page.runs);
+                            }
                             retire_echoes(core, &origin, &view.thread, &page.items);
                             if view.apply_work(first, page) {
                                 self.rebuild(core);

@@ -1,6 +1,14 @@
 use crate::{EngineConfig, EngineId, ProjectId, RunId, Seq, ThreadId, Timestamp};
 use serde::{Deserialize, Serialize};
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if hands the field by reference"
+)]
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: ProjectId,
@@ -8,7 +16,7 @@ pub struct Project {
     pub name: String,
     pub seq: Seq,
     pub created_at: Timestamp,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
 }
 
@@ -16,22 +24,23 @@ pub struct Project {
 pub struct Thread {
     pub id: ThreadId,
     pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub config: EngineConfig,
     pub activity_seq: Seq,
     #[serde(default)]
     pub activity_at: Timestamp,
     pub read_seq: Seq,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marked_unread: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub settled_seq: Seq,
     pub seq: Seq,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_thread_id: Option<ThreadId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<crate::ItemId>,
@@ -197,14 +206,18 @@ struct RunWire {
     id: RunId,
     thread_id: ThreadId,
     engine: EngineId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
     input_cutoff: Seq,
     status: RunStatus,
     usage: Usage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     seq: Seq,
     started_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     ended_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation: Option<Continuation>,
@@ -306,12 +319,20 @@ impl RunStatus {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
+    #[serde(default)]
     pub input: u64,
+    #[serde(default)]
     pub output: u64,
+    #[serde(default)]
     pub reasoning: u64,
+    #[serde(default)]
     pub cache_read: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
 }

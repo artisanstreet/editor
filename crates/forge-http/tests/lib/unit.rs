@@ -2060,3 +2060,170 @@ async fn forge_rolls_back_a_newer_database_and_tells_editors_until_one_dismisses
     assert_eq!(dismissed.status(), 204);
     assert_eq!(state().await.database_rollback, None);
 }
+
+fn finished_run(
+    thread_id: &ThreadId,
+    outcome: artisan_api::RunOutcome,
+    session_id: &str,
+    context_used: Option<u64>,
+) -> artisan_api::Run {
+    artisan_api::Run {
+        id: artisan_api::RunId::new(),
+        thread_id: thread_id.clone(),
+        engine: EngineId::Claude,
+        model: Some("claude-opus".into()),
+        config: Some(EngineConfig::new(EngineId::Claude)),
+        input_cutoff: 0,
+        state: artisan_api::RunState::Finished {
+            outcome,
+            error: (outcome == artisan_api::RunOutcome::Failed).then(|| "failed".into()),
+            ended_at: 200,
+        },
+        usage: artisan_api::Usage {
+            context_used,
+            context_window: context_used.map(|_| 200_000),
+            ..artisan_api::Usage::default()
+        },
+        session_id: Some(session_id.into()),
+        seq: 0,
+        started_at: 100,
+        continuation: None,
+    }
+}
+
+async fn get_json<T: serde::de::DeserializeOwned>(editor: &Device, path: &str) -> T {
+    editor
+        .http
+        .get(editor.url(path))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn add_prompt(store: &Store, thread_id: &ThreadId, text: &str) {
+    store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: thread_id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: artisan_api::Status::Done,
+            kind: artisan_api::ItemKind::UserMessage {
+                text: text.into(),
+                images: Vec::new(),
+                steer: false,
+                from_agent: None,
+                sender: None,
+            },
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compact_queries_strip_done_runs_and_unused_run_fields_while_legacy_keeps_them() {
+    use artisan_api::{ItemsPage, RunOutcome, ThreadsPage};
+
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "compact-test").await;
+    let project_dir = tempfile::tempdir().unwrap();
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: project_dir.path().display().to_string(),
+            name: Some("compact".into()),
+        })
+        .await
+        .unwrap();
+    let make_thread = |title: &str| CreateThread {
+        id: ThreadId::new(),
+        project_id: project.id.clone(),
+        config: EngineConfig::new(EngineId::Claude),
+        title: Some(title.into()),
+        parent_thread_id: None,
+        spawned_by: None,
+    };
+    let done_thread = store.create_thread(make_thread("Done")).await.unwrap();
+    let failed_thread = store.create_thread(make_thread("Failed")).await.unwrap();
+    let done_run = store
+        .upsert_run(finished_run(
+            &done_thread.id,
+            RunOutcome::Done,
+            "sess-done",
+            Some(8_000),
+        ))
+        .await
+        .unwrap();
+    add_prompt(&store, &done_thread.id, "first prompt").await;
+    add_prompt(&store, &done_thread.id, "second prompt").await;
+    let failed_run = store
+        .upsert_run(finished_run(
+            &failed_thread.id,
+            RunOutcome::Failed,
+            "sess-failed",
+            None,
+        ))
+        .await
+        .unwrap();
+
+    let compact_state: State = get_json(&editor, "/state?compact=true").await;
+    assert!(!compact_state.runs.iter().any(|run| run.id == done_run.id));
+    let kept = compact_state
+        .runs
+        .iter()
+        .find(|run| run.id == failed_run.id)
+        .expect("active/failed run stays in compact state");
+    assert_eq!((&kept.session_id, &kept.config), (&None, &None));
+    assert!(
+        compact_state
+            .engines
+            .iter()
+            .flat_map(|engine| engine.models.iter())
+            .all(|model| model.evidence.is_empty())
+    );
+
+    let legacy_state: State = get_json(&editor, "/state").await;
+    let legacy_done = legacy_state
+        .runs
+        .iter()
+        .find(|run| run.id == done_run.id)
+        .expect("legacy state still carries done runs");
+    assert_eq!(legacy_done.session_id.as_deref(), Some("sess-done"));
+    assert!(legacy_done.config.is_some());
+
+    let compact_threads: ThreadsPage = get_json(&editor, "/threads?compact=true").await;
+    assert!(!compact_threads.runs.iter().any(|run| run.id == done_run.id));
+    let page_failed = compact_threads
+        .runs
+        .iter()
+        .find(|run| run.id == failed_run.id)
+        .expect("compact threads page keeps non-done runs");
+    assert_eq!(
+        (&page_failed.session_id, &page_failed.config),
+        (&None, &None)
+    );
+
+    let compact_transcript: ItemsPage = get_json(
+        &editor,
+        &format!(
+            "/threads/{}/transcript?compact=true&limit=1",
+            done_thread.id
+        ),
+    )
+    .await;
+    assert!(compact_transcript.more);
+    let transcript_run = compact_transcript
+        .runs
+        .iter()
+        .find(|run| run.id == done_run.id)
+        .expect("opening a thread supplies its latest done run");
+    assert_eq!(
+        (&transcript_run.session_id, &transcript_run.config),
+        (&None, &None)
+    );
+    assert_eq!(transcript_run.usage.context_used, Some(8_000));
+}

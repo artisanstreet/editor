@@ -21,13 +21,23 @@ pub struct NamedModel {
     pub name: String,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if hands the field by reference"
+)]
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub id: ItemId,
     pub thread_id: ThreadId,
     pub position: Seq,
     pub seq: Seq,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<ItemId>,
     pub status: Status,
     pub created_at: Timestamp,
@@ -66,9 +76,9 @@ impl Status {
 pub enum ItemKind {
     UserMessage {
         text: TextContent,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<BlobHash>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steer: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_agent: Option<ItemId>,
@@ -81,12 +91,17 @@ pub enum ItemKind {
     },
     Tool {
         tool: ToolKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<Output>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         approval: Option<Approval>,
     },
     Agent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         description: TextContent,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,8 +112,9 @@ pub enum ItemKind {
         context_used: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         background: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<TextContent>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
@@ -110,23 +126,29 @@ pub enum ItemKind {
     Question {
         blocking: bool,
         questions: Collection<Question>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<Collection<Option<QuestionAnswer>>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer_text: Option<TextContent>,
     },
     Plan {
         steps: Collection<PlanStep>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         proposal: Option<TextContent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         approval: Option<Approval>,
     },
     Image {
         blob: BlobHash,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         caption: Option<TextContent>,
     },
     Compaction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<TextContent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens_before: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens_after: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         switch: Option<ModelSwitch>,
@@ -138,7 +160,7 @@ pub enum ItemKind {
     Error {
         kind: ErrorKind,
         message: TextContent,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         retryable: bool,
     },
 }
@@ -157,6 +179,7 @@ pub enum ToolKind {
         recipient: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<ItemId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
         text: TextContent,
         #[serde(default, skip_serializing_if = "MessageDirection::is_sent")]
@@ -171,14 +194,16 @@ pub enum ToolKind {
     },
     Shell {
         command: TextContent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         background: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         watch: bool,
     },
     Read {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         range: Option<(u64, u64)>,
     },
     Edit {
@@ -186,6 +211,7 @@ pub enum ToolKind {
     },
     Search {
         pattern: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
         mode: SearchMode,
     },
@@ -198,20 +224,21 @@ pub enum ToolKind {
     Mcp {
         server: String,
         tool: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<TextContent>,
     },
     ViewImage {
         path: String,
     },
     Workflow {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<TextContent>,
     },
     Other {
         name: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<TextContent>,
     },
 }
@@ -256,6 +283,7 @@ pub enum SearchMode {
 pub struct FileChange {
     pub path: String,
     pub op: FileOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<TextContent>,
 }
 
@@ -271,7 +299,7 @@ pub enum FileOp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Output {
     pub text: TextContent,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_bytes: u64,
 }
 impl Output {
@@ -287,8 +315,10 @@ impl Output {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
     pub request: ApprovalRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<TextContent>,
     pub options: Vec<Decision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Decision>,
 }
 
@@ -297,6 +327,7 @@ pub struct Approval {
 pub enum ApprovalRequest {
     Command {
         command: TextContent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
     FileChange,
@@ -325,9 +356,10 @@ impl Decision {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
     pub text: TextContent,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub multi_select: bool,
     pub options: Collection<QuestionOption>,
 }
@@ -336,6 +368,7 @@ pub struct Question {
 pub struct QuestionOption {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<TextContent>,
 }
 

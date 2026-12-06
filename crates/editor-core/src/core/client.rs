@@ -262,7 +262,8 @@ impl ForgeClient {
 
     pub async fn state(&self) -> Result<State, CallError> {
         self.call_decoded(
-            self.request(reqwest::Method::GET, "/state"),
+            self.request(reqwest::Method::GET, "/state")
+                .query(&[("compact", "true")]),
             BodyLimit::ANSWER,
             None,
             |bytes| decode_state(&bytes),
@@ -280,7 +281,8 @@ impl ForgeClient {
                 reqwest::Method::GET,
                 &format!("/threads/{thread}/transcript"),
             )
-            .query(query),
+            .query(query)
+            .query(&[("compact", "true")]),
         )
         .await
     }
@@ -292,7 +294,8 @@ impl ForgeClient {
     ) -> Result<ItemsPage, CallError> {
         self.call(
             self.request(reqwest::Method::GET, &format!("/threads/{thread}/work"))
-                .query(query),
+                .query(query)
+                .query(&[("compact", "true")]),
         )
         .await
     }
@@ -308,7 +311,8 @@ impl ForgeClient {
                 reqwest::Method::GET,
                 &format!("/threads/{thread}/agents/{agent}/items"),
             )
-            .query(query),
+            .query(query)
+            .query(&[("compact", "true")]),
         )
         .await
     }
@@ -444,8 +448,12 @@ impl ForgeClient {
         &self,
         query: &artisan_api::ThreadsQuery,
     ) -> Result<artisan_api::ThreadsPage, CallError> {
-        self.call(self.request(reqwest::Method::GET, "/threads").query(query))
-            .await
+        self.call(
+            self.request(reqwest::Method::GET, "/threads")
+                .query(query)
+                .query(&[("compact", "true")]),
+        )
+        .await
     }
 
     pub async fn text_search(

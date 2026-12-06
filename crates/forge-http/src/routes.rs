@@ -204,7 +204,7 @@ fn compression() -> CompressionLayer<impl Predicate> {
     CompressionLayer::new()
         .quality(CompressionLevel::Fastest)
         .compress_when(
-            SizeAbove::new(1024)
+            SizeAbove::new(256)
                 .and(NotForContentType::IMAGES)
                 .and(NotForContentType::SSE)
                 .and(NotForContentType::GRPC),
@@ -733,12 +733,50 @@ async fn log_internal(request: Request, next: Next) -> Response {
 
 pub(crate) type Result<T> = std::result::Result<T, Failure>;
 
-async fn state(AppState(app): AppState<App>) -> Result<Json<State>> {
-    let snapshot = app.hub.store().state().await?;
-    let engines = EngineId::ALL
+#[derive(Default, Deserialize)]
+struct WireMode {
+    #[serde(default)]
+    compact: bool,
+}
+
+fn strip_wire_runs(runs: &mut [artisan_api::Run]) {
+    for run in runs {
+        run.session_id = None;
+        run.config = None;
+    }
+}
+
+fn strip_model_evidence(engines: &mut [EngineStatus]) {
+    for engine in engines {
+        if engine.models.iter().any(|model| !model.evidence.is_empty()) {
+            let models: Vec<_> = engine
+                .models
+                .iter()
+                .cloned()
+                .map(|mut model| {
+                    model.evidence = artisan_api::ModelEvidence::default();
+                    model
+                })
+                .collect();
+            engine.models = Arc::from(models);
+        }
+    }
+}
+
+async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Result<Json<State>> {
+    let mut snapshot = if wire.compact {
+        app.hub.store().state_compact().await?
+    } else {
+        app.hub.store().state().await?
+    };
+    let mut engines: Vec<_> = EngineId::ALL
         .into_iter()
         .map(|engine| app.hub.engines().status(engine))
         .collect();
+    if wire.compact {
+        strip_wire_runs(&mut snapshot.runs);
+        strip_model_evidence(&mut engines);
+    }
     let waiting = app.hub.store().items_awaiting_user().await?;
     let turn_holders = app.hub.store().items_holding_the_turn().await?;
     Ok(Json(State {
@@ -963,8 +1001,17 @@ async fn create_thread(
 async fn threads_page(
     AppState(app): AppState<App>,
     Query(query): Query<artisan_api::ThreadsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<artisan_api::ThreadsPage>> {
-    Ok(Json(app.hub.store().threads_page(query).await?))
+    let mut page = if wire.compact {
+        app.hub.store().threads_page_compact(query).await?
+    } else {
+        app.hub.store().threads_page(query).await?
+    };
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn thread(AppState(app): AppState<App>, Path(id): Path<ThreadId>) -> Result<Json<Thread>> {
@@ -1015,26 +1062,34 @@ async fn items(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<ItemsPage>> {
-    Ok(Json(
-        app.hub
-            .store()
-            .transcript_page(&ThreadId(id), None, query)
-            .await?,
-    ))
+    let mut page = app
+        .hub
+        .store()
+        .transcript_page(&ThreadId(id), None, query)
+        .await?;
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn transcript(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<ItemsPage>> {
-    Ok(Json(
-        app.hub
-            .store()
-            .transcript_rows(&ThreadId(id), query)
-            .await?,
-    ))
+    let mut page = app
+        .hub
+        .store()
+        .transcript_rows(&ThreadId(id), query)
+        .await?;
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn text_search(
@@ -1048,14 +1103,20 @@ async fn work(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<ItemsPage>> {
-    Ok(Json(app.hub.store().work_page(&ThreadId(id), query).await?))
+    let mut page = app.hub.store().work_page(&ThreadId(id), query).await?;
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn agent_items(
     AppState(app): AppState<App>,
     Path((thread, agent)): Path<(ThreadId, ItemId)>,
     Query(query): Query<ItemsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<ItemsPage>> {
     let owner = app
         .hub
@@ -1066,12 +1127,15 @@ async fn agent_items(
     if owner.thread_id != thread || !matches!(owner.kind, artisan_api::ItemKind::Agent { .. }) {
         return Err(Missing::AgentInThread { thread, agent }.into());
     }
-    Ok(Json(
-        app.hub
-            .store()
-            .transcript_page(&thread, Some(&agent), query)
-            .await?,
-    ))
+    let mut page = app
+        .hub
+        .store()
+        .transcript_page(&thread, Some(&agent), query)
+        .await?;
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn inspector(
