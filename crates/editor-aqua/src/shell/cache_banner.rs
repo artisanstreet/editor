@@ -14,7 +14,7 @@ pub const MIN_CONTEXT_TOKENS: u64 = 100_000;
 pub const DEFAULT_TTL_SECONDS: u64 = 3_600;
 
 const SURFACE: Surface = Surface::Callout(Tone::Warning);
-pub const BANNER_KEY: &str = "uncached-thread-banner";
+const BANNER_KEY: &str = "uncached-thread-banner";
 pub const NEW_THREAD_BUTTON_KEY: &str = "uncached-new-thread";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +141,7 @@ pub fn body(context_tokens: u64) -> String {
 }
 
 #[must_use]
-pub fn banner(
+pub(super) fn banner(
     theme: &ArtisanTheme,
     context_tokens: u64,
     on_new_thread: impl Fn() + 'static,

@@ -49,6 +49,7 @@ expression: "replay(\"subagent\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     13615,
                 ),
@@ -168,6 +169,7 @@ expression: "replay(\"subagent\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     13615,
                 ),
@@ -238,6 +240,7 @@ expression: "replay(\"subagent\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     22890,
                 ),
@@ -293,6 +296,7 @@ expression: "replay(\"subagent\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     23003,
                 ),
