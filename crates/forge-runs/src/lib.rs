@@ -377,11 +377,35 @@ impl Hub {
                     () = hub.inner.shutdown.cancelled() => break,
                     heard = news.recv() => match heard {
                         Some(heard) => hub.hear(heard).await,
-                        None => break,
+                        None => return,
                     },
                 }
             }
+            let residents_closed = hub.inner.residency.closed();
+            tokio::pin!(residents_closed);
+            loop {
+                tokio::select! {
+                    biased;
+                    heard = news.recv() => match heard {
+                        Some(heard) => hub.hear_while_stopping(heard).await,
+                        None => return,
+                    },
+                    () = &mut residents_closed => break,
+                }
+            }
+            while let Ok(heard) = news.try_recv() {
+                hub.hear_while_stopping(heard).await;
+            }
         });
+    }
+
+    async fn hear_while_stopping(&self, news: forge_engines::ResidentNews) {
+        match news {
+            forge_engines::ResidentNews::Woke { thread, .. } => {
+                tracing::debug!(%thread, "a parked session woke as Forge stops; it ends with Forge");
+            }
+            closed @ forge_engines::ResidentNews::Closed { .. } => self.hear(closed).await,
+        }
     }
 
     async fn hear(&self, news: forge_engines::ResidentNews) {
@@ -429,7 +453,7 @@ impl Hub {
         };
         if engine != Some(EngineId::Claude) {
             tracing::info!(%thread, ?engine, "a parked Claude session woke on a thread that no longer runs Claude; ending it");
-            claude.release(&thread);
+            claude.release(&thread, lodging);
             return;
         }
         if let Err(error) = self.store().request_wake(thread.clone()).await {

@@ -138,8 +138,8 @@ pub(super) async fn claim(thread: &ThreadId) -> Option<Held> {
     }
 }
 
-pub(super) fn release(thread: &ThreadId) {
-    residents().remove(thread);
+pub(super) fn release(thread: &ThreadId, lodging: Lodging) {
+    forget(thread, lodging);
 }
 
 pub(super) fn lodges(thread: &ThreadId, lodging: Lodging) -> bool {

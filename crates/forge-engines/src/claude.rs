@@ -108,8 +108,8 @@ impl Harness for ClaudeHarness {
         ))
     }
 
-    fn release(&self, thread: &ThreadId) {
-        resident::release(thread);
+    fn release(&self, thread: &ThreadId, lodging: crate::Lodging) {
+        resident::release(thread, lodging);
     }
 
     fn lodges(&self, thread: &ThreadId, lodging: crate::Lodging) -> bool {

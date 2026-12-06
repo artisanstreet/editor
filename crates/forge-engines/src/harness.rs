@@ -383,7 +383,7 @@ pub trait Harness: Send + Sync {
         Box::pin(async move { Outcome::failed(format!("{engine} never parks a session")) })
     }
 
-    fn release(&self, _thread: &ThreadId) {}
+    fn release(&self, _thread: &ThreadId, _lodging: Lodging) {}
 
     fn lodges(&self, _thread: &ThreadId, _lodging: Lodging) -> bool {
         false

@@ -31,8 +31,8 @@ impl Harness for FakeClaude {
         forge_engines::harness(EngineId::Claude).resume(self.dress(turn), io)
     }
 
-    fn release(&self, thread: &ThreadId) {
-        forge_engines::harness(EngineId::Claude).release(thread);
+    fn release(&self, thread: &ThreadId, lodging: forge_engines::Lodging) {
+        forge_engines::harness(EngineId::Claude).release(thread, lodging);
     }
 
     fn lodges(&self, thread: &ThreadId, lodging: forge_engines::Lodging) -> bool {
@@ -104,5 +104,36 @@ async fn a_background_job_ends_the_turn_and_its_report_arrives_in_a_run_of_its_o
         job.run_id.as_ref(),
         Some(&first.id),
         "the job stays in the turn that started it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_forge_settles_the_jobs_a_parked_session_carried() {
+    let gates = tempfile::tempdir().unwrap();
+    let job_gate = gates.path().join("job");
+    let gate = std::fs::File::create(&job_gate).unwrap();
+    gate.lock().unwrap();
+    let harness: Arc<dyn Harness> = Arc::new(FakeClaude { job_gate });
+    let fixture =
+        fixture_with_engine_harness(EngineId::Claude, Arc::new(move |_| Arc::clone(&harness)))
+            .await;
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("render them all"))
+        .await
+        .unwrap();
+    fixture.settled().await;
+    assert_eq!(
+        fixture.by_native("bash1").await.status,
+        Status::Running,
+        "the background job outlives the turn that started it"
+    );
+
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
+
+    assert_eq!(
+        fixture.by_native("bash1").await.status,
+        Status::Cancelled,
+        "the job ends with Forge instead of showing as running"
     );
 }
