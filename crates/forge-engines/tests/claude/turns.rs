@@ -337,3 +337,41 @@ fn a_long_run_keeps_only_a_bounded_record_of_settled_tools() {
         "a replayed call to a settled tool must not reopen it: {replayed:?}"
     );
 }
+
+fn reply_costing(decoder: &mut ClaudeDecoder, id: &str, output: u64, session_cost: f64) -> Usage {
+    feed(
+        decoder,
+        &json!({ "type": "assistant", "message": { "id": id, "stop_reason": "end_turn", "content": [{ "type": "text", "text": "Done." }] } }),
+    )
+    .unwrap();
+    let events = feed(
+        decoder,
+        &json!({ "type": "result", "subtype": "success", "total_cost_usd": session_cost, "usage": { "input_tokens": 3, "output_tokens": output } }),
+    )
+    .unwrap();
+    decoder.take_outcome().expect("a result ends the turn");
+    events
+        .into_iter()
+        .find_map(|event| {
+            if let EngineEvent::Usage(usage) = event {
+                Some(usage)
+            } else {
+                None
+            }
+        })
+        .expect("a result reports usage")
+}
+
+#[test]
+fn a_woken_run_reports_only_what_it_cost() {
+    let mut decoder = ClaudeDecoder::default();
+    let first = reply_costing(&mut decoder, "m1", 100, 1.5);
+    assert_eq!((first.output, first.cost_usd), (100, Some(1.5)));
+    decoder.start_next_run();
+    let woken = reply_costing(&mut decoder, "m2", 20, 1.75);
+    assert_eq!(
+        (woken.input, woken.output, woken.cost_usd),
+        (3, 20, Some(0.25)),
+        "the woken run reported the whole session's usage"
+    );
+}
