@@ -2,6 +2,7 @@ pub mod band;
 pub mod drawer;
 pub mod glass;
 
+use crate::ui::carved::Carve;
 use crate::ui::chrome::card::{Surfaces, outlined};
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
 use crate::ui::theme::{ArtisanTheme, Opacity};
@@ -131,11 +132,9 @@ impl Surface {
             | Self::Dialog
             | Self::Pill(_)
             | Self::Composer => Elevation::Overlay,
-            Self::Card | Self::Inset | Self::Code | Self::Bubble | Self::Media(Media::Frame) => {
-                Elevation::Rest
-            }
+            Self::Card | Self::Inset | Self::Bubble | Self::Media(Media::Frame) => Elevation::Rest,
             Self::Field => Elevation::Key,
-            Self::Media(Media::Thumb) | Self::Callout(_) => Elevation::Flat,
+            Self::Code | Self::Media(Media::Thumb) | Self::Callout(_) => Elevation::Flat,
         }
     }
 
@@ -206,9 +205,17 @@ impl Surface {
             Material::Recessed => {
                 outlined(surfaces.ink, surfaces.inner, radius, shadows, children).style(sized)
             }
-            Material::Sunken => {
-                outlined(surfaces.ink, theme.colors.frame, radius, shadows, children).style(sized)
-            }
+            Material::Sunken => shell()
+                .style(
+                    frame(theme)
+                        .shadows(Carve::of(theme).inset())
+                        .flex_grow(1.0)
+                        .min_width(Length::Px(0.0))
+                        .min_height(Length::Px(0.0)),
+                )
+                .children(children)
+                .build()
+                .style(sized),
             Material::Filled | Material::Key => {
                 outlined(surfaces.ink, surfaces.bg, radius, shadows, children).style(sized)
             }
