@@ -2,7 +2,7 @@ use crate::events;
 use crate::repository::{Icon, IconSource};
 use artisan_api::{
     Answer, ApiError, BlobHash, BlobRef, ContentId, CreateProject, CreateThread, DirEntry,
-    DirListing, EngineId, EngineStatus, ErrorCode, Item, ItemId, ItemsPage, ItemsQuery,
+    DirListing, EngineId, EngineStatus, ErrorCode, ImageSize, Item, ItemId, ItemsPage, ItemsQuery,
     PairRequest, PairResponse, Project, ProjectId, SendMessage, State, Thread, ThreadId,
     UpdateThread,
 };
@@ -15,6 +15,7 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use forge_runs::Hub;
 use forge_runs::failure as wire;
+use forge_store::ImageVariant;
 use serde::Deserialize;
 use sha2::Digest as _;
 use std::path::PathBuf;
@@ -597,6 +598,8 @@ route_errors! {
     ReadBlob(ReadBlobError) => internal,
     ReceiveBlob(ReceiveBlobError) => |_| artisan_api::Failure::Resource(artisan_api::ResourceFailure::UploadInterrupted),
     ReadResource(ReadResourceError) => |error| error.source.wire(&error.path),
+    BlobVariant(forge_store::BlobVariantError) => internal,
+    ImageVariant(forge_store::ImageVariantError) => internal,
     Authorize(forge_store::AuthorizeError) => internal,
     AwaitingItems(forge_store::AwaitingItemsError) => internal,
     TurnHolders(forge_store::TurnHoldersError) => internal,
@@ -1271,13 +1274,19 @@ struct ResourceQuery {
     #[serde(default)]
     from_home: bool,
     item: Option<ItemId>,
+    edge: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct BlobQuery {
+    edge: Option<u32>,
 }
 
 async fn resource(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
     Query(query): Query<ResourceQuery>,
-) -> Result<Bytes> {
+) -> Result<Response> {
     use forge_runs::resources::Written;
     let thread = app
         .hub
@@ -1289,17 +1298,29 @@ async fn resource(
         path: query.path,
         from_home: query.from_home,
     };
-    app.hub
+    let bytes = match app
+        .hub
         .read_resource(&thread, query.item.as_ref(), &written)
         .await
-        .map(Bytes::from)
-        .map_err(|source| {
-            ReadResourceError {
+    {
+        Ok(bytes) => bytes,
+        Err(source) => {
+            return Err(ReadResourceError {
                 path: written.path,
                 source,
             }
-            .into()
-        })
+            .into());
+        }
+    };
+    match ImageSize::requested(query.edge) {
+        ImageSize::Original => Ok(Bytes::from(bytes).into_response()),
+        ImageSize::Fit(edge) => match app.hub.store().image_variant(bytes, edge).await? {
+            ImageVariant::Original(bytes) => Ok(Bytes::from(bytes).into_response()),
+            ImageVariant::Webp(bytes) => {
+                Ok(([(header::CONTENT_TYPE, "image/webp")], bytes).into_response())
+            }
+        },
+    }
 }
 
 async fn send_message(
@@ -1480,14 +1501,26 @@ async fn put_blob(AppState(app): AppState<App>, body: axum::body::Body) -> Resul
     Ok(Json(upload.put(bytes.to_vec()).await?))
 }
 
-async fn get_blob(AppState(app): AppState<App>, Path(hash): Path<String>) -> Result<Response> {
+async fn get_blob(
+    AppState(app): AppState<App>,
+    Path(hash): Path<String>,
+    Query(query): Query<BlobQuery>,
+) -> Result<Response> {
     let hash = BlobHash(hash);
-    let Some(path) = app.hub.store().blob_path(&hash) else {
-        return Err(Missing::Blob(hash).into());
-    };
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(bytes) => bytes,
-        Err(source) => return Err(ReadBlobError { hash, path, source }.into()),
+    let bytes = match ImageSize::requested(query.edge) {
+        ImageSize::Original => {
+            let Some(path) = app.hub.store().blob_path(&hash) else {
+                return Err(Missing::Blob(hash).into());
+            };
+            match tokio::fs::read(&path).await {
+                Ok(bytes) => bytes,
+                Err(source) => return Err(ReadBlobError { hash, path, source }.into()),
+            }
+        }
+        ImageSize::Fit(edge) => match app.hub.store().blob_variant(&hash, edge).await? {
+            Some(ImageVariant::Original(bytes) | ImageVariant::Webp(bytes)) => bytes,
+            None => return Err(Missing::Blob(hash).into()),
+        },
     };
     Ok((
         [

@@ -26,6 +26,7 @@ mod source_index;
 mod sources;
 mod text_search;
 mod threads;
+mod variants;
 mod work_spans;
 mod writer;
 
@@ -111,6 +112,9 @@ pub use threads::{
     ReplaceTitleFailure, STATE_BYTES, SettleThreadError, StateError, ThreadIdsError,
     ThreadTitlesError, ThreadsPageError, UpdateThreadError, UpsertRunError, WorkingAgentsError,
 };
+pub use variants::{
+    BlobVariantError, CollectVariantsError, ImageVariant, ImageVariantError, VariantFailure,
+};
 pub use writer::{
     InputFailure, MAX_CONFIG_BYTES, MAX_MESSAGE_TEXT_BYTES, MAX_TITLE_BYTES, SETTINGS_BYTES,
     UpdateThreadFailure, WriteFailure,
@@ -135,6 +139,7 @@ const WRITE_QUEUE_CAPACITY: usize = 256;
 const WRITE_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const SMALL_WRITE_BYTES: usize = 4 * 1024;
 const BLOB_UPLOADS: usize = 4;
+const VARIANT_SLOTS: usize = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub const CONTINUE_AFTER_RESTART_KEY: &str = "continue_after_restart";
 pub const MAX_RESTART_CONTINUATIONS: usize = 3;
@@ -321,6 +326,8 @@ struct Inner {
     clock: artisan_api::WallClock,
     blob_dir: PathBuf,
     resource_dir: PathBuf,
+    variant_dir: PathBuf,
+    variant_slots: Arc<Semaphore>,
     blob_lock: Arc<tokio::sync::Mutex<()>>,
     blob_uploads: Arc<Semaphore>,
     _threads: Threads,
@@ -861,6 +868,7 @@ impl Store {
         opening: Opening,
         environment: Environment,
     ) -> Result<Self, OpenStoreError> {
+        let variant_dir = resource_dir.with_file_name("variants");
         let upgrading = schema::Upgrade::of(&environment);
         let recall_pacing = environment.recall.clone();
         let Environment {
@@ -955,6 +963,8 @@ impl Store {
                 clock,
                 blob_dir,
                 resource_dir,
+                variant_dir,
+                variant_slots: Arc::new(Semaphore::new(VARIANT_SLOTS)),
                 blob_lock: Arc::new(tokio::sync::Mutex::new(())),
                 blob_uploads: Arc::new(Semaphore::new(BLOB_UPLOADS)),
                 _threads: threads,

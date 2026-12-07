@@ -1,6 +1,7 @@
 use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync::Arc};
 
 use aqua::images::{ImageAssets, ImageHandle, ImageStatus};
+use artisan_api::ImageSize;
 use tokio::task::AbortHandle;
 
 use super::{
@@ -47,15 +48,37 @@ impl ImageError {
 pub struct ImageLoader;
 
 impl ResourceLoader for ImageLoader {
-    type Source = Owned<Parsed>;
+    type Source = Owned<ImageKey>;
     type Output = Result<ImageHandle, ImageError>;
 }
 
-pub(crate) fn cache_key(fetcher: &MediaFetcher, source: &MediaSource, part: &str) -> Owned<Parsed> {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageKey {
+    parsed: Parsed,
+    size: ImageSize,
+}
+
+pub(crate) fn sized_by_forge(source: &MediaSource) -> bool {
+    matches!(source.parsed(), Parsed::File { .. })
+}
+
+pub(crate) fn cache_key(
+    fetcher: &MediaFetcher,
+    source: &MediaSource,
+    part: &str,
+    size: ImageSize,
+) -> Owned<ImageKey> {
     let immutable = matches!(source.parsed(), Parsed::Data(_));
     Owned::new(
         fetcher.asset_owner(part, immutable),
-        source.parsed().clone(),
+        ImageKey {
+            parsed: source.parsed().clone(),
+            size: if sized_by_forge(source) {
+                size
+            } else {
+                ImageSize::Original
+            },
+        },
     )
 }
 
@@ -72,7 +95,7 @@ enum Phase {
 struct Job {
     owners: Vec<Arc<[u64]>>,
     cache_id: u64,
-    key: Owned<Parsed>,
+    key: Owned<ImageKey>,
     ticket: LoadTicket<ImageLoader>,
     abort: AbortHandle,
     phase: Phase,
@@ -135,6 +158,7 @@ impl Images {
         fetcher: &MediaFetcher,
         source: &MediaSource,
         part: &str,
+        size: ImageSize,
         waiter: u64,
         wake: aqua::mailbox::Wake,
     ) -> Option<Result<ImageHandle, ImageError>> {
@@ -142,7 +166,7 @@ impl Images {
         if fetcher.waits_for_consent(source) {
             return Some(Err(ImageError::NeedsConsent));
         }
-        let key = cache_key(fetcher, source, part);
+        let key = cache_key(fetcher, source, part, size);
         let source_bytes = match source.parsed() {
             Parsed::Data(payload) => payload.bytes.len(),
             Parsed::Url(_) | Parsed::File { .. } | Parsed::Invalid => source.raw().len(),
@@ -175,13 +199,18 @@ impl Images {
                 let sender = state.delivery.sender();
                 let source = source.clone();
                 let provider = fetcher.provider();
+                let size = key.source.size;
                 let task = runtime::runtime().spawn(async move {
                     let scope = provider.scope().to_owned();
                     let transport =
                         MediaFetcher::new(scope, move |request| provider.fetch(request));
-                    let result =
-                        source::load_image_bytes(&source, Some(&transport), &media_http::client())
-                            .await;
+                    let result = source::load_image_bytes(
+                        &source,
+                        Some(&transport),
+                        &media_http::client(),
+                        size,
+                    )
+                    .await;
                     sender.offer(Completion { id, result }).await;
                 });
                 let abort = task.abort_handle();

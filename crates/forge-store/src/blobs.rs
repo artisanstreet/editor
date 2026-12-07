@@ -105,7 +105,7 @@ const WEBP_QUALITY: f32 = 85.0;
 
 const EXTENSION: &str = "webp";
 
-fn path(dir: &Path, hash: &BlobHash) -> Option<PathBuf> {
+pub(crate) fn path(dir: &Path, hash: &BlobHash) -> Option<PathBuf> {
     hash.is_valid().then(|| {
         dir.join(hash.as_str().split_at(2).0)
             .join(hash.as_str())

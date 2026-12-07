@@ -1,13 +1,7 @@
 use super::*;
 use editor_core::{ForgeClient, HostConfig, HostKind};
 
-fn fixture() -> (
-    tempfile::TempDir,
-    Core,
-    HostConfig,
-    aqua::images::ImageAssets,
-    Preview,
-) {
+fn connected() -> (tempfile::TempDir, Core, HostConfig) {
     let directory = tempfile::tempdir().expect("temp dir");
     let mut core = test_support::editor::core::test_core(directory.path());
     let config = HostConfig {
@@ -24,6 +18,17 @@ fn fixture() -> (
     )
     .expect("client");
     test_support::editor::core::connect_client(&mut core, &config, client);
+    (directory, core, config)
+}
+
+fn fixture() -> (
+    tempfile::TempDir,
+    Core,
+    HostConfig,
+    aqua::images::ImageAssets,
+    Preview,
+) {
+    let (directory, core, config) = connected();
     let instance = core.host(&config.id).expect("host").instance();
     let assets = aqua::images::ImageAssets::default();
     let image = assets
@@ -225,7 +230,7 @@ fn open_request_retains_the_opener_and_rejects_invalid_gallery_index() {
         fetcher: fetcher.clone(),
         sources: sources.clone(),
         index: 1,
-        image: preview.image.as_ref().unwrap().clone(),
+        image: preview.picture.image().unwrap().clone(),
         opener_key: "row-42-image-1".into(),
     };
     let opened = Preview::from_request(
@@ -349,7 +354,7 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
 fn ready_only_preview_retains_image_and_ignores_gallery_navigation() {
     let (_directory, core, config, assets, gallery) = fixture();
     let instance = core.host(&config.id).unwrap().instance();
-    let image = gallery.image.as_ref().unwrap().clone();
+    let image = gallery.picture.image().unwrap().clone();
     let weak = image.downgrade();
     let now = Instant::now();
     let mut preview =
@@ -369,7 +374,7 @@ fn ready_only_preview_retains_image_and_ignores_gallery_navigation() {
         false
     ));
     assert!(!preview.refresh(&core));
-    assert!(matches!(preview.content, Content::ReadyOnly));
+    assert!(matches!(preview.content, Content::Local));
     assert!(preview.dispatch(11, Action::Close, &core, now, true));
     assert!(preview.finished(now, true));
     drop(preview);
@@ -385,7 +390,7 @@ fn ready_only_preview_rejects_replaced_host_and_stale_actions() {
         11,
         config.id.clone(),
         instance,
-        gallery.image.as_ref().unwrap().clone(),
+        gallery.picture.image().unwrap().clone(),
         "attachment-1".into(),
         Instant::now(),
     );
@@ -417,7 +422,7 @@ fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
     };
     let loader = loader.clone();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while preview.failure.is_none() {
+    while preview.picture.failure().is_none() {
         loader.drain(&assets);
         preview.refresh(&core);
         assert!(Instant::now() < deadline, "the missing file fails in time");
@@ -467,4 +472,108 @@ fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
     assert!(preview.dispatch(7, Action::Retry, &core, now, true));
     let (_app, said) = texts(&preview, &actions);
     assert!(said.iter().any(|text| text == "Loading image…"));
+}
+
+#[test]
+fn the_viewer_shows_the_inline_copy_then_swaps_in_the_original_it_alone_holds() {
+    use crate::ui::media::source::MediaRequest;
+    use std::sync::{Arc, Mutex};
+    let (_directory, core, config) = connected();
+    let instance = core.host(&config.id).expect("host").instance();
+    let assets = aqua::images::ImageAssets::default();
+    let png = |width: u32| -> Arc<[u8]> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(width, 1)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("the PNG encodes");
+        bytes.into_inner().into()
+    };
+    let requests = Arc::new(Mutex::new(Vec::<MediaRequest>::new()));
+    let seen = Arc::clone(&requests);
+    let fetcher = MediaFetcher::new("preview", move |request| {
+        let bytes = match request.size {
+            ImageSize::Original => png(3),
+            ImageSize::Fit(_) => png(1),
+        };
+        seen.lock().expect("requests").push(request);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[42], 1);
+    let loader = Images::new();
+    let source: MediaSource = "shot.png".to_owned().into();
+    let inline_size = ImageSize::Fit(artisan_api::Edge::fit(700));
+    let wake: aqua::mailbox::Wake = Arc::new(|| {});
+    let inline = test_support::wait::wait_for(
+        "the inline copy to decode",
+        test_support::wait::LIVENESS,
+        || {
+            loader.drain(&assets);
+            match loader.request(
+                &fetcher,
+                &source,
+                "image-0",
+                inline_size,
+                1,
+                Arc::clone(&wake),
+            ) {
+                Some(Ok(image))
+                    if matches!(image.status(), aqua::images::ImageStatus::Ready { .. }) =>
+                {
+                    Some(image)
+                }
+                Some(Err(error)) => panic!("the inline copy failed: {error:?}"),
+                Some(Ok(_)) | None => None,
+            }
+        },
+    );
+    let mut preview = Preview::new(
+        7,
+        config.id,
+        instance,
+        fetcher,
+        loader.clone(),
+        vec![source],
+        0,
+        inline.clone(),
+        Instant::now(),
+    )
+    .expect("preview");
+    assert!(
+        matches!(&preview.picture, Picture::Upgrading(shown) if shown.id() == inline.id()),
+        "the viewer did not open on the inline copy"
+    );
+    let original = test_support::wait::wait_for(
+        "the original to replace the inline copy",
+        test_support::wait::LIVENESS,
+        || {
+            loader.drain(&assets);
+            preview.refresh(&core);
+            match &preview.picture {
+                Picture::Settled(original) => Some(original.clone()),
+                Picture::Loading | Picture::Upgrading(_) | Picture::Failed(_) => None,
+            }
+        },
+    );
+    assert!(matches!(
+        original.status(),
+        aqua::images::ImageStatus::Ready { width: 3, .. }
+    ));
+    let sizes: Vec<ImageSize> = requests
+        .lock()
+        .expect("requests")
+        .iter()
+        .map(|request| request.size)
+        .collect();
+    assert_eq!(sizes, vec![inline_size, ImageSize::Original]);
+    let kept = original.downgrade();
+    drop(original);
+    drop(preview);
+    assert!(
+        kept.upgrade().is_none(),
+        "the full-size image outlived the viewer"
+    );
+    assert!(matches!(
+        inline.status(),
+        aqua::images::ImageStatus::Ready { width: 1, .. }
+    ));
 }
