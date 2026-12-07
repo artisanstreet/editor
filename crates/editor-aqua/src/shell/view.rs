@@ -118,22 +118,22 @@ fn measured_composer(
     let above_composer = parts.above.take();
     let shift = parts.shift;
     let owner = workspace.composer.as_ref().ok_or(BuildError::NoComposer)?;
-    let (host_id, instance, placeholder) = {
-        let mut composer = owner.controller.borrow_mut();
+    let (host_id, instance) = {
+        let composer = owner.controller.borrow();
+        (composer.target.host().clone(), composer.host_instance())
+    };
+    let host = instance
+        .and_then(|instance| core.host_if_instance(&host_id, instance))
+        .ok_or(BuildError::ComposerHostGone { host: host_id })?;
+    let placeholder = {
+        let composer = owner.controller.borrow();
         let question = workspace
             .conversation
             .question_pages
             .current_question(&composer.questionnaire)
             .cloned();
-        (
-            composer.target.host().clone(),
-            composer.host_instance(),
-            composer.placeholder(question.as_ref()),
-        )
+        composer.placeholder(host, question.as_ref())
     };
-    let host = instance
-        .and_then(|instance| core.host_if_instance(&host_id, instance))
-        .ok_or(BuildError::ComposerHostGone { host: host_id })?;
     let card = match crate::shell::lost::read_only_note(theme, host) {
         Some(note) => note,
         None => owner.surface(

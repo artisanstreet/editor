@@ -153,8 +153,6 @@ pub struct Composer {
     held_images: Vec<(Source, String)>,
     pub files: Vec<DraftFile>,
     next_file_key: u64,
-    placeholder_generation: u64,
-    placeholder_was_visible: bool,
     pub file_shake: Option<(u64, std::time::Instant)>,
     pub(crate) cleared: Option<std::time::Instant>,
     parked: Vec<DraftBody>,
@@ -224,8 +222,6 @@ impl Composer {
             held_images: Vec::new(),
             files: Vec::new(),
             next_file_key: 0,
-            placeholder_generation: 0,
-            placeholder_was_visible: false,
             file_shake: None,
             cleared: None,
             parked: Vec::new(),
@@ -1220,23 +1216,26 @@ impl Composer {
         })
     }
 
-    pub fn placeholder(&mut self, question: Option<&artisan_api::Question>) -> &'static str {
-        let visible = self.editor.borrow().text().trim().is_empty()
-            && self.files.is_empty()
-            && self
-                .attachments
-                .as_ref()
-                .is_none_or(|items| items.items.is_empty());
-        let answer = self.questionnaire.writing_answer().then(|| match question {
-            None => "Loading question…",
-            Some(question) if question.options.is_empty() => "Type your answer, then press Enter",
-            Some(_) => "Pick an answer above, or type your own",
-        });
-        if answer.is_none() && visible && !self.placeholder_was_visible {
-            self.placeholder_generation = self.placeholder_generation.wrapping_add(1);
+    pub fn placeholder(
+        &self,
+        host: &HostData,
+        question: Option<&artisan_api::Question>,
+    ) -> &'static str {
+        match (&self.target, self.questionnaire.writing_answer(), question) {
+            (_, true, None) => "Loading question…",
+            (_, true, Some(question)) if question.options.is_empty() => {
+                "Type your answer, then press Enter"
+            }
+            (_, true, Some(_)) => "Pick an answer above, or type your own",
+            (ComposerTarget::NewThread { .. }, false, _) => "What should we work on?",
+            (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
+                "Interrupt and steer"
+            }
+            (ComposerTarget::Thread { thread, .. }, false, _) if host.is_working(thread) => {
+                "Steer the run"
+            }
+            (ComposerTarget::Thread { .. }, false, _) => "Reply",
         }
-        self.placeholder_was_visible = visible && !self.questionnaire.writing_answer();
-        answer.unwrap_or_else(|| super::placeholder::phrase(self.placeholder_generation))
     }
 
     fn blocked(&self, host: &HostData) -> Option<&'static str> {
