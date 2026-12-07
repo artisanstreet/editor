@@ -1,6 +1,7 @@
-use super::{Item, ItemKind, TextSection, ThreadView, fold};
+use super::{Item, ItemKind, Row, TextSection, ThreadView, expanded, fold};
 use artisan_api::{
-    ContentId, ContentRef, ItemId, Run, RunId, RunStatus, Status, TextContent, ThreadId,
+    ContentId, ContentRef, Continuation, EngineId, ErrorKind, ItemId, Run, RunId, RunOutcome,
+    RunState, RunStatus, Sender, Status, TextContent, ThreadId, ToolKind, WorkSpan,
 };
 
 fn agent(name: &str, description: TextContent, prompt: Option<TextContent>) -> Item {
@@ -126,11 +127,11 @@ fn a_resumed_agent_shows_its_status_until_it_reports_again() {
     };
     assert!(matches!(
         tail(Status::Running).as_slice(),
-        [super::Row::AgentStatus(_, None)]
+        [Row::AgentStatus(_, None)]
     ));
     assert!(matches!(
         tail(Status::Done).as_slice(),
-        [super::Row::AgentResult(_)]
+        [Row::AgentResult(_)]
     ));
 }
 
@@ -184,27 +185,13 @@ fn the_status_line_names_what_runs_in_the_foreground() {
 }
 
 fn run(id: &str, status: RunStatus, started_at: artisan_api::Timestamp, carried: bool) -> Run {
-    Run {
-        config: None,
-        id: RunId(id.into()),
-        thread_id: ThreadId("thread".into()),
-        engine: artisan_api::EngineId::Claude,
-        model: None,
-        input_cutoff: 0,
-        state: artisan_api::RunOutcome::of(status).map_or(
-            artisan_api::RunState::Running,
-            |outcome| artisan_api::RunState::Finished {
-                outcome,
-                error: None,
-                ended_at: started_at,
-            },
-        ),
-        usage: artisan_api::Usage::default(),
-        session_id: None,
-        seq: 1,
+    run_with(
+        id,
+        status,
         started_at,
-        continuation: carried.then_some(artisan_api::Continuation::Restart),
-    }
+        started_at,
+        carried.then_some(Continuation::Restart),
+    )
 }
 
 fn reply_in(run: &str, position: u64) -> Item {
@@ -272,24 +259,490 @@ fn the_latest_of_two_same_millisecond_continuations_sets_the_turn_status() {
     }
 }
 
-#[test]
-fn a_finished_turn_ends_the_continuation_chain() {
-    let view = thread_with(vec![
-        run("run-a", RunStatus::Cancelled, 1_000, false),
-        run("run-b", RunStatus::Cancelled, 2_000, true),
-        run("run-c", RunStatus::Done, 3_000, true),
-        run("run-d", RunStatus::Running, 4_000, true),
-    ]);
-    let turns = super::Turns::new(&view, None);
-    for (id, root) in [
-        ("run-a", "run-a"),
-        ("run-b", "run-a"),
-        ("run-c", "run-a"),
-        ("run-d", "run-d"),
-    ] {
-        let id = RunId(id.into());
-        assert_eq!(turns.of(&id), RunId(root.into()), "{id}");
+fn run_with(
+    id: &str,
+    status: RunStatus,
+    started_at: artisan_api::Timestamp,
+    ended_at: artisan_api::Timestamp,
+    continuation: Option<Continuation>,
+) -> Run {
+    Run {
+        config: None,
+        id: RunId(id.into()),
+        thread_id: ThreadId("thread".into()),
+        engine: EngineId::Claude,
+        model: None,
+        input_cutoff: 0,
+        state: RunOutcome::of(status).map_or(RunState::Running, |outcome| RunState::Finished {
+            outcome,
+            error: None,
+            ended_at,
+        }),
+        usage: artisan_api::Usage::default(),
+        session_id: None,
+        seq: 1,
+        started_at,
+        continuation,
     }
+}
+
+fn tool_in(run: &str, position: u64, status: Status) -> Item {
+    Item {
+        id: ItemId(format!("tool-{position}")),
+        status,
+        kind: ItemKind::Tool {
+            tool: ToolKind::Shell {
+                command: "git log".into(),
+                cwd: None,
+                background: false,
+                watch: false,
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+        ..reply_in(run, position)
+    }
+}
+
+fn row_shape(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match row {
+            Row::Work {
+                run: Some(run),
+                segment,
+                ..
+            } => format!("work {run}#{segment}"),
+            Row::WorkHeader(run) => format!("header {run}"),
+            Row::Chain { ids, .. } => format!("chain {}", ids.first()),
+            Row::EarlierWork { first, .. } => format!("earlier {first}"),
+            Row::Status(run) => format!("status {run}"),
+            other @ (Row::Projected { .. }
+            | Row::Work { run: None, .. }
+            | Row::WorkEntry { .. }
+            | Row::Text { .. }
+            | Row::Prompt(_)
+            | Row::Compaction(_)
+            | Row::Image(_)
+            | Row::Gap
+            | Row::AgentResult(_)
+            | Row::AgentStatus(..)) => other.anchor().map_or("-", |id| id.as_str()).to_owned(),
+        })
+        .collect()
+}
+
+fn report_in(run: &str, position: u64) -> Item {
+    Item {
+        id: ItemId(format!("report-{position}")),
+        kind: ItemKind::UserMessage {
+            text: "Agent finished".into(),
+            images: Vec::new(),
+            steer: false,
+            from_agent: Some(ItemId("agent-1".into())),
+            sender: None,
+        },
+        ..reply_in(run, position)
+    }
+}
+
+fn peer_message_in(run: &str, position: u64) -> Item {
+    Item {
+        id: ItemId(format!("peer-{position}")),
+        kind: ItemKind::UserMessage {
+            text: "Coordination update".into(),
+            images: Vec::new(),
+            steer: false,
+            from_agent: None,
+            sender: Some(Sender {
+                thread: ThreadId("peer-thread".into()),
+                engine: EngineId::Claude,
+                title: Some("Peer".into()),
+            }),
+        },
+        ..reply_in(run, position)
+    }
+}
+
+fn expanded_rows(view: &ThreadView, latest: Option<&Run>) -> Vec<Row> {
+    let folded = fold(view, latest, None);
+    expanded(view, folded.rows, &folded.runs)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "multi-run fold scenario")]
+fn non_user_followup_runs_share_one_header_from_the_opening_message() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let items = [
+        prompt_in("run-a", 1),
+        tool_in("run-a", 2, Status::Done),
+        reply_in("run-a", 3),
+        tool_in("run-b", 4, Status::Done),
+        reply_in("run-b", 5),
+        report_in("run-c", 6),
+        tool_in("run-c", 7, Status::Done),
+        reply_in("run-c", 8),
+        peer_message_in("run-d", 9),
+        tool_in("run-d", 10, Status::Done),
+        reply_in("run-d", 11),
+        tool_in("run-f", 12, Status::Done),
+        reply_in("run-f", 13),
+        prompt_in("run-g", 14),
+        tool_in("run-g", 15, Status::Done),
+        reply_in("run-g", 16),
+    ];
+    for item in items {
+        assert!(view.apply_item(item, None));
+    }
+    let runs = [
+        run_with("run-a", RunStatus::Done, 1_000, 11_000, None),
+        run_with(
+            "run-b",
+            RunStatus::Done,
+            60_000,
+            77_000,
+            Some(Continuation::Background),
+        ),
+        run_with("run-c", RunStatus::Done, 120_000, 141_000, None),
+        run_with("run-d", RunStatus::Done, 180_000, 191_000, None),
+        run_with(
+            "run-e",
+            RunStatus::Failed,
+            200_000,
+            201_000,
+            Some(Continuation::Background),
+        ),
+        run_with(
+            "run-f",
+            RunStatus::Done,
+            240_000,
+            250_000,
+            Some(Continuation::UsageLimit),
+        ),
+        run_with("run-g", RunStatus::Done, 300_000, 310_000, None),
+    ];
+    for run in runs {
+        view.remember_run(run);
+    }
+
+    let folded = fold(&view, None, None);
+    for id in ["run-a", "run-b", "run-c", "run-d", "run-e", "run-f"] {
+        assert_eq!(
+            folded.turns.of(&RunId(id.into())),
+            RunId("run-a".into()),
+            "{id} should stay inside the user's opening turn"
+        );
+    }
+    assert_eq!(
+        folded.turns.of(&RunId("run-g".into())),
+        RunId("run-g".into()),
+        "a new user message starts a new turn"
+    );
+
+    let summary = &folded.runs[&RunId("run-a".into())];
+    assert_eq!(summary.started_at, Some(1_000));
+    assert_eq!(summary.ended_at, Some(250_000));
+    assert!(!summary.open);
+    assert!(summary.worked);
+
+    assert_eq!(
+        row_shape(&expanded_rows(&view, None)),
+        [
+            "prompt-1",
+            "work run-a#0",
+            "reply-3",
+            "reply-5",
+            "reply-8",
+            "peer-9",
+            "reply-11",
+            "reply-13",
+            "prompt-14",
+            "work run-g#0",
+            "reply-16",
+        ]
+    );
+
+    view.work_open
+        .make_mut()
+        .insert(RunId("run-a".into()), true);
+    assert_eq!(
+        row_shape(&expanded_rows(&view, None)),
+        [
+            "prompt-1",
+            "work run-a#0",
+            "chain tool-2",
+            "reply-3",
+            "chain tool-4",
+            "reply-5",
+            "chain report-6",
+            "reply-8",
+            "peer-9",
+            "chain tool-10",
+            "reply-11",
+            "chain tool-12",
+            "reply-13",
+            "prompt-14",
+            "work run-g#0",
+            "reply-16",
+        ]
+    );
+}
+
+#[test]
+fn an_unassigned_user_prompt_starts_a_new_turn_while_cancelled_prompts_do_not() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    assert!(view.apply_item(prompt_in("run-a", 1), None));
+    assert!(view.apply_item(reply_in("run-a", 2), None));
+    view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 2_000, None));
+
+    assert!(view.apply_item(
+        Item {
+            id: ItemId("cancelled-3".into()),
+            run_id: None,
+            status: Status::Cancelled,
+            ..prompt_in("run-a", 3)
+        },
+        None,
+    ));
+    assert!(view.apply_item(reply_in("run-b", 4), None));
+    view.remember_run(run_with("run-b", RunStatus::Done, 3_000, 4_000, None));
+
+    assert!(view.apply_item(
+        Item {
+            id: ItemId("prompt-5".into()),
+            run_id: None,
+            status: Status::Failed,
+            ..prompt_in("run-c", 5)
+        },
+        None,
+    ));
+    assert!(view.apply_item(
+        Item {
+            id: ItemId("error-6".into()),
+            kind: ItemKind::Error {
+                message: "handoff failed".into(),
+                kind: ErrorKind::Execution,
+                retryable: false,
+            },
+            ..reply_in("run-c", 6)
+        },
+        None,
+    ));
+    let mut failed = run_with("run-c", RunStatus::Failed, 5_000, 6_000, None);
+    failed.input_cutoff = 5;
+    view.remember_run(failed);
+
+    assert!(view.apply_item(
+        Item {
+            id: ItemId("prompt-7".into()),
+            run_id: None,
+            status: Status::Running,
+            ..prompt_in("run-d", 7)
+        },
+        None,
+    ));
+    let mut live = run_with("run-d", RunStatus::Running, 7_000, 7_000, None);
+    live.input_cutoff = 7;
+
+    let folded = fold(&view, Some(&live), None);
+    assert_eq!(
+        folded.turns.of(&RunId("run-b".into())),
+        RunId("run-a".into())
+    );
+    assert_eq!(
+        folded.turns.of(&RunId("run-c".into())),
+        RunId("run-c".into())
+    );
+    assert_eq!(
+        folded.turns.of(&RunId("run-d".into())),
+        RunId("run-d".into())
+    );
+}
+
+#[test]
+fn a_live_background_wake_keeps_settled_work_collapsed_while_showing_live_tools() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    assert!(view.apply_item(prompt_in("run-a", 1), None));
+    assert!(view.apply_item(tool_in("run-a", 2, Status::Done), None));
+    assert!(view.apply_item(reply_in("run-a", 3), None));
+    view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 10_000, None));
+
+    assert!(view.apply_item(tool_in("run-b", 4, Status::Running), None));
+    let live = run_with(
+        "run-b",
+        RunStatus::Running,
+        60_000,
+        60_000,
+        Some(Continuation::Background),
+    );
+    view.remember_run(live.clone());
+
+    let folded = fold(&view, Some(&live), None);
+    let summary = &folded.runs[&RunId("run-a".into())];
+    assert!(summary.live());
+    assert_eq!(summary.started_at, Some(1_000));
+    assert_eq!(summary.ended_at, None);
+    assert!(!summary.open);
+
+    let rows: Vec<Row> = expanded(&view, folded.rows, &folded.runs)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect();
+    assert_eq!(
+        row_shape(&rows),
+        [
+            "prompt-1",
+            "work run-a#0",
+            "reply-3",
+            "chain tool-4",
+            "status run-b",
+        ]
+    );
+}
+
+#[test]
+fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    assert!(view.apply_item(prompt_in("run-a", 1), None));
+    assert!(view.apply_item(reply_in("run-a", 2), None));
+    view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 2_000, None));
+
+    assert!(view.apply_item(tool_in("run-b", 3, Status::Done), None));
+    assert!(view.apply_item(reply_in("run-b", 4), None));
+    view.remember_run(run_with(
+        "run-b",
+        RunStatus::Done,
+        10_000,
+        15_000,
+        Some(Continuation::Background),
+    ));
+
+    let folded = fold(&view, None, None);
+    let collapsed: Vec<Row> = expanded(&view, folded.rows, &folded.runs)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect();
+    assert_eq!(
+        row_shape(&collapsed),
+        ["prompt-1", "work run-a#0", "reply-2", "reply-4"]
+    );
+    assert!(matches!(
+        &collapsed[1],
+        Row::Work { members, .. } if members.has_work()
+    ));
+
+    view.work_open
+        .make_mut()
+        .insert(RunId("run-a".into()), true);
+    let reopened = fold(&view, None, None);
+    let open_rows: Vec<Row> = expanded(&view, reopened.rows, &reopened.runs)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect();
+    assert_eq!(
+        row_shape(&open_rows),
+        [
+            "prompt-1",
+            "work run-a#0",
+            "reply-2",
+            "chain tool-3",
+            "reply-4",
+        ]
+    );
+}
+
+#[test]
+fn a_clipped_tail_page_puts_one_header_at_the_top_not_between_replies() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    view.apply_page(
+        crate::conversation::viewport::Fetch::Tail,
+        artisan_api::ItemsPage {
+            items: vec![
+                reply_in("run-b", 10),
+                reply_in("run-c", 13),
+                reply_in("run-d", 16),
+            ],
+            work: vec![
+                WorkSpan {
+                    run_id: Some(RunId("run-c".into())),
+                    first: 11,
+                    last: 12,
+                    count: 2,
+                    worked: true,
+                },
+                WorkSpan {
+                    run_id: Some(RunId("run-d".into())),
+                    first: 14,
+                    last: 15,
+                    count: 2,
+                    worked: true,
+                },
+            ],
+            runs: vec![
+                run_with(
+                    "run-b",
+                    RunStatus::Done,
+                    10_000,
+                    11_000,
+                    Some(Continuation::Background),
+                ),
+                run_with(
+                    "run-c",
+                    RunStatus::Done,
+                    20_000,
+                    25_000,
+                    Some(Continuation::Background),
+                ),
+                run_with(
+                    "run-d",
+                    RunStatus::Done,
+                    30_000,
+                    33_000,
+                    Some(Continuation::Background),
+                ),
+            ],
+            more: true,
+        },
+    );
+
+    let folded = fold(&view, None, None);
+    let rows: Vec<Row> = expanded(&view, folded.rows, &folded.runs)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect();
+    assert_eq!(
+        row_shape(&rows),
+        ["work run-b#0", "reply-10", "reply-13", "reply-16"]
+    );
+}
+
+#[test]
+fn a_failed_background_wake_after_done_runs_stays_collapsed_while_a_failed_turn_opens() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    assert!(view.apply_item(prompt_in("run-a", 1), None));
+    assert!(view.apply_item(tool_in("run-a", 2, Status::Done), None));
+    assert!(view.apply_item(reply_in("run-a", 3), None));
+    view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 10_000, None));
+
+    assert!(view.apply_item(tool_in("run-b", 4, Status::Failed), None));
+    view.remember_run(run_with(
+        "run-b",
+        RunStatus::Failed,
+        20_000,
+        21_000,
+        Some(Continuation::Background),
+    ));
+
+    assert!(view.apply_item(prompt_in("run-c", 5), None));
+    assert!(view.apply_item(tool_in("run-c", 6, Status::Failed), None));
+    view.remember_run(run_with("run-c", RunStatus::Failed, 30_000, 31_000, None));
+
+    let folded = fold(&view, None, None);
+    assert!(!folded.runs[&RunId("run-a".into())].open);
+    assert!(folded.runs[&RunId("run-c".into())].open);
 }
 
 fn prompt_in(run: &str, position: u64) -> Item {
@@ -324,22 +777,20 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
     let shape = rows
         .iter()
         .map(|row| match row {
-            super::Row::WorkHeader(run) => format!("header {run}"),
-            other @ (super::Row::Projected { .. }
-            | super::Row::Work { .. }
-            | super::Row::EarlierWork { .. }
-            | super::Row::WorkEntry { .. }
-            | super::Row::Chain { .. }
-            | super::Row::Text { .. }
-            | super::Row::Prompt(_)
-            | super::Row::Compaction(_)
-            | super::Row::Image(_)
-            | super::Row::Gap
-            | super::Row::Status(_)
-            | super::Row::AgentResult(_)
-            | super::Row::AgentStatus(..)) => {
-                other.anchor().map_or("-", |id| id.as_str()).to_owned()
-            }
+            Row::WorkHeader(run) => format!("header {run}"),
+            other @ (Row::Projected { .. }
+            | Row::Work { .. }
+            | Row::EarlierWork { .. }
+            | Row::WorkEntry { .. }
+            | Row::Chain { .. }
+            | Row::Text { .. }
+            | Row::Prompt(_)
+            | Row::Compaction(_)
+            | Row::Image(_)
+            | Row::Gap
+            | Row::Status(_)
+            | Row::AgentResult(_)
+            | Row::AgentStatus(..)) => other.anchor().map_or("-", |id| id.as_str()).to_owned(),
         })
         .collect::<Vec<_>>();
     assert_eq!(
