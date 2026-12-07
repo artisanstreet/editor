@@ -63,6 +63,7 @@ fn saved_local_forge_is_dialed_while_the_binding_read_is_pending() {
         })),
         editor_aqua::core::RelayRoute::Off,
         editor_aqua::core::Clock::system(),
+        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
     );
     let core = Core::with_services(files, services).unwrap();
     let id = HostId(MACHINE.into());
@@ -284,6 +285,7 @@ fn a_pairing_that_cannot_be_saved_is_not_left_connected_and_can_be_retried() {
         )),
         editor_aqua::core::RelayRoute::Off,
         editor_aqua::core::Clock::system(),
+        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
     );
     let mut core = Core::with_services(files.clone(), services).unwrap();
     std::fs::set_permissions(&files.dir, std::fs::Permissions::from_mode(0o500)).unwrap();

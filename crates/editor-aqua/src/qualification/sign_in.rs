@@ -1,8 +1,8 @@
 use crate::core::config_file::WriteConfigError;
 use crate::core::hosts::{self, PairError};
 use crate::core::{
-    Ae, AeError, Clock, Core, EditorFiles, HostId, IdentityError, OpenCoreError, RelayRoute, RunAe,
-    Services,
+    Ae, AeError, Clock, ControlWsl, Core, EditorFiles, HostId, IdentityError, OpenCoreError,
+    RelayRoute, RunAe, Services, Wsl, WslAwake,
 };
 use crate::qualification::fixture::PairingInput;
 use std::path::PathBuf;
@@ -80,6 +80,48 @@ impl RunAe for UnenrolledAe {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct NoWsl;
+
+struct NothingToKeepAwake;
+
+impl WslAwake for NothingToKeepAwake {
+    fn is_awake(&mut self) -> bool {
+        true
+    }
+}
+
+impl ControlWsl for NoWsl {
+    fn probe(
+        &self,
+        _target: Option<String>,
+    ) -> futures::future::BoxFuture<'static, Result<hosts::WslProbe, hosts::WslStateError>> {
+        Box::pin(std::future::ready(Ok(hosts::WslProbe::new(
+            Vec::new(),
+            None,
+        ))))
+    }
+    fn start_forge(
+        &self,
+        distro: String,
+    ) -> futures::future::BoxFuture<'static, Result<(), hosts::StartWslForgeError>> {
+        unreachable!(
+            "invariant: the signed-in fixture reports no WSL distributions, so nothing can start Forge in {distro}"
+        )
+    }
+    fn restart_forge(
+        &self,
+        distro: String,
+    ) -> futures::future::BoxFuture<'static, Result<(), hosts::RecoverWslError>> {
+        unreachable!(
+            "invariant: the signed-in fixture reports no WSL distributions, so nothing can restart Forge in {distro}"
+        )
+    }
+    fn keep_awake(&self, _distro: &str) -> Result<Box<dyn WslAwake>, hosts::KeepWslAwakeError> {
+        Ok(Box::new(NothingToKeepAwake))
+    }
+}
+
 pub fn open_signed_in(files: EditorFiles) -> Result<Core, OpenSignedInError> {
     let saved = files
         .hosts()
@@ -89,6 +131,7 @@ pub fn open_signed_in(files: EditorFiles) -> Result<Core, OpenSignedInError> {
         Ae::new(UnenrolledAe),
         RelayRoute::Off,
         Clock::system(),
+        Wsl::new(NoWsl),
     );
     let mut core = Core::with_services(files, services).map_err(OpenSignedInError::Open)?;
     let deadline = std::time::Instant::now() + CONNECT_WITHIN;

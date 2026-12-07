@@ -446,6 +446,16 @@ pub struct WslProbe {
     pub(crate) responsive: Option<bool>,
 }
 
+impl WslProbe {
+    #[must_use]
+    pub fn new(distros: Vec<WslDistro>, responsive: Option<bool>) -> Self {
+        Self {
+            distros,
+            responsive,
+        }
+    }
+}
+
 pub(crate) async fn probe_wsl(target: Option<String>) -> Result<WslProbe, WslStateError> {
     let distros = wsl_state().await?;
     let running = target.or_else(|| {

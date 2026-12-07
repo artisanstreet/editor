@@ -3,8 +3,10 @@ use super::account::{
     unenrolled_ae,
 };
 use super::forge::StubForge;
+use super::wsl::RecordedWsl;
 use editor_core::{
     Ae, Clock, Core, EditorFiles, ForgeClient, HostConfig, HostId, HostKind, RelayRoute, Services,
+    Wsl,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -16,17 +18,28 @@ pub fn test_core(directory: &Path) -> Core {
 }
 
 pub fn test_core_with_clock(directory: &Path, clock: Clock) -> Core {
-    test_core_with(directory, clock, Ae::new(ScriptedAe(unenrolled_ae)))
+    test_core_with(
+        directory,
+        clock,
+        Ae::new(ScriptedAe(unenrolled_ae)),
+        RecordedWsl,
+    )
 }
 
-fn test_core_with(directory: &Path, clock: Clock, ae: Ae) -> Core {
+fn test_core_with(directory: &Path, clock: Clock, ae: Ae, wsl: RecordedWsl) -> Core {
     let files = EditorFiles {
         dir: directory.to_owned(),
     };
     let saved = sign_in(&files);
     let mut core = Core::with_services(
         files,
-        Services::new(account_url(), ae, RelayRoute::dial(StubRelay), clock),
+        Services::new(
+            account_url(),
+            ae,
+            RelayRoute::dial(StubRelay),
+            clock,
+            Wsl::new(wsl),
+        ),
     )
     .expect("open a signed-in component-test Core");
     let deadline = std::time::Instant::now() + CONNECT_WITHIN;

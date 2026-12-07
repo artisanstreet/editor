@@ -98,12 +98,14 @@ impl HostData {
         let WslTarget::Distro(distro) = &self.wsl_target else {
             return;
         };
-        if let Some(child) = &mut self.wsl_awake
-            && matches!(child.try_wait(), Ok(None))
+        if let Some(awake) = &mut self.wsl_awake
+            && awake.is_awake()
         {
             return;
         }
-        self.wsl_awake = hosts::keep_wsl_awake(distro)
+        self.wsl_awake = self
+            .wsl_control
+            .keep_awake(distro)
             .inspect_err(|error| {
                 tracing::warn!(
                     "couldn't keep {distro} awake: {}",
@@ -124,8 +126,9 @@ impl HostData {
             WslTarget::Default | WslTarget::None => None,
         };
         let sender = self.delivery.sender().map(HostMessage::completion);
+        let probe = self.wsl_control.probe(named);
         let task = crate::core::runtime::runtime().spawn(async move {
-            let result = hosts::probe_wsl(named).await;
+            let result = probe.await;
             sender
                 .offer(HostCompletion::WslProbe(generation, target, result))
                 .await;
@@ -236,13 +239,17 @@ impl HostData {
         }
         self.pending_events.push(HostEvent::Changed);
         let sender = self.delivery.sender().map(HostMessage::completion);
+        let recover = match remedy {
+            Remedy::Start => {
+                let start = self.wsl_control.start_forge(distro.clone());
+                futures::FutureExt::boxed(async move {
+                    start.await.map_err(hosts::RecoverWslError::Start)
+                })
+            }
+            Remedy::Restart => self.wsl_control.restart_forge(distro.clone()),
+        };
         let task = crate::core::runtime::runtime().spawn(async move {
-            let result = match remedy {
-                Remedy::Start => hosts::start_wsl_forge(distro.clone())
-                    .await
-                    .map_err(hosts::RecoverWslError::Start),
-                Remedy::Restart => hosts::restart_wsl_forge(distro.clone()).await,
-            };
+            let result = recover.await;
             sender
                 .offer(HostCompletion::WslStarted(distro, result))
                 .await;

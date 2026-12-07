@@ -971,7 +971,7 @@ impl Core {
             self.wake.sender(),
             self.admission.clone(),
             self.events.clone(),
-            self.account.services().clock.clone(),
+            self.account.services(),
         );
         host.set_pairing(&config.kind, &config.address);
         match self.files.thread_snapshot(&config.id) {

@@ -399,7 +399,8 @@ pub struct HostData {
     wsl_target: wsl::WslTarget,
     wsl_probe: Option<AbortOnDropHandle<()>>,
     wsl_start: Option<AbortOnDropHandle<()>>,
-    wsl_awake: Option<tokio::process::Child>,
+    wsl_awake: Option<Box<dyn crate::core::wsl::WslAwake>>,
+    wsl_control: crate::core::wsl::Wsl,
     wsl_generation: u64,
     wsl_attempted: Option<std::time::Instant>,
     remote: bool,
@@ -446,7 +447,7 @@ impl HostData {
         wake: aqua::mailbox::Sender<()>,
         order: AdmissionOrder,
         effects: crate::core::store::Effects,
-        clock: crate::core::clock::Clock,
+        services: &crate::core::services::Services,
     ) -> Self {
         let delivery = Delivery::with_order(
             NonZeroUsize::new(64).expect("invariant: the host delivery capacity is non-zero"),
@@ -515,6 +516,7 @@ impl HostData {
             wsl_probe: None,
             wsl_start: None,
             wsl_awake: None,
+            wsl_control: services.wsl.clone(),
             wsl_generation: 0,
             wsl_attempted: None,
             remote: false,
@@ -535,7 +537,7 @@ impl HostData {
             repository_reads: HashMap::new(),
             repository_order: VecDeque::new(),
             repository_generation: 0,
-            clock,
+            clock: services.clock.clone(),
         }
     }
     pub fn instance(&self) -> HostInstance {

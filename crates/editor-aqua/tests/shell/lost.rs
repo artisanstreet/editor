@@ -434,6 +434,7 @@ fn a_saved_snapshot_shows_the_workspace_on_frame_one_while_connecting_and_falls_
         })),
         editor_aqua::core::RelayRoute::Off,
         manual.clock(),
+        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
     );
     let core = Core::with_services(files, services).unwrap();
     let host = core

@@ -4,6 +4,7 @@ use crate::core::ae::{Ae, InstalledAe};
 use crate::core::client::{ForgeClient, RelayClientError};
 use crate::core::clock::Clock;
 use crate::core::runtime::run_http;
+use crate::core::wsl::{InstalledWsl, Wsl};
 use artisan_account::network::MachineEntry as AccountMachine;
 use futures::future::BoxFuture;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ pub struct Services {
     pub(crate) ae: Ae,
     pub(crate) relay: RelayRoute,
     pub(crate) clock: Clock,
+    pub(crate) wsl: Wsl,
 }
 
 pub trait DialRelay: Send + Sync {
@@ -77,16 +79,18 @@ impl Services {
             ae: Ae::new(InstalledAe),
             relay,
             clock: Clock::system(),
+            wsl: Wsl::new(InstalledWsl),
         }
     }
 
     #[must_use]
-    pub fn new(core_url: &str, ae: Ae, relay: RelayRoute, clock: Clock) -> Self {
+    pub fn new(core_url: &str, ae: Ae, relay: RelayRoute, clock: Clock, wsl: Wsl) -> Self {
         Self {
             core_url: Some(core_url.to_owned()),
             ae,
             relay,
             clock,
+            wsl,
         }
     }
 }
