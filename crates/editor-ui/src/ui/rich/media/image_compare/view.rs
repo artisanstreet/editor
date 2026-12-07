@@ -195,6 +195,13 @@ impl CompareState {
         if self.size.covers(size) {
             return false;
         }
+        for side in [Side::Before, Side::After] {
+            let source = self.source(side);
+            let outgrown = cache_key(&self.fetcher, source, Self::part(side), self.size);
+            if outgrown != cache_key(&self.fetcher, source, Self::part(side), size) {
+                self.fetcher.resources().forget::<ImageLoader>(&outgrown);
+            }
+        }
         self.size = size;
         self.refresh()
     }
@@ -271,6 +278,7 @@ impl CompareState {
         model: &ImageCompare,
         fetcher: MediaFetcher,
         scope_changed: bool,
+        size: ImageSize,
     ) -> bool {
         if !scope_changed
             && self.before.raw() == model.before.src.raw()
@@ -281,6 +289,9 @@ impl CompareState {
         self.before = model.before.src.clone();
         self.after = model.after.src.clone();
         self.fetcher = fetcher;
+        if !self.size.covers(size) {
+            self.size = size;
+        }
         self.images = [ImageState::Loading, ImageState::Loading];
         self.observed = [None, None];
         self.refresh();

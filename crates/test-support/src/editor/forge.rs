@@ -83,6 +83,10 @@ impl HeldRequest {
         );
     }
 
+    pub fn wait_abandoned(self, what: &str, limit: Duration) {
+        crate::wait::wait_until(what, limit, || self.reply.is_closed());
+    }
+
     fn send(self, response: Response) {
         match self.reply.send(response) {
             Ok(()) | Err(_) => {}

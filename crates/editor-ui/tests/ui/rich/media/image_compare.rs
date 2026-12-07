@@ -98,8 +98,8 @@ fn data_images_use_asset_decoder_and_release_leases_on_scope_change() {
         },
     );
     assert_eq!(frame_size(&state.images, model.hint), (2.0, 48.0));
-    assert!(!state.reconcile(&model, fetcher.clone(), false));
-    assert!(state.reconcile(&model, fetcher.clone(), true));
+    assert!(!state.reconcile(&model, fetcher.clone(), false, SHOWN));
+    assert!(state.reconcile(&model, fetcher.clone(), true, SHOWN));
     drop(state);
     fetcher.retain_resources(&[]);
     assert_eq!(assets.stats().images, 0);
@@ -366,4 +366,62 @@ fn evicted_compare_images_stay_ready_without_refetching() {
             .all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. })))
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn new_sources_load_only_at_the_width_they_arrive_with() {
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 1)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let bytes: Arc<[u8]> = encoded.into_inner().into();
+    let fetcher = MediaFetcher::new("test", move |_| {
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let first: ImageCompare =
+        serde_json::from_str(r#"{"before":{"src":"before.png"},"after":{"src":"after.png"}}"#)
+            .unwrap();
+    let second: ImageCompare =
+        serde_json::from_str(r#"{"before":{"src":"old.png"},"after":{"src":"new.png"}}"#).unwrap();
+    let wider = ImageSize::Fit(artisan_api::Edge::fit(1536));
+    let loader = Images::new();
+    let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+    let mut state = CompareState::new(&first, fetcher.clone(), loader.clone(), SHOWN);
+    test_support::wait::wait_until(
+        "the first pair to load",
+        test_support::wait::LIVENESS,
+        || {
+            loader.drain(&assets);
+            state.refresh();
+            state.images.iter().all(|image| {
+            matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. }))
+        })
+        },
+    );
+    assert!(state.reconcile(&second, fetcher.clone(), false, wider));
+    let wake: aqua::mailbox::Wake = Arc::new(|| {});
+    for (side, waiter) in [(Side::Before, 1), (Side::After, 2)] {
+        let narrow = cache_key(
+            &fetcher,
+            state.source(side),
+            CompareState::part(side),
+            SHOWN,
+        );
+        assert!(
+            matches!(
+                fetcher.resources().load::<ImageLoader>(
+                    fetcher.owner(),
+                    &narrow,
+                    1,
+                    waiter,
+                    Arc::clone(&wake)
+                ),
+                crate::ui::media::resource_cache::Load::Start(_)
+            ),
+            "the new {} image was asked for at the old width",
+            CompareState::part(side)
+        );
+    }
 }

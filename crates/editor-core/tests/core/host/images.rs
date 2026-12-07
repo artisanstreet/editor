@@ -2,6 +2,7 @@ use aqua::images::ImageAssets;
 use artisan_api::{BlobHash, Edge};
 use editor_core::BlobImage;
 use std::cell::RefCell;
+use std::time::Duration;
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::{empty_state, png};
 
@@ -58,5 +59,23 @@ fn transcript_copies_ask_for_their_edge_and_the_viewer_alone_holds_the_original(
     assert!(
         kept.upgrade().is_none(),
         "the full-size image outlived the viewer"
+    );
+}
+
+const SOONER_THAN_THE_BLOB_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[test]
+fn closing_the_viewer_stops_fetching_its_original() {
+    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
+    forge.core.set_image_assets(ImageAssets::default());
+    let hash = BlobHash("photo".into());
+    let images = forge.host().blob_images();
+    forge.host_mut().load_original(hash.clone());
+    let original = forge.take("GET", "/blobs/photo");
+    images.release_original(&hash);
+    assert!(images.take_original(&hash).is_none());
+    original.wait_abandoned(
+        "the closed viewer's original download to stop",
+        SOONER_THAN_THE_BLOB_TIMEOUT,
     );
 }

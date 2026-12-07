@@ -267,3 +267,44 @@ fn evicted_gallery_images_stay_ready_without_refetching() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), fetched_before_refresh);
 }
+
+#[test]
+fn a_widened_image_releases_its_smaller_copy() {
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 1)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let bytes: Arc<[u8]> = encoded.into_inner().into();
+    let fetcher = MediaFetcher::new("test", move |_| {
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let block: ImageBlock = serde_json::from_str(r#"{"src":"image.png"}"#).unwrap();
+    let loader = Images::new();
+    let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+    let wide = ImageSize::Fit(artisan_api::Edge::fit(1024));
+    let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
+    wait_until("the inline copy to load", LIVENESS, || {
+        loader.drain(&assets);
+        state.refresh();
+        matches!(state.loaded[0], Loaded::Ready(_, size) if size == INLINE)
+    });
+    state.resize(wide);
+    wait_until("the wider copy to load", LIVENESS, || {
+        loader.drain(&assets);
+        state.refresh();
+        matches!(state.loaded[0], Loaded::Ready(_, size) if size == wide)
+    });
+    let smaller = cache_key(&fetcher, &state.sources[0], "image-0", INLINE);
+    let wake: aqua::mailbox::Wake = Arc::new(|| {});
+    assert!(
+        matches!(
+            fetcher
+                .resources()
+                .load::<ImageLoader>(fetcher.owner(), &smaller, 1, 1, wake),
+            crate::ui::media::resource_cache::Load::Start(_)
+        ),
+        "the outgrown copy stayed in the image cache"
+    );
+}

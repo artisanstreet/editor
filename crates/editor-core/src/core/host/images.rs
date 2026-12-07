@@ -44,11 +44,35 @@ pub(crate) struct BlobRequest {
 
 type Shown = (BlobHash, Edge);
 
+enum OriginalStage {
+    Fetching { _task: AbortOnDropHandle<()> },
+    Decoding { _task: AbortOnDropHandle<()> },
+    Settled(Result<Arc<ImageHandle>, Arc<str>>),
+}
+
+struct Original {
+    hash: BlobHash,
+    generation: u64,
+    stage: OriginalStage,
+}
+
+impl Original {
+    fn awaits(&self, request: &BlobRequest, generation: u64, decoding: bool) -> bool {
+        self.hash == request.hash
+            && self.generation == generation
+            && match self.stage {
+                OriginalStage::Fetching { .. } => !decoding,
+                OriginalStage::Decoding { .. } => decoding,
+                OriginalStage::Settled(_) => false,
+            }
+    }
+}
+
 #[derive(Default)]
 struct ImageValues {
     kept: HashMap<Shown, BlobImage>,
     retained: HashMap<Shown, Retained>,
-    original: Option<(BlobHash, BlobImage)>,
+    original: Option<Original>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,11 +90,22 @@ impl BlobImages {
         let values = self.values.upgrade()?;
         let mut values = values.borrow_mut();
         match &values.original {
-            Some((shown, BlobImage::Loading)) if shown == hash => Some(BlobImage::Loading),
-            Some((shown, BlobImage::Ready(_) | BlobImage::Failed(_))) if shown == hash => {
-                values.original.take().map(|(_, image)| image)
-            }
-            Some(_) | None => None,
+            Some(original) if original.hash != *hash => None,
+            None => None,
+            Some(Original {
+                stage: OriginalStage::Fetching { .. } | OriginalStage::Decoding { .. },
+                ..
+            }) => Some(BlobImage::Loading),
+            Some(Original {
+                stage: OriginalStage::Settled(_),
+                ..
+            }) => match values.original.take().map(|original| original.stage) {
+                Some(OriginalStage::Settled(Ok(image))) => Some(BlobImage::Ready(image)),
+                Some(OriginalStage::Settled(Err(error))) => Some(BlobImage::Failed(error)),
+                Some(OriginalStage::Fetching { .. } | OriginalStage::Decoding { .. }) | None => {
+                    unreachable!("invariant: the original of blob {hash} was settled")
+                }
+            },
         }
     }
     pub fn release_original(&self, hash: &BlobHash) {
@@ -79,7 +114,7 @@ impl BlobImages {
             if values
                 .original
                 .as_ref()
-                .is_some_and(|(shown, _)| shown == hash)
+                .is_some_and(|original| original.hash == *hash)
             {
                 values.original = None;
             }
@@ -144,24 +179,25 @@ impl HostData {
         values.kept.insert(shown.clone(), BlobImage::Loading);
         drop(values);
         let (hash, edge) = shown;
-        self.fetch_image(BlobRequest {
+        let request = BlobRequest {
             hash,
             size: ImageSize::Fit(edge),
-        });
+        };
+        let fetch = self.fetch_image(&request);
+        self.images.loads.insert(request, fetch);
     }
     pub fn load_original(&mut self, hash: BlobHash) {
-        let originals = |request: &BlobRequest, _: &mut (u64, AbortOnDropHandle<()>)| {
-            request.size != ImageSize::Original
-        };
-        self.images.loads.retain(originals);
-        self.images.decoding.retain(originals);
-        self.images.values.borrow_mut().original = Some((hash.clone(), BlobImage::Loading));
-        self.fetch_image(BlobRequest {
-            hash,
+        let (generation, task) = self.fetch_image(&BlobRequest {
+            hash: hash.clone(),
             size: ImageSize::Original,
         });
+        self.images.values.borrow_mut().original = Some(Original {
+            hash,
+            generation,
+            stage: OriginalStage::Fetching { _task: task },
+        });
     }
-    fn fetch_image(&mut self, request: BlobRequest) {
+    fn fetch_image(&mut self, request: &BlobRequest) -> (u64, AbortOnDropHandle<()>) {
         self.images.generation = self.images.generation.wrapping_add(1);
         let generation = self.images.generation;
         let client = self.client.clone();
@@ -173,9 +209,28 @@ impl HostData {
                 .offer(HostCompletion::Image(key, generation, result))
                 .await;
         });
-        self.images
-            .loads
-            .insert(request, (generation, AbortOnDropHandle::new(task)));
+        (generation, AbortOnDropHandle::new(task))
+    }
+    fn awaited(&self, request: &BlobRequest, generation: u64, decoding: bool) -> bool {
+        match request.size {
+            ImageSize::Fit(_) => {
+                let tasks = if decoding {
+                    &self.images.decoding
+                } else {
+                    &self.images.loads
+                };
+                tasks
+                    .get(request)
+                    .is_some_and(|(current, _)| *current == generation)
+            }
+            ImageSize::Original => self
+                .images
+                .values
+                .borrow()
+                .original
+                .as_ref()
+                .is_some_and(|original| original.awaits(request, generation, decoding)),
+        }
     }
     pub(super) fn finish_image_download(
         &mut self,
@@ -183,12 +238,7 @@ impl HostData {
         generation: u64,
         result: Result<Vec<u8>, crate::core::client::CallError>,
     ) -> bool {
-        if self
-            .images
-            .loads
-            .get(&request)
-            .is_none_or(|(current, _)| *current != generation)
-        {
+        if !self.awaited(&request, generation, false) {
             return false;
         }
         self.images.loads.remove(&request);
@@ -248,9 +298,20 @@ impl HostData {
                 .offer(HostCompletion::DecodedImage(key, generation, result))
                 .await;
         });
-        self.images
-            .decoding
-            .insert(request, (generation, AbortOnDropHandle::new(task)));
+        let task = AbortOnDropHandle::new(task);
+        match request.size {
+            ImageSize::Fit(_) => {
+                self.images.decoding.insert(request, (generation, task));
+            }
+            ImageSize::Original => {
+                let mut values = self.images.values.borrow_mut();
+                let original = values
+                    .original
+                    .as_mut()
+                    .expect("invariant: the viewer's original is still wanted while it decodes");
+                original.stage = OriginalStage::Decoding { _task: task };
+            }
+        }
     }
     pub(super) fn finish_decoded_image(
         &mut self,
@@ -258,12 +319,7 @@ impl HostData {
         generation: u64,
         result: Result<Arc<ImageHandle>, String>,
     ) -> bool {
-        if self
-            .images
-            .decoding
-            .get(&request)
-            .is_none_or(|(current, _)| *current != generation)
-        {
+        if !self.awaited(&request, generation, true) {
             return false;
         }
         self.images.decoding.remove(&request);
@@ -271,26 +327,21 @@ impl HostData {
         true
     }
     fn finish_image(&mut self, request: BlobRequest, result: Result<Arc<ImageHandle>, String>) {
-        let image = match result {
-            Ok(image) => BlobImage::Ready(image),
-            Err(error) => BlobImage::Failed(error.into()),
-        };
         let mut values = self.images.values.borrow_mut();
         let edge = match request.size {
             ImageSize::Fit(edge) => edge,
             ImageSize::Original => {
-                match &values.original {
-                    Some((wanted, BlobImage::Loading)) if *wanted == request.hash => {
-                        values.original = Some((request.hash, image));
-                    }
-                    Some(_) | None => tracing::debug!(
-                        host = %self.id,
-                        image = %request.hash,
-                        "the viewer closed before its original image arrived"
-                    ),
-                }
+                let original = values
+                    .original
+                    .as_mut()
+                    .expect("invariant: the viewer's original is still wanted when it settles");
+                original.stage = OriginalStage::Settled(result.map_err(Arc::from));
                 return;
             }
+        };
+        let image = match result {
+            Ok(image) => BlobImage::Ready(image),
+            Err(error) => BlobImage::Failed(error.into()),
         };
         let shown = (request.hash, edge);
         values.retained.remove(&shown);

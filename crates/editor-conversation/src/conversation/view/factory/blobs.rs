@@ -3,6 +3,8 @@ use artisan_api::ItemKind;
 use editor_ui::kit::{Button, ButtonTone, Space, Spaced, TextRole};
 use std::rc::Rc;
 
+const ATTACHMENT_COVERS_ASPECT_UP_TO: f32 = 2.0;
+
 pub(crate) fn image_caption(
     text: &str,
     theme: &editor_ui::theme::ArtisanTheme,
@@ -67,7 +69,9 @@ impl RowFactory {
         use editor_ui::media_frame::MediaFrame;
         let resources = &self.blob_images;
         let edge = match attachment {
-            Some(_) => artisan_api::Edge::covering(width * 2.0, resources.scale),
+            Some(_) => {
+                artisan_api::Edge::covering(width * ATTACHMENT_COVERS_ASPECT_UP_TO, resources.scale)
+            }
             None => artisan_api::Edge::covering(
                 editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,
                 resources.scale,

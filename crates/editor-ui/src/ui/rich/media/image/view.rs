@@ -101,6 +101,13 @@ impl ImageState {
         if self.size.covers(size) {
             return false;
         }
+        for (index, source) in self.sources.iter().enumerate() {
+            let part = format!("image-{index}");
+            let outgrown = cache_key(&self.fetcher, source, &part, self.size);
+            if outgrown != cache_key(&self.fetcher, source, &part, size) {
+                self.fetcher.resources().forget::<ImageLoader>(&outgrown);
+            }
+        }
         self.size = size;
         self.refresh()
     }

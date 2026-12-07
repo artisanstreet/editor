@@ -278,7 +278,7 @@ impl MarkdownPresenter {
             entry
                 .1
                 .borrow_mut()
-                .reconcile(model, services.fetcher.clone(), changed);
+                .reconcile(model, services.fetcher.clone(), changed, shown);
             entry.0 = scope_key;
             entry
                 .1

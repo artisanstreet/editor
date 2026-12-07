@@ -222,11 +222,11 @@ fn encode(image: &DynamicImage) -> Result<Vec<u8>, VariantFailure> {
     })
 }
 
-fn produce(bytes: Vec<u8>, copy: &Path, edge: Edge) -> Result<ImageVariant, VariantFailure> {
+fn produce(bytes: Vec<u8>, copy: &Path, edge: Edge) -> ImageVariant {
     match plan(&bytes, edge) {
         Plan::Keep(kept) => {
             tracing::debug!(%edge, bytes = bytes.len(), %kept, "serve the original image");
-            Ok(ImageVariant::Original(bytes))
+            ImageVariant::Original(bytes)
         }
         Plan::Resize(image) => {
             let resized = image.resize(
@@ -235,11 +235,23 @@ fn produce(bytes: Vec<u8>, copy: &Path, edge: Edge) -> Result<ImageVariant, Vari
                 image::imageops::FilterType::CatmullRom,
             );
             drop(image);
-            let webp = encode(&resized)?;
-            if let Err(error) = keep_copy(copy, &webp) {
-                tracing::warn!(%edge, "keep the image copy: {}", diagnostics::chain(&error));
+            match encode(&resized) {
+                Ok(webp) => {
+                    if let Err(error) = keep_copy(copy, &webp) {
+                        tracing::warn!(%edge, "keep the image copy: {}", diagnostics::chain(&error));
+                    }
+                    ImageVariant::Webp(webp)
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %edge,
+                        bytes = bytes.len(),
+                        "serve the original image: {}",
+                        diagnostics::chain(&error)
+                    );
+                    ImageVariant::Original(bytes)
+                }
             }
-            Ok(ImageVariant::Webp(webp))
         }
     }
 }
@@ -320,7 +332,7 @@ impl Store {
         }
         let _slot = self.variant_slot().await;
         blocking(move || match fs::read(&source) {
-            Ok(bytes) => produce(bytes, &copy, edge).map(Some),
+            Ok(bytes) => Ok(Some(produce(bytes, &copy, edge))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(io("read blob", &source)(error)),
         })
@@ -357,7 +369,7 @@ impl Store {
             Lookup::Served(served) => return Ok(served),
         };
         let _slot = self.variant_slot().await;
-        blocking(move || produce(bytes, &copy, edge))
+        blocking(move || Ok(produce(bytes, &copy, edge)))
             .await
             .map_err(failed)
     }
