@@ -38,8 +38,8 @@ impl Retained {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct BlobRequest {
-    pub(crate) hash: BlobHash,
-    pub(crate) size: ImageSize,
+    hash: BlobHash,
+    size: ImageSize,
 }
 
 type Shown = (BlobHash, Edge);

@@ -7,7 +7,7 @@ pub struct Edge(u32);
 
 impl Edge {
     pub const SMALLEST: Self = Self(BUCKETS[0]);
-    pub const LARGEST: Self = Self(BUCKETS[BUCKETS.len() - 1]);
+    const LARGEST: Self = Self(BUCKETS[BUCKETS.len() - 1]);
 
     #[must_use]
     pub const fn fit(pixels: u32) -> Self {
