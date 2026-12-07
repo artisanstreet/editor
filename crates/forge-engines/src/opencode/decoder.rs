@@ -124,6 +124,7 @@ pub(super) struct Decoder {
     retired: crate::retained::Retired,
     awaiting_settle: HashSet<String>,
     shells: HashMap<String, String>,
+    subagents: HashMap<String, String>,
     step_texts: HashMap<String, Vec<(String, String)>>,
     open_texts: std::collections::BTreeSet<String>,
     compactions: HashMap<String, usize>,
@@ -253,6 +254,10 @@ impl Decoder {
         }
     }
 
+    fn has_background_work(&self) -> bool {
+        !self.shells.is_empty() || !self.subagents.is_empty()
+    }
+
     pub(super) fn idle(&self) -> bool {
         !self.turn_open
             && self.root_compaction == RootCompaction::Idle
@@ -265,7 +270,7 @@ impl Decoder {
                     .as_ref()
                     .and_then(|root| self.goals.get(root))
                     .is_some_and(|goal| matches!(goal.status, GoalStatus::Active)))
-            && (self.shells.is_empty() || self.error.is_some() || self.cancelled)
+            && (!self.has_background_work() || self.error.is_some() || self.cancelled)
             && self
                 .admitted
                 .iter()
@@ -423,8 +428,10 @@ impl Decoder {
         let events = self.reasoning_summary.normalize(events, false);
         let mut events = crate::retained::settle(self, events);
         self.retire_settled();
-        let waiting =
-            !self.turn_open && !self.shells.is_empty() && self.error.is_none() && !self.cancelled;
+        let waiting = !self.turn_open
+            && self.has_background_work()
+            && self.error.is_none()
+            && !self.cancelled;
         if std::mem::replace(&mut self.waiting_on_background, waiting) != waiting {
             events.push(EngineEvent::background_wait(
                 artisan_api::EngineId::OpenCode,
@@ -500,7 +507,7 @@ impl Decoder {
             }
             "session.inbox.enqueued" => {
                 if data["item"]["type"] == "synthetic" {
-                    self.shell_notification(&data["item"]["payload"], &mut out);
+                    self.background_notification(&data["item"]["payload"], &mut out);
                 }
                 if root
                     && let Some(message) = data["inboxID"].as_str()
@@ -1000,7 +1007,21 @@ impl Decoder {
             Some(error_message(&data["error"]))
         };
         match &mut tool.kind {
-            ItemKind::Agent { result, .. } => {
+            ItemKind::Agent {
+                background, result, ..
+            } => {
+                if success
+                    && str_at(metadata, "status").as_deref() == Some("running")
+                    && let Some(child) = str_at(metadata, "sessionID")
+                {
+                    *background = true;
+                    tool.status = Status::Running;
+                    self.subagents.insert(child.clone(), call.to_owned());
+                    self.unbound.remove(&child);
+                    self.sessions.insert(child, Some(call.to_owned()));
+                    out.push(self.tool_event(call));
+                    return;
+                }
                 *result = text.map(Into::into);
             }
             ItemKind::Tool {
@@ -1099,11 +1120,16 @@ impl Decoder {
         out.push(self.tool_event(&call));
     }
 
+    fn background_notification(&mut self, payload: &Value, out: &mut Vec<EngineEvent>) {
+        match payload["metadata"]["source"].as_str() {
+            Some("shell") => self.shell_notification(payload, out),
+            Some("subagent") => self.subagent_notification(payload, out),
+            _ => {}
+        }
+    }
+
     fn shell_notification(&mut self, payload: &Value, out: &mut Vec<EngineEvent>) {
         let metadata = &payload["metadata"];
-        if metadata["source"] != "shell" {
-            return;
-        }
         let Some(call) = metadata["shellID"]
             .as_str()
             .and_then(|shell| self.shells.remove(shell))
@@ -1137,6 +1163,32 @@ impl Decoder {
             if exit.is_some() {
                 *exit_code = exit;
             }
+        }
+        out.push(self.tool_event(&call));
+    }
+
+    fn subagent_notification(&mut self, payload: &Value, out: &mut Vec<EngineEvent>) {
+        let metadata = &payload["metadata"];
+        let Some(call) = metadata["childID"]
+            .as_str()
+            .and_then(|child| self.subagents.remove(child))
+        else {
+            return;
+        };
+        let Some(tool) = self.tools.get_mut(&call) else {
+            return;
+        };
+        tool.status = match metadata["state"].as_str() {
+            Some("cancelled") => Status::Cancelled,
+            Some("error") => Status::Failed,
+            Some("completed") => Status::Done,
+            _ => tool.status,
+        };
+        if let ItemKind::Agent { result, .. } = &mut tool.kind
+            && let Some(text) = payload["text"].as_str()
+            && !text.is_empty()
+        {
+            *result = Some(text.into());
         }
         out.push(self.tool_event(&call));
     }
