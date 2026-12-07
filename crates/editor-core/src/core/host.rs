@@ -1707,7 +1707,8 @@ impl HostData {
                 id,
                 thread_id,
                 status,
-            } => self.apply_item_state(&id, thread_id, status, events),
+                holds_the_turn,
+            } => self.apply_item_state(id, thread_id, status, holds_the_turn, events),
             Event::Live {
                 thread_id,
                 target,
@@ -1770,31 +1771,6 @@ impl HostData {
         self.merge_engine_status(status);
         events.push(HostEvent::Changed);
     }
-    fn apply_item_state(
-        &mut self,
-        id: &ItemId,
-        thread_id: ThreadId,
-        status: Status,
-        events: &HostEffects,
-    ) {
-        let waiting = self.waiting.entry(thread_id.clone()).or_default();
-        let waiting_changed = if status == Status::AwaitingUser {
-            waiting.insert(id.clone())
-        } else {
-            waiting.remove(id)
-        };
-        let tool_changed = status != Status::Running
-            && self
-                .turn_holders
-                .get_mut(&thread_id)
-                .is_some_and(|tools| tools.remove(id));
-        if waiting_changed || tool_changed {
-            if self.is_waiting(&thread_id) && !self.threads.contains_key(&thread_id) {
-                self.ensure_thread(&thread_id);
-            }
-            events.push(HostEvent::ThreadChanged { thread_id });
-        }
-    }
     fn apply_project(&mut self, project: Project, events: &HostEffects) {
         self.repositories.remove(&project.id);
         self.repository_reads.remove(&project.id);
@@ -1814,6 +1790,37 @@ impl HostData {
             self.projects.insert(project.id.clone(), project);
         }
         events.push(HostEvent::Changed);
+    }
+    fn apply_item_state(
+        &mut self,
+        id: ItemId,
+        thread_id: ThreadId,
+        status: Status,
+        holds_the_turn: bool,
+        events: &HostEffects,
+    ) {
+        let waiting = self.waiting.entry(thread_id.clone()).or_default();
+        let waiting_changed = if status == Status::AwaitingUser {
+            waiting.insert(id.clone())
+        } else {
+            waiting.remove(&id)
+        };
+        let tool_changed = if holds_the_turn {
+            self.turn_holders
+                .entry(thread_id.clone())
+                .or_default()
+                .insert(id)
+        } else {
+            self.turn_holders
+                .get_mut(&thread_id)
+                .is_some_and(|tools| tools.remove(&id))
+        };
+        if waiting_changed || tool_changed {
+            if self.is_waiting(&thread_id) && !self.threads.contains_key(&thread_id) {
+                self.ensure_thread(&thread_id);
+            }
+            events.push(HostEvent::ThreadChanged { thread_id });
+        }
     }
     fn apply_item(&mut self, item: Item, events: &HostEffects) {
         if self.sends.confirm_item(&item.thread_id, &item.id) {

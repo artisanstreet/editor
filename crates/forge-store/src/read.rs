@@ -252,7 +252,7 @@ pub(crate) fn items_holding_the_turn(conn: &Connection) -> Result<Vec<artisan_ap
         conn,
         "items/running.sql",
         include_str!("sql/items/running.sql"),
-        [WAITING_ITEMS],
+        [],
     )?
     .into_iter()
     .filter(Item::holds_the_turn)
@@ -818,6 +818,16 @@ pub(crate) fn changes_since(
                     id: state.id,
                     thread_id: state.thread_id,
                     status: state.status,
+                    holds_the_turn: false,
+                }
+            }
+            "running_item_state" => {
+                let item: Item = from_body(&body)?;
+                Event::ItemState {
+                    holds_the_turn: item.holds_the_turn(),
+                    id: item.id,
+                    thread_id: item.thread_id,
+                    status: item.status,
                 }
             }
             "run" => Event::Run {

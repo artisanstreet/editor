@@ -43,6 +43,7 @@ fn touch(stubbed: &StubbedHost) -> Seq {
         id: ItemId("tool".into()),
         thread_id: thread(),
         status: Status::Done,
+        holds_the_turn: false,
     })
 }
 
