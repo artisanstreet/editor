@@ -103,17 +103,26 @@ pub fn record_event(kind: &'static str) {
 }
 
 #[derive(Debug)]
-pub struct Span(&'static str, Option<Instant>);
+pub struct Span {
+    name: &'static str,
+    started: Option<Instant>,
+    _entered: tracing::span::EnteredSpan,
+}
 
 pub fn span(name: &'static str) -> Span {
-    Span(name, enabled().then(Instant::now))
+    Span {
+        name,
+        started: enabled().then(Instant::now),
+        _entered: tracing::trace_span!(target: super::PROFILE_TARGET, "timed_section", name)
+            .entered(),
+    }
 }
 
 impl Drop for Span {
     fn drop(&mut self) {
-        if let Some(start) = self.1 {
+        if let Some(start) = self.started {
             let took = start.elapsed();
-            report_window(|window| window.span(self.0, took));
+            report_window(|window| window.span(self.name, took));
         }
     }
 }

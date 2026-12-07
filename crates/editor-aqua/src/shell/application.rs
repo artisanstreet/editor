@@ -219,6 +219,12 @@ impl<V: SectionViews> ShellApplication<V> {
         let Some(window) = ctx.window_state(id).cloned() else {
             return false;
         };
+        let _span = tracing::trace_span!(
+            target: crate::core::diagnostics::PROFILE_TARGET,
+            "refresh_sections",
+            ?refresh
+        )
+        .entered();
         let sidebar = matches!(refresh, Refresh::Sidebar | Refresh::Sections);
         let sidebar_frame = matches!(refresh, Refresh::SidebarFrame | Refresh::FrameSections);
         let transcript = matches!(
@@ -476,12 +482,21 @@ impl<V: SectionViews> ShellApplication<V> {
         let _tm = Tm::new("rebuild");
         let _rebuild_span = crate::core::diagnostics::rebuild_stats::span("rb_total");
         self.shell.live.flushed(self.shell.core.clock().now());
+        let notes = crate::core::diagnostics::rebuild_stats::take_notes();
         let mut reasons = invalidation.labels();
-        reasons.extend(crate::core::diagnostics::rebuild_stats::take_notes());
+        reasons.extend(notes.iter().copied());
         crate::core::diagnostics::rebuild_stats::record_rebuild(&reasons);
         let Some(window) = ctx.window_state(id).cloned() else {
             return;
         };
+        tracing::trace!(
+            target: crate::core::diagnostics::PROFILE_TARGET,
+            window = id.raw(),
+            ?reason,
+            causes = ?invalidation,
+            ?notes,
+            "rebuild"
+        );
         let was_mounted = self.mounted;
         self.ui
             .ui_mut()
@@ -663,6 +678,7 @@ impl<V: SectionViews> ShellApplication<V> {
             Refresh::Sections | Refresh::FrameSections => {
                 let refreshed = self.refresh_sections(ctx, id, refresh);
                 if refreshed {
+                    let _mounted = crate::core::diagnostics::rebuild_stats::span("mounted");
                     self.shell.live.flushed(self.shell.core.clock().now());
                     self.views
                         .mounted(&mut self.shell, self.ui.ui_mut(), ctx, id);
@@ -953,10 +969,39 @@ impl<V: SectionViews> ShellApplication<V> {
         if !self.mounted {
             causes.note(Cause::Unmounted, true);
         }
-        if (domain_changed || !self.mounted) && !self.refresh_drained(ctx, id, causes.refresh()) {
+        if (domain_changed || !self.mounted)
+            && !traced_refresh(id, RefreshPath::Drain, &causes, || {
+                self.refresh_drained(ctx, id, causes.refresh())
+            })
+        {
             self.rebuild(ctx, id, FrameReason::INPUT, &causes);
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RefreshPath {
+    Drain,
+    Animation,
+    FrameCompleted,
+}
+
+fn traced_refresh(
+    id: AquaWindowId,
+    path: RefreshPath,
+    causes: &Invalidation,
+    refresh: impl FnOnce() -> bool,
+) -> bool {
+    let refreshed = refresh();
+    tracing::trace!(
+        target: crate::core::diagnostics::PROFILE_TARGET,
+        window = id.raw(),
+        ?path,
+        ?causes,
+        refreshed,
+        "refresh"
+    );
+    refreshed
 }
 
 impl<V: SectionViews> Application for ShellApplication<V> {
@@ -1030,11 +1075,12 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             .animate(&mut self.shell, self.ui.ui_mut(), ctx, id);
         let mut causes = self.views.take_invalidation();
         causes.note(Cause::LandingExpiry, landed);
-        if animated | landed {
-            let refresh = causes.refresh();
-            if !self.refresh_sections(ctx, id, refresh) {
-                self.rebuild(ctx, id, FrameReason::ANIMATION, &causes);
-            }
+        if (animated | landed)
+            && !traced_refresh(id, RefreshPath::Animation, &causes, || {
+                self.refresh_sections(ctx, id, causes.refresh())
+            })
+        {
+            self.rebuild(ctx, id, FrameReason::ANIMATION, &causes);
         }
         self.advance_hover_animations(ctx, id);
         if self
@@ -1196,7 +1242,11 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 ctx.request_frame(id, FrameReason::ANIMATION);
             }
         }
-        if refresh && !self.refresh_sections(ctx, id, causes.refresh()) {
+        if refresh
+            && !traced_refresh(id, RefreshPath::FrameCompleted, &causes, || {
+                self.refresh_sections(ctx, id, causes.refresh())
+            })
+        {
             self.rebuild(ctx, id, FrameReason::ANIMATION, &causes);
         }
     }
