@@ -1032,6 +1032,7 @@ fn a_steer_typed_while_claude_waits_on_a_command_interrupts_the_command() {
             id: artisan_api::ItemId("tests".into()),
             thread_id: ThreadId("chat".into()),
             status: Status::Done,
+            holds_the_turn: Some(false),
         }],
     );
     setup
@@ -1068,6 +1069,52 @@ fn a_steer_typed_while_claude_waits_on_a_command_interrupts_the_command() {
         },
     );
     assert_eq!(sent.steer, Steer::Interrupt);
+}
+
+#[test]
+fn a_command_seen_only_as_a_summary_still_makes_the_steer_interrupt() {
+    use crate::composer::view::Primary;
+    use artisan_api::{EngineId, Event, ItemId, Status};
+    let mut setup = thread_composer();
+    publish(
+        &mut setup,
+        vec![
+            Event::Run {
+                run: chat_run(4, EngineId::Claude),
+            },
+            Event::ItemState {
+                id: ItemId("tests".into()),
+                thread_id: ThreadId("chat".into()),
+                status: Status::Running,
+                holds_the_turn: Some(true),
+            },
+        ],
+    );
+    setup
+        .composer
+        .editor
+        .borrow_mut()
+        .set_text("skip the tests");
+    assert_eq!(
+        setup.composer.primary(setup.forge.host()).0,
+        Primary::InterruptSteer,
+        "a command that started while the thread was in the background holds the turn too"
+    );
+
+    publish(
+        &mut setup,
+        vec![Event::ItemState {
+            id: ItemId("tests".into()),
+            thread_id: ThreadId("chat".into()),
+            status: Status::Running,
+            holds_the_turn: None,
+        }],
+    );
+    assert_eq!(
+        setup.composer.primary(setup.forge.host()).0,
+        Primary::InterruptSteer,
+        "an older Forge that does not say whether the command holds the turn leaves it holding"
+    );
 }
 
 #[test]

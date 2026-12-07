@@ -247,25 +247,37 @@ async fn only_running_foreground_tools_and_agents_hold_the_turn() {
         exit_code: None,
         approval: None,
     };
-    let agent = ItemKind::Agent {
+    let agent = |background| ItemKind::Agent {
         name: None,
         description: "Review the parser".into(),
         prompt: None,
         agent_id: None,
         context_used: None,
         model: None,
-        background: false,
+        background,
         result: None,
         label: None,
         engine: None,
         thread: None,
+    };
+    let workflow = ItemKind::Tool {
+        tool: artisan_api::ToolKind::Workflow {
+            name: Some("review-changes".into()),
+            input: None,
+        },
+        title: None,
+        output: None,
+        exit_code: None,
+        approval: None,
     };
     for (id, parent, status, kind) in [
         ("command", None, Status::Running, shell(false)),
         ("watcher", None, Status::Running, shell(true)),
         ("finished", None, Status::Done, shell(false)),
         ("inside-agent", Some("agent"), Status::Running, shell(false)),
-        ("agent", None, Status::Running, agent),
+        ("agent", None, Status::Running, agent(false)),
+        ("background-agent", None, Status::Running, agent(true)),
+        ("workflow", None, Status::Running, workflow),
     ] {
         store
             .upsert_item(NewItem {
@@ -289,4 +301,99 @@ async fn only_running_foreground_tools_and_agents_hold_the_turn() {
         .collect();
     holders.sort();
     assert_eq!(holders, ["agent", "command"]);
+}
+
+fn running_shell(background: bool) -> ItemKind {
+    ItemKind::Tool {
+        tool: artisan_api::ToolKind::Shell {
+            command: "cargo test".into(),
+            cwd: None,
+            background,
+            watch: false,
+        },
+        title: None,
+        output: None,
+        exit_code: None,
+        approval: None,
+    }
+}
+
+async fn put_running(
+    store: &Store,
+    thread: &ThreadId,
+    id: &str,
+    parent: Option<&str>,
+    kind: ItemKind,
+) {
+    store
+        .upsert_item(NewItem {
+            id: ItemId::from(id),
+            thread_id: thread.clone(),
+            run_id: None,
+            parent_id: parent.map(ItemId::from),
+            native_id: None,
+            status: Status::Running,
+            kind,
+        })
+        .await
+        .expect("the running item is stored");
+}
+
+#[tokio::test]
+async fn a_foreground_command_holds_the_turn_behind_any_number_of_running_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    for index in 0..=WAITING_ITEMS {
+        put_running(
+            &store,
+            &thread,
+            &format!("child-{index}"),
+            Some("agent"),
+            running_shell(false),
+        )
+        .await;
+    }
+    put_running(&store, &thread, "command", None, running_shell(false)).await;
+    let holders: Vec<String> = store
+        .items_holding_the_turn()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.id.0)
+        .collect();
+    assert_eq!(holders, ["command"]);
+}
+
+#[tokio::test]
+async fn a_summarised_catch_up_says_which_running_items_hold_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    put_running(&store, &thread, "command", None, running_shell(false)).await;
+    put_running(&store, &thread, "watcher", None, running_shell(true)).await;
+    let states: Vec<(String, Option<bool>)> = store
+        .changes_since_scoped(0, 100, true, None)
+        .await
+        .unwrap()
+        .expect("the changes fit one page")
+        .into_iter()
+        .filter_map(|envelope| {
+            if let artisan_api::Event::ItemState {
+                id, holds_the_turn, ..
+            } = envelope.event
+            {
+                Some((id.0, holds_the_turn))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("command".to_owned(), Some(true)),
+            ("watcher".to_owned(), Some(false))
+        ]
+    );
 }

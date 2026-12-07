@@ -527,11 +527,14 @@ impl Item {
                     | ToolKind::ViewImage { .. }
                     | ToolKind::AgentMessage { .. }
                     | ToolKind::Agents { .. }
-                    | ToolKind::Workflow { .. }
                     | ToolKind::Other { .. },
                 ..
             } => true,
-            ItemKind::UserMessage { .. }
+            ItemKind::Tool {
+                tool: ToolKind::Workflow { .. },
+                ..
+            }
+            | ItemKind::UserMessage { .. }
             | ItemKind::AssistantMessage { .. }
             | ItemKind::Question { .. }
             | ItemKind::Plan { .. }

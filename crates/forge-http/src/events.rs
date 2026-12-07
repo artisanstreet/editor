@@ -897,8 +897,9 @@ impl StreamFilter {
                 ref id,
                 ref thread_id,
                 status,
+                holds_the_turn,
             } if scope.summary && scope.thread.as_ref() != Some(thread_id) => {
-                let changed = self.apply_item_state(thread_id, id, status);
+                let changed = self.apply_item_state(thread_id, id, status, holds_the_turn);
                 if is_live && !changed {
                     return None;
                 }
@@ -934,6 +935,7 @@ impl StreamFilter {
         thread_id: &ThreadId,
         id: &artisan_api::ItemId,
         status: artisan_api::Status,
+        holds_the_turn: Option<bool>,
     ) -> bool {
         let waiting_changed = if status == artisan_api::Status::AwaitingUser {
             self.waiting
@@ -950,11 +952,18 @@ impl StreamFilter {
             }
             removed
         };
-        let holder_changed = status != artisan_api::Status::Running
-            && self
+        let holder_changed = match (holds_the_turn, status) {
+            (Some(true), _) => self
+                .turn_holders
+                .entry(thread_id.clone())
+                .or_default()
+                .insert(id.clone()),
+            (None, artisan_api::Status::Running) => false,
+            (Some(false) | None, _) => self
                 .turn_holders
                 .get_mut(thread_id)
-                .is_some_and(|items| items.remove(id));
+                .is_some_and(|items| items.remove(id)),
+        };
         if self
             .turn_holders
             .get(thread_id)
@@ -979,6 +988,7 @@ fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
                 id: item.id.clone(),
                 thread_id: item.thread_id.clone(),
                 status: item.status,
+                holds_the_turn: Some(item.holds_the_turn()),
             };
         }
         Event::Live { thread_id, .. } if scope.thread.as_ref() != Some(thread_id) => return None,
