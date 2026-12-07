@@ -777,13 +777,26 @@ impl Socket {
     }
 }
 
+#[must_use]
+pub fn tls_connector() -> tokio_tungstenite::Connector {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("invariant: ring supports the default TLS protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tokio_tungstenite::Connector::Rustls(Arc::new(config))
+}
+
 async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, OpenFailure> {
-    let (ws, _response) = tokio_tungstenite::connect_async(url)
-        .await
-        .map_err(|source| OpenFailure::Connect {
-            url: url.to_owned(),
-            source,
-        })?;
+    let (ws, _response) =
+        tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(tls_connector()))
+            .await
+            .map_err(|source| OpenFailure::Connect {
+                url: url.to_owned(),
+                source,
+            })?;
     let (out, outgoing) = mpsc::unbounded_channel();
     let (incoming, frames) = mpsc::unbounded_channel();
     let pump_token = token.clone();

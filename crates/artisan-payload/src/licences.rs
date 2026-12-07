@@ -42,6 +42,7 @@ fn section<'a>(label: &str, text: &'a str) -> Section<'a> {
         "crates/editor-assets/licenses/tabler-MIT.txt" => named("Tabler Icons"),
         "vendor/mermaid-rs-renderer/LICENSE" => named("mermaid-rs-renderer"),
         "notices/fff-MIT.txt" => named("fff"),
+        "notices/aws-lc-LICENSE.txt" => named("AWS-LC (upstream)"),
         _ if file.ends_with("NOTES.md")
             || file.ends_with("README.md")
             || std::path::Path::new(file)
@@ -81,7 +82,9 @@ fn sections(notices: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn crates(text: &str, into: &mut BTreeMap<String, Vec<(String, String)>>) {
+type CrateLicences = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+
+fn crates(text: &str, into: &mut CrateLicences) {
     for block in text.split(CARGO_RULE).skip(1) {
         let Some((heading, rest)) = block.split_once('\n') else {
             continue;
@@ -100,9 +103,13 @@ fn crates(text: &str, into: &mut BTreeMap<String, Vec<(String, String)>>) {
             };
             let mut words = user.split_whitespace();
             if let (Some(name), Some(version)) = (words.next(), words.next()) {
-                let versions = into.entry(name.to_owned()).or_default();
-                if !versions.iter().any(|(seen, _)| seen == version) {
-                    versions.push((version.to_owned(), licence.clone()));
+                let licences = into
+                    .entry(name.to_owned())
+                    .or_default()
+                    .entry(version.to_owned())
+                    .or_default();
+                if !licences.contains(&licence) {
+                    licences.push(licence.clone());
                 }
             }
         }
@@ -111,7 +118,7 @@ fn crates(text: &str, into: &mut BTreeMap<String, Vec<(String, String)>>) {
 
 fn catalogue(notices: &str) -> Vec<Entry> {
     let mut bundled: BTreeMap<String, String> = BTreeMap::new();
-    let mut cargo: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut cargo = CrateLicences::new();
     for (label, text) in sections(notices) {
         match section(label, text) {
             Section::Bundled { name, text } => {
@@ -127,7 +134,9 @@ fn catalogue(notices: &str) -> Vec<Entry> {
         .collect();
     for (name, versions) in cargo {
         let mut texts: Vec<(Vec<String>, String)> = Vec::new();
-        for (version, text) in versions {
+        for (version, mut licences) in versions {
+            licences.sort_unstable();
+            let text = licences.join("\n\n");
             match texts.iter_mut().find(|(_, seen)| *seen == text) {
                 Some((shared, _)) => shared.push(version),
                 None => texts.push((vec![version], text)),

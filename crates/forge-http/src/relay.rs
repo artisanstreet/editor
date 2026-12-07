@@ -266,12 +266,17 @@ impl Connection {
 }
 
 pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelError> {
-    let (stream, _) = tokio_tungstenite::connect_async(&tunnel.ws_url)
-        .await
-        .map_err(|source| ServeChannelError::Connect {
-            url: tunnel.ws_url.clone(),
-            source: Box::new(source),
-        })?;
+    let (stream, _) = tokio_tungstenite::connect_async_tls_with_config(
+        &tunnel.ws_url,
+        None,
+        false,
+        Some(artisan_account::relay_client::tls_connector()),
+    )
+    .await
+    .map_err(|source| ServeChannelError::Connect {
+        url: tunnel.ws_url.clone(),
+        source: Box::new(source),
+    })?;
     let (mut sink, mut source) = stream.split();
     send_control(
         &mut sink,

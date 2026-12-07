@@ -300,7 +300,12 @@ fn a_release_installs_through_its_own_ae() {
         );
     }
     let notices = std::fs::read_to_string(app.join("NOTICES.txt")).unwrap();
-    for section in ["LICENSE.md", "notices/ae.txt", "notices/forge.txt"] {
+    for section in [
+        "LICENSE.md",
+        "notices/ae.txt",
+        "notices/forge.txt",
+        "notices/aws-lc-LICENSE.txt",
+    ] {
         assert!(
             notices.contains(&format!("==== {section} ====")),
             "the installed ae carries the {section} notices"
