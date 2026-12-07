@@ -45,6 +45,7 @@ fn embed_notices() -> Result<(), Box<dyn Error>> {
             "notices/editor.txt",
             "notices/ae.txt",
             "notices/forge.txt",
+            "notices/aws-lc-LICENSE.txt",
             "notices/fff-MIT.txt",
         ]
         .map(|file| root.join(file)),

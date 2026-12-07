@@ -15,7 +15,10 @@ async fn exchange(client: ClientConfig, server: ServerConfig, expected: NamedGro
     let acceptor = TlsAcceptor::from(Arc::new(server));
     let (client, server) = timeout(Duration::from_secs(5), async {
         tokio::try_join!(
-            connector.connect("forge.test".try_into().unwrap(), client_io),
+            connector.connect(
+                "forge.test".try_into().expect("valid test server name"),
+                client_io
+            ),
             acceptor.accept(server_io)
         )
     })
@@ -27,13 +30,23 @@ async fn exchange(client: ClientConfig, server: ServerConfig, expected: NamedGro
         client.get_ref().1.negotiated_key_exchange_group(),
         server.get_ref().1.negotiated_key_exchange_group(),
     ] {
-        assert_eq!(group.unwrap().name(), expected);
+        assert_eq!(
+            group.map(rustls::crypto::SupportedKxGroup::name),
+            Some(expected),
+            "both endpoints negotiate the expected key exchange"
+        );
     }
     timeout(Duration::from_secs(5), async {
-        client.write_all(b"paired").await.unwrap();
+        client
+            .write_all(b"paired")
+            .await
+            .expect("send paired payload");
         let mut request = [0; 6];
-        server.read_exact(&mut request).await.unwrap();
-        assert_eq!(&request, b"paired");
+        server
+            .read_exact(&mut request)
+            .await
+            .expect("receive paired payload");
+        assert_eq!(&request, b"paired", "TLS preserves the application payload");
     })
     .await
     .expect("deliver data over the negotiated connection");

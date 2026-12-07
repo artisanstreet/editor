@@ -777,7 +777,8 @@ impl Socket {
     }
 }
 
-async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, OpenFailure> {
+#[must_use]
+pub fn tls_connector() -> tokio_tungstenite::Connector {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(provider)
@@ -785,9 +786,12 @@ async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, O
         .expect("invariant: ring supports the default TLS protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let connector = tokio_tungstenite::Connector::Rustls(Arc::new(config));
+    tokio_tungstenite::Connector::Rustls(Arc::new(config))
+}
+
+async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, OpenFailure> {
     let (ws, _response) =
-        tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector))
+        tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(tls_connector()))
             .await
             .map_err(|source| OpenFailure::Connect {
                 url: url.to_owned(),
