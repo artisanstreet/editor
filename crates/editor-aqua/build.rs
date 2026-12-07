@@ -77,8 +77,9 @@ fn watch_git_path(name: &str) {
     }
 }
 
-fn resource_script(icon: &Path) -> String {
+fn resource_script(icon: &Path, manifest: &Path) -> String {
     let path = icon.display().to_string().replace('\\', "/");
+    let manifest = manifest.display().to_string().replace('\\', "/");
     let version = env!("CARGO_PKG_VERSION");
     let numeric = [
         env!("CARGO_PKG_VERSION_MAJOR"),
@@ -89,6 +90,7 @@ fn resource_script(icon: &Path) -> String {
     .join(",");
     format!(
         "1 ICON \"{path}\"\n\
+         1 24 \"{manifest}\"\n\
          1 VERSIONINFO\n\
          FILEVERSION {numeric}\n\
          PRODUCTVERSION {numeric}\n\
@@ -117,11 +119,13 @@ fn embed_resources() -> Result<(), Box<dyn Error>> {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let icon = manifest.join("../editor-assets/app/artisan-editor.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
+    let application = manifest.join("../editor-assets/app/artisan-editor.manifest");
+    println!("cargo:rerun-if-changed={}", application.display());
     println!("cargo:rerun-if-env-changed=TARGET_WINDRES");
     println!("cargo:rerun-if-env-changed=TARGET_CC");
     let out = PathBuf::from(env::var("OUT_DIR")?);
     let script = out.join("resources.rc");
-    std::fs::write(&script, resource_script(&icon))?;
+    std::fs::write(&script, resource_script(&icon, &application))?;
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         embed_resource::compile(&script, embed_resource::NONE).manifest_required()?;
         return Ok(());
