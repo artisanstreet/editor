@@ -50,11 +50,10 @@ async fn read_usage(engine: EngineId, binary: &Path, home: &Path) -> Option<Read
             .map_err(ReadUsageError::Codex),
         EngineId::OpenCode => read_opencode(binary, home)
             .await
-            .map(|(windows, spend)| (windows, spend, None))
             .map_err(ReadUsageError::OpenCode),
         EngineId::Antigravity => antigravity::read(binary, home)
             .await
-            .map(|windows| (windows, None, None))
+            .map(|(windows, plan)| (windows, None, plan))
             .map_err(ReadUsageError::Antigravity),
     };
     match read {
@@ -426,21 +425,25 @@ pub(crate) struct ReadOpenCodeUsageError {
 async fn read_opencode(
     binary: &Path,
     home: &Path,
-) -> Result<(Vec<UsageWindow>, Option<UsageSpend>), ReadOpenCodeUsageError> {
-    let (windows, spend) = tokio::join!(
+) -> Result<(Vec<UsageWindow>, Option<UsageSpend>, Option<&'static str>), ReadOpenCodeUsageError> {
+    let (go, spend) = tokio::join!(
         read_opencode_go(binary, home),
         read_opencode_spend(binary, home)
     );
-    match (windows, spend) {
+    match (go, spend) {
         (Err(go), Err(spend)) => Err(ReadOpenCodeUsageError {
             go: Box::new(go),
             spend: Box::new(spend),
         }),
-        (windows, spend) => {
-            let windows = windows.unwrap_or_else(|error| {
-                tracing::info!(home = %home.display(), error = diagnostics::chain(&error), "OpenCode Go limits unavailable");
-                Vec::new()
-            });
+        (go, spend) => {
+            let (windows, plan) = match go {
+                Ok(Go::Subscribed(windows)) => (windows, Some("OpenCode Go")),
+                Ok(Go::Unsubscribed) => (Vec::new(), Some("OpenCode Zen")),
+                Err(error) => {
+                    tracing::info!(home = %home.display(), error = diagnostics::chain(&error), "OpenCode Go limits unavailable");
+                    (Vec::new(), None)
+                }
+            };
             let spend = match spend {
                 Ok(spend) => Some(spend),
                 Err(error) => {
@@ -448,9 +451,15 @@ async fn read_opencode(
                     None
                 }
             };
-            Ok((windows, spend))
+            Ok((windows, spend, plan))
         }
     }
+}
+
+#[derive(Debug)]
+enum Go {
+    Subscribed(Vec<UsageWindow>),
+    Unsubscribed,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -475,10 +484,7 @@ pub(crate) enum ReadGoUsageError {
     Decode(#[source] serde_json::Error),
 }
 
-async fn read_opencode_go(
-    binary: &Path,
-    home: &Path,
-) -> Result<Vec<UsageWindow>, ReadGoUsageError> {
+async fn read_opencode_go(binary: &Path, home: &Path) -> Result<Go, ReadGoUsageError> {
     let (success, stdout, stderr) = crate::account::run_short(
         EngineId::OpenCode,
         binary,
@@ -507,12 +513,23 @@ async fn read_opencode_go(
     }
     let response = request.send().await.map_err(ReadGoUsageError::Request)?;
     let status = response.status();
-    if !status.is_success() {
-        return Err(ReadGoUsageError::Status { status });
-    }
     let bytes = response.bytes().await.map_err(ReadGoUsageError::Body)?;
-    let body: Value = serde_json::from_slice(&bytes).map_err(ReadGoUsageError::Decode)?;
-    Ok(parse_go_usage(&body))
+    go_answer(status, &bytes)
+}
+
+fn go_answer(status: reqwest::StatusCode, body: &[u8]) -> Result<Go, ReadGoUsageError> {
+    let unentitled = || {
+        serde_json::from_slice::<Value>(body)
+            .is_ok_and(|answer| answer["error"]["type"] == "EntitlementError")
+    };
+    match status {
+        status if status.is_success() => {
+            let body: Value = serde_json::from_slice(body).map_err(ReadGoUsageError::Decode)?;
+            Ok(Go::Subscribed(parse_go_usage(&body)))
+        }
+        reqwest::StatusCode::FORBIDDEN if unentitled() => Ok(Go::Unsubscribed),
+        status => Err(ReadGoUsageError::Status { status }),
+    }
 }
 
 fn go_credential(listing: &Value, now: Timestamp) -> Option<(String, Option<String>)> {

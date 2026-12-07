@@ -1,6 +1,6 @@
 pub(crate) fn chatgpt(kind: &str) -> Option<&'static str> {
     match kind {
-        "free" => Some("ChatGPT Free"),
+        "free" => Some("Free Plan"),
         "go" => Some("ChatGPT Go"),
         "plus" => Some("ChatGPT Plus"),
         "prolite" => Some("ChatGPT Pro 100"),
@@ -25,7 +25,16 @@ pub(crate) fn claude(subscription: &str, tier: Option<&str>) -> Option<&'static 
         "pro" => Some("Claude Pro"),
         "team" => Some("Claude Team"),
         "enterprise" => Some("Claude Enterprise"),
-        "free" => Some("Claude Free"),
+        "free" => Some("Free Plan"),
+        _ => None,
+    }
+}
+
+pub(crate) fn google(tier: &str) -> Option<&'static str> {
+    match tier {
+        "g1-ultra-tier" => Some("Google AI Ultra"),
+        "g1-pro-tier" => Some("Google AI Pro"),
+        "free-tier" => Some("Free Plan"),
         _ => None,
     }
 }

@@ -102,7 +102,7 @@ async fn an_opencode_sign_in_check_that_fails_keeps_what_it_printed_out_of_the_m
 
 #[cfg(unix)]
 #[tokio::test]
-async fn opencode_is_signed_in_by_its_logins_and_signs_out_of_all() {
+async fn opencode_names_the_console_email_or_the_key_providers_and_signs_out_of_all() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().join("home");
@@ -112,10 +112,15 @@ async fn opencode_is_signed_in_by_its_logins_and_signs_out_of_all() {
         &binary,
         r#"#!/bin/sh
 case "$*" in
+ "api --standalone credential.list")
+  logins=''
+  if [ -e "$PWD/anthropic" ]; then logins='{"id":"cred_key","integrationID":"anthropic","label":"Default","active":true,"value":{"type":"key","key":"sk-ant"}}'; fi
+  if [ -e "$PWD/console" ]; then logins="$logins${logins:+,}"'{"id":"cred_console","integrationID":"opencode","label":"Default","active":true,"value":{"type":"oauth","methodID":"device","access":"a","refresh":"r","expires":1,"metadata":{"email":"ada@example.com","orgName":"Default"}}}'; fi
+  printf '{"data":[%s]}' "$logins" ;;
  "api --standalone integration.list")
-  if [ -e "$PWD/console" ]; then login='[{"type":"credential","id":"cred_x","label":"Default","method":"oauth"}]'; else login='[]'; fi
-  printf '{"data":[{"id":"opencode","name":"OpenCode Console","connections":%s},{"id":"opencode-go","name":"OpenCode Go","connections":[]}]}' "$login" ;;
- "auth logout --standalone opencode cred_x") rm "$PWD/console" ;;
+  printf '{"data":[{"id":"opencode","name":"OpenCode Console","connections":[]},{"id":"anthropic","name":"Anthropic","connections":[]}]}' ;;
+ "auth logout --standalone opencode cred_console") rm "$PWD/console" ;;
+ "auth logout --standalone anthropic cred_key") rm "$PWD/anthropic" ;;
  *) exit 2 ;;
 esac
 "#,
@@ -125,12 +130,21 @@ esac
     let sign_in = SignIn::new(EngineId::OpenCode, home.clone());
     sign_in.check(&binary).await;
     assert_eq!(sign_in.state(), SignInState::SignedOut);
+    std::fs::write(home.join("anthropic"), "").unwrap();
+    sign_in.check(&binary).await;
+    assert_eq!(
+        sign_in.state(),
+        SignInState::SignedIn {
+            account: Some("Anthropic".to_owned()),
+            plan: Some("API Key".to_owned()),
+        }
+    );
     std::fs::write(home.join("console"), "").unwrap();
     sign_in.check(&binary).await;
     assert_eq!(
         sign_in.state(),
         SignInState::SignedIn {
-            account: Some("OpenCode Console".to_owned()),
+            account: Some("ada@example.com".to_owned()),
             plan: None,
         }
     );
@@ -144,6 +158,7 @@ esac
     .await
     .unwrap();
     assert!(!home.join("console").exists());
+    assert!(!home.join("anthropic").exists());
 }
 
 #[cfg(unix)]

@@ -1,18 +1,38 @@
-use artisan_api::{SignInState, Timestamp, UsageCadence, UsageWindow};
+use crate::account::engine_command;
+use artisan_api::{EngineId, Timestamp, UsageCadence, UsageWindow};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const QUOTA_SUMMARY: &str =
-    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
-const MODELS: &str = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
-const GOOGLE: &str = "MODEL_PROVIDER_GOOGLE";
-const GEMINI: &str = "Gemini";
+const TIMEOUT: Duration = Duration::from_secs(30);
+const OUTPUT_LIMIT: usize = 1024 * 1024;
+const LOAD_CODE_ASSIST: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
+const PLAN_TIMEOUT: Duration = Duration::from_secs(15);
 const USER_AGENT: &str = "antigravity";
-const TIMEOUT: Duration = Duration::from_secs(15);
-const EXPIRY_MARGIN_MS: i64 = 60_000;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadAntigravityUsageError {
+    #[error("open the usage lock of Antigravity in {}", home.display())]
+    UsageLock {
+        home: PathBuf,
+        #[source]
+        source: crate::install::UsageLockError,
+    },
+    #[error("share the usage lock of Antigravity in {}", home.display())]
+    Share {
+        home: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("run agy usage")]
+    Probe(#[source] crate::process::ProbeError),
+    #[error("agy usage exited with {status}")]
+    Exit { status: std::process::ExitStatus },
+    #[error("decode agy usage --json")]
+    Decode(#[source] serde_json::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadAntigravityPlanError {
     #[error("read the Antigravity token file {}", path.display())]
     Read {
         path: PathBuf,
@@ -25,33 +45,55 @@ pub(crate) enum ReadAntigravityUsageError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("the Antigravity sign-in in {} expired and a sign-in check did not renew it", path.display())]
-    Expired { path: PathBuf },
-    #[error("build the HTTP client for Antigravity's quota")]
+    #[error("build the HTTP client for Antigravity's plan")]
     Client(#[source] reqwest::Error),
-    #[error("ask Antigravity at {endpoint}")]
-    Request {
-        endpoint: &'static str,
-        #[source]
-        source: reqwest::Error,
-    },
-    #[error("Antigravity answered {endpoint} with {status}")]
-    Status {
-        endpoint: &'static str,
-        status: reqwest::StatusCode,
-    },
-    #[error("read Antigravity's answer from {endpoint}")]
-    Body {
-        endpoint: &'static str,
-        #[source]
-        source: reqwest::Error,
-    },
-    #[error("decode Antigravity's answer from {endpoint}")]
-    Decode {
-        endpoint: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
+    #[error("ask Antigravity at {LOAD_CODE_ASSIST}")]
+    Request(#[source] reqwest::Error),
+    #[error("Antigravity answered {LOAD_CODE_ASSIST} with {status}")]
+    Status { status: reqwest::StatusCode },
+    #[error("read Antigravity's answer from {LOAD_CODE_ASSIST}")]
+    Body(#[source] reqwest::Error),
+    #[error("decode Antigravity's answer from {LOAD_CODE_ASSIST}")]
+    Decode(#[source] serde_json::Error),
+}
+
+pub(crate) async fn read(
+    binary: &Path,
+    home: &Path,
+) -> Result<(Vec<UsageWindow>, Option<&'static str>), ReadAntigravityUsageError> {
+    let lock = crate::install::usage_lock(home).map_err(|source| {
+        ReadAntigravityUsageError::UsageLock {
+            home: home.to_owned(),
+            source,
+        }
+    })?;
+    fs2::FileExt::lock_shared(&lock).map_err(|source| ReadAntigravityUsageError::Share {
+        home: home.to_owned(),
+        source,
+    })?;
+    let mut command = engine_command(EngineId::Antigravity, binary, home);
+    command
+        .args(["usage", "--json"])
+        .env("HOME", home)
+        .env("USERPROFILE", home);
+    let output = crate::process::probe(command, TIMEOUT, OUTPUT_LIMIT)
+        .await
+        .map_err(ReadAntigravityUsageError::Probe)?;
+    if !output.status.success() {
+        return Err(ReadAntigravityUsageError::Exit {
+            status: output.status,
+        });
+    }
+    let windows = parse_usage(&output.stdout).map_err(ReadAntigravityUsageError::Decode)?;
+    let plan = read_plan(home).await.unwrap_or_else(|error| {
+        tracing::warn!(
+            home = %home.display(),
+            error = %diagnostics::chain(&error),
+            "couldn't read the Antigravity plan"
+        );
+        None
+    });
+    Ok((windows, plan))
 }
 
 #[derive(serde::Deserialize)]
@@ -62,142 +104,109 @@ struct TokenFile {
 #[derive(serde::Deserialize)]
 struct Token {
     access_token: String,
-    #[serde(default, deserialize_with = "rfc3339")]
-    expiry: Option<Timestamp>,
 }
 
-enum Access {
-    Live(String),
-    Expired,
-}
-
-fn access(path: &Path, now: Timestamp) -> Result<Access, ReadAntigravityUsageError> {
-    let text = std::fs::read(path).map_err(|source| ReadAntigravityUsageError::Read {
-        path: path.to_owned(),
+async fn read_plan(home: &Path) -> Result<Option<&'static str>, ReadAntigravityPlanError> {
+    let path = crate::antigravity::token_path(home);
+    let text = std::fs::read(&path).map_err(|source| ReadAntigravityPlanError::Read {
+        path: path.clone(),
         source,
     })?;
-    let file: TokenFile =
-        serde_json::from_slice(&text).map_err(|source| ReadAntigravityUsageError::Parse {
-            path: path.to_owned(),
-            source,
-        })?;
-    let live = file
-        .token
-        .expiry
-        .is_none_or(|expiry| expiry > now + EXPIRY_MARGIN_MS);
-    Ok(if live {
-        Access::Live(file.token.access_token)
-    } else {
-        Access::Expired
-    })
-}
-
-pub(crate) async fn read(
-    binary: &Path,
-    home: &Path,
-) -> Result<Vec<UsageWindow>, ReadAntigravityUsageError> {
-    let path = crate::antigravity::token_path(home);
-    let token = match access(&path, artisan_api::now())? {
-        Access::Live(token) => token,
-        Access::Expired => {
-            let renewed = matches!(
-                crate::account::antigravity_sign_in(binary, home).await,
-                SignInState::SignedIn { .. }
-            );
-            match (renewed, access(&path, artisan_api::now())?) {
-                (true, Access::Live(token)) => token,
-                (_, Access::Live(_) | Access::Expired) => {
-                    return Err(ReadAntigravityUsageError::Expired { path });
-                }
-            }
-        }
-    };
+    let file: TokenFile = serde_json::from_slice(&text)
+        .map_err(|source| ReadAntigravityPlanError::Parse { path, source })?;
     let client = reqwest::Client::builder()
-        .timeout(TIMEOUT)
+        .timeout(PLAN_TIMEOUT)
         .user_agent(USER_AGENT)
         .build()
-        .map_err(ReadAntigravityUsageError::Client)?;
-    let (summary, models) = tokio::join!(
-        ask(&client, &token, QUOTA_SUMMARY),
-        ask(&client, &token, MODELS)
-    );
-    let mut windows =
-        parse_quota_summary(&summary?).map_err(|source| ReadAntigravityUsageError::Decode {
-            endpoint: QUOTA_SUMMARY,
-            source,
-        })?;
-    windows.extend(parse_gemini_quota(&models?).map_err(|source| {
-        ReadAntigravityUsageError::Decode {
-            endpoint: MODELS,
-            source,
-        }
-    })?);
-    Ok(windows)
-}
-
-async fn ask(
-    client: &reqwest::Client,
-    token: &str,
-    endpoint: &'static str,
-) -> Result<Vec<u8>, ReadAntigravityUsageError> {
+        .map_err(ReadAntigravityPlanError::Client)?;
     let response = client
-        .post(endpoint)
-        .bearer_auth(token)
+        .post(LOAD_CODE_ASSIST)
+        .bearer_auth(&file.token.access_token)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body("{}")
+        .body(r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#)
         .send()
         .await
-        .map_err(|source| ReadAntigravityUsageError::Request { endpoint, source })?;
+        .map_err(ReadAntigravityPlanError::Request)?;
     let status = response.status();
     if !status.is_success() {
-        return Err(ReadAntigravityUsageError::Status { endpoint, status });
+        return Err(ReadAntigravityPlanError::Status { status });
     }
-    response
+    let body = response
         .bytes()
         .await
-        .map(|body| body.to_vec())
-        .map_err(|source| ReadAntigravityUsageError::Body { endpoint, source })
-}
-
-fn rfc3339<'de, D: serde::Deserializer<'de>>(at: D) -> Result<Option<Timestamp>, D::Error> {
-    let Some(text) = <Option<String> as serde::Deserialize>::deserialize(at)? else {
-        return Ok(None);
-    };
-    chrono::DateTime::parse_from_rfc3339(&text)
-        .map(|at| Some(at.timestamp_millis()))
-        .map_err(serde::de::Error::custom)
+        .map_err(ReadAntigravityPlanError::Body)?;
+    parse_plan(&body).map_err(ReadAntigravityPlanError::Decode)
 }
 
 #[derive(serde::Deserialize)]
-struct Summary {
+#[serde(rename_all = "camelCase")]
+struct CodeAssist {
+    current_tier: Option<Tier>,
+    paid_tier: Option<Tier>,
+}
+
+#[derive(serde::Deserialize)]
+struct Tier {
+    id: String,
+}
+
+pub(crate) fn parse_plan(body: &[u8]) -> Result<Option<&'static str>, serde_json::Error> {
+    let assist: CodeAssist = serde_json::from_slice(body)?;
+    Ok(assist
+        .paid_tier
+        .or(assist.current_tier)
+        .and_then(|tier| crate::plan::google(&tier.id)))
+}
+
+#[derive(serde::Deserialize)]
+struct Printed {
+    command: Command,
+}
+
+#[derive(serde::Deserialize)]
+struct Command {
+    data: Data,
+}
+
+#[derive(serde::Deserialize)]
+struct Data {
     #[serde(default)]
     groups: Vec<Group>,
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Group {
-    display_name: Option<String>,
+    name: Option<String>,
     #[serde(default)]
     buckets: Vec<Bucket>,
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Bucket {
     window: Option<String>,
     remaining_fraction: Option<f64>,
-    #[serde(default, deserialize_with = "rfc3339")]
+    #[serde(default, deserialize_with = "reset_time")]
     reset_time: Option<Timestamp>,
 }
 
-pub(crate) fn parse_quota_summary(body: &[u8]) -> Result<Vec<UsageWindow>, serde_json::Error> {
-    let summary: Summary = serde_json::from_slice(body)?;
-    Ok(summary
+fn reset_time<'de, D: serde::Deserializer<'de>>(at: D) -> Result<Option<Timestamp>, D::Error> {
+    let Some(text) = <Option<String> as serde::Deserialize>::deserialize(at)? else {
+        return Ok(None);
+    };
+    chrono::DateTime::parse_from_rfc3339(&text)
+        .map(|at| Some(at.timestamp_millis()).filter(|&millis| millis > 0))
+        .map_err(serde::de::Error::custom)
+}
+
+pub(crate) fn parse_usage(stdout: &[u8]) -> Result<Vec<UsageWindow>, serde_json::Error> {
+    let printed: Printed = serde_json::from_slice(stdout)?;
+    Ok(printed
+        .command
+        .data
         .groups
         .into_iter()
         .flat_map(|group| {
-            let scope = group.display_name.filter(|name| !name.is_empty());
+            let scope = group.name.filter(|name| !name.is_empty());
             group.buckets.into_iter().map(move |bucket| {
                 let (label, cadence) = match bucket.window.as_deref() {
                     Some("5h") => ("5 hours".to_owned(), UsageCadence::Session),
@@ -217,46 +226,4 @@ pub(crate) fn parse_quota_summary(body: &[u8]) -> Result<Vec<UsageWindow>, serde
             })
         })
         .collect())
-}
-
-#[derive(serde::Deserialize)]
-struct Models {
-    #[serde(default)]
-    models: std::collections::BTreeMap<String, Model>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Model {
-    model_provider: Option<String>,
-    quota_info: Option<QuotaInfo>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QuotaInfo {
-    remaining_fraction: Option<f64>,
-    #[serde(default, deserialize_with = "rfc3339")]
-    reset_time: Option<Timestamp>,
-}
-
-pub(crate) fn parse_gemini_quota(body: &[u8]) -> Result<Option<UsageWindow>, serde_json::Error> {
-    let models: Models = serde_json::from_slice(body)?;
-    Ok(models
-        .models
-        .into_values()
-        .filter(|model| model.model_provider.as_deref() == Some(GOOGLE))
-        .filter_map(|model| {
-            let quota = model.quota_info?;
-            let resets_at = quota.reset_time?;
-            Some((quota.remaining_fraction.unwrap_or(0.0), resets_at))
-        })
-        .min_by(|(left, _), (right, _)| left.total_cmp(right))
-        .map(|(remaining, resets_at)| UsageWindow {
-            label: "5 hours".to_owned(),
-            cadence: UsageCadence::Session,
-            scope: Some(GEMINI.to_owned()),
-            used_percent: ((1.0 - remaining) * 100.0).clamp(0.0, 100.0),
-            resets_at: Some(resets_at),
-        }))
 }

@@ -392,7 +392,7 @@ fn the_picker_hides_orchestrators_and_shows_fixed_efforts_as_the_only_effort() {
             ),
             (
                 "gpt-oss-120b-medium",
-                "GPT-OSS 120B",
+                "GPT OSS 120B",
                 vec!["medium"],
                 Some("medium")
             ),

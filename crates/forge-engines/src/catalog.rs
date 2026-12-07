@@ -241,8 +241,7 @@ fn skipped_cache(error: &ReadCacheError) {
 }
 
 fn readable_name(raw: &str) -> String {
-    let id_like = !raw.trim().contains(char::is_whitespace);
-    raw.split(|c: char| (id_like && c == '-') || c.is_whitespace())
+    raw.split(|c: char| c == '-' || c.is_whitespace())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")

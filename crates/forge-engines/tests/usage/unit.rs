@@ -63,6 +63,32 @@ fn opencode_go_usage_becomes_three_windows() {
 }
 
 #[test]
+fn console_accounts_without_go_read_as_zen_and_other_refusals_stay_errors() {
+    let refused =
+        br#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
+    assert!(matches!(
+        go_answer(reqwest::StatusCode::FORBIDDEN, refused),
+        Ok(Go::Unsubscribed)
+    ));
+    let subscribed = br#"{"usage":{"weekly":{"status":"ok","percent":10,"resetsAt":null}}}"#;
+    assert!(matches!(
+        go_answer(reqwest::StatusCode::OK, subscribed),
+        Ok(Go::Subscribed(windows)) if windows.len() == 1
+    ));
+    assert!(matches!(
+        go_answer(reqwest::StatusCode::FORBIDDEN, b"<html>denied</html>"),
+        Err(ReadGoUsageError::Status { .. })
+    ));
+    assert!(matches!(
+        go_answer(
+            reqwest::StatusCode::BAD_GATEWAY,
+            b"<html>bad gateway</html>"
+        ),
+        Err(ReadGoUsageError::Status { .. })
+    ));
+}
+
+#[test]
 fn a_go_key_wins_and_an_expired_console_sign_in_reads_nothing() {
     let console = |expires: i64| json!({"integrationID":"opencode","active":true,"value":{"type":"oauth","access":"console","expires":expires,"metadata":{"orgID":"org"}}});
     let go = json!({"integrationID":"opencode-go","active":true,"value":{"type":"key","key":"go"}});
@@ -216,9 +242,9 @@ async fn a_failed_read_keeps_the_last_good_one() {
 }
 
 #[test]
-fn antigravity_quota_groups_become_session_and_weekly_windows() {
-    let recorded = br#"{"groups":[{"buckets":[{"bucketId":"3p-weekly","displayName":"Weekly Limit Remaining","window":"weekly","resetTime":"2026-11-30T07:21:54Z","remainingFraction":0.75},{"bucketId":"3p-5h","displayName":"Five Hour Limit Remaining","window":"5h","resetTime":"2026-11-23T12:21:54Z"}],"displayName":"Claude and GPT models"}],"description":"Within each group, models share a weekly limit and a 5-hour limit."}"#;
-    let windows = antigravity::parse_quota_summary(recorded).unwrap();
+fn agy_usage_groups_become_windows_and_untouched_buckets_have_no_reset() {
+    let printed = br#"{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-08T10:38:53Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","reset_time":"2026-12-03T01:43:50Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+    let windows = antigravity::parse_usage(printed).unwrap();
     let shown: Vec<_> = windows
         .iter()
         .map(|window| {
@@ -237,46 +263,40 @@ fn antigravity_quota_groups_become_session_and_weekly_windows() {
             (
                 "Weekly",
                 UsageCadence::Week,
-                Some("Claude and GPT models"),
+                Some("Gemini Models"),
                 25.0,
-                Some(1_796_023_314_000)
+                Some(1_796_726_333_000)
             ),
             (
                 "5 hours",
                 UsageCadence::Session,
-                Some("Claude and GPT models"),
+                Some("Gemini Models"),
                 100.0,
-                Some(1_795_436_514_000)
+                Some(1_796_262_230_000)
+            ),
+            (
+                "Weekly",
+                UsageCadence::Week,
+                Some("Claude and GPT models"),
+                0.0,
+                None
             ),
         ],
-        "a bucket without remainingFraction has none left, as Google omits zero"
+        "a bucket without remaining_fraction has none left, and an epoch reset means the window never started"
     );
 }
 
 #[test]
-fn the_most_used_gemini_model_becomes_the_gemini_window() {
-    let recorded = br#"{"models":{
-        "claude-opus-5-5-high":{"displayName":"Claude Opus 5.5 (High)","modelProvider":"MODEL_PROVIDER_ANTHROPIC","quotaInfo":{"resetTime":"2026-11-23T12:45:26Z"}},
-        "gemini-3-flash":{"displayName":"Gemini 3 Flash","modelProvider":"MODEL_PROVIDER_GOOGLE","quotaInfo":{"remainingFraction":0.8,"resetTime":"2026-11-23T12:45:26Z"}},
-        "gemini-3.8-flash-tiered":{"modelProvider":"MODEL_PROVIDER_GOOGLE","quotaInfo":{"remainingFraction":0.4,"resetTime":"2026-11-23T12:45:26Z"}},
-        "chat_23310":{"modelProvider":"MODEL_PROVIDER_GOOGLE","quotaInfo":{}}
-    },"defaultAgentModelId":"gemini-3.8-flash-tiered"}"#;
-    let window = antigravity::parse_gemini_quota(recorded)
-        .unwrap()
-        .expect("Gemini models carry a quota");
+fn antigravity_plan_is_the_paid_tier_over_the_free_one() {
+    let pro = br#"{"currentTier":{"id":"free-tier","name":"Antigravity"},"allowedTiers":[{"id":"free-tier","name":"Antigravity","isDefault":true},{"id":"standard-tier","name":"Antigravity"}],"gcpManaged":false,"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro","upgradeButtonText":"Upgrade to AI Ultra"}}"#;
+    let ultra = br#"{"currentTier":{"id":"free-tier","name":"Antigravity"},"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"}}"#;
+    let free = br#"{"currentTier":{"id":"free-tier","name":"Antigravity"},"allowedTiers":[]}"#;
+    let unknown = br#"{"currentTier":{"id":"standard-tier","name":"Antigravity"}}"#;
+    assert_eq!(antigravity::parse_plan(pro).unwrap(), Some("Google AI Pro"));
     assert_eq!(
-        (
-            window.scope.as_deref(),
-            window.cadence,
-            window.used_percent.round(),
-            window.resets_at
-        ),
-        (
-            Some("Gemini"),
-            UsageCadence::Session,
-            60.0,
-            Some(1_795_437_926_000)
-        ),
-        "the Claude model and the internal model without a reset are not Gemini quota"
+        antigravity::parse_plan(ultra).unwrap(),
+        Some("Google AI Ultra")
     );
+    assert_eq!(antigravity::parse_plan(free).unwrap(), Some("Free Plan"));
+    assert_eq!(antigravity::parse_plan(unknown).unwrap(), None);
 }

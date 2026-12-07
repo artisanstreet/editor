@@ -169,6 +169,22 @@ fn speeds(model: &Model) -> Vec<(&str, &str, Option<&str>, bool)> {
 }
 
 #[test]
+fn model_names_never_show_hyphens() {
+    let listing = finish(
+        EngineId::Codex,
+        codex_listing(
+            &[
+                json!({"id":"gpt-6.1-terra", "displayName":"GPT-6.1 Terra"}),
+                json!({"id":"gpt-6.2-sol", "displayName":"GPT-6.2-Sol"}),
+            ],
+            &[],
+        ),
+    );
+    assert_eq!(model(&listing, "gpt-6.1-terra").name, "GPT 6.1 Terra");
+    assert_eq!(model(&listing, "gpt-6.2-sol").name, "GPT 6.2 Sol");
+}
+
+#[test]
 fn codex_offers_its_fast_tier_and_says_what_each_effort_does() {
     let recording = recording("codex/model-list.jsonl");
     let rows: Vec<Value> = recording
