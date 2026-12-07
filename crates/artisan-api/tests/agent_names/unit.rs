@@ -23,8 +23,8 @@ fn names_are_unique_among_held_names_then_numbered() {
 
 #[test]
 fn a_waking_agent_keeps_its_name_unless_another_holds_it() {
-    let held = HeldAgentNames::new(["Thea"]);
-    assert_eq!(held.keep_or_choose(Some("Ada".into()), "agent-1"), "Ada");
-    let renamed = held.keep_or_choose(Some("thea".into()), "agent-1");
+    let held = HeldAgentNames::new(["Bev"]);
+    assert_eq!(held.keep_or_choose(Some("Gorp".into()), "agent-1"), "Gorp");
+    let renamed = held.keep_or_choose(Some("bev".into()), "agent-1");
     assert!(!held.holds(&renamed), "{renamed} is held");
 }
