@@ -494,6 +494,33 @@ fn a_failed_load_hands_the_queued_message_back_with_its_identity() {
     assert_eq!(post(&mut state).message.id, ItemId::from("message"));
 }
 
+#[test]
+fn a_failed_send_tried_again_as_an_interrupt_goes_out_as_an_interrupt() {
+    let mut state = submitted("skip the tests");
+    write(&mut state);
+    saved(&mut state, 2, &typed("skip the tests"));
+    let first = post(&mut state);
+    state.posted(Err(not_sent(&first)), thread());
+    let interrupting = Submission {
+        message: SendMessage {
+            steer: artisan_api::Steer::Interrupt,
+            ..submission("second-attempt", "skip the tests").message
+        },
+        ..submission("second-attempt", "skip the tests")
+    };
+    state.submit(interrupting).unwrap();
+    let retried = post(&mut state);
+    assert_eq!(
+        retried.message.id, first.message.id,
+        "trying again keeps the message's identity"
+    );
+    assert_eq!(
+        retried.message.steer,
+        artisan_api::Steer::Interrupt,
+        "the interrupt the user chose this time is not lost to the earlier queued attempt"
+    );
+}
+
 fn sent_and_typed_over(sent: &str, typed_meanwhile: &str) -> (DraftSession, Submission) {
     let mut state = submitted(sent);
     write(&mut state);
