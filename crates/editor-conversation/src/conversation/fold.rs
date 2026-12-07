@@ -3,7 +3,7 @@ use super::phase::{self, Phase};
 use super::thread::ThreadView;
 use artisan_api::{
     Item, ItemId, ItemKind, LiveTarget, NoticeKind, Phase as TextPhase, Run, RunId, RunOutcome,
-    RunStatus, Seq, Status, Timestamp,
+    Seq, Status, Timestamp,
 };
 use editor_ui::text::slice::slice;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -92,51 +92,110 @@ impl<'a, T> IntoIterator for &'a NonEmpty<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct WorkMembers {
-    entries: Vec<ItemId>,
-    spans: Vec<Seq>,
+pub enum WorkMembers {
+    Section {
+        entries: Vec<ItemId>,
+        spans: Vec<Seq>,
+        live: bool,
+    },
+    LaterSegments,
 }
 
 impl WorkMembers {
     #[must_use]
-    fn from_item(first: ItemId) -> Self {
-        Self {
+    fn from_item(first: ItemId, live: bool) -> Self {
+        Self::Section {
             entries: vec![first],
             spans: Vec::new(),
+            live,
         }
     }
 
     #[must_use]
-    fn from_span(first: Seq) -> Self {
-        Self {
+    fn from_span(first: Seq, live: bool) -> Self {
+        Self::Section {
             entries: Vec::new(),
             spans: vec![first],
+            live,
         }
     }
 
-    fn push_item(&mut self, id: ItemId) {
-        self.entries.push(id);
+    fn push_item(&mut self, id: ItemId, live: bool) {
+        match self {
+            Self::Section {
+                entries,
+                live: section_live,
+                ..
+            } => {
+                entries.push(id);
+                *section_live |= live;
+            }
+            Self::LaterSegments => {
+                unreachable!("invariant: only work sections collect items")
+            }
+        }
     }
 
-    fn push_span(&mut self, first: Seq) {
-        self.spans.push(first);
+    fn push_span(&mut self, first: Seq, live: bool) {
+        match self {
+            Self::Section {
+                spans,
+                live: section_live,
+                ..
+            } => {
+                spans.push(first);
+                *section_live |= live;
+            }
+            Self::LaterSegments => {
+                unreachable!("invariant: only work sections collect spans")
+            }
+        }
     }
 
     #[must_use]
     pub(crate) fn entries(&self) -> &[ItemId] {
-        &self.entries
+        match self {
+            Self::Section { entries, .. } => entries,
+            Self::LaterSegments => &[],
+        }
     }
 
     #[must_use]
     pub(crate) fn spans(&self) -> &[Seq] {
-        &self.spans
+        match self {
+            Self::Section { spans, .. } => spans,
+            Self::LaterSegments => &[],
+        }
+    }
+
+    #[must_use]
+    fn has_work(&self) -> bool {
+        match self {
+            Self::Section { entries, spans, .. } => !entries.is_empty() || !spans.is_empty(),
+            Self::LaterSegments => true,
+        }
+    }
+
+    #[must_use]
+    const fn is_live(&self) -> bool {
+        match self {
+            Self::Section { live, .. } => *live,
+            Self::LaterSegments => false,
+        }
     }
 
     fn loose_key(&self) -> RowKey {
-        match (self.entries.first(), self.spans.first()) {
-            (Some(entry), _) => RowKey::Loose(entry.clone()),
-            (None, Some(first)) => RowKey::LooseSpan(*first),
-            (None, None) => unreachable!("invariant: work members start with an item or a span"),
+        match self {
+            Self::Section { entries, spans, .. } => match (entries.first(), spans.first()) {
+                (Some(entry), _) => RowKey::Loose(entry.clone()),
+                (None, Some(first)) => RowKey::LooseSpan(*first),
+                (None, None) => {
+                    unreachable!("invariant: work members start with an item or a span")
+                }
+            },
+            Self::LaterSegments => {
+                unreachable!("invariant: a later-segments header always carries a run")
+            }
         }
     }
 }
@@ -633,13 +692,105 @@ fn run_order(run: &Run) -> (Timestamp, &RunId) {
     (run.started_at, &run.id)
 }
 
+fn is_synthetic_user_message(item: &Item) -> bool {
+    let id = item.id.as_str();
+    id.starts_with("answer-")
+        || id.starts_with("coordination-watch:")
+        || id.starts_with("coordination-receipt:")
+}
+
+fn opens_turn(item: &Item) -> bool {
+    item.parent_id.is_none()
+        && item.status != Status::Cancelled
+        && matches!(
+            item.kind,
+            ItemKind::UserMessage {
+                steer: false,
+                from_agent: None,
+                sender: None,
+                ..
+            }
+        )
+        && !is_synthetic_user_message(item)
+}
+
+fn opens_bubble(item: &Item) -> bool {
+    item.parent_id.is_none()
+        && item.status != Status::Cancelled
+        && matches!(
+            item.kind,
+            ItemKind::UserMessage {
+                steer: false,
+                from_agent: None,
+                ..
+            }
+        )
+        && !is_synthetic_user_message(item)
+}
+
+struct UnassignedOpener {
+    position: Seq,
+    local: bool,
+}
+
+fn run_bounds(shown: &[&Item], unloaded: &[&artisan_api::WorkSpan]) -> HashMap<RunId, (Seq, Seq)> {
+    let mut bounds: HashMap<RunId, (Seq, Seq)> = HashMap::new();
+    let mut record = |run: &RunId, first: Seq, last: Seq| {
+        bounds
+            .entry(run.clone())
+            .and_modify(|(min, max)| {
+                *min = (*min).min(first);
+                *max = (*max).max(last);
+            })
+            .or_insert((first, last));
+    };
+    for item in shown {
+        if let Some(run) = &item.run_id {
+            record(run, item.position, item.position);
+        }
+    }
+    for span in unloaded {
+        if let Some(run) = &span.run_id {
+            record(run, span.first, span.last);
+        }
+    }
+    bounds
+}
+
+fn opener_claimed_by(
+    opener: &UnassignedOpener,
+    run: &Run,
+    bounds: Option<(Seq, Seq)>,
+    turn_end: Option<Seq>,
+    has_later_run: bool,
+) -> bool {
+    if turn_end.is_some_and(|end| opener.position <= end) {
+        return false;
+    }
+    if let Some((start, _)) = bounds {
+        return !opener.local && opener.position < start;
+    }
+    if opener.local {
+        return run.is_live() && !has_later_run;
+    }
+    if run.input_cutoff > 0 {
+        return opener.position <= run.input_cutoff;
+    }
+    run.is_live() && !has_later_run
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Turns {
     roots: HashMap<RunId, RunId>,
 }
 
 impl Turns {
-    fn new(view: &ThreadView, latest: Option<&Run>) -> Self {
+    fn new(
+        view: &ThreadView,
+        shown: &[&Item],
+        unloaded: &[&artisan_api::WorkSpan],
+        latest: Option<&Run>,
+    ) -> Self {
         let mut runs: Vec<&Run> = view
             .runs
             .values()
@@ -647,20 +798,62 @@ impl Turns {
             .chain(latest)
             .collect();
         runs.sort_by(|a, b| run_order(a).cmp(&run_order(b)));
+        let opened_by_user: HashSet<&RunId> = shown
+            .iter()
+            .filter(|item| opens_turn(item))
+            .filter_map(|item| item.run_id.as_ref())
+            .collect();
+        let unassigned_openers: Vec<UnassignedOpener> = shown
+            .iter()
+            .filter(|item| opens_turn(item) && item.run_id.is_none())
+            .map(|item| UnassignedOpener {
+                position: item.position,
+                local: item.seq == 0,
+            })
+            .collect();
+        let bounds = run_bounds(shown, unloaded);
         let mut roots: HashMap<RunId, RunId> = HashMap::with_capacity(runs.len());
         let mut previous: Option<&Run> = None;
-        for run in runs {
-            let root = previous
-                .filter(|_| run.continuation.is_some())
-                .filter(|previous| {
-                    !matches!(
-                        previous.status(),
-                        RunStatus::Done | RunStatus::Failed | RunStatus::Refused
-                    )
-                })
-                .and_then(|previous| roots.get(&previous.id).cloned())
-                .unwrap_or_else(|| run.id.clone());
+        let mut turn_end: Option<Seq> = None;
+        let mut next_opener = 0;
+        for (index, run) in runs.iter().enumerate() {
+            let has_later_run = index + 1 < runs.len();
+            let run_span = bounds.get(&run.id).copied();
+            while unassigned_openers
+                .get(next_opener)
+                .is_some_and(|opener| turn_end.is_some_and(|end| opener.position <= end))
+            {
+                next_opener += 1;
+            }
+            let mut claimed_opener = None;
+            if run.continuation.is_none() {
+                while let Some(opener) = unassigned_openers.get(next_opener).filter(|opener| {
+                    opener_claimed_by(opener, run, run_span, turn_end, has_later_run)
+                }) {
+                    claimed_opener = Some(opener.position);
+                    next_opener += 1;
+                }
+            }
+            let starts_new_turn =
+                previous.is_none() || opened_by_user.contains(&run.id) || claimed_opener.is_some();
+            let root = if starts_new_turn {
+                run.id.clone()
+            } else {
+                previous
+                    .and_then(|previous| roots.get(&previous.id).cloned())
+                    .unwrap_or_else(|| run.id.clone())
+            };
             roots.insert(run.id.clone(), root);
+            let run_end = run_span
+                .map(|(_, max)| max)
+                .into_iter()
+                .chain(claimed_opener)
+                .max();
+            turn_end = if starts_new_turn {
+                run_end
+            } else {
+                turn_end.into_iter().chain(run_end).max()
+            };
             previous = Some(run);
         }
         Self { roots }
@@ -701,18 +894,27 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
     } else {
         Vec::new()
     };
-    let turns = Turns::new(view, latest);
+    let turns = Turns::new(view, &shown, &unloaded, latest);
     let runs = summaries(view, &shown, &unloaded, latest, &turns);
     let turn = |run: &Option<RunId>| run.as_ref().map(|run| turns.of(run));
+    let is_live_run = |run: &Option<RunId>| {
+        run.as_ref().is_some_and(|id| {
+            latest
+                .filter(|latest| &latest.id == id)
+                .or_else(|| view.runs.get(id))
+                .is_some_and(Run::is_live)
+        })
+    };
     let mut rows: Vec<Row> = Vec::new();
     let mut work: Option<(Option<RunId>, WorkMembers)> = None;
     let mut segments: HashMap<Option<RunId>, usize> = HashMap::new();
     let mut run_starts: BTreeMap<RunId, Seq> = BTreeMap::new();
     for item in &shown {
-        if let (Some(run), ItemKind::UserMessage { steer: false, .. }) =
-            (turn(&item.run_id), &item.kind)
-        {
-            run_starts.entry(run).or_insert(item.position);
+        if let Some(raw_run) = &item.run_id {
+            let root = turns.of(raw_run);
+            if *raw_run == root && opens_bubble(item) {
+                run_starts.entry(root).or_insert(item.position);
+            }
         }
     }
     let mut flush = |work: &mut Option<(Option<RunId>, WorkMembers)>, rows: &mut Vec<Row>| {
@@ -733,6 +935,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
             fold_span(
                 span,
                 &turn,
+                &is_live_run,
                 &run_starts,
                 &mut context,
                 &mut work,
@@ -813,11 +1016,14 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
             turn(&item.run_id)
         };
         context.clone_from(&run);
+        let item_live = is_live_run(&item.run_id);
         match &mut work {
-            Some((current, members)) if *current == run => members.push_item(item.id.clone()),
+            Some((current, members)) if *current == run => {
+                members.push_item(item.id.clone(), item_live);
+            }
             _ => {
                 flush(&mut work, &mut rows);
-                work = Some((run, WorkMembers::from_item(item.id.clone())));
+                work = Some((run, WorkMembers::from_item(item.id.clone(), item_live)));
             }
         }
     }
@@ -825,6 +1031,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
         fold_span(
             span,
             &turn,
+            &is_live_run,
             &run_starts,
             &mut context,
             &mut work,
@@ -860,22 +1067,34 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
         rows.push(Row::Status(run.id.clone()));
     }
     if scope.is_none() {
-        rows = head_every_run(rows, &shown, &run_starts, latest, &turn);
+        rows = head_every_run(rows, view, &shown, &run_starts, latest, &turns);
     }
     Folded { rows, runs, turns }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass placing every turn's single header right after its opening message"
+)]
 fn head_every_run(
-    rows: Vec<Row>,
+    mut rows: Vec<Row>,
+    view: &ThreadView,
     shown: &[&Item],
     run_starts: &BTreeMap<RunId, Seq>,
     latest: Option<&Run>,
-    turn: &impl Fn(&Option<RunId>) -> Option<RunId>,
+    turns: &Turns,
 ) -> Vec<Row> {
-    let headed: HashSet<RunId> = rows
-        .iter()
-        .filter_map(|row| match row {
-            Row::Work { run: Some(run), .. } | Row::WorkHeader(run) => Some(run.clone()),
+    let mut first_work: HashMap<RunId, usize> = HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        match row {
+            Row::Work {
+                run: Some(run),
+                segment: 0,
+                ..
+            }
+            | Row::WorkHeader(run) => {
+                first_work.entry(run.clone()).or_insert(index);
+            }
             Row::Projected { .. }
             | Row::Work { .. }
             | Row::EarlierWork { .. }
@@ -888,48 +1107,110 @@ fn head_every_run(
             | Row::Gap
             | Row::Status(_)
             | Row::AgentResult(_)
-            | Row::AgentStatus(..) => None,
-        })
-        .collect();
+            | Row::AgentStatus(..) => {}
+        }
+    }
     let mut opening: HashMap<Seq, &ItemId> = HashMap::new();
     for item in shown {
-        if matches!(item.kind, ItemKind::UserMessage { steer: false, .. }) {
+        if opens_bubble(item) {
             opening.entry(item.position).or_insert(&item.id);
         }
     }
-    let mut heads: HashMap<&ItemId, Vec<&RunId>> = HashMap::new();
+    let mut heads: HashMap<&ItemId, Vec<(&RunId, bool)>> = HashMap::new();
+    let mut message_index: BTreeMap<&ItemId, usize> = BTreeMap::new();
     for (run, start) in run_starts {
-        if !headed.contains(run)
-            && let Some(message) = opening.get(start)
-        {
-            heads.entry(message).or_default().push(run);
+        if let Some(message) = opening.get(start) {
+            heads
+                .entry(message)
+                .or_default()
+                .push((run, first_work.contains_key(run)));
         }
     }
-    let mut last: BTreeMap<&ItemId, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         if let Some(anchor) = row.anchor()
             && heads.contains_key(anchor)
         {
-            last.insert(anchor, index);
+            message_index.insert(anchor, index);
         }
     }
-    let mut after: HashMap<usize, Vec<RunId>> = HashMap::new();
-    for (message, index) in last {
-        let runs = after.entry(index).or_default();
-        runs.extend(heads[message].iter().map(|run| (*run).clone()));
-        runs.sort();
+    let mut shifted: HashSet<RunId> = HashSet::new();
+    let mut inserted: HashSet<RunId> = HashSet::new();
+    let mut after: BTreeMap<usize, Vec<(RunId, bool)>> = BTreeMap::new();
+    for (message, index) in message_index {
+        for &(run, has_work) in &heads[message] {
+            if first_work.get(run) == Some(&(index + 1)) {
+                continue;
+            }
+            if has_work {
+                shifted.insert(run.clone());
+            }
+            inserted.insert(run.clone());
+            after
+                .entry(index)
+                .or_default()
+                .push((run.clone(), has_work));
+        }
     }
-    let inserted: HashSet<RunId> = after.values().flatten().cloned().collect();
+    for entries in after.values_mut() {
+        entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    }
+    let leading_header = rows.first().and_then(|first| {
+        if first.is_bubble() {
+            return None;
+        }
+        let run = row_turn(first, view, turns)?;
+        if run_starts.contains_key(&run) {
+            return None;
+        }
+        first_work
+            .get(&run)
+            .is_some_and(|&index| index > 0)
+            .then_some(run)
+    });
+    if let Some(run) = &leading_header {
+        shifted.insert(run.clone());
+        inserted.insert(run.clone());
+    }
+    if !shifted.is_empty() {
+        for row in &mut rows {
+            if let Row::Work {
+                run: Some(run),
+                segment,
+                ..
+            } = row
+                && shifted.contains(run)
+            {
+                *segment += 1;
+            }
+        }
+    }
     let mut headed_rows = Vec::with_capacity(rows.len() + inserted.len() + 1);
+    if let Some(run) = leading_header {
+        headed_rows.push(Row::Work {
+            run: Some(run),
+            segment: 0,
+            members: WorkMembers::LaterSegments,
+        });
+    }
     for (index, row) in rows.into_iter().enumerate() {
         headed_rows.push(row);
         if let Some(runs) = after.remove(&index) {
-            headed_rows.extend(runs.into_iter().map(Row::WorkHeader));
+            headed_rows.extend(runs.into_iter().map(|(run, has_work)| {
+                if has_work {
+                    Row::Work {
+                        run: Some(run),
+                        segment: 0,
+                        members: WorkMembers::LaterSegments,
+                    }
+                } else {
+                    Row::WorkHeader(run)
+                }
+            }));
         }
     }
     if let Some(run) = latest.filter(|run| run.status().is_live()) {
-        let id = turn(&Some(run.id.clone())).unwrap_or_else(|| run.id.clone());
-        if !headed.contains(&id) && !inserted.contains(&id) {
+        let id = turns.of(&run.id);
+        if !first_work.contains_key(&id) && !inserted.contains(&id) {
             let status = headed_rows
                 .iter()
                 .rposition(|row| matches!(row, Row::Status(_)))
@@ -944,9 +1225,14 @@ pub(crate) fn span_member(first: Seq) -> ItemId {
     ItemId::from(format!("unloaded-work:{first}"))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "folding an unloaded span shares the fold pass's context, work buffer and flush"
+)]
 fn fold_span(
     span: &artisan_api::WorkSpan,
     turn: &impl Fn(&Option<RunId>) -> Option<RunId>,
+    is_live_run: &impl Fn(&Option<RunId>) -> bool,
     run_starts: &BTreeMap<RunId, Seq>,
     context: &mut Option<RunId>,
     work: &mut Option<(Option<RunId>, WorkMembers)>,
@@ -961,12 +1247,13 @@ fn fold_span(
     } else {
         turn(&span.run_id)
     };
+    let span_live = is_live_run(&span.run_id);
     context.clone_from(&run);
     match work {
-        Some((current, members)) if *current == run => members.push_span(span.first),
+        Some((current, members)) if *current == run => members.push_span(span.first, span_live),
         _ => {
             flush(work, rows);
-            *work = Some((run, WorkMembers::from_span(span.first)));
+            *work = Some((run, WorkMembers::from_span(span.first, span_live)));
         }
     }
 }
@@ -989,10 +1276,11 @@ pub fn expanded(
                 segment,
                 members,
             } => {
-                let open = run
-                    .as_ref()
-                    .and_then(|id| runs.get(id))
-                    .is_none_or(|summary| summary.open);
+                let open = members.is_live()
+                    || run
+                        .as_ref()
+                        .and_then(|id| runs.get(id))
+                        .is_none_or(|summary| summary.open);
                 if segment == 0 {
                     emit(Row::Work {
                         run: run.clone(),
@@ -1325,17 +1613,27 @@ fn summaries(
             &summaries[&members[members.len() - 1]],
         );
         let live = last.live();
-        let open = if live {
+        let any_done = members
+            .iter()
+            .any(|run| summaries[run].phase == Phase::Settled(RunOutcome::Done));
+        let open = if live && !any_done {
             true
         } else {
             view.work_open
                 .get(&root)
                 .copied()
-                .unwrap_or_else(|| last.phase != Phase::Settled(RunOutcome::Done))
+                .unwrap_or_else(|| !any_done && last.phase != Phase::Settled(RunOutcome::Done))
         };
+        let started_at = latest
+            .filter(|run| run.id == root)
+            .or_else(|| view.runs.get(&root))
+            .map(|run| run.started_at)
+            .into_iter()
+            .chain(first.started_at)
+            .min();
         let merged = RunSummary {
             phase: last.phase,
-            started_at: first.started_at,
+            started_at,
             ended_at: last.ended_at,
             open,
             worked: members.iter().any(|run| summaries[run].worked),
@@ -1356,38 +1654,35 @@ const REPLY_SEAM: f32 = 8.0;
 const STATUS_AFTER_WORK: f32 = 12.0;
 const STATUS_GAP: f32 = 32.0;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the spacing rules between every pair of row kinds read as one table"
-)]
+fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
+    match row {
+        Row::Work { run, .. }
+        | Row::WorkEntry { run, .. }
+        | Row::Chain { run, .. }
+        | Row::EarlierWork { run, .. } => run.clone(),
+        Row::WorkHeader(run) => Some(run.clone()),
+        Row::Text {
+            slot: slot @ Slot::Text(_),
+            run,
+            ..
+        } if !slot.is_bubble() => run.clone(),
+        Row::Status(run) => Some(turns.of(run)),
+        other @ (Row::Projected { .. }
+        | Row::Text { .. }
+        | Row::Prompt(_)
+        | Row::Compaction(_)
+        | Row::Image(_)
+        | Row::Gap
+        | Row::AgentResult(_)
+        | Row::AgentStatus(..)) => other
+            .anchor()
+            .and_then(|id| view.item(id))
+            .and_then(|item| item.run_id.as_ref())
+            .map(|run| turns.of(run)),
+    }
+}
+
 pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) -> f32 {
-    let run_of = |row: &Row| -> Option<RunId> {
-        match row {
-            Row::Work { run, .. }
-            | Row::WorkEntry { run, .. }
-            | Row::Chain { run, .. }
-            | Row::EarlierWork { run, .. } => run.clone(),
-            Row::WorkHeader(run) => Some(run.clone()),
-            Row::Text {
-                slot: slot @ Slot::Text(_),
-                run,
-                ..
-            } if !slot.is_bubble() => run.clone(),
-            Row::Status(run) => Some(turns.of(run)),
-            other @ (Row::Projected { .. }
-            | Row::Text { .. }
-            | Row::Prompt(_)
-            | Row::Compaction(_)
-            | Row::Image(_)
-            | Row::Gap
-            | Row::AgentResult(_)
-            | Row::AgentStatus(..)) => other
-                .anchor()
-                .and_then(|id| view.item(id))
-                .and_then(|item| item.run_id.as_ref())
-                .map(|run| turns.of(run)),
-        }
-    };
     let row = &rows[index].0;
     {
         let Some((previous, _)) = index.checked_sub(1).and_then(|index| rows.get(index)) else {
@@ -1397,7 +1692,7 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
             return 0.0;
         }
         let (row, previous) = (row.semantic(), previous.semantic());
-        let (run, previous_run) = (run_of(row), run_of(previous));
+        let (run, previous_run) = (row_turn(row, view, turns), row_turn(previous, view, turns));
         match (previous, row) {
             (Row::Chain { .. }, Row::WorkEntry { id, .. })
                 if view
