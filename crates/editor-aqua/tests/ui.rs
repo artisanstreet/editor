@@ -48,4 +48,3 @@ mod chat_bubble;
 )]
 #[path = "ui/media_frame.rs"]
 mod media_frame;
-

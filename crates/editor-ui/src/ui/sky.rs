@@ -86,7 +86,7 @@ pub fn artwork(
         .exclude_from_hit_testing()
 }
 
-pub fn rim_strips(bounds: Rect, horizon: f32) -> Vec<Rect> {
+fn rim_strips(bounds: Rect, horizon: f32) -> Vec<Rect> {
     let unit = bounds.w.min(bounds.h * 1.4).max(1.0);
     let half = bounds.w * 0.5 / unit;
     let column = bounds.w / f32::from(RIM_STRIPS);
