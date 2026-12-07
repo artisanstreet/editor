@@ -1,6 +1,6 @@
 use editor_aqua::frame::overview::{
     AGENTS_EDGE_BOTTOM, AGENTS_EDGE_TOP, AGENTS_KEY, BackgroundShell, Overview, OverviewPanel,
-    ShellKind, Subagent, agents_edge_color, card,
+    ShellKind, Subagent, agents_edge_color, background_shells, card,
 };
 use editor_aqua::inspector::agent_card;
 use editor_aqua::ui::scroll_edge::{EdgePaint, EdgeSurface, ScrollEdges};
@@ -42,11 +42,21 @@ fn overview_of(count: usize) -> Overview {
 
 fn mounted_card(overview: &Overview, edges: &ScrollEdges, width: f32, height: f32) -> aqua::UiApp {
     let emit: Rc<dyn Fn(editor_aqua::inspector::InspectorAction)> = Rc::new(|_| {});
+    mounted_card_emitting(overview, edges, width, height, &emit)
+}
+
+fn mounted_card_emitting(
+    overview: &Overview,
+    edges: &ScrollEdges,
+    width: f32,
+    height: f32,
+    emit: &Rc<dyn Fn(editor_aqua::inspector::InspectorAction)>,
+) -> aqua::UiApp {
     let element = card(
         &ArtisanTheme::resolved(),
         overview,
         true,
-        &emit,
+        emit,
         &OverviewPanel::in_window(height, edges),
     )
     .expect("the overview shows");
@@ -199,4 +209,65 @@ fn a_thread_with_only_background_shells_still_shows_the_overview() {
     let app = mounted_card(&overview, &edges, 400.0, 600.0);
     let texts = test_support::editor::ui::painted_texts(&app);
     position(&texts, "pnpm dev");
+}
+
+fn terminal(
+    id: &str,
+    command: &str,
+    background: bool,
+    watch: bool,
+) -> artisan_api::InspectorTerminal {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "command": command,
+        "cwd": null,
+        "status": "running",
+        "background": background,
+        "watch": watch,
+    }))
+    .expect("an inspector terminal")
+}
+
+#[test]
+fn only_background_terminals_list_and_clicking_one_opens_its_terminal() {
+    let shells = background_shells(&[
+        terminal("shell-0", "\n  \npnpm dev\n--port 5173", true, false),
+        terminal("shell-1", "cargo test", false, false),
+        terminal("shell-2", "tail -f forge.log", true, true),
+    ]);
+    let listed: Vec<_> = shells
+        .iter()
+        .map(|shell| (shell.id.to_string(), shell.command.as_str(), shell.kind))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            ("shell-0".to_owned(), "pnpm dev", ShellKind::Command),
+            ("shell-2".to_owned(), "tail -f forge.log", ShellKind::Watch),
+        ],
+        "foreground terminals stay off the card; each shell shows its first command line"
+    );
+
+    let overview = Overview {
+        project: None,
+        machine: None,
+        branch: None,
+        context: None,
+        agents: Vec::new(),
+        shells,
+    };
+    let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let emit: Rc<dyn Fn(editor_aqua::inspector::InspectorAction)> = {
+        let opened = Rc::clone(&opened);
+        Rc::new(move |action| opened.borrow_mut().push(action))
+    };
+    let mut app = mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
+    test_support::editor::ui::click(&mut app, "artisan-overview-shell-shell-2");
+    assert_eq!(
+        *opened.borrow(),
+        vec![editor_aqua::inspector::InspectorAction::OpenTerminal(
+            serde_json::from_value(serde_json::json!("shell-2")).expect("a shell item id")
+        )],
+        "clicking a background shell opens its terminal"
+    );
 }
