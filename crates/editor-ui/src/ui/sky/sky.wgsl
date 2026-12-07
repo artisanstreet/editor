@@ -1,5 +1,5 @@
 struct Parameters {
-    parameters: array<vec4<f32>, 9>,
+    parameters: array<vec4<f32>, 10>,
 }
 
 @group(0) @binding(0) var<uniform> params: Parameters;
@@ -94,9 +94,16 @@ fn noise(p: vec2<f32>) -> f32 {
 
 @fragment
 fn winter_sky(input: Input) -> @location(0) vec4<f32> {
-    let uv = input.uv;
+    let own = params.parameters[0].xy;
+    let frame = params.parameters[9];
+    let scale = params.parameters[0].w;
+    var size = own;
+    var uv = input.uv;
+    if frame.z > 0.0 {
+        size = frame.zw * scale;
+        uv = (input.uv * own + frame.xy * scale) / size;
+    }
     let sunlight = params.parameters[7].rgb;
-    let size = params.parameters[0].xy;
     let time = params.parameters[0].z;
     let unit = min(size.x, size.y * 1.4);
     let x = (uv.x - 0.5) * size.x / unit;
@@ -105,7 +112,7 @@ fn winter_sky(input: Input) -> @location(0) vec4<f32> {
     let pixel = 1.0 / unit;
     let background = params.parameters[1].rgb;
     let above = smoothstep(-pixel, pixel * 1.5, altitude);
-    let gradient = 0.88 - max(altitude, 0.0) * 2.2 + sin(time * 0.03) * 0.002;
+    let gradient = 0.88 - max(altitude, 0.0) * 2.2;
     var color = background;
     if altitude > -pixel {
         color = mix(background, sky_color(gradient), above);

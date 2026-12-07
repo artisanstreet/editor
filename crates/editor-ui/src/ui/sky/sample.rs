@@ -123,7 +123,18 @@ pub(super) fn dither(pixel: [f32; 2]) -> [f32; 3] {
     ]
 }
 
-pub(super) fn shade(p: &[f32], uv: [f32; 2]) -> [f32; 4] {
+pub(super) fn shade(p: &[f32], own_uv: [f32; 2]) -> [f32; 4] {
+    let (size, uv) = if p[38] > 0.0 {
+        let size = [p[38] * p[3], p[39] * p[3]];
+        let offset = [p[36] * p[3], p[37] * p[3]];
+        let along = own_uv[0].mul_add(p[0], offset[0]) / size[0];
+        let down = own_uv[1].mul_add(p[1], offset[1]) / size[1];
+        (size, [along, down])
+    } else {
+        ([p[0], p[1]], own_uv)
+    };
+    let framed: Vec<f32> = [&[size[0], size[1]][..], &p[2..]].concat();
+    let p = &framed[..];
     let unit = p[0].min(p[1] * 1.4);
     let x = (uv[0] - 0.5) * p[0] / unit;
     let y = (uv[1] - p[32]) * p[1] / unit;
@@ -131,7 +142,7 @@ pub(super) fn shade(p: &[f32], uv: [f32; 2]) -> [f32; 4] {
     let pixel = 1.0 / unit;
     let background = [p[4], p[5], p[6]];
     let above = smooth(-pixel, pixel * 1.5, altitude);
-    let gradient = 0.88 - altitude.max(0.0) * 2.2 + (p[2] * 0.03).sin() * 0.002;
+    let gradient = 0.88 - altitude.max(0.0) * 2.2;
     let sky = sky_color(p, gradient);
     let burn_time = p[2] * 0.55;
     let coarse = noise([x * 22.0 - burn_time * 0.3, burn_time * 0.4]);
