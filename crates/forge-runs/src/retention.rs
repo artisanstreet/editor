@@ -127,8 +127,8 @@ impl Hub {
     pub(crate) async fn forget_removed_thread(&self, thread: Thread) {
         self.revoke_gateway_credential(&thread.id);
         self.inner.side.forget(&thread.id);
-        let (data, id) = (self.data_dir().to_path_buf(), thread.id.clone());
-        match tokio::task::spawn_blocking(move || crate::images::remove_thread_folder(&data, &id))
+        let (cache, id) = (self.cache_dir().to_path_buf(), thread.id.clone());
+        match tokio::task::spawn_blocking(move || crate::images::remove_thread_folder(&cache, &id))
             .await
         {
             Ok(Ok(())) => {}

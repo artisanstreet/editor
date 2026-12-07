@@ -854,6 +854,9 @@ dependencies = [
 name = "artisan-paths"
 version = "0.0.0"
 dependencies = [
+ "hex",
+ "rustix",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.20",
 ]
@@ -2949,6 +2952,7 @@ version = "0.0.0"
 dependencies = [
  "artisan-account",
  "artisan-api",
+ "artisan-paths",
  "axum",
  "base64 0.22.1",
  "diagnostics",
@@ -3029,6 +3033,7 @@ name = "forge-runs"
 version = "0.0.0"
 dependencies = [
  "artisan-api",
+ "artisan-paths",
  "axum",
  "diagnostics",
  "dirs",

@@ -4,10 +4,9 @@ use crate::ui::{self, AskError};
 use artisan_api::Timestamp;
 use artisan_paths::App;
 use forge_http::tls;
-use forge_store::admin::{Admin, AdminError, DevicesError, PairCodeError, RevokeError};
+use forge_store::admin::{Admin, AdminError, DevicesError, RevokeError};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ForgeDataError {
@@ -43,14 +42,6 @@ pub(crate) enum PairError {
     Fingerprint(#[source] artisan_api::tls::DecodeCertificateError),
     #[error(transparent)]
     Address(#[from] AddressError),
-    #[error("the pairing code expired")]
-    Expired,
-    #[error("check whether an Editor used the pairing code for the Forge in {}", data.display())]
-    Pending {
-        data: PathBuf,
-        #[source]
-        source: PairCodeError,
-    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -132,7 +123,7 @@ fn reachable_address() -> Result<SocketAddr, AddressError> {
     })
 }
 
-pub(crate) fn pair(json: bool) -> Result<(), PairError> {
+pub(crate) fn invite() -> Result<(), PairError> {
     let data = data()?;
     let invite =
         forge_http::invite_offline(&administer(&data)?).map_err(|source| PairError::Invite {
@@ -142,75 +133,15 @@ pub(crate) fn pair(json: bool) -> Result<(), PairError> {
     let fingerprint =
         tls::fingerprint_of(&invite.forge_certificate).map_err(PairError::Fingerprint)?;
     let address = reachable_address()?;
-    if json {
-        let value = serde_json::json!({
-            "code": invite.code,
-            "forge_certificate": invite.forge_certificate,
-            "forge_fingerprint": fingerprint,
-            "expires_at": invite.expires_at,
-            "address": address.to_string(),
-        });
-        ui::print(format_args!("{value}"));
-        return Ok(());
-    }
-    let paste = format!("{address} {} {fingerprint}", invite.code);
-    if !ui::interactive() {
-        ui::print(format_args!("{paste}"));
-        ui::status(format_args!(
-            "Paste this into the Editor (Settings → Hosts → Add). Valid for 10 minutes, once."
-        ));
-        return Ok(());
-    }
-    ui::intro("Pair an Editor");
-    ui::note(
-        "Paste this into the Editor: Settings → Hosts → Add",
-        format!(
-            "{paste}\n\nCode         {}\nForge        {address}\nFingerprint  {fingerprint}",
-            invite.code
-        ),
-    );
-    if !service::listening(address) {
-        ui::warning("Forge isn't running; the Editor can't pair until it is (`ae forge start`).");
-    }
-    let code = forge_store::PairCodeHash::of(&invite.code);
-    let progress = ui::Progress::spinner("Waiting for an Editor");
-    loop {
-        let left = (invite.expires_at - artisan_api::now()) / 1000;
-        if left <= 0 {
-            progress.fail("The code expired; run `ae pair` again");
-            return Err(PairError::Expired);
-        }
-        progress.message(format!(
-            "Waiting for an Editor (code valid for {}:{:02})",
-            left / 60,
-            left % 60
-        ));
-        let admin = administer(&data)?;
-        let state = admin
-            .pair_code_state(&code)
-            .map_err(|source| PairError::Pending {
-                data: data.clone(),
-                source,
-            })?;
-        let paired = match state {
-            forge_store::PairCodeState::Waiting => None,
-            forge_store::PairCodeState::Paired(device) => Some(device.name),
-            forge_store::PairCodeState::PairedThenRemoved => {
-                Some("an Editor that has since been removed".to_owned())
-            }
-            forge_store::PairCodeState::Gone => {
-                progress.fail("The code is no longer valid; run `ae pair` again");
-                return Err(PairError::Expired);
-            }
-        };
-        if let Some(paired) = paired {
-            progress.done(format!("Paired {paired}"));
-            ui::outro("Done.");
-            return Ok(());
-        }
-        drop(admin);
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    let value = serde_json::json!({
+        "code": invite.code,
+        "forge_certificate": invite.forge_certificate,
+        "forge_fingerprint": fingerprint,
+        "expires_at": invite.expires_at,
+        "address": address.to_string(),
+    });
+    ui::print(format_args!("{value}"));
+    Ok(())
 }
 
 pub(crate) fn devices(json: bool) -> Result<(), ListDevicesError> {
@@ -231,7 +162,7 @@ pub(crate) fn devices(json: bool) -> Result<(), ListDevicesError> {
         return Ok(());
     }
     if devices.is_empty() {
-        ui::print(format_args!("No paired devices. Pair one with `ae pair`."));
+        ui::print(format_args!("No paired devices."));
         return Ok(());
     }
     let now = artisan_api::now();

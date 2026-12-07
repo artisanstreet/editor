@@ -125,7 +125,7 @@ impl Root {
 
     fn ensure(data: &Path) -> Result<Self, RootError> {
         let path = data.join(ROOT);
-        std::fs::create_dir_all(&path).map_err(|source| RootError::Check {
+        artisan_paths::private::create_directories(&path).map_err(|source| RootError::Check {
             path: path.clone(),
             source,
         })?;

@@ -32,8 +32,16 @@ pub enum PrivateFileError {
     NoFolder { path: PathBuf },
 }
 
+pub fn create_directories(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, FOLDER_MODE);
+    builder.create(path)
+}
+
 pub fn create_folder(path: &Path) -> Result<(), PrivateFileError> {
-    std::fs::create_dir_all(path).map_err(|source| PrivateFileError::CreateFolder {
+    create_directories(path).map_err(|source| PrivateFileError::CreateFolder {
         path: path.to_path_buf(),
         source,
     })?;

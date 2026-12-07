@@ -10,10 +10,13 @@ description = "Where Artisan's apps (ae, Forge, the Editor) are installed and ke
 doctest = false
 
 [dependencies]
+tempfile.workspace = true
 thiserror.workspace = true
 
-[dev-dependencies]
-tempfile.workspace = true
+[target.'cfg(target_os = "linux")'.dependencies]
+hex.workspace = true
+rustix = { workspace = true, features = ["process"] }
+sha2.workspace = true
 
 [lints]
 workspace = true

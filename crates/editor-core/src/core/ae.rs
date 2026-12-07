@@ -69,18 +69,26 @@ async fn installed(args: Vec<String>) -> Result<String, AeError> {
     })?
     .map_err(|source| AeError::Run { path, source })?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("no message");
         return Err(AeError::Failed {
             command: command_line,
-            detail: detail.trim().to_owned(),
+            detail: failure_detail(&String::from_utf8_lossy(&output.stderr)).to_owned(),
         });
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[must_use]
+fn failure_detail(stderr: &str) -> &str {
+    let lines = || {
+        stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+    };
+    lines()
+        .find_map(|line| line.strip_prefix("error:"))
+        .or_else(|| lines().next_back())
+        .map_or("no message", str::trim)
 }
 
 impl std::fmt::Debug for Ae {
@@ -88,3 +96,7 @@ impl std::fmt::Debug for Ae {
         f.write_str("Ae")
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/core/ae.rs"]
+mod tests;

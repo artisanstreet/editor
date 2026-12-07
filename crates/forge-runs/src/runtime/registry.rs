@@ -21,6 +21,12 @@ pub struct Member {
 #[derive(Clone, Debug)]
 pub struct Registry {
     root: PathBuf,
+    #[cfg(unix)]
+    binaries: PathBuf,
+    #[cfg(unix)]
+    gateways: PathBuf,
+    #[cfg(unix)]
+    pid_file: PathBuf,
 }
 
 #[derive(Debug)]
@@ -109,6 +115,12 @@ pub struct Generation {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryFileError {
+    #[error("resolve the Forge runtime paths for {}", data.display())]
+    Paths {
+        data: PathBuf,
+        #[source]
+        source: Box<artisan_paths::RootError>,
+    },
     #[error("read the registry file {path}")]
     Read {
         path: PathBuf,
@@ -293,9 +305,50 @@ fn retire(path: &Path) -> Result<(), RegistryFileError> {
 
 const RETIRED: [&str; 4] = ["threads", "slots", "admission.lock", "services.lock"];
 
+fn gateway_holds(runtime: &Path) -> Result<bool, RegistryFileError> {
+    let path = runtime.join("gateway.lock");
+    let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(RegistryFileError::Read { path, source }),
+    };
+    match file.try_lock_exclusive() {
+        Ok(()) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
+        Err(source) => Err(RegistryFileError::Lock { path, source }),
+    }
+}
+
 impl Registry {
     pub fn open(data: &Path) -> Result<Self, RegistryFileError> {
-        let root = data.join("runtime");
+        let paths_error = |source| RegistryFileError::Paths {
+            data: data.to_owned(),
+            source: Box::new(source),
+        };
+        let paths = artisan_paths::App::Forge
+            .paths_for(data)
+            .map_err(paths_error)?;
+        let legacy = data.join("runtime");
+        let (root, binaries, pid_file) = if paths.uses_xdg() && gateway_holds(&legacy)? {
+            let binaries = legacy.join("binaries");
+            (legacy.clone(), binaries, data.join("forge.pid"))
+        } else {
+            let runtime = paths
+                .runtime()
+                .map_err(|source| paths_error(source.into()))?;
+            let fallback = runtime.is_fallback();
+            let root = runtime.into_path();
+            if fallback {
+                static WARN: std::sync::Once = std::sync::Once::new();
+                WARN.call_once(|| tracing::warn!(path = %root.display(), "XDG_RUNTIME_DIR is unset or relative; using a private runtime directory"));
+            }
+            let pid_file = if paths.uses_xdg() {
+                root.join("forge.pid")
+            } else {
+                data.join("forge.pid")
+            };
+            (root, paths.upgrade_binaries(), pid_file)
+        };
         create_folder(&root)?;
         #[cfg(unix)]
         {
@@ -307,14 +360,44 @@ impl Registry {
                 },
             )?;
         }
-        for folder in ["generations", "binaries"] {
-            create_folder(&root.join(folder))?;
-        }
-        Ok(Self { root })
+        let gateways = if root == legacy {
+            binaries.clone()
+        } else {
+            root.join("gateways")
+        };
+        create_folder(&root.join("generations"))?;
+        create_folder(&gateways)?;
+        create_folder(&binaries)?;
+        #[cfg(not(unix))]
+        drop(pid_file);
+        Ok(Self {
+            root,
+            #[cfg(unix)]
+            binaries,
+            #[cfg(unix)]
+            gateways,
+            #[cfg(unix)]
+            pid_file,
+        })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    #[cfg(unix)]
+    pub fn binaries(&self) -> &Path {
+        &self.binaries
+    }
+
+    #[cfg(unix)]
+    pub fn gateways(&self) -> &Path {
+        &self.gateways
+    }
+
+    #[cfg(unix)]
+    pub fn pid_file(&self) -> &Path {
+        &self.pid_file
     }
 
     pub fn active(&self) -> Result<Option<Member>, RegistryFileError> {

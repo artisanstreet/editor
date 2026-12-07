@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Output};
-use test_support::sandbox::{artisan_street, isolate};
+use test_support::sandbox::{artisan_install, artisan_street, isolate};
 
 fn ae() -> Command {
     Command::new(test_support::built_binary!("ae"))
@@ -40,7 +40,7 @@ async fn pair_json_beside_a_running_forge_pairs_an_editor() {
     let home = dir.path().to_owned();
     let output = tokio::task::spawn_blocking(move || {
         let mut command = ae();
-        command.args(["pair", "--json"]);
+        command.args(["pair", "--local"]);
         isolate(&mut command, &home);
         command.output().unwrap()
     })
@@ -99,7 +99,7 @@ fn pairing_while_forge_is_stopped_leaves_an_older_database_for_forge_to_upgrade(
     std::fs::write(&database, released).unwrap();
 
     let mut command = ae();
-    command.args(["pair", "--json"]);
+    command.args(["pair", "--local"]);
     isolate(&mut command, dir.path());
     let output = command.output().unwrap();
 
@@ -277,7 +277,7 @@ fn install(home: &Path, from: &Path, key: &SigningKey) -> Output {
 fn a_release_installs_through_its_own_ae() {
     let home = tempfile::tempdir().unwrap();
     let release = home.path().join("release");
-    let app = App::Ae.dir_under(&artisan_street(home.path()));
+    let app = App::Ae.dir_under(&artisan_install(home.path()));
     let key = SigningKey::from_bytes(&[7; 32]);
     let installed = || std::fs::read(app.join("ae")).unwrap_or_default();
 
@@ -331,7 +331,7 @@ fn a_release_installs_through_its_own_ae() {
 fn a_tampered_installer_or_a_release_signed_by_someone_else_installs_nothing() {
     let home = tempfile::tempdir().unwrap();
     let release = home.path().join("release");
-    let app = App::Ae.dir_under(&artisan_street(home.path()));
+    let app = App::Ae.dir_under(&artisan_install(home.path()));
     let key = SigningKey::from_bytes(&[7; 32]);
 
     publish(&release, &key, "1.2.0");
@@ -381,7 +381,7 @@ fn a_local_build_installs_with_its_version() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let app = App::Ae.dir_under(&artisan_street(home.path()));
+    let app = App::Ae.dir_under(&artisan_install(home.path()));
     assert_eq!(
         std::fs::read_to_string(app.join(App::Ae.binary_name())).unwrap(),
         "ae dev"
@@ -436,6 +436,42 @@ fn uninstalling_ae_itself_names_the_kept_data_instead_of_a_command_it_removed() 
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_later_purge_finds_editor_files_after_its_executable_is_gone() {
+    let sandbox = tempfile::tempdir().expect("isolated home");
+    let config = sandbox.path().join("config/artisan-street/editor");
+    let state = sandbox.path().join("state/artisan-street/editor");
+    let cache = sandbox.path().join("cache/artisan-street/editor");
+    for (path, name) in [
+        (&config, "settings.json"),
+        (&state, "editor.log"),
+        (&cache, "cache-entry"),
+    ] {
+        std::fs::create_dir_all(path).expect("create retained folder");
+        std::fs::write(path.join(name), "old Editor file").expect("create retained file");
+    }
+    let forge = sandbox.path().join("config/artisan-street/forge");
+    std::fs::create_dir_all(&forge).expect("create Forge config");
+    std::fs::write(forge.join("config.json"), "{}").expect("create Forge settings");
+
+    let mut command = ae();
+    command.args(["uninstall", "editor", "--purge", "--yes"]);
+    isolate(&mut command, sandbox.path());
+    let output = command.output().expect("run ae");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!config.exists() && !state.exists() && !cache.exists());
+    assert!(
+        forge.join("config.json").is_file(),
+        "Forge settings survive purging the Editor"
+    );
+}
+
 #[test]
 fn a_failed_install_says_why_not_only_what_failed() {
     let home = tempfile::tempdir().unwrap();
@@ -482,7 +518,7 @@ fn the_installed_ae_replaces_itself_with_a_newer_build_while_it_runs() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let app = App::Ae.dir_under(&artisan_street(home.path()));
+    let app = App::Ae.dir_under(&artisan_install(home.path()));
     let installed = app.join(App::Ae.binary_name());
     #[cfg(unix)]
     {

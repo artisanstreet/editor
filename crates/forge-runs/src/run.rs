@@ -684,7 +684,7 @@ async fn execute(
     } else {
         None
     };
-    let images = crate::images::ThreadImages::of(hub.data_dir(), &run.thread_id);
+    let images = crate::images::ThreadImages::of(hub.cache_dir(), &run.thread_id);
     let preparing = async {
         let mut input = UserInput::default();
         for item in pending {
@@ -1031,7 +1031,7 @@ pub(crate) struct Prepared {
 
 async fn image_folder(hub: &Hub, thread: &ThreadId) -> Result<Option<PathBuf>, PrepareError> {
     use crate::images::{FolderError, RootError};
-    let checked = crate::images::grantable_folder(hub.data_dir(), thread)
+    let checked = crate::images::grantable_folder(hub.cache_dir(), thread)
         .await
         .map_err(|source| PrepareError::ImageFolderTask {
             thread: thread.clone(),
@@ -1150,7 +1150,7 @@ pub(crate) async fn prepare(
             session_id: session.resume().map(|session| session.as_str().to_owned()),
             input,
             launch,
-            trace_dir: Some(forge_engines::trace::folder(hub.data_dir())),
+            trace_dir: Some(hub.trace_dir()),
         },
         gateway,
     })

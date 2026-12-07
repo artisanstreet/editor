@@ -70,7 +70,7 @@ async fn serve_control(backend: Backend) -> String {
     control
 }
 
-fn install_running_forge(home: &Path, control: String) {
+fn install_running_forge(home: &Path, control: String) -> std::fs::File {
     let forge = home.join("data/artisan-street/forge");
     let data = forge.join("data");
     std::fs::create_dir_all(data.join("runtime")).expect("create Forge's runtime folder");
@@ -80,12 +80,17 @@ fn install_running_forge(home: &Path, control: String) {
         .expect("write the Forge pid");
     forge_http::upgrade::write(&data.join("runtime/gateway.json"), &gateway(control))
         .expect("write the gateway record");
+    let lock =
+        std::fs::File::create(data.join("runtime/gateway.lock")).expect("create the gateway lock");
+    lock.lock()
+        .expect("hold the gateway lock while Forge is running");
+    lock
 }
 
 async fn status(backend: Backend) -> Value {
     let dir = tempfile::tempdir().expect("create the isolated home");
     let control = serve_control(backend).await;
-    install_running_forge(dir.path(), control);
+    let _gateway = install_running_forge(dir.path(), control);
     let home = dir.path().to_owned();
     let output = tokio::task::spawn_blocking(move || {
         std::process::Command::new(test_support::built_binary!("ae"))

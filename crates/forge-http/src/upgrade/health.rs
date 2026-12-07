@@ -1,5 +1,4 @@
-use super::{Gateway, Ready};
-use forge_runs::runtime::{RegistryFileError, read};
+use super::{Gateway, GatewayRecordError, Ready, gateway};
 use reqwest::StatusCode;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,7 +11,7 @@ pub enum HealthError {
     Record {
         data: PathBuf,
         #[source]
-        source: RegistryFileError,
+        source: GatewayRecordError,
     },
     #[error(
         "Forge in {data} has no gateway record; it is not running as the upgrade-capable service"
@@ -41,7 +40,7 @@ pub enum HealthError {
 }
 
 pub async fn health(data: &Path) -> Result<Gateway, HealthError> {
-    let gateway: Gateway = read(&data.join("runtime").join("gateway.json"))
+    let gateway = gateway(data)
         .map_err(|source| HealthError::Record {
             data: data.to_owned(),
             source,

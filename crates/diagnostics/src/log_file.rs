@@ -127,9 +127,11 @@ fn absent_is_fine(result: std::io::Result<()>) -> std::io::Result<()> {
 
 pub fn open(path: &Path, limit: Limit) -> Result<Writer, OpenLogError> {
     if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|source| OpenLogError::CreateFolder {
-            path: folder.to_owned(),
-            source,
+        artisan_paths::private::create_directories(folder).map_err(|source| {
+            OpenLogError::CreateFolder {
+                path: folder.to_owned(),
+                source,
+            }
         })?;
     }
     let lock_path = suffixed(path, ".lock");

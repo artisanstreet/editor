@@ -24,7 +24,7 @@ fn installing_a_remote_feed_keeps_it_for_later_updates() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let app = App::Ae.dir_under(&artisan_street(home.path()));
+    let app = App::Ae.dir_under(&artisan_install(home.path()));
     assert_eq!(
         std::fs::read_to_string(app.join("release-feed"))
             .unwrap()
@@ -98,7 +98,7 @@ fn agreeing_to_replace_an_ae_that_isnt_artisans_carries_through_to_the_releases_
     let directory = home.path().join("release");
     let key = SigningKey::from_bytes(&[7; 32]);
     let (feed, server) = serve(directory.clone());
-    let ours = App::Ae.dir_under(&artisan_street(home.path())).join("ae");
+    let ours = App::Ae.dir_under(&artisan_install(home.path())).join("ae");
     publish(&directory, &key, "1.0.0");
     let theirs = plant_their_ae(home.path());
 

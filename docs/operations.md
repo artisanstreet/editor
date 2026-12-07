@@ -4,25 +4,24 @@ Runbooks for an installed Artisan: Forge, the Editor and `ae`.
 
 ## Where things live
 
-Everything sits under one install root:
+### Linux and WSL
 
-| Platform | Root | App folders |
-| --- | --- | --- |
-| Linux and WSL | `$XDG_DATA_HOME/artisan-street` (usually `~/.local/share/artisan-street`) | `ae`, `forge`, `editor` |
-| Windows | `%LOCALAPPDATA%\Artisan Street` | `ae`, `Forge`, `Editor` |
-| macOS | `~/Library/Application Support/Artisan Street` | `ae`, `Forge`, `Editor` |
-
-A root chosen with `ae install --location` is remembered in a `location` file inside the default root. Each app keeps its binaries and a `version` file in `<root>/<app>/` and its state in `<root>/<app>/data/`.
-
-| What | Where |
+| What | Path |
 | --- | --- |
-| Forge database | `<root>/forge/data/forge.sqlite3` (plus `-wal` and `-shm` while open) |
-| Pre-migration backup | `<root>/forge/data/forge.sqlite3.schema-<old schema>` |
-| Forge log | `journalctl --user -u artisan-forge.service` under systemd, otherwise `<root>/forge/data/forge.log` (16 MiB, 4 rotated files) |
-| Editor log | `<root>/editor/data/logs/editor.log` (8 MiB, 6 rotated files) |
-| Crash reports | `<root>/<app>/data/crashes/<app>-<unix ms>-<pid>.txt` |
-| Engine traces | `<root>/forge/data/traces/<engine>-<thread>-<unix ms>.jsonl` (newest 256 MiB, at most 7 days old) |
-| Install lock | `<root>/.install.lock` |
+| Executables and release metadata | `~/.local/lib/artisan-street/<app>/`, with `ae` at `~/.local/bin/ae` |
+| Durable data | `$XDG_DATA_HOME/artisan-street/<app>/data/` (default `~/.local/share`) |
+| Config | `$XDG_CONFIG_HOME/artisan-street/<app>/` (default `~/.config`) |
+| Logs, traces, and crash reports | `$XDG_STATE_HOME/artisan-street/<app>/` (default `~/.local/state`) |
+| Regenerable Forge images | `$XDG_CACHE_HOME/artisan-street/forge/` (default `~/.cache`), in `run-images/` and `variants/` |
+| Live Forge registry and PID | `$XDG_RUNTIME_DIR/artisan-street/forge/`, with a separate namespace for custom data paths |
+
+`ae install --location` sets the executable and durable data prefix. The setting is recorded in `$XDG_CONFIG_HOME/artisan-street/location`. Upgrading a default install relocates its executables and imports settings and diagnostics while retaining legacy copies for rollback. Upgrading a custom install keeps its existing executable and durable data paths.
+
+Forge’s durable data directory contains `forge.sqlite3`, its SQLite sidecars and schema backups, original attachments, engine homes, and scratch work. Forge logs to `journalctl --user -u artisan-forge.service` under systemd. A detached Forge logs to `forge.log` in its state directory and keeps four rotated 16 MiB files. The Editor writes `logs/editor.log` in its state directory and keeps six rotated 8 MiB files.
+
+### Windows and macOS
+
+On Windows the root is `%LOCALAPPDATA%\Artisan Street`. On macOS it is `~/Library/Application Support/Artisan Street`. Each app keeps its binaries and version in `<root>/<app>/` and its data and state in `<root>/<app>/data/`. A custom root is recorded in the default root’s `location` file.
 
 `ae status` shows what is installed, whether Forge runs and answers its health check, where its log is, and every problem it found. `ae status --json` prints the same for scripts.
 
@@ -48,7 +47,7 @@ Where Forge runs in a delegated cgroup, every Auto launch gets its own cgroup, a
 - **Forge fails to start after the swap**: the error ends with Forge's last 15 log lines. The new binaries are in place but `version` still names the old release, so `ae update` retries the whole install. If the new release itself is broken, roll back (below).
 - **Leftovers**: `.incoming-*` and `.old-*` files from an interrupted install are removed by the next install.
 
-Under systemd, an upgrade whose database schema is unchanged is handed to the running Forge online: running turns finish on the old generation and new turns use the new one. If the schema changes, Forge restarts.
+Under systemd, an upgrade with the same database schema and executable path can hand over online. Running turns finish on the old generation, and new turns use the new one. Forge restarts when the schema changes or the first XDG upgrade relocates its executable.
 
 ## Rolling back a release
 
@@ -80,9 +79,9 @@ Forge does not check the database's integrity itself; corruption shows up as err
 
 ## Crash reports and telemetry
 
-When the Editor, Forge or `ae` hits a broken invariant, it writes a crash report before aborting: the message, source location, span trace, backtrace and the last 200 log lines. The report's path is printed to stderr. Reports are plain local files under `<root>/<app>/data/crashes/`. Nothing collects or uploads them, and Artisan sends no telemetry. To report a crash, attach the file by hand. Reports are never deleted automatically; remove old ones when they are no longer needed.
+When the Editor, Forge or `ae` hits a broken invariant, it writes a crash report before aborting. The report includes the message, source location, span trace, backtrace and the last 200 log lines. The report's path is printed to stderr. Reports are plain local files in `crashes/` under the app’s state directory. Nothing collects or uploads them, and Artisan sends no telemetry. To report a crash, attach the file by hand.
 
-Forge also writes one engine trace per engine process to `<root>/forge/data/traces/<engine>-<thread>-<unix ms>.jsonl`: the raw frames Forge sent (`in`) and the engine wrote (`out`), its stderr, notes such as why Forge closed the engine's input, `dropped` and `truncated_from` markers where a trace hit its 64 MiB or 256 KiB-per-record limit, and an `end` record once the process is gone. Traces are private files, and launch credentials (MCP URLs, headers and environment secrets, the Artisan gateway token) are replaced with `[redacted]`; prompts, replies and tool output are kept as the engine saw them. Forge keeps the newest traces up to 256 MiB in total and deletes traces older than 7 days, when a trace starts and when Forge starts. Attach the traces for the affected thread to a bug report by hand; nothing uploads them.
+Forge writes one trace per engine process to `traces/<engine>-<thread>-<unix ms>.jsonl` under its state directory. The trace includes raw frames Forge sent (`in`) and the engine wrote (`out`), stderr, notes such as why Forge closed the engine's input, `dropped` and `truncated_from` markers where a trace hit its 64 MiB or 256 KiB-per-record limit, and an `end` record once the process is gone. Traces are private files. Launch credentials (MCP URLs, headers and environment secrets, the Artisan gateway token) are replaced with `[redacted]`. Prompts, replies and tool output are kept as the engine saw them. Forge keeps the newest traces up to 256 MiB in total and deletes traces older than 7 days at startup and when a trace begins. Attach the traces for the affected thread to a bug report by hand.
 
 Release builds keep split debug symbols (`.dwp`, `.dSYM`, `.pdb`). They are uploaded as `symbols-<os>-<arch>` artifacts of the release workflow run and kept for 90 days, which bounds how long a release's backtraces can be symbolized.
 

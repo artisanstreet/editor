@@ -1,4 +1,9 @@
+mod layout;
+mod migration;
 pub mod private;
+
+pub use layout::{Paths, RuntimeError, RuntimePath};
+pub use migration::MigrationError;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -63,7 +68,17 @@ impl App {
     }
 
     pub fn dir(self) -> Result<PathBuf, RootError> {
-        Ok(self.dir_under(&root()?))
+        let root = root()?;
+        let legacy = self.dir_under(&root);
+        let install = self.install_dir_under(&root).map_err(RootError::Default)?;
+        if legacy == install || present(&install.join(self.binary_name()))? {
+            return Ok(install);
+        }
+        Ok(if present(&legacy.join(self.binary_name()))? {
+            legacy
+        } else {
+            install
+        })
     }
 
     #[must_use]
@@ -76,7 +91,44 @@ impl App {
     }
 
     pub fn data(self) -> Result<PathBuf, RootError> {
-        Ok(self.dir()?.join("data"))
+        Ok(self.dir_under(&root()?).join("data"))
+    }
+
+    pub fn install_dir(self) -> Result<PathBuf, RootError> {
+        self.install_dir_under(&root()?).map_err(RootError::Default)
+    }
+
+    pub fn install_dir_under(self, root: &Path) -> Result<PathBuf, EnvPathError> {
+        if cfg!(target_os = "linux") && root == default_root()? {
+            return Ok(self.dir_under(&home()?.join(".local/lib/artisan-street")));
+        }
+        Ok(self.dir_under(root))
+    }
+
+    pub fn paths(self) -> Result<Paths, RootError> {
+        Paths::managed(self, self.data()?)
+    }
+
+    pub fn paths_for(self, data: &Path) -> Result<Paths, RootError> {
+        if cfg!(target_os = "linux") && data.ends_with(Path::new(self.folder()).join("data")) {
+            match self.data() {
+                Ok(configured) if data == configured => return Paths::managed(self, configured),
+                Ok(_) | Err(RootError::Default(EnvPathError::Unset { name: "HOME" })) => {}
+                Err(source) => return Err(source),
+            }
+        }
+        Ok(Paths::isolated(data.to_owned()))
+    }
+}
+
+fn present(path: &Path) -> Result<bool, RootError> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(RootError::InspectInstall {
+            path: path.to_owned(),
+            source,
+        }),
     }
 }
 
@@ -90,8 +142,18 @@ pub enum EnvPathError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RootError {
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+    #[error(transparent)]
+    Migrate(Box<MigrationError>),
     #[error("find the default Artisan Street folder")]
     Default(#[source] EnvPathError),
+    #[error("inspect the Artisan installation at {}", path.display())]
+    InspectInstall {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("read the location pointer {}", pointer.display())]
     ReadPointer {
         pointer: PathBuf,
@@ -110,6 +172,12 @@ pub enum RootError {
         named.display()
     )]
     PointerNotAbsolute { pointer: PathBuf, named: PathBuf },
+}
+
+impl From<MigrationError> for RootError {
+    fn from(source: MigrationError) -> Self {
+        Self::Migrate(Box::new(source))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -151,7 +219,20 @@ const LOCATION_DRAFT: &str = "location.new";
 
 pub fn root() -> Result<PathBuf, RootError> {
     let default = default_root().map_err(RootError::Default)?;
+    if cfg!(target_os = "linux") {
+        let config = location_root().map_err(RootError::Default)?;
+        if let Some(chosen) = chosen_root(&config)? {
+            return Ok(chosen);
+        }
+    }
     Ok(chosen_root(&default)?.unwrap_or(default))
+}
+
+fn location_root() -> Result<PathBuf, EnvPathError> {
+    if cfg!(target_os = "linux") {
+        return Ok(xdg_config()?.join("artisan-street"));
+    }
+    default_root()
 }
 
 pub fn default_root() -> Result<PathBuf, EnvPathError> {
@@ -185,13 +266,6 @@ fn chosen_root(default: &Path) -> Result<Option<PathBuf>, RootError> {
 
 fn point(default: &Path, chosen: &Path) -> Result<(), ChooseRootError> {
     let pointer = default.join(LOCATION);
-    if chosen == default {
-        return match std::fs::remove_file(&pointer) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(ChooseRootError::RemovePointer { pointer, source }),
-        };
-    }
     if !chosen.is_absolute() {
         return Err(ChooseRootError::NotAbsolute {
             chosen: chosen.to_owned(),
@@ -200,7 +274,7 @@ fn point(default: &Path, chosen: &Path) -> Result<(), ChooseRootError> {
     let text = chosen.to_str().ok_or_else(|| ChooseRootError::NotUtf8 {
         chosen: chosen.to_owned(),
     })?;
-    std::fs::create_dir_all(default).map_err(|source| ChooseRootError::CreateDefault {
+    private::create_directories(default).map_err(|source| ChooseRootError::CreateDefault {
         default: default.to_owned(),
         source,
     })?;
@@ -216,7 +290,7 @@ fn point(default: &Path, chosen: &Path) -> Result<(), ChooseRootError> {
 }
 
 fn forget(default: &Path) -> Result<(), ChooseRootError> {
-    point(default, default)?;
+    clear_pointer(default)?;
     match std::fs::remove_dir(default) {
         Ok(()) => Ok(()),
         Err(error)
@@ -234,16 +308,46 @@ fn forget(default: &Path) -> Result<(), ChooseRootError> {
     }
 }
 
+fn clear_pointer(directory: &Path) -> Result<(), ChooseRootError> {
+    let pointer = directory.join(LOCATION);
+    match std::fs::remove_file(&pointer) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(ChooseRootError::RemovePointer { pointer, source }),
+    }
+}
+
 pub fn root_pointer() -> Result<PathBuf, EnvPathError> {
-    Ok(default_root()?.join(LOCATION))
+    Ok(location_root()?.join(LOCATION))
 }
 
 pub fn choose_root(chosen: &Path) -> Result<(), ChooseRootError> {
-    point(&default_root().map_err(ChooseRootError::Default)?, chosen)
+    let default = default_root().map_err(ChooseRootError::Default)?;
+    let pointer = location_root().map_err(ChooseRootError::Default)?;
+    if default == *chosen {
+        clear_pointer(&pointer)?;
+        return clear_pointer(&default);
+    }
+    point(&pointer, chosen)
 }
 
 pub fn forget_root() -> Result<(), ChooseRootError> {
-    forget(&default_root().map_err(ChooseRootError::Default)?)
+    let default = default_root().map_err(ChooseRootError::Default)?;
+    let pointer = location_root().map_err(ChooseRootError::Default)?;
+    if default != pointer {
+        forget(&pointer)?;
+    }
+    forget(&default)
+}
+
+pub fn migrate_location() -> Result<(), RootError> {
+    if cfg!(target_os = "linux") {
+        let default = default_root().map_err(RootError::Default)?;
+        let config = location_root().map_err(RootError::Default)?;
+        migration::migrate_location(&default.join(LOCATION), &config.join(LOCATION))
+            .map_err(|source| RootError::Migrate(Box::new(source)))?;
+    }
+    Ok(())
 }
 
 pub fn home() -> Result<PathBuf, EnvPathError> {
@@ -251,11 +355,19 @@ pub fn home() -> Result<PathBuf, EnvPathError> {
 }
 
 pub fn xdg_data() -> Result<PathBuf, EnvPathError> {
-    optional_var("XDG_DATA_HOME")?.map_or_else(|| Ok(home()?.join(".local/share")), Ok)
+    xdg_home("XDG_DATA_HOME", ".local/share")
 }
 
 pub fn xdg_config() -> Result<PathBuf, EnvPathError> {
-    optional_var("XDG_CONFIG_HOME")?.map_or_else(|| Ok(home()?.join(".config")), Ok)
+    xdg_home("XDG_CONFIG_HOME", ".config")
+}
+
+fn xdg_home(name: &str, fallback: &str) -> Result<PathBuf, EnvPathError> {
+    xdg_absolute(std::env::var_os(name)).map_or_else(|| Ok(home()?.join(fallback)), Ok)
+}
+
+fn xdg_absolute(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
 fn var(name: &'static str) -> Result<PathBuf, EnvPathError> {

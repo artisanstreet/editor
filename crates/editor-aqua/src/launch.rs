@@ -166,8 +166,12 @@ fn logged(error: &LaunchError) {
 }
 
 fn start_logging() -> Result<(), LaunchError> {
-    let files = EditorFiles::default_location();
-    let recent = match crate::logging::init(files.as_ref().ok().map(|files| files.dir.as_path())) {
+    let paths = EditorFiles::default_location().and_then(|files| files.paths());
+    let (directory, migration) = match &paths {
+        Ok(paths) => (Some(paths.state()), paths.migrate_diagnostics().err()),
+        Err(_) => (None, None),
+    };
+    let recent = match crate::logging::init(directory) {
         Ok(recent) => recent,
         Err(source) => {
             return Err(match crate::logging::record_in_fallback(&source) {
@@ -176,13 +180,16 @@ fn start_logging() -> Result<(), LaunchError> {
             });
         }
     };
-    match files {
-        Ok(files) => {
+    match paths {
+        Ok(paths) => {
+            if let Some(error) = migration {
+                tracing::warn!(error = %diagnostics::chain(&error), "migrate the Editor's diagnostic files");
+            }
             diagnostics::CrashReporter {
                 app: artisan_paths::App::Editor,
                 version: concat!(env!("CARGO_PKG_VERSION"), " (", env!("EDITOR_COMMIT"), ")"),
                 recent,
-                data: files.dir,
+                data: paths.state().to_owned(),
             }
             .install();
             Ok(())

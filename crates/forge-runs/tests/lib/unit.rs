@@ -240,7 +240,7 @@ async fn fixture_in(
     let hub = Hub::build(
         store,
         engines,
-        data.clone(),
+        artisan_paths::Paths::isolated(data.clone()),
         harness_for,
         surroundings,
         generation,

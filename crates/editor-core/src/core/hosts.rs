@@ -121,29 +121,38 @@ impl EditorFiles {
     }
 
     pub fn hosts(&self) -> Result<HostsFile, ReadConfigError> {
-        config_file::read(&self.hosts_path())
+        config_file::read(&self.config_path("hosts.json")?)
     }
 
     pub fn save_hosts(&self, hosts: &HostsFile) -> Result<(), WriteConfigError> {
-        config_file::write(&self.hosts_path(), hosts)
+        let path = self
+            .config_path("hosts.json")
+            .map_err(WriteConfigError::ReadLocation)?;
+        config_file::write(&path, hosts)
     }
 
     pub fn update_hosts(
         &self,
         change: impl FnOnce(&mut HostsFile),
     ) -> Result<HostsFile, UpdateConfigError> {
-        config_file::update(&self.hosts_path(), change).map(|(hosts, ())| hosts)
+        let path = self
+            .config_path("hosts.json")
+            .map_err(UpdateConfigError::Read)?;
+        config_file::update(&path, change).map(|(hosts, ())| hosts)
     }
 
     pub(crate) fn settings(&self) -> Result<EditorSettings, ReadConfigError> {
-        config_file::read(&self.settings_path())
+        config_file::read(&self.config_path("settings.json")?)
     }
 
     pub(crate) fn update_settings(
         &self,
         change: impl FnOnce(&mut EditorSettings),
     ) -> Result<EditorSettings, UpdateConfigError> {
-        config_file::update(&self.settings_path(), change).map(|(settings, ())| settings)
+        let path = self
+            .config_path("settings.json")
+            .map_err(UpdateConfigError::Read)?;
+        config_file::update(&path, change).map(|(settings, ())| settings)
     }
 
     pub(crate) fn thread_snapshot(
@@ -168,24 +177,34 @@ impl EditorFiles {
         self.dir.join("snapshots").join(format!("{name}.json"))
     }
 
-    fn hosts_path(&self) -> PathBuf {
-        self.dir.join("hosts.json")
+    pub fn paths(&self) -> Result<artisan_paths::Paths, DataDirError> {
+        artisan_paths::App::Editor
+            .paths_for(&self.dir)
+            .map_err(DataDirError::Resolve)
     }
 
-    fn settings_path(&self) -> PathBuf {
-        self.dir.join("settings.json")
+    fn config_path(&self, name: &'static str) -> Result<PathBuf, ReadConfigError> {
+        let resolve = |source| ReadConfigError::Paths {
+            name,
+            source: Box::new(source),
+        };
+        artisan_paths::App::Editor
+            .paths_for(&self.dir)
+            .map_err(resolve)?
+            .config_file(name)
+            .map_err(|source| resolve(source.into()))
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairThisMachineError {
-    #[error("ask `ae pair` for an invite to {host}")]
+    #[error("ask `ae pair --local` for an invite to {host}")]
     Invite {
         host: HostId,
         #[source]
         source: AeError,
     },
-    #[error("read the invite `ae pair` printed for {host}")]
+    #[error("read the invite `ae pair --local` printed for {host}")]
     ReadInvite {
         host: HostId,
         #[source]
@@ -289,7 +308,7 @@ pub(crate) async fn pair_this_machine(
     name: String,
 ) -> Result<HostConfig, PairThisMachineError> {
     let printed =
-        ae.run(&["pair", "--json"])
+        ae.run(&["pair", "--local"])
             .await
             .map_err(|source| PairThisMachineError::Invite {
                 host: id.clone(),

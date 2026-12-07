@@ -7,7 +7,7 @@ mod tests {
     use std::process::{Command, Output};
     use std::time::Duration;
     use test_support::net::PortReservation;
-    use test_support::sandbox::{artisan_street, isolate};
+    use test_support::sandbox::{artisan_install, artisan_street, forge_runtime, isolate};
 
     const BROKEN_FORGE: &str = "#!/bin/sh\nif [ \"$1\" = \"--schema-version\" ]; then echo '{\"schema\":999,\"recall_index\":1}'; exit 0; fi\necho 'this Forge cannot start' >&2\nexit 3\n";
     const NO_SYSTEMD: &str = "#!/bin/sh\nexit 1\n";
@@ -194,12 +194,20 @@ mod tests {
                 |address| TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok();
             match &self.listen {
                 Listen::AnyPort => {
-                    forge_http::upgrade::gateway(&self.installed.with_file_name("data"))
-                        .expect("read the gateway Forge recorded")
-                        .is_some_and(|gateway| answers(gateway.address))
+                    let path = forge_runtime(self.root.path()).join("gateway.json");
+                    match std::fs::read(path) {
+                        Ok(bytes) => serde_json::from_slice::<forge_http::upgrade::Gateway>(&bytes)
+                            .is_ok_and(|gateway| answers(gateway.address)),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                        Err(error) => panic!("read the gateway Forge recorded: {error}"),
+                    }
                 }
                 Listen::Reserved(port) => answers(port.address()),
             }
+        }
+
+        fn forge_install_dir(&self) -> PathBuf {
+            App::Forge.dir_under(&artisan_install(self.root.path()))
         }
 
         fn start_installed(&self) {
@@ -531,10 +539,15 @@ mod tests {
     fn an_update_that_keeps_forge_updates_one_whose_version_file_is_missing() {
         let sandbox = Sandbox::new();
         let forge = App::Forge.dir_under(&artisan_street(sandbox.root.path()));
+        let data = forge.join("data");
         assert!(
             !forge.join("version").exists(),
             "an interrupted install left Forge without its version file"
         );
+        let scratch = data.join("scratch/existing-file");
+        std::fs::create_dir_all(scratch.parent().expect("scratch folder")).expect("create scratch");
+        std::fs::write(&scratch, "user work").expect("save work before upgrading");
+        std::fs::write(data.join("forge.log"), "legacy diagnostics\n").expect("save a legacy log");
         let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
         std::fs::create_dir_all(&stage).expect("create the stage");
         test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
@@ -558,10 +571,40 @@ mod tests {
         );
         assert!(update.status.success(), "the update succeeds: {said}");
         assert!(
-            forge.join("version").is_file(),
+            sandbox.forge_install_dir().join("version").is_file(),
             "the installed Forge was updated too: {said}"
         );
         assert!(sandbox.listening(), "the updated Forge serves: {said}");
+        assert_eq!(
+            std::fs::read_to_string(&scratch).expect("durable scratch file"),
+            "user work"
+        );
+        if cfg!(target_os = "linux") {
+            assert!(!sandbox.installed.exists(), "the old binary was retired");
+            assert!(
+                sandbox
+                    .root
+                    .path()
+                    .join("config/artisan-street/forge/config.json")
+                    .is_file()
+            );
+            assert!(
+                std::fs::read_to_string(
+                    sandbox
+                        .root
+                        .path()
+                        .join("state/artisan-street/forge/forge.log")
+                )
+                .expect("new log path")
+                .contains("legacy diagnostics")
+            );
+            assert!(
+                forge_runtime(sandbox.root.path())
+                    .join("gateway.json")
+                    .is_file()
+            );
+            assert!(!data.join("forge.pid").exists());
+        }
     }
 
     #[test]
@@ -602,11 +645,50 @@ mod tests {
             "{said}"
         );
         assert!(
-            forge.join("version").is_file(),
+            sandbox.forge_install_dir().join("version").is_file(),
             "Forge was updated, not dropped from the update: {said}"
         );
         assert!(!forge.join(".install-journal").exists());
         assert!(sandbox.listening(), "the updated Forge serves: {said}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_online_update_stages_executables_outside_the_runtime_directory() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let stage = sandbox.stage_forge(&forge_binary());
+        let install = || {
+            sandbox.ae(&[
+                "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
+            ])
+        };
+        let first = install();
+        assert!(first.status.success(), "{}", said(&first));
+        let runtime = forge_runtime(sandbox.root.path());
+        let gateway = || {
+            let record =
+                std::fs::read(runtime.join("gateway.json")).expect("read the Forge gateway");
+            serde_json::from_slice::<forge_http::upgrade::Gateway>(&record)
+                .expect("decode the Forge gateway")
+        };
+        let before = gateway();
+        let update = install();
+        assert!(update.status.success(), "{}", said(&update));
+        let after = gateway();
+        assert_ne!(after.id, before.id, "the replacement gateway took over");
+        assert_eq!(
+            after.address, before.address,
+            "existing clients keep their listener"
+        );
+        assert!(
+            after
+                .binary
+                .starts_with(artisan_install(sandbox.root.path()).join("forge-upgrades"))
+        );
+        assert!(
+            sandbox.listening(),
+            "the exec-capable staging location serves the replacement"
+        );
     }
 
     fn said(output: &Output) -> String {
@@ -786,6 +868,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&repaired.stderr)
         );
+        let version = sandbox.forge_install_dir().join("version");
         assert!(version.is_file(), "the repair wrote Forge's version");
 
         std::fs::remove_file(&version).expect("drop the repaired version");
@@ -820,7 +903,13 @@ mod tests {
         );
 
         assert!(installed.success(), "{told}");
-        assert!(sandbox.installed.is_file(), "Forge is installed: {told}");
+        assert!(
+            sandbox
+                .forge_install_dir()
+                .join(App::Forge.binary_name())
+                .is_file(),
+            "Forge is installed: {told}"
+        );
     }
 
     #[test]
@@ -946,7 +1035,7 @@ mod tests {
 
     fn artisans_ae(sandbox: &Sandbox) -> PathBuf {
         App::Ae
-            .dir_under(&artisan_street(sandbox.root.path()))
+            .dir_under(&artisan_install(sandbox.root.path()))
             .join(App::Ae.binary_name())
     }
 
@@ -957,6 +1046,30 @@ mod tests {
         }
         args.extend(["--from", stage]);
         sandbox.ae(&args)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn updating_a_custom_install_keeps_its_prefix_and_moves_its_location_setting() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        let chosen = sandbox.root.path().join("custom Artisan install");
+        let old = artisan_street(sandbox.root.path()).join("location");
+        std::fs::write(&old, format!("{}\n", chosen.display())).expect("write legacy location");
+        let stage = ae_only_stage(&sandbox);
+        let output = install_ae_only(&sandbox, &stage, true);
+        assert!(output.status.success(), "{}", said(&output));
+        let stored = sandbox.root.path().join("config/artisan-street/location");
+        assert_eq!(
+            std::fs::read_to_string(stored)
+                .expect("read the migrated location")
+                .trim(),
+            chosen.to_str().expect("UTF-8 temp path")
+        );
+        assert_eq!(
+            std::fs::read_link(sandbox.root.path().join("home/.local/bin/ae"))
+                .expect("read the updated ae launcher"),
+            chosen.join("ae/ae")
+        );
     }
 
     #[test]
@@ -1063,7 +1176,9 @@ mod tests {
         let sandbox = Sandbox::new();
         let theirs = sandbox.root.path().join("home/.local/bin/ae");
         script(&theirs, "#!/bin/sh\necho my own ae\n");
-        let blocker = App::Ae.dir_under(&artisan_street(sandbox.root.path()));
+        let blocker = App::Ae.dir_under(&artisan_install(sandbox.root.path()));
+        std::fs::create_dir_all(blocker.parent().expect("install prefix"))
+            .expect("create the installation prefix");
         std::fs::write(&blocker, "in the way of ae's folder").expect("block ae's folder");
         let stage = ae_only_stage(&sandbox);
 

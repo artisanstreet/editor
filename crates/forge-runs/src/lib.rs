@@ -79,10 +79,13 @@ pub async fn sweep_leftovers(
     store: &Store,
     exclusive: &forge_store::DataLock,
 ) {
-    match images::sweep(data_dir, store, exclusive).await {
-        Ok(0) => {}
-        Ok(removed) => tracing::info!(removed, "removed the image copies of removed threads"),
-        Err(error) => tracing::warn!("{}", diagnostics::chain(&error)),
+    match artisan_paths::App::Forge.paths_for(data_dir) {
+        Ok(paths) => match images::sweep(paths.cache(), store, exclusive).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "removed the image copies of removed threads"),
+            Err(error) => tracing::warn!("{}", diagnostics::chain(&error)),
+        },
+        Err(error) => tracing::warn!("resolve the image cache: {}", diagnostics::chain(&error)),
     }
     match forge_engines::opencode::sweep_leftover_servers(data_dir) {
         Ok(0) => {}
@@ -99,7 +102,7 @@ pub struct Hub {
 impl std::fmt::Debug for Hub {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Hub")
-            .field("data_dir", &self.inner.data_dir)
+            .field("data_dir", &self.inner.paths.data())
             .field("store", &self.inner.store)
             .finish_non_exhaustive()
     }
@@ -109,7 +112,7 @@ struct Inner {
     generation: Option<runtime::Generation>,
     store: Store,
     engines: Engines,
-    data_dir: PathBuf,
+    paths: artisan_paths::Paths,
     harness_for: HarnessFor,
     turns: Mutex<turns::Turns>,
     side: side::SideQueries,
@@ -250,30 +253,29 @@ impl Hub {
         data_dir: PathBuf,
         harness_for: HarnessFor,
     ) -> Self {
-        Self::build(
+        Self::with_paths(
             store,
             engines,
-            data_dir,
+            artisan_paths::Paths::isolated(data_dir),
             harness_for,
-            Surroundings::system(),
             None,
         )
     }
 
-    pub fn with_generation(
+    pub fn with_paths(
         store: Store,
         engines: Engines,
-        data_dir: PathBuf,
+        paths: artisan_paths::Paths,
         harness_for: HarnessFor,
-        generation: runtime::Generation,
+        generation: Option<runtime::Generation>,
     ) -> Self {
         Self::build(
             store,
             engines,
-            data_dir,
+            paths,
             harness_for,
             Surroundings::system(),
-            Some(generation),
+            generation,
         )
     }
 
@@ -284,7 +286,7 @@ impl Hub {
     fn build(
         store: Store,
         engines: Engines,
-        data_dir: PathBuf,
+        paths: artisan_paths::Paths,
         harness_for: HarnessFor,
         surroundings: Surroundings,
         generation: Option<runtime::Generation>,
@@ -293,7 +295,7 @@ impl Hub {
             disk,
             stop_deadline,
         } = surroundings;
-        let extensions = Extensions::new(store.clone(), engines.clone(), data_dir.clone());
+        let extensions = Extensions::new(store.clone(), engines.clone(), paths.data().to_owned());
         let mcp = Mcp::new(store.clone());
         let side = side::SideQueries::new(store.clone());
         let (residency, news) = forge_engines::Residency::channel();
@@ -302,7 +304,7 @@ impl Hub {
                 generation,
                 store,
                 engines,
-                data_dir,
+                paths,
                 harness_for,
                 turns: Mutex::new(turns::Turns::default()),
                 side,
@@ -470,7 +472,15 @@ impl Hub {
 
     #[must_use]
     fn data_dir(&self) -> &std::path::Path {
-        &self.inner.data_dir
+        self.inner.paths.data()
+    }
+
+    pub fn trace_dir(&self) -> PathBuf {
+        forge_engines::trace::folder(self.inner.paths.state())
+    }
+
+    fn cache_dir(&self) -> &std::path::Path {
+        self.inner.paths.cache()
     }
 
     pub fn resume_pending(&self) {

@@ -75,13 +75,35 @@ enum Command {
         #[command(subcommand)]
         command: ForgeCommand,
     },
-    #[command(about = "Make a one-time code that pairs an Editor with Forge")]
+    #[command(
+        about = "Put this machine on your Artisan account so your Editors can reach it from anywhere"
+    )]
     Pair {
+        #[arg(long, help = "Name it shows under Computers (default: hostname)")]
+        label: Option<String>,
         #[arg(
             long,
-            help = "Print `{code, forge_certificate, forge_fingerprint, expires_at, address}` and return"
+            short,
+            help = "Join the account that claims the code without asking"
         )]
-        json: bool,
+        yes: bool,
+        #[arg(
+            long,
+            help = "Pair again after this machine was removed from its account"
+        )]
+        replace: bool,
+        #[arg(
+            long,
+            hide = true,
+            help = "Core base URL (else `AST_CORE_BASE_URL`, else production default)"
+        )]
+        core: Option<String>,
+        #[arg(
+            long,
+            hide = true,
+            help = "Print a one-time direct invite `{code, forge_certificate, forge_fingerprint, expires_at, address}` for the Editor on this machine"
+        )]
+        local: bool,
     },
     #[command(about = "List the devices paired with Forge, or unpair one")]
     Devices {
@@ -90,7 +112,10 @@ enum Command {
         #[command(subcommand)]
         command: Option<DevicesCommand>,
     },
-    #[command(about = "Enroll this Forge machine into an Artisan account")]
+    #[command(
+        hide = true,
+        about = "The account steps behind `ae pair`, for the Editor"
+    )]
     Account(account::AccountArgs),
     #[command(about = "Forge's engines: list, install, sign in")]
     Engine {
@@ -157,16 +182,21 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    match App::Ae.data() {
-        Ok(data) => diagnostics::CrashReporter {
-            app: App::Ae,
-            version: LONG_VERSION,
-            data,
-            recent,
+    match App::Ae.paths() {
+        Ok(paths) => {
+            if let Err(error) = paths.migrate_diagnostics() {
+                tracing::warn!(error = %diagnostics::chain(&error), "migrate ae's diagnostic files");
+            }
+            diagnostics::CrashReporter {
+                app: App::Ae,
+                version: LONG_VERSION,
+                data: paths.state().to_owned(),
+                recent,
+            }
+            .install();
         }
-        .install(),
         Err(error) => tracing::warn!(
-            "crash reports are off: find ae's data folder: {}",
+            "crash reports are off: find ae's state directory: {}",
             diagnostics::chain(&error)
         ),
     }
@@ -205,6 +235,8 @@ enum AeError {
     Unpair(#[from] forge::UnpairError),
     #[error(transparent)]
     Account(#[from] account::AccountError),
+    #[error(transparent)]
+    AccountPair(#[from] account::PairError),
     #[error(transparent)]
     Engine(#[from] engine::EngineError),
 }
@@ -258,7 +290,19 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
         }
         Command::Open { path } => Ok(editor::open(path.as_deref())?),
         Command::Forge { command } => Ok(forge_service(&command)?),
-        Command::Pair { json } => Ok(forge::pair(json)?),
+        Command::Pair { local: true, .. } => Ok(forge::invite()?),
+        Command::Pair {
+            label,
+            yes,
+            replace,
+            core,
+            local: false,
+        } => Ok(account::pair(
+            core.as_deref(),
+            label.as_deref(),
+            yes,
+            replace,
+        )?),
         Command::Devices { json, command } => match command {
             None => Ok(forge::devices(json)?),
             Some(DevicesCommand::Revoke { id, yes }) => Ok(forge::revoke(id.as_deref(), yes)?),
