@@ -514,22 +514,26 @@ impl ClaudeDecoder {
         matches!(self.turn, MainTurn::Active { .. })
     }
 
-    pub(crate) fn tool_interrupt(&mut self) -> Option<Value> {
-        let holders: Vec<String> = self
-            .tools
+    fn uninterrupted_holders(&self) -> impl Iterator<Item = &String> {
+        self.tools
             .iter()
             .filter(|(id, tool)| tool.holds_the_turn() && !self.interrupted_tools.contains(*id))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let interrupts = !holders.is_empty();
-        self.interrupted_tools.extend(holders);
-        interrupts.then(|| {
+            .map(|(id, _)| id)
+    }
+
+    pub(crate) fn tool_interrupt(&self) -> Option<Value> {
+        self.uninterrupted_holders().next().map(|_| {
             json!({
                 "type": "control_request",
                 "request_id": "artisan-tool-interrupt",
                 "request": { "subtype": "interrupt" },
             })
         })
+    }
+
+    pub(crate) fn interrupt_sent(&mut self) {
+        let holders: Vec<String> = self.uninterrupted_holders().cloned().collect();
+        self.interrupted_tools.extend(holders);
     }
 
     pub(crate) fn take_result_seen(&mut self) -> bool {

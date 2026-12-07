@@ -611,6 +611,7 @@ fn claude_cache_ttl_comes_from_root_cache_creation_buckets() {
         })
         .expect("result emits usage");
     assert_eq!(usage.cache_ttl_seconds, Some(3_600));
+}
 
 fn settled_status(events: &[crate::EngineEvent], tool: &str) -> artisan_api::Status {
     events
@@ -647,6 +648,11 @@ fn a_second_steer_does_not_interrupt_the_command_the_first_already_stopped() {
         .feed(r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"tests","name":"Bash","input":{"command":"cargo test"}}]}}"#)
         .unwrap();
     assert!(decoder.tool_interrupt().is_some());
+    assert!(
+        decoder.tool_interrupt().is_some(),
+        "an interrupt that never reached Claude is sent again with the next steer"
+    );
+    decoder.interrupt_sent();
     assert_eq!(
         decoder.tool_interrupt(),
         None,
@@ -661,6 +667,7 @@ fn only_the_interrupted_command_settles_as_cancelled() {
         .feed(r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"watch","name":"Bash","input":{"command":"tail -f log","run_in_background":true}},{"type":"tool_use","id":"tests","name":"Bash","input":{"command":"cargo test"}}]}}"#)
         .unwrap();
     assert!(decoder.tool_interrupt().is_some());
+    decoder.interrupt_sent();
     let events = decoder
         .feed(r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"watch","is_error":true,"content":"tail: log: No such file"},{"type":"tool_result","tool_use_id":"tests","is_error":true,"content":"Interrupted"}]}}"#)
         .unwrap();
