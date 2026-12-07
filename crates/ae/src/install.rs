@@ -185,6 +185,8 @@ pub(crate) enum ApplyError {
     Lock(#[from] InstallLockError),
     #[error(transparent)]
     Recover(#[from] RecoverError),
+    #[error("migrate the custom installation location")]
+    Location(#[source] RootError),
     #[error(transparent)]
     Migrate(#[from] MigrateError),
     #[error(transparent)]
@@ -214,6 +216,8 @@ pub(crate) enum InstallHereError {
 pub(crate) enum InstallAppError {
     #[error(transparent)]
     Locate(#[from] LocateError),
+    #[error("remove the old installation files")]
+    Retire(#[source] RemoveError),
     #[error("read the storage version of Forge's database in {} before stopping it", data.display())]
     DatabaseVersion {
         data: PathBuf,
@@ -371,6 +375,8 @@ pub(crate) enum RestoreDatabaseError {
     Locate(#[from] LocateError),
     #[error("stop the Forge that failed to start")]
     Stop(#[source] StopError),
+    #[error("restore the previous Forge's startup entry")]
+    Autostart(#[source] AutostartError),
     #[error("take Forge's data folder to restore its database")]
     Lock(#[source] forge_store::WaitForDataError),
     #[error("put back the schema {schema} database the previous Forge used in {}", data.display())]
@@ -882,7 +888,13 @@ impl Plan {
                 app,
                 &installed(app)?,
                 version,
-                &app.dir_under(root).display().to_string(),
+                &app.install_dir_under(root)
+                    .map_err(|source| InstalledError::Locate {
+                        app,
+                        source: RootError::Default(source),
+                    })?
+                    .display()
+                    .to_string(),
             ));
         }
         for distro in &self.distros {
@@ -1107,13 +1119,16 @@ struct Installing {
 fn interrupted_apps() -> Result<Vec<(App, PathBuf)>, RecoverError> {
     let mut interrupted = Vec::new();
     for app in App::ALL {
-        let dir = paths::dir(app)?;
-        if swap::interrupted(&dir).map_err(|source| RecoverError::Interrupted {
-            app,
-            journal: swap::journal(&dir),
-            source: Box::new(source.into()),
-        })? {
-            interrupted.push((app, dir));
+        let dirs =
+            std::collections::BTreeSet::from([paths::legacy_dir(app)?, paths::install_dir(app)?]);
+        for dir in dirs {
+            if swap::interrupted(&dir).map_err(|source| RecoverError::Interrupted {
+                app,
+                journal: swap::journal(&dir),
+                source: Box::new(source.into()),
+            })? {
+                interrupted.push((app, dir));
+            }
         }
     }
     Ok(interrupted)
@@ -1162,7 +1177,7 @@ fn recover_pending(
     progress: &ui::Progress,
 ) -> Result<Settled, RecoverFailure> {
     match pending.before() {
-        Before::Forge { .. } => {
+        Before::Forge { .. } | Before::RelocatedForge { .. } => {
             progress.message("Stopping the Forge the interrupted install started");
             service::prepare_bootstrap_stop().map_err(RecoverFailure::PrepareStop)?;
             service::stop().map_err(RecoverFailure::Stop)?;
@@ -1283,7 +1298,7 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
     ui::outro(if editor_somewhere && forge_somewhere {
         "Done. Pair the Editor with Forge from its Home screen."
     } else if forge_somewhere {
-        "Done. Pair an Editor with `ae pair`."
+        "Done. Put this machine on your account with `ae pair`."
     } else {
         "Done."
     });
@@ -1377,6 +1392,7 @@ fn apply(
 ) -> Result<(), ApplyError> {
     let installing = install_lock()?;
     recover_holding(&installing)?;
+    artisan_paths::migrate_location().map_err(ApplyError::Location)?;
     let here = plan.here();
     let earlier = legacy::migrate(&here)?;
     install_here(release, origin, &here, replaceable)?;
@@ -1703,7 +1719,7 @@ fn install_app(
     version: &str,
     replaceable: &platform::Replaceable,
 ) -> Result<(), InstallAppError> {
-    let dir = paths::dir(app)?;
+    let dir = paths::install_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|source| InstallAppError::CreateDir {
         path: dir.clone(),
         source,
@@ -1723,6 +1739,10 @@ fn install_app(
         &progress,
     ) {
         Ok(message) => {
+            let legacy = paths::legacy_dir(app)?;
+            if legacy != dir {
+                remove_legacy_files(app, &legacy).map_err(InstallAppError::Retire)?;
+            }
             progress.done(message);
             Ok(())
         }
@@ -1743,6 +1763,7 @@ fn put_in_place(
     progress: &ui::Progress,
 ) -> Result<String, InstallAppError> {
     let binary = paths::binary(app)?;
+    let relocated = binary.parent() != Some(dir);
     let database = match app {
         App::Forge => {
             let data = paths::data(App::Forge)?;
@@ -1759,8 +1780,8 @@ fn put_in_place(
     };
     #[cfg(unix)]
     let upgraded = match database {
-        Some(database) => upgrade_forge_online(incoming, database, progress)?,
-        None => false,
+        Some(database) if !relocated => upgrade_forge_online(incoming, database, progress)?,
+        Some(_) | None => false,
     };
     #[cfg(not(unix))]
     let upgraded = false;
@@ -1774,8 +1795,13 @@ fn put_in_place(
     write_beside(incoming, ORIGIN_FILE, &origin.record())?;
     write_beside(incoming, "version", &format!("{version}\n"))?;
     let previous = previous(&binary)?;
-    let before = database.map_or(Before::Files, |database| Before::Forge {
-        database: StoredBefore::of(database),
+    let before = database.map_or(Before::Files, |database| {
+        let database = StoredBefore::of(database);
+        if relocated && matches!(previous, Previous::Installed) {
+            Before::RelocatedForge { database }
+        } else {
+            Before::Forge { database }
+        }
     });
     match app {
         App::Forge if !upgraded => {
@@ -1864,6 +1890,7 @@ fn withdraw(app: App) -> Result<(), WithdrawError> {
 enum Before {
     Files,
     Forge { database: StoredBefore },
+    RelocatedForge { database: StoredBefore },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1912,17 +1939,23 @@ fn settle(
 ) -> Result<(Settled, Result<(), JournalError>), Box<RestoreDatabaseError>> {
     let settled = match *undone.before() {
         Before::Files => Settled::Restored,
-        Before::Forge { database } => match restore_database(database, progress) {
-            Err(error) => return Err(Box::new(error)),
-            Ok(()) if undone.put_back_previous(&App::Forge.binary_name()) => {
+        Before::Forge { database } | Before::RelocatedForge { database } => {
+            restore_database(database, progress).map_err(Box::new)?;
+            let relocated = matches!(undone.before(), Before::RelocatedForge { .. });
+            if relocated {
+                service::enable_autostart()
+                    .map_err(|source| Box::new(RestoreDatabaseError::Autostart(source)))?;
+            }
+            if relocated || undone.put_back_previous(&App::Forge.binary_name()) {
                 progress.message("Starting the previous Forge again");
                 match service::start(service::Readiness::Listening) {
                     Ok(_) => Settled::Restarted,
                     Err(error) => Settled::NotRestarted(Box::new(error)),
                 }
+            } else {
+                Settled::Restored
             }
-            Ok(()) => Settled::Restored,
-        },
+        }
     };
     Ok((settled, undone.forget()))
 }
@@ -2034,10 +2067,13 @@ const FOREIGN_AE_IN_WSL: &str = concat!(
     r#"link="$HOME/.local/bin/ae"; "#,
     r#"test -e "$link" || test -L "$link" || exit 1; "#,
     r#"test -L "$link" || exit 0; "#,
-    r#"default="${XDG_DATA_HOME:-$HOME/.local/share}/artisan-street"; "#,
+    r#"case "$XDG_DATA_HOME" in /*) data="$XDG_DATA_HOME";; *) data="$HOME/.local/share";; esac; "#,
+    r#"case "$XDG_CONFIG_HOME" in /*) config="$XDG_CONFIG_HOME";; *) config="$HOME/.config";; esac; "#,
+    r#"default="$data/artisan-street"; "#,
     r#"root="$default"; "#,
-    r#"if test -e "$default/location"; then IFS= read -r root < "$default/location"; fi; "#,
+    r#"if test -e "$config/artisan-street/location"; then IFS= read -r root < "$config/artisan-street/location"; elif test -e "$default/location"; then IFS= read -r root < "$default/location"; fi; "#,
     r#"test "$(readlink "$link")" = "${root%/}/ae/ae" && exit 1; "#,
+    r#"test "$(readlink "$link")" = "$HOME/.local/lib/artisan-street/ae/ae" && exit 1; "#,
     r#"exit 0"#,
 );
 
@@ -2309,6 +2345,28 @@ pub(crate) fn recover_before(going_on: &str) {
     }
 }
 
+fn existing_data_dirs(app: App) -> Result<Vec<PathBuf>, UninstallError> {
+    let paths = app
+        .paths()
+        .map_err(|source| UninstallError::DataFolder { app, source })?;
+    let mut existing = Vec::new();
+    for path in std::collections::BTreeSet::from([
+        paths.data(),
+        paths.config(),
+        paths.state(),
+        paths.cache(),
+    ]) {
+        if path.try_exists().map_err(|source| UninstallError::Data {
+            app,
+            path: path.to_owned(),
+            source,
+        })? {
+            existing.push(path.to_owned());
+        }
+    }
+    Ok(existing)
+}
+
 pub(crate) fn uninstall(apps: &[App], purge: bool, yes: bool) -> Result<(), UninstallError> {
     ui::intro("Artisan uninstall");
     recover_before("uninstalling anyway");
@@ -2317,15 +2375,8 @@ pub(crate) fn uninstall(apps: &[App], purge: bool, yes: bool) -> Result<(), Unin
     let mut hints = Vec::new();
     for app in App::ALL {
         let current = installed(app)?;
-        let data = app
-            .data()
-            .map_err(|source| UninstallError::DataFolder { app, source })?;
-        if data.try_exists().map_err(|source| UninstallError::Data {
-            app,
-            path: data.clone(),
-            source,
-        })? {
-            with_data.push((app, data));
+        for path in existing_data_dirs(app)? {
+            with_data.push((app, path));
         }
         hints.push((
             app,
@@ -2502,7 +2553,12 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
         path: dir.clone(),
         source,
     };
-    for entry in std::fs::read_dir(&dir).map_err(read)? {
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(read(source)),
+    };
+    for entry in entries.into_iter().flatten() {
         let path = entry.map_err(read)?.path();
         if !purge && path.file_name().is_some_and(|name| name == "data") {
             continue;
@@ -2516,10 +2572,47 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
         remove_self_later(&binary, &dir)?;
         return Ok(true);
     }
+    let legacy = paths::legacy_dir(app)?;
+    if legacy != dir {
+        remove_legacy_files(app, &legacy)?;
+        if purge {
+            sys::remove(&legacy.join("data"))?;
+        }
+        remove_dir_if_empty(&legacy)?;
+    }
+    if purge {
+        let layout = paths::layout(app)?;
+        if layout.uses_xdg() {
+            for path in [layout.config(), layout.state(), layout.cache()] {
+                sys::remove(path)?;
+            }
+            if app == App::Forge {
+                let runtime = layout
+                    .runtime()
+                    .map_err(|source| LocateError::new(app, source))?;
+                sys::remove(&runtime.into_path())?;
+                sys::remove(&layout.upgrade_binaries())?;
+            }
+        }
+    }
     if purge || app == App::Ae {
         remove_dir_if_empty(&dir)?;
     }
     Ok(false)
+}
+
+fn remove_legacy_files(app: App, dir: &Path) -> Result<(), RemoveError> {
+    let executable = app.binary_name();
+    for name in [
+        executable.as_str(),
+        "version",
+        ORIGIN_FILE,
+        "LICENSE.md",
+        "NOTICES.txt",
+    ] {
+        sys::remove(&dir.join(name))?;
+    }
+    Ok(())
 }
 
 struct SelfRemoval {

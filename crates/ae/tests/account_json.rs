@@ -374,3 +374,52 @@ fn syncing_with_forge_stopped_reaches_core_instead_of_crashing() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn pair_puts_this_machine_on_the_account_that_claims_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_owned();
+    let fake = FakeCore::start().unwrap();
+
+    let paired = run(
+        &home,
+        &["pair", "--core", &fake.url, "--yes", "--label", "desk"],
+    )
+    .unwrap();
+
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&paired.stdout),
+        String::from_utf8_lossy(&paired.stderr)
+    );
+    assert!(paired.status.success(), "{printed}");
+    assert!(
+        printed.contains(CODE),
+        "pair never showed its code: {printed}"
+    );
+    let bound = stdout_json(&run(&home, &["account", "status", "--json"]).unwrap()).unwrap();
+    assert_eq!(bound["enrolled"], true);
+    assert_eq!(bound["machine_id"], MACHINE_ID);
+    assert_eq!(bound["account_id"], ACCOUNT_ID);
+}
+
+#[test]
+fn pair_without_a_terminal_asks_for_yes_before_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_owned();
+    let fake = FakeCore::start().unwrap();
+
+    let refused = run(&home, &["pair", "--core", &fake.url]).unwrap();
+
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("--yes"),
+        "stderr: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let untouched = stdout_json(&run(&home, &["account", "status", "--json"]).unwrap()).unwrap();
+    assert_eq!(
+        untouched["status"], "none",
+        "a refused pair must not start an enrollment"
+    );
+}

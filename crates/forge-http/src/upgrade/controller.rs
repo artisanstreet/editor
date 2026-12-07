@@ -227,7 +227,7 @@ async fn commit(service: &Service, replacement: &Gateway) -> Result<(), CommitEr
     process::notify(replacement.pid)?;
     write(&service.registry.root().join("gateway.json"), replacement)
         .map_err(CommitError::Record)?;
-    write(&service.data.join("forge.pid"), &replacement.pid).map_err(CommitError::Record)?;
+    write(service.registry.pid_file(), &replacement.pid).map_err(CommitError::Record)?;
     service
         .registry
         .promote(&replacement.backend)
@@ -252,7 +252,7 @@ async fn restore(
             source,
         })?;
     write(&service.registry.root().join("gateway.json"), current).map_err(RestoreError::Record)?;
-    write(&service.data.join("forge.pid"), &current.pid).map_err(RestoreError::Record)?;
+    write(service.registry.pid_file(), &current.pid).map_err(RestoreError::Record)?;
     let restored = process::notify(current.pid);
     if let Err(error) = super::stop_member(replacement).await {
         tracing::warn!(gateway = %replacement.id, error = diagnostics::chain(&error), "stop the replacement gateway");
@@ -424,7 +424,7 @@ async fn binding(
         .set_nonblocking(true)
         .map_err(|source| BindingError::NonBlocking { address, source })?;
     let id = artisan_api::ItemId::new().to_string();
-    let directory = registry.root().join("binaries").join(&id);
+    let directory = registry.gateways().join(&id);
     std::fs::create_dir(&directory).map_err(|source| BindingError::Folder {
         path: directory.clone(),
         source,
@@ -692,7 +692,7 @@ pub(super) async fn serve(
             })?;
         registry.promote(&gateway.backend).map_err(record)?;
         write(&registry.root().join("gateway.json"), &gateway).map_err(record)?;
-        write(&config.data_dir.join("forge.pid"), &gateway.pid).map_err(record)?;
+        write(registry.pid_file(), &gateway.pid).map_err(record)?;
         process::notify(gateway.pid)?;
     }
     let tcp = service
@@ -1035,8 +1035,7 @@ async fn maintain(service: &Service, backend: &mut Backend) -> Result<Pass, Main
 async fn restart(service: &Service, backend: &mut Backend) -> Result<String, MaintainError> {
     let ready = service
         .registry
-        .root()
-        .join("binaries")
+        .gateways()
         .join(&service.gateway.id)
         .join(format!("restart-{}.json", artisan_api::ItemId::new()));
     let public = service
@@ -1075,18 +1074,35 @@ fn prune(service: &Service, members: &[runtime::Member]) -> Result<(), MaintainE
         let path = path.to_owned();
         move |source| MaintainError::Prune { path, source }
     };
-    let binaries = service.registry.root().join("binaries");
+    let binaries = service.registry.binaries();
+    let gateways = service.registry.gateways();
+    let mut directories = std::collections::BTreeMap::new();
+    for root in [binaries, gateways] {
+        for entry in std::fs::read_dir(root).map_err(failed(root))? {
+            let entry = entry.map_err(failed(root))?;
+            let path = entry.path();
+            if entry.file_type().map_err(failed(&path))?.is_dir() {
+                let modified = entry
+                    .metadata()
+                    .and_then(|metadata| metadata.modified())
+                    .map_err(failed(&path))?;
+                directories.insert(entry.file_name(), modified);
+            }
+        }
+    }
     let mut retired = Vec::new();
-    for entry in std::fs::read_dir(&binaries).map_err(failed(&binaries))? {
-        let entry = entry.map_err(failed(&binaries))?;
-        let directory = entry.path();
-        if !entry.file_type().map_err(failed(&directory))?.is_dir()
-            || entry.file_name() == service.gateway.id.as_str()
-        {
+    for (name, modified) in directories {
+        if name == service.gateway.id.as_str() {
             continue;
         }
+        let directory = gateways.join(&name);
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => Some(entries),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => return Err(failed(&directory)(source)),
+        };
         let mut live = false;
-        for metadata in std::fs::read_dir(&directory).map_err(failed(&directory))? {
+        for metadata in entries.into_iter().flatten() {
             let path = metadata.map_err(failed(&directory))?.path();
             let name = path
                 .file_name()
@@ -1105,16 +1121,19 @@ fn prune(service: &Service, members: &[runtime::Member]) -> Result<(), MaintainE
             }
         }
         if !live {
-            let modified = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .map_err(failed(&directory))?;
-            retired.push((modified, directory));
+            retired.push((modified, name));
         }
     }
     retired.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    for (_, directory) in retired.into_iter().skip(2) {
-        std::fs::remove_dir_all(&directory).map_err(failed(&directory))?;
+    for (_, name) in retired.into_iter().skip(2) {
+        for root in [gateways, binaries] {
+            let directory = root.join(&name);
+            match std::fs::remove_dir_all(&directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(failed(&directory)(source)),
+            }
+        }
     }
     Ok(())
 }

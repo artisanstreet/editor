@@ -61,14 +61,12 @@ fn an_unreadable_location_file_is_an_error_not_the_default() {
 }
 
 #[test]
-fn relative_environment_folders_are_refused() {
+fn relative_home_is_an_error_but_relative_xdg_paths_are_ignored() {
     assert!(matches!(
-        absolute_var("XDG_DATA_HOME", Some("data".into())),
-        Err(EnvPathError::Relative {
-            name: "XDG_DATA_HOME",
-            ..
-        })
+        absolute_var("HOME", Some("data".into())),
+        Err(EnvPathError::Relative { name: "HOME", .. })
     ));
+    assert_eq!(xdg_absolute(Some("data".into())), None);
     assert_eq!(
         absolute_var("XDG_DATA_HOME", Some("".into())).expect("empty is unset"),
         None

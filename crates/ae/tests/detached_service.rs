@@ -6,7 +6,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::{Command, Output};
     use std::time::Duration;
-    use test_support::sandbox::{artisan_street, isolate};
+    use test_support::sandbox::{artisan_street, forge_runtime, isolate};
 
     fn forge_binary() -> PathBuf {
         let forge = test_support::built_binary!("ae").with_file_name("forge");
@@ -44,16 +44,31 @@ mod tests {
         }
 
         fn address(&self) -> SocketAddr {
-            forge_http::upgrade::gateway(&self.data)
-                .unwrap()
-                .expect("a started Forge records the address its gateway bound")
+            self.gateway()
+                .expect("a started Forge records its bound address")
                 .address
         }
 
         fn serving(&self) -> bool {
-            forge_http::upgrade::gateway(&self.data)
-                .unwrap()
+            self.gateway()
                 .is_some_and(|gateway| listening(gateway.address))
+        }
+
+        fn gateway(&self) -> Option<forge_http::upgrade::Gateway> {
+            match std::fs::read(forge_runtime(self.root.path()).join("gateway.json")) {
+                Ok(bytes) => {
+                    Some(serde_json::from_slice(&bytes).expect("decode the live gateway record"))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => panic!("read the live Forge gateway: {error}"),
+            }
+        }
+
+        fn pid_file(&self) -> PathBuf {
+            if cfg!(target_os = "linux") {
+                return forge_runtime(self.root.path()).join("forge.pid");
+            }
+            self.data.join("forge.pid")
         }
 
         fn command(&self, action: &str) -> Command {
@@ -78,7 +93,7 @@ mod tests {
         }
 
         fn pid(&self) -> u32 {
-            std::fs::read_to_string(self.data.join("forge.pid"))
+            std::fs::read_to_string(self.pid_file())
                 .unwrap()
                 .trim()
                 .parse()
@@ -92,7 +107,7 @@ mod tests {
 
     impl Drop for Instance {
         fn drop(&mut self) {
-            if self.data.join("forge.pid").exists() {
+            if self.pid_file().exists() {
                 let _stopped = self.command("stop").output();
             }
         }
@@ -136,7 +151,7 @@ mod tests {
 
         instance.succeeds("stop");
         assert!(!listening(address), "stop waits for the listener to close");
-        assert!(!instance.data.join("forge.pid").exists());
+        assert!(!instance.pid_file().exists());
         let _released = forge_http::lock_data_dir(&instance.data)
             .expect("stop returns only after Forge released its data lock");
     }
@@ -146,7 +161,7 @@ mod tests {
         let instance = Instance::new(ANY_PORT);
         let mut last = None;
         for action in ["start", "restart", "stop"] {
-            let first = std::fs::read(instance.data.join("forge.pid")).ok();
+            let first = std::fs::read(instance.pid_file()).ok();
             let lock = std::fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -186,7 +201,7 @@ mod tests {
                 "{action} must wait for the lifecycle owner"
             );
             assert_eq!(
-                std::fs::read(instance.data.join("forge.pid")).ok(),
+                std::fs::read(instance.pid_file()).ok(),
                 first,
                 "{action} must preserve the running instance while waiting"
             );
@@ -205,7 +220,7 @@ mod tests {
             "the serialized stop closes the listener"
         );
         assert!(
-            !instance.data.join("forge.pid").exists(),
+            !instance.pid_file().exists(),
             "the serialized stop removes its PID"
         );
         let _released = forge_http::lock_data_dir(&instance.data).unwrap();
@@ -221,8 +236,16 @@ mod tests {
         let error = stderr(&output);
         assert!(error.contains("already occupied"), "{error}");
         assert!(error.contains(&address.to_string()), "{error}");
-        assert!(!instance.data.join("forge.pid").exists());
-        assert!(!instance.data.join("forge.log").exists());
+        assert!(!instance.pid_file().exists());
+        let log = if cfg!(target_os = "linux") {
+            instance
+                .root
+                .path()
+                .join("state/artisan-street/forge/forge.log")
+        } else {
+            instance.data.join("forge.log")
+        };
+        assert!(!log.exists());
         assert!(listening(address), "the other listener is untouched");
     }
 

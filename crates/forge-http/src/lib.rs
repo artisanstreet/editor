@@ -36,6 +36,12 @@ const DEFAULT_PORT: u16 = 47_900;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfiguredListenError {
+    #[error("resolve Forge's configuration for {}", data.display())]
+    Paths {
+        data: PathBuf,
+        #[source]
+        source: Box<artisan_paths::RootError>,
+    },
     #[error("read {}", path.display())]
     Read {
         path: PathBuf,
@@ -55,7 +61,15 @@ pub fn configured_listen(data_dir: &Path) -> Result<SocketAddr, ConfiguredListen
     struct Config {
         listen: Option<SocketAddr>,
     }
-    let path = data_dir.join("config.json");
+    let paths = |source| ConfiguredListenError::Paths {
+        data: data_dir.to_owned(),
+        source: Box::new(source),
+    };
+    let path = artisan_paths::App::Forge
+        .paths_for(data_dir)
+        .map_err(paths)?
+        .config_file("config.json")
+        .map_err(|source| paths(source.into()))?;
     let listen = match std::fs::read(&path) {
         Ok(bytes) => {
             serde_json::from_slice::<Config>(&bytes)
@@ -176,6 +190,12 @@ impl Standing {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
+    #[error("resolve Forge's paths for {}", data.display())]
+    Paths {
+        data: PathBuf,
+        #[source]
+        source: artisan_paths::RootError,
+    },
     #[error("create the data folder {}", path.display())]
     CreateDataFolder {
         path: PathBuf,
@@ -321,6 +341,12 @@ async fn start_mode(
     public: Option<SocketAddr>,
     environment: forge_store::Environment,
 ) -> Result<Server, StartError> {
+    let paths = artisan_paths::App::Forge
+        .paths_for(&config.data_dir)
+        .map_err(|source| StartError::Paths {
+            data: config.data_dir.clone(),
+            source,
+        })?;
     std::fs::create_dir_all(&config.data_dir).map_err(|source| StartError::CreateDataFolder {
         path: config.data_dir.clone(),
         source,
@@ -360,19 +386,13 @@ async fn start_mode(
         )
         .await?;
         (
-            Hub::with_generation(
-                store.clone(),
-                engines,
-                config.data_dir.clone(),
-                harness_for,
-                generation,
-            ),
+            Hub::with_paths(store.clone(), engines, paths, harness_for, Some(generation)),
             Some(control),
             Some(listener),
         )
     } else {
         (
-            Hub::with_harness(store.clone(), engines, config.data_dir.clone(), harness_for),
+            Hub::with_paths(store.clone(), engines, paths, harness_for, None),
             None,
             None,
         )
@@ -556,7 +576,7 @@ async fn start_services(
         }
     });
     hub.resume_pending();
-    let traces = forge_engines::trace::folder(data_dir);
+    let traces = hub.trace_dir();
     tasks.spawn_blocking(move || {
         if let Err(failure) = forge_engines::trace::prune(&traces, std::time::SystemTime::now()) {
             tracing::warn!(

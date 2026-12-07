@@ -72,12 +72,15 @@ in
         pkgs.systemd
       ]
       ++ cfg.extraPackages;
-      environment.HOME = "/var/lib/artisan-forge";
-      # `ae pair` reads the listen address from here too.
+      environment = {
+        HOME = "/var/lib/artisan-forge";
+        XDG_RUNTIME_DIR = "/run/artisan-forge";
+      };
       preStart = ''
-        data="$HOME/.local/share/artisan-street/forge/data"
-        mkdir -p "$data"
-        printf '{"listen":"%s"}\n' ${lib.escapeShellArg cfg.listenAddress} > "$data/config.json"
+        case "''${XDG_CONFIG_HOME-}" in /*) config="$XDG_CONFIG_HOME";; *) config="$HOME/.config";; esac
+        settings="$config/artisan-street/forge"
+        mkdir -p "$settings"
+        printf '{"listen":"%s"}\n' ${lib.escapeShellArg cfg.listenAddress} > "$settings/config.json"
       '';
       serviceConfig = {
         ExecStart = lib.getExe' cfg.package "forge";
@@ -90,6 +93,8 @@ in
         Group = "artisan-forge";
         StateDirectory = "artisan-forge";
         StateDirectoryMode = "0700";
+        RuntimeDirectory = "artisan-forge";
+        RuntimeDirectoryMode = "0700";
         UMask = "0077";
         Restart = "on-failure";
         RestartSec = 5;

@@ -454,13 +454,17 @@ pub(super) async fn candidate(
         });
     }
     let id = artisan_api::ItemId::new().to_string();
-    let directory = registry.root().join("binaries").join(&id);
-    let staged = directory.join("forge");
+    let binaries = registry.binaries().join(&id);
+    let directory = registry.gateways().join(&id);
+    let staged = binaries.join("forge");
     let stage = |path: &Path| {
         let path = path.to_owned();
         move |source| CandidateError::Stage { path, source }
     };
-    std::fs::create_dir(&directory).map_err(stage(&directory))?;
+    std::fs::create_dir(&binaries).map_err(stage(&binaries))?;
+    if directory != binaries {
+        std::fs::create_dir(&directory).map_err(stage(&directory))?;
+    }
     std::fs::copy(binary, &staged).map_err(stage(&staged))?;
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700))
         .map_err(stage(&staged))?;

@@ -10,6 +10,7 @@ description = "Live runs: start, steer, answer and cancel engine runs, and turn 
 doctest = false
 
 [dependencies]
+artisan-paths.workspace = true
 artisan-api.workspace = true
 diagnostics.workspace = true
 forge-content.workspace = true

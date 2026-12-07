@@ -1,6 +1,7 @@
 use crate::paths::{self, LocateError};
 use crate::sys::{self, RemoveError, RunError, SpawnError, WriteError};
 use artisan_paths::{App, EnvPathError};
+use std::fmt::Write as _;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -157,6 +158,12 @@ pub(crate) enum StartError {
         #[source]
         source: std::io::Error,
     },
+    #[error("create Forge's log directory {}", path.display())]
+    CreateLogDirectory {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("clear what the last Forge left")]
     Clear(#[source] RemoveError),
     #[error(transparent)]
@@ -266,7 +273,7 @@ fn bound_address(configured: SocketAddr) -> Result<SocketAddr, AddressError> {
 }
 
 pub(crate) fn log_file() -> Result<PathBuf, LocateError> {
-    Ok(data()?.join("forge.log"))
+    Ok(paths::layout(App::Forge)?.state().join("forge.log"))
 }
 
 pub(crate) fn log_hint() -> Result<String, UnitError> {
@@ -297,7 +304,12 @@ fn unit_is_ours() -> Result<bool, UnitError> {
     }
     let unit = unit_path().map_err(UnitError::Config)?;
     match std::fs::read_to_string(&unit) {
-        Ok(text) => Ok(unit_runs(&text, &paths::binary(App::Forge)?)),
+        Ok(text) => {
+            let name = App::Forge.binary_name();
+            let installed = paths::install_dir(App::Forge)?.join(&name);
+            let legacy = paths::legacy_dir(App::Forge)?.join(name);
+            Ok(unit_runs(&text, &installed) || unit_runs(&text, &legacy))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(UnitError::Read { path: unit, source }),
     }
@@ -378,11 +390,38 @@ fn this_unit(mode: StopMode) -> Result<String, LocateError> {
             left_out.to_string_lossy()
         ));
     }
-    Ok(unit_text(
+    let mut unit = unit_text(
         &paths::binary(App::Forge)?,
         mode,
         path.as_ref().and_then(|path| path.kept.as_deref()),
-    ))
+    );
+    let key = "Environment=GLIBC_TUNABLES";
+    let position = unit
+        .find(key)
+        .expect("invariant: the Forge unit has a fixed environment entry");
+    let mut variables = String::new();
+    for name in [
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        let Some(directory) = std::env::var_os(name).map(PathBuf::from) else {
+            continue;
+        };
+        if !directory.is_absolute() {
+            continue;
+        }
+        writeln!(
+            variables,
+            "Environment={}",
+            unit_quote(&format!("{name}={}", directory.display()))
+        )
+        .expect("invariant: writing to a String never fails");
+    }
+    unit.insert_str(position, &variables);
+    Ok(unit)
 }
 
 fn write_unit(mode: StopMode) -> Result<(), AutostartError> {
@@ -526,8 +565,19 @@ fn start_unlocked(readiness: Readiness) -> Result<Option<u32>, StartError> {
         source,
     })?;
     sys::remove(&pid_file()?).map_err(StartError::Clear)?;
+    sys::remove(&data.join("forge.pid")).map_err(StartError::Clear)?;
     sys::remove(&data.join(STOP_FILE)).map_err(StartError::Clear)?;
-    let log = log_file()?;
+    let paths = paths::layout(App::Forge)?;
+    if let Err(error) = paths.migrate_diagnostics() {
+        tracing::warn!(error = %diagnostics::chain(&error), "migrate Forge's diagnostic files");
+    }
+    artisan_paths::private::create_directories(paths.state()).map_err(|source| {
+        StartError::CreateLogDirectory {
+            path: paths.state().to_owned(),
+            source,
+        }
+    })?;
+    let log = paths.state().join("forge.log");
     let pid = sys::spawn_detached(
         Command::new(&forge)
             .env_remove("LD_LIBRARY_PATH")
@@ -750,6 +800,7 @@ fn stop_process(pid: u32, data: &Path) -> Result<(), StopError> {
         return Err(StopError::TimedOut { pid });
     }
     sys::remove(&pid_file()?).map_err(StopError::Clear)?;
+    sys::remove(&data.join("forge.pid")).map_err(StopError::Clear)?;
     sys::remove(&data.join(STOP_FILE)).map_err(StopError::Clear)
 }
 
@@ -799,15 +850,38 @@ pub(crate) fn is_running() -> Result<bool, RunningError> {
 }
 
 fn pid_file() -> Result<PathBuf, LocateError> {
-    Ok(data()?.join("forge.pid"))
+    let paths = paths::layout(App::Forge)?;
+    let directory = if paths.uses_xdg() {
+        paths
+            .runtime()
+            .map_err(|source| LocateError::new(App::Forge, source))?
+            .into_path()
+    } else {
+        paths.data().to_owned()
+    };
+    Ok(directory.join("forge.pid"))
 }
 
 fn recorded_pid() -> Result<Option<u32>, PidError> {
     let path = pid_file()?;
-    let text = match std::fs::read_to_string(&path) {
+    let current = read_pid(&path)?;
+    let legacy = data()?.join("forge.pid");
+    if current.is_none() && path != legacy {
+        return read_pid(&legacy);
+    }
+    Ok(current)
+}
+
+fn read_pid(path: &Path) -> Result<Option<u32>, PidError> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(PidError::Read { path, source }),
+        Err(source) => {
+            return Err(PidError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
     };
     let recorded = text.trim();
     if recorded.is_empty() {
@@ -817,7 +891,7 @@ fn recorded_pid() -> Result<Option<u32>, PidError> {
         .parse()
         .map(Some)
         .map_err(|source| PidError::Parse {
-            path,
+            path: path.to_owned(),
             text: recorded.to_owned(),
             source,
         })

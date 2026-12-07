@@ -25,7 +25,7 @@ Other options: `--linux` builds Forge-only on Linux, `--dhat` enables Forge heap
 
 ## What a dev install touches
 
-There is one Artisan install per system, and `run`, `forge` and `editor` replace it: they stage the build into a fresh `target/dev/stage-*` directory and run `ae install --from <stage> --yes`, the same path a release update takes. The data folders (`%LOCALAPPDATA%\Artisan Street\<App>\data` on Windows, `$XDG_DATA_HOME/artisan-street/<app>/data` on Linux) are kept. On systemd a Forge install runs as its own transient unit, so the current Forge keeps serving running turns until the replacement passes its readiness check; a failed candidate leaves the current Forge running.
+There is one Artisan install per system. `run`, `forge` and `editor` stage the build into a fresh `target/dev/stage-*` directory and run `ae install --from <stage> --yes`, the same path a release update takes. The data folders (`%LOCALAPPDATA%\Artisan Street\<App>\data` on Windows, `$XDG_DATA_HOME/artisan-street/<app>/data` on Linux) are kept. On systemd a Forge install runs as its own transient unit. With the same database schema and executable path, the current Forge keeps serving until the replacement is ready. The first update that relocates Forge to its XDG layout requires a restart.
 
 Each invocation stages into its own directory and deletes it when the installer finishes, also when it fails, so concurrent dev installs never read each other's files.
 

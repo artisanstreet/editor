@@ -11,6 +11,12 @@ use std::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadConfigError {
+    #[error("resolve the Editor configuration file {name}")]
+    Paths {
+        name: &'static str,
+        #[source]
+        source: Box<artisan_paths::RootError>,
+    },
     #[error("read {path}")]
     Read {
         path: PathBuf,
@@ -27,6 +33,8 @@ pub enum ReadConfigError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteConfigError {
+    #[error("resolve where the configuration is saved")]
+    ReadLocation(#[source] ReadConfigError),
     #[error("{path} has no parent directory")]
     NoParent { path: PathBuf },
     #[error("create the directory {path}")]
@@ -140,7 +148,7 @@ fn lock(path: &Path) -> Result<File, UpdateConfigError> {
         source,
     };
     if let Some(parent) = lock_path.parent() {
-        std::fs::create_dir_all(parent).map_err(failed)?;
+        artisan_paths::private::create_directories(parent).map_err(failed)?;
     }
     let file = File::options()
         .create(true)
@@ -161,9 +169,11 @@ fn publish<T: Serialize>(
     let parent = path
         .parent()
         .ok_or_else(|| WriteConfigError::NoParent { path: path_buf() })?;
-    std::fs::create_dir_all(parent).map_err(|source| WriteConfigError::CreateDirectory {
-        path: parent.to_owned(),
-        source,
+    artisan_paths::private::create_directories(parent).map_err(|source| {
+        WriteConfigError::CreateDirectory {
+            path: parent.to_owned(),
+            source,
+        }
     })?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|source| {
         WriteConfigError::CreateTemporary {

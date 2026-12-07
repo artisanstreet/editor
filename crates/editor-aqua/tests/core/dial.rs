@@ -275,7 +275,7 @@ fn a_pairing_that_cannot_be_saved_is_not_left_connected_and_can_be_retried() {
         editor_aqua::core::Ae::new(test_support::editor::account::ScriptedAe::new(
             move |args| match args {
                 ["account", ..] => Ok(status.clone()),
-                ["pair", "--json"] => Ok(invite.clone()),
+                ["pair", "--local"] => Ok(invite.clone()),
                 _ => Err(editor_aqua::core::ae::AeError::Failed {
                     command: args.join(" "),
                     detail: "unexpected ae call".to_owned(),

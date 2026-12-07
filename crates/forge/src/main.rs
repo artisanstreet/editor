@@ -37,7 +37,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "ADDRESS",
-        help = "Where to listen (default: `listen` in the data folder's config.json, else 127.0.0.1:47900)"
+        help = "Where to listen (default: `listen` in Forge's config.json, else 127.0.0.1:47900)"
     )]
     listen: Option<SocketAddr>,
     #[arg(
@@ -76,12 +76,19 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    let data = cli.data.clone().map_or_else(|| App::Forge.data(), Ok);
-    if cfg!(windows)
-        && cli.log.is_none()
-        && let Ok(data) = &data
+    let paths = match cli
+        .data
+        .as_deref()
+        .map_or_else(|| App::Forge.paths(), |data| App::Forge.paths_for(data))
     {
-        cli.log = Some(data.join("forge.log"));
+        Ok(paths) => paths,
+        Err(error) => {
+            report(format_args!("{}", diagnostics::chain(&error)));
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    if cfg!(windows) && cli.log.is_none() {
+        cli.log = Some(paths.state().join("forge.log"));
     }
     let recent = match init_tracing(cli.log.as_deref()) {
         Ok(recent) => recent,
@@ -90,22 +97,17 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    let data_dir = match data {
-        Ok(dir) => dir,
-        Err(error) => {
-            tracing::error!("find Forge's data folder: {error}");
-            report(format_args!("find Forge's data folder: {error}"));
-            return std::process::ExitCode::FAILURE;
-        }
-    };
+    if let Err(error) = paths.migrate_diagnostics() {
+        tracing::warn!(error = %diagnostics::chain(&error), "migrate Forge's diagnostic files");
+    }
     diagnostics::CrashReporter {
         app: App::Forge,
         version: LONG_VERSION,
-        data: data_dir.clone(),
+        data: paths.state().to_owned(),
         recent,
     }
     .install();
-    match run(&cli, data_dir) {
+    match run(&cli, &paths) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             let chain = diagnostics::chain(&error);
@@ -130,6 +132,13 @@ enum RunError {
     Listen(#[from] forge_http::ConfiguredListenError),
     #[error("start the async runtime")]
     Runtime(#[source] std::io::Error),
+    #[cfg(feature = "dhat-heap")]
+    #[error("create Forge's profiling directory {}", path.display())]
+    ProfileDirectory {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error(transparent)]
     Start(#[from] forge_http::StartError),
     #[error(transparent)]
@@ -190,7 +199,9 @@ enum TracingError {
     Subscribe(#[from] diagnostics::SubscribeError),
 }
 
-fn run(cli: &Cli, data_dir: PathBuf) -> Result<(), RunError> {
+#[expect(clippy::too_many_lines, reason = "top-level Forge startup sequence")]
+fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
+    let data_dir = paths.data().to_owned();
     let listen = match cli.listen {
         Some(listen) => listen,
         None => forge_http::configured_listen(&data_dir)?,
@@ -210,8 +221,18 @@ fn run(cli: &Cli, data_dir: PathBuf) -> Result<(), RunError> {
         let enabled = cli.backend;
         #[cfg(not(unix))]
         let enabled = true;
+        if enabled {
+            artisan_paths::private::create_directories(paths.state()).map_err(|source| {
+                RunError::ProfileDirectory {
+                    path: paths.state().to_owned(),
+                    source,
+                }
+            })?;
+        }
         enabled.then(|| {
-            let path = data_dir.join(format!("dhat-heap-{}.json", std::process::id()));
+            let path = paths
+                .state()
+                .join(format!("dhat-heap-{}.json", std::process::id()));
             tracing::info!(
                 "heap profile: writing {} when asked to stop",
                 path.display()

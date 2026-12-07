@@ -102,7 +102,11 @@ pub(crate) enum EnrollError {
     Running(#[source] crate::service::RunningError),
     #[error(transparent)]
     File(#[from] AccountFileError),
-    #[error("this Forge is already enrolled; see `ae account status`")]
+    #[error("no Forge is installed at {}; install it with `ae install`", binary.display())]
+    NoForge { binary: PathBuf },
+    #[error(
+        "this Forge is already on an account; if it was removed there, run `ae pair --replace`"
+    )]
     AlreadyEnrolled,
     #[error("generate a machine key")]
     Key(#[source] MachineKeyError),
@@ -128,7 +132,7 @@ pub(crate) enum StatusError {
     Locate(#[from] LocateError),
     #[error(transparent)]
     File(#[from] AccountFileError),
-    #[error("no enrollment started; run `ae account enroll`")]
+    #[error("this machine isn't being paired; run `ae pair`")]
     NotStarted,
     #[error("start the account runtime")]
     Runtime(#[source] std::io::Error),
@@ -152,7 +156,7 @@ pub(crate) enum ConfirmError {
     File(#[from] AccountFileError),
     #[error(transparent)]
     Mismatch(#[from] AccountMismatch),
-    #[error("no enrollment started; run `ae account enroll`")]
+    #[error("this machine isn't being paired; run `ae pair`")]
     NotStarted,
     #[error("start the account runtime")]
     Runtime(#[source] std::io::Error),
@@ -184,6 +188,35 @@ pub(crate) enum ConfirmError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub(crate) enum PairError {
+    #[error("pairing without a terminal needs --yes to join the account that claims the code")]
+    NeedsApproval,
+    #[error(transparent)]
+    Start(#[from] EnrollError),
+    #[error("start the account runtime")]
+    Runtime(#[source] std::io::Error),
+    #[error(transparent)]
+    Client(#[from] BuildCoreClientError),
+    #[error("check whether the Editor claimed the code of enrollment {enrollment_id}")]
+    Status {
+        enrollment_id: String,
+        #[source]
+        source: CoreCallError,
+    },
+    #[error(
+        "the code of enrollment {enrollment_id} ended unclaimed ({status}); run `ae pair` again"
+    )]
+    Unclaimed {
+        enrollment_id: String,
+        status: String,
+    },
+    #[error(transparent)]
+    Ask(#[from] AskError),
+    #[error(transparent)]
+    Confirm(#[from] ConfirmError),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum AccountMismatch {
     #[error("--account-id must not be blank")]
     Blank,
@@ -201,7 +234,7 @@ pub(crate) enum SyncError {
     Running(#[source] crate::service::RunningError),
     #[error("read this machine's identity")]
     Identity(#[source] forge_http::sync::MachineIdentityError),
-    #[error("this Forge is not enrolled; run `ae account enroll` first")]
+    #[error("this Forge isn't on an account; run `ae pair` first")]
     NotEnrolled,
     #[error("restart Forge to sync the account config")]
     Restart(#[source] RestartError),
@@ -335,6 +368,27 @@ fn enroll(
     json: bool,
     replace: bool,
 ) -> Result<(), EnrollError> {
+    let (_key, created) = start_enrollment(core, label, replace)?;
+    if json {
+        crate::ui::print(format_args!("{}", enroll_report(&created)));
+        return Ok(());
+    }
+    crate::ui::print(format_args!(
+        "Claim this code in a signed-in session: {} (expires {})",
+        created.code, created.expires_at
+    ));
+    Ok(())
+}
+
+fn start_enrollment(
+    core: Option<&str>,
+    label: Option<&str>,
+    replace: bool,
+) -> Result<(MachineKeypair, forge_http::core::EnrollmentCreated), EnrollError> {
+    let binary = paths::binary(App::Forge)?;
+    if !binary.is_file() {
+        return Err(EnrollError::NoForge { binary });
+    }
     let path = account_path()?;
     let account = load_account(&path)?;
     let enrolled = matches!(account, Account::Enrolled { .. });
@@ -363,25 +417,98 @@ fn enroll(
     save_account(
         &path,
         &Account::Pending {
-            key,
+            key: key.clone(),
             enrollment_id: created.enrollment_id.clone(),
         },
     )?;
     if restart {
         crate::service::restart().map_err(EnrollError::Restart)?;
     }
-    if json {
-        crate::ui::print(format_args!("{}", enroll_report(&created)));
+    Ok((key, created))
+}
+
+const CLAIM_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+enum Claim {
+    Waiting,
+    Claimed {
+        account_id: String,
+        email: Option<String>,
+    },
+    Ended(String),
+}
+
+fn claim_of(status: artisan_account::PairStatus) -> Claim {
+    match (status.status.as_str(), status.account_id) {
+        ("claimed" | "confirmed", Some(account_id)) => Claim::Claimed {
+            account_id,
+            email: status.email,
+        },
+        ("pending", _) => Claim::Waiting,
+        _ => Claim::Ended(status.status),
+    }
+}
+
+pub(crate) fn pair(
+    core: Option<&str>,
+    label: Option<&str>,
+    yes: bool,
+    replace: bool,
+) -> Result<(), PairError> {
+    if !yes && !crate::ui::interactive() {
+        return Err(PairError::NeedsApproval);
+    }
+    crate::ui::intro("Pair this machine");
+    let (key, created) = start_enrollment(core, label, replace)?;
+    crate::ui::note(
+        "Enter this code in the Artisan Editor under Settings → Computers",
+        format!(
+            "{}\n\nValid once, until {}.",
+            created.code, created.expires_at
+        ),
+    );
+    let client = client(core)?;
+    let runtime = runtime().map_err(PairError::Runtime)?;
+    let enrollment_id = created.enrollment_id;
+    let progress = crate::ui::Progress::spinner("Waiting for the Editor to claim the code");
+    let (account_id, email) = loop {
+        let status = runtime
+            .block_on(client.enrollment_status(&enrollment_id, key.secret()))
+            .map_err(|source| PairError::Status {
+                enrollment_id: enrollment_id.clone(),
+                source,
+            })?;
+        match claim_of(status) {
+            Claim::Waiting => std::thread::sleep(CLAIM_POLL),
+            Claim::Claimed { account_id, email } => break (account_id, email),
+            Claim::Ended(status) => {
+                progress.fail("The code ended before an Editor claimed it");
+                return Err(PairError::Unclaimed {
+                    enrollment_id,
+                    status,
+                });
+            }
+        }
+    };
+    let who = email.unwrap_or_else(|| account_id.clone());
+    progress.done(format!("Claimed by {who}"));
+    let approved = yes || ask_pair(&who)?;
+    if !approved {
+        crate::ui::outro("Not paired.");
         return Ok(());
     }
-    crate::ui::print(format_args!(
-        "Claim this code in a signed-in session: {} (expires {})",
-        created.code, created.expires_at
-    ));
-    crate::ui::print(format_args!(
-        "Then run `ae account status`, and `ae account confirm`."
+    let machine_id = finish_confirm(&runtime, &client, key, &enrollment_id, &account_id)?;
+    crate::ui::success(format!(
+        "This machine is on {who}'s account as {machine_id}; it shows under Computers in the Editor."
     ));
     Ok(())
+}
+
+fn ask_pair(who: &str) -> Result<bool, AskError> {
+    cliclack::confirm(format!("Put this machine on {who}'s account?"))
+        .initial_value(true)
+        .interact()
+        .map_err(crate::ui::prompt_error)
 }
 
 fn enroll_report(created: &forge_http::core::EnrollmentCreated) -> serde_json::Value {
@@ -499,21 +626,28 @@ fn confirm(
         crate::ui::print(format_args!("Not confirmed."));
         return Ok(());
     }
+    let machine_id = finish_confirm(&runtime, &client, key, &enrollment_id, &account_id)?;
+    crate::ui::success(format!("Enrolled this Forge as {machine_id}."));
+    Ok(())
+}
+
+fn finish_confirm(
+    runtime: &tokio::runtime::Runtime,
+    client: &forge_http::core::CoreClient,
+    key: MachineKeypair,
+    enrollment_id: &str,
+    account_id: &str,
+) -> Result<String, ConfirmError> {
     let confirmed = runtime
-        .block_on(client.confirm_enrollment(
-            &enrollment_id,
-            &account_id,
-            key.public(),
-            key.secret(),
-        ))
+        .block_on(client.confirm_enrollment(enrollment_id, account_id, key.public(), key.secret()))
         .map_err(|source| ConfirmError::Confirm {
-            enrollment_id: enrollment_id.clone(),
-            account_id: account_id.clone(),
+            enrollment_id: enrollment_id.to_owned(),
+            account_id: account_id.to_owned(),
             source,
         })?;
     let machine_id = confirmed.machine_id.clone();
     save_account(
-        &path,
+        &account_path()?,
         &Account::Enrolled {
             key,
             machine_id: confirmed.machine_id,
@@ -523,8 +657,7 @@ fn confirm(
     if crate::service::is_running().map_err(ConfirmError::Running)? {
         crate::service::restart().map_err(ConfirmError::Restart)?;
     }
-    crate::ui::success(format!("Enrolled this Forge as {machine_id}."));
-    Ok(())
+    Ok(machine_id)
 }
 
 fn check_expected_account(

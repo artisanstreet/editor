@@ -118,7 +118,7 @@ async fn summarized_on(
     let hub = Hub::build(
         forge_store::Store::open(&data.join("forge")).unwrap(),
         forge_engines::Engines::new(&data),
-        data.clone(),
+        artisan_paths::Paths::isolated(data.clone()),
         harness_for,
         crate::Surroundings {
             disk: crate::disk::Probe::system(),

@@ -16,6 +16,7 @@ name = "replay_engine"
 path = "../forge-engines/tests/fakes/engine/main.rs"
 
 [dependencies]
+artisan-paths.workspace = true
 dirs.workspace = true
 artisan-account.workspace = true
 artisan-api = { workspace = true, features = ["tls"] }
