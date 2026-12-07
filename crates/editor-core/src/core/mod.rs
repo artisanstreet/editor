@@ -21,6 +21,7 @@ pub mod services;
 pub mod settings;
 mod settings_writer;
 pub mod store;
+pub mod wsl;
 
 pub use access::EntryGate;
 pub use account::{
@@ -55,4 +56,5 @@ pub use settings::{
 };
 pub use settings_writer::{SettingsSave, SettingsShutdown, drain_settings};
 pub use store::{Core, CoreEvent, OpenCoreError, StartupPrefetch};
+pub use wsl::{ControlWsl, InstalledWsl, Wsl, WslAwake};
 pub mod diagnostics;

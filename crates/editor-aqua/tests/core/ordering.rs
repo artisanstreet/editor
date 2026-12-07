@@ -582,6 +582,7 @@ fn magic_link_poll_interval_starts_when_pending_state_reaches_ui() {
         })),
         editor_aqua::core::RelayRoute::Off,
         editor_aqua::core::Clock::system(),
+        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
     );
     let mut core = Core::with_services(
         EditorFiles {

@@ -88,6 +88,7 @@ fn cancelled_requests_cannot_lock_out_retries_or_apply_late_responses() {
         })),
         editor_aqua::core::RelayRoute::Off,
         editor_aqua::core::Clock::system(),
+        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
     );
     let mut core = Core::with_services(
         EditorFiles {
