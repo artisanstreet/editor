@@ -317,6 +317,7 @@ pub(crate) async fn drive(
     if let Some(live) = hub.lock().get_mut(thread_id) {
         live.engine = Some(engine);
     }
+    let carried = hub.store().carried_items(thread_id).await?;
     let unstarted = unstarted(
         &thread,
         run_id.clone(),
@@ -337,7 +338,7 @@ pub(crate) async fn drive(
     hub.agent_attention(thread_id).await;
 
     let mut items = Work::new(hub, &thread, first_run, &pending);
-    items.carry(hub.store().carried_items(thread_id).await?);
+    items.carry(carried);
     hub.inner
         .side
         .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
@@ -891,8 +892,8 @@ async fn execute(
             break;
         }
     }
-    if !items.kept.is_empty() {
-        hub.park_gateway(&run.thread_id, gateway);
+    if let Some(lodging) = items.lodging {
+        hub.park_gateway(&run.thread_id, lodging, gateway);
     }
     if let Some(config) = &mut run.config {
         config.permissions = if approvals_lock(&approvals).full {
@@ -1203,6 +1204,7 @@ struct Work {
     by_key: HashMap<String, Tracked>,
     carried: HashMap<String, RunId>,
     kept: HashSet<String>,
+    lodging: Option<forge_engines::Lodging>,
     settled: Recent<Tracked>,
     initial: Option<(ItemId, Vec<ItemId>)>,
     weighed: crate::side::Work,
@@ -1622,7 +1624,10 @@ async fn apply(
                 *run = store.upsert_run(run.clone()).await?;
             }
         }
-        EngineEvent::Parked { live } => items.kept.extend(live),
+        EngineEvent::Parked { live, lodging } => {
+            items.kept.extend(live);
+            items.lodging = Some(lodging);
+        }
         EngineEvent::InputAccepted { id } => {
             let (ids, delivered) = items.initial.take_if(|(ack, _)| *ack == id).map_or_else(
                 || (vec![id], forge_store::Delivered::Steer),

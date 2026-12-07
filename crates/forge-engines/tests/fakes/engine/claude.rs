@@ -78,6 +78,22 @@ pub(crate) fn monitor_steer() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+pub(crate) fn parked_closes_output() -> ExitCode {
+    read_line();
+    emit(REPLAYED);
+    emit(INIT);
+    emit(
+        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"m1","task_type":"local_bash","description":"Tail a log"}]}"#,
+    );
+    emit(r#"{"type":"result","subtype":"success","result":"Watching.","usage":{}}"#);
+    emit(SYNC);
+    if read_line().is_some_and(|line| line.contains(SYNC_ID)) {
+        close_stdout();
+        touch("closed");
+    }
+    live_until_killed()
+}
+
 pub(crate) fn coalesced_steer() -> ExitCode {
     read_line();
     touch("ready");

@@ -82,3 +82,53 @@ async fn a_message_after_a_parked_reply_reaches_the_session_whose_monitor_still_
         "the session closes once the monitor is gone"
     );
 }
+
+#[tokio::test]
+async fn a_parked_session_that_closes_its_output_but_lives_on_still_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = scenario::turn(dir.path(), "claude-parked-closes-output", &[]);
+    let mut parked = scenario::start_with(turn, std::sync::Arc::new(scenario::Elapsed));
+    let outcome = parked
+        .outcome(Duration::from_secs(10))
+        .await
+        .expect("the reply ends the run although the monitor runs on");
+    assert_eq!(
+        outcome.run_outcome().status(),
+        RunStatus::Done,
+        "{:?}",
+        outcome.error()
+    );
+    assert!(
+        matches!(parked.news().await, crate::ResidentNews::Closed { .. }),
+        "a session whose output closed is ended, so the work it carried settles"
+    );
+}
+
+#[tokio::test]
+async fn stopping_forge_ends_a_parked_session_whose_monitor_still_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = scenario::turn(dir.path(), "claude-monitor-steer", &[]);
+    let mut parked = scenario::start_with(turn, std::sync::Arc::new(scenario::Elapsed));
+    let outcome = parked
+        .outcome(Duration::from_secs(10))
+        .await
+        .expect("the reply ends the run although the monitor runs on");
+    assert_eq!(
+        outcome.run_outcome().status(),
+        RunStatus::Done,
+        "{:?}",
+        outcome.error()
+    );
+    let replied = dir.path().join("replied");
+    test_support::wait::eventually(
+        "the parked session to answer Claude's sync",
+        test_support::wait::LIVENESS,
+        || std::future::ready(replied.exists()),
+    )
+    .await;
+    parked.close_residents().await;
+    assert!(
+        matches!(parked.news().await, crate::ResidentNews::Closed { .. }),
+        "the parked session ends with Forge instead of outliving it"
+    );
+}
