@@ -8,6 +8,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 const SCROLL_EDGE_HEIGHT: f32 = 24.0;
+const INSET_SHADOW_BLUR: f32 = 18.0;
+const INSET_SHADOW_REACH: f32 = 26.0;
 const SCROLL_EDGE_RAMP: f32 = 16.0;
 const SETTLED: f32 = 0.01;
 
@@ -131,16 +133,15 @@ fn gradient(edge: Edge, color: Oklch, shown: f32) -> Style {
 }
 
 fn inset_shadow(edge: Edge, color: Oklch, shown: f32) -> Style {
-    let reach = SCROLL_EDGE_HEIGHT * 1.5;
     let dy = match edge {
-        Edge::Top => reach,
-        Edge::Bottom => -reach,
+        Edge::Top => INSET_SHADOW_REACH,
+        Edge::Bottom => -INSET_SHADOW_REACH,
     };
     Style::new().hsla_shadows(vec![aqua_ui::style::HslaShadowLayer {
         dx: 0.0,
         dy,
-        blur: SCROLL_EDGE_HEIGHT,
-        spread: -SCROLL_EDGE_HEIGHT,
+        blur: INSET_SHADOW_BLUR,
+        spread: -INSET_SHADOW_BLUR,
         inset: true,
         color: color.fade(shown).to_reference_paint(),
     }])
@@ -351,6 +352,59 @@ impl EdgeBands {
             self.edges.band(self.top, Edge::Top, self.color),
             self.edges.band(self.bottom, Edge::Bottom, self.color),
         ]
+    }
+}
+
+#[derive(Debug)]
+pub struct InsetSection<'a> {
+    pub edges: &'a ScrollEdges,
+    pub scroller: &'a str,
+    pub top: &'a str,
+    pub bottom: &'a str,
+    pub color: Oklch,
+    pub viewport_height: f32,
+    pub bleed: aqua_core::Insets,
+    pub top_radius: f32,
+}
+
+impl InsetSection<'_> {
+    #[must_use]
+    pub fn build(self, rows: Container) -> Element {
+        Container::new()
+            .clip(true)
+            .style(
+                Style::new()
+                    .corners(aqua_core::CornerRadii {
+                        top_left: self.top_radius,
+                        top_right: self.top_radius,
+                        bottom_right: 0.0,
+                        bottom_left: 0.0,
+                    })
+                    .margin_insets(aqua_core::Insets {
+                        left: -self.bleed.left,
+                        right: -self.bleed.right,
+                        top: -self.bleed.top,
+                        bottom: -self.bleed.bottom,
+                    }),
+            )
+            .child(
+                aqua_ui::element::Scroll::new()
+                    .width(Length::Pct(100.0))
+                    .height(self.viewport_height + self.bleed.top + self.bleed.bottom)
+                    .style(Style::new().column())
+                    .child(rows.style(Style::new().padding_insets(self.bleed)).build())
+                    .build()
+                    .with_key(self.scroller),
+            )
+            .child(
+                self.edges
+                    .inset_band(self.top, Edge::Top, self.color, self.top_radius),
+            )
+            .child(
+                self.edges
+                    .inset_band(self.bottom, Edge::Bottom, self.color, 0.0),
+            )
+            .build()
     }
 }
 

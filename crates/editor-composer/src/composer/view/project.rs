@@ -3,7 +3,7 @@ use super::{
     PROJECT_MENU_WIDTH, PROJECT_ROWS_SHOWN, PROJECT_SCROLL, PROJECT_TAB_WIDTH,
 };
 use aqua_ui::{
-    element::{Container, Element, Scroll},
+    element::{Container, Element},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -55,35 +55,27 @@ pub fn project_menu(
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Pct(0.0)));
     if count > 0 {
+        let pad = surface.padding_px();
         list = list
             .child(
-                Container::new()
-                    .width(Length::Pct(100.0))
-                    .clip(true)
-                    .child(
-                        Scroll::new()
-                            .width(Length::Pct(100.0))
-                            .height(super::rows(count.min(PROJECT_ROWS_SHOWN)) * row.height(theme))
-                            .style(Style::new().column())
-                            .child(rows.build())
-                            .build()
-                            .with_key(PROJECT_SCROLL),
-                    )
-                    .child(picker.project_edges.inset_band(
-                        PROJECT_EDGE_TOP,
-                        editor_ui::scroll_edge::Edge::Top,
-                        editor_ui::scroll_edge::glass_shadow(theme),
-                        0.0,
-                    ))
-                    .child(picker.project_edges.inset_band(
-                        PROJECT_EDGE_BOTTOM,
-                        editor_ui::scroll_edge::Edge::Bottom,
-                        editor_ui::scroll_edge::glass_shadow(theme),
-                        0.0,
-                    ))
-                    .build(),
+                editor_ui::scroll_edge::InsetSection {
+                    edges: &picker.project_edges,
+                    scroller: PROJECT_SCROLL,
+                    top: PROJECT_EDGE_TOP,
+                    bottom: PROJECT_EDGE_BOTTOM,
+                    color: editor_ui::scroll_edge::glass_shadow(theme),
+                    viewport_height: super::rows(count.min(PROJECT_ROWS_SHOWN)) * row.height(theme),
+                    bleed: aqua_core::Insets {
+                        left: pad,
+                        right: pad,
+                        top: pad,
+                        bottom: Divider::gap_px(),
+                    },
+                    top_radius: surface.radius_px(),
+                }
+                .build(rows),
             )
-            .child(Divider::Rule.build(theme, surface.padding_px()));
+            .child(Divider::Rule.build(theme, pad));
     }
     let scratch = artisan_api::ProjectId::scratch();
     if host
