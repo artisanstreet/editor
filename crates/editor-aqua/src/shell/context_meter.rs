@@ -1,3 +1,5 @@
+use artisan_api::EngineId;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextReading {
     model_name: String,
@@ -50,7 +52,29 @@ pub(crate) fn reading(
         .get(&run.engine)
         .and_then(|engine| engine.models.iter().find(|known| known.id == model));
     let window = if run.model.as_deref() == Some(model.as_str()) {
-        run.usage.context_window
+        let config = run.config.as_ref().or_else(|| {
+            let config = &host.threads.get(thread)?.config;
+            (config.engine == run.engine
+                && config
+                    .model
+                    .as_deref()
+                    .is_none_or(|configured| configured == model))
+            .then_some(config)
+        });
+        let configured = config.and_then(|config| match config.engine {
+            EngineId::Claude => config
+                .compaction_window_override()
+                .or_else(|| config.context_window_override()),
+            EngineId::Antigravity | EngineId::Codex | EngineId::OpenCode => {
+                config.context_window_override()
+            }
+        });
+        run.usage
+            .context_window
+            .filter(|window| *window > 0)
+            .into_iter()
+            .chain(configured)
+            .min()
     } else {
         None
     }

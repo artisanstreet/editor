@@ -510,6 +510,107 @@ fn ctrl_alt_b_swaps_the_overview_for_the_full_inspector() {
 }
 
 #[test]
+fn the_context_meter_respects_the_configured_compaction_window() {
+    use artisan_api::{EngineConfig, EngineId, ProjectId, Run, RunId, RunState, Thread, Usage};
+
+    const OPUS: &str = "claude-opus-5-5";
+    const SONNET: &str = "claude-sonnet-5-5";
+    const CONFIGURED: Option<&str> = Some("context_window");
+
+    let mut opened = ThreadShell::open("context-host", "context-thread", Motion::Reduced);
+    opened.workspace().conversation_mut().landing = None;
+    let window = wide(&mut opened, 1800.0);
+    let ThreadShell {
+        mut shell,
+        mut resources,
+        host,
+        thread,
+        ..
+    } = opened;
+    let mut root = RootViews::default();
+    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
+    resources.ui.mount(|_| element).unwrap();
+
+    for (option, saved_model, config_in_run, reported, expected) in [
+        (CONFIGURED, OPUS, false, Some(1_000_000), 80.0),
+        (
+            Some("compaction_window"),
+            OPUS,
+            false,
+            Some(1_000_000),
+            80.0,
+        ),
+        (CONFIGURED, OPUS, false, None, 80.0),
+        (CONFIGURED, OPUS, false, Some(400_000), 100.0),
+        (None, OPUS, false, Some(1_000_000), 40.0),
+        (CONFIGURED, SONNET, false, Some(1_000_000), 40.0),
+        (CONFIGURED, SONNET, true, Some(1_000_000), 80.0),
+    ] {
+        let mut config = EngineConfig::new(EngineId::Claude);
+        config.model = Some(OPUS.into());
+        config
+            .options
+            .extend(option.map(|key| (key.into(), 500_000.into())));
+        let mut saved_config = config.clone();
+        saved_config.model = Some(saved_model.into());
+
+        let host = shell.core.host_mut(&host.id).unwrap();
+        host.threads.insert(
+            thread.clone(),
+            Thread {
+                id: thread.clone(),
+                project_id: ProjectId("context-project".into()),
+                title: None,
+                config: saved_config,
+                activity_seq: 1,
+                activity_at: 0,
+                read_seq: 1,
+                marked_unread: false,
+                settled_seq: 0,
+                seq: 1,
+                created_at: 0,
+                updated_at: 0,
+                archived: false,
+                parent_thread_id: None,
+                spawned_by: None,
+                parked_until: None,
+            },
+        );
+        host.runs.insert(
+            thread.clone(),
+            Run {
+                config: config_in_run.then_some(config),
+                id: RunId("context-run".into()),
+                thread_id: thread.clone(),
+                engine: EngineId::Claude,
+                model: Some(OPUS.into()),
+                input_cutoff: 0,
+                state: RunState::Running,
+                usage: Usage {
+                    context_used: Some(400_000),
+                    context_window: reported,
+                    ..Usage::default()
+                },
+                session_id: None,
+                seq: 1,
+                started_at: 0,
+                continuation: None,
+            },
+        );
+        rebuild(&mut root, &mut shell, &mut resources.ui, &window);
+        let meter = resources
+            .ui
+            .tree()
+            .emit_semantics()
+            .into_iter()
+            .filter(|node| node.role == aqua_core::Role::ProgressIndicator)
+            .find_map(|node| node.numeric_range)
+            .expect("the overview shows the numeric thread context meter");
+        test_support::assert_near!(meter.value, expected);
+    }
+}
+
+#[test]
 fn the_overview_shows_as_soon_as_the_chat_keeps_its_full_reading_column() {
     struct Measured {
         overview: bool,
