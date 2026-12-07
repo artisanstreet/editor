@@ -979,7 +979,7 @@ fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
                 id: item.id.clone(),
                 thread_id: item.thread_id.clone(),
                 status: item.status,
-                holds_the_turn: item.holds_the_turn(),
+                holds_the_turn: Some(item.holds_the_turn()),
             };
         }
         Event::Live { thread_id, .. } if scope.thread.as_ref() != Some(thread_id) => return None,

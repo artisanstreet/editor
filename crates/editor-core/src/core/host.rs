@@ -1796,7 +1796,7 @@ impl HostData {
         id: ItemId,
         thread_id: ThreadId,
         status: Status,
-        holds_the_turn: bool,
+        holds_the_turn: Option<bool>,
         events: &HostEffects,
     ) {
         let waiting = self.waiting.entry(thread_id.clone()).or_default();
@@ -1805,15 +1805,17 @@ impl HostData {
         } else {
             waiting.remove(&id)
         };
-        let tool_changed = if holds_the_turn {
-            self.turn_holders
+        let tool_changed = match (holds_the_turn, status) {
+            (Some(true), _) => self
+                .turn_holders
                 .entry(thread_id.clone())
                 .or_default()
-                .insert(id)
-        } else {
-            self.turn_holders
+                .insert(id),
+            (None, Status::Running) => false,
+            (Some(false) | None, _) => self
+                .turn_holders
                 .get_mut(&thread_id)
-                .is_some_and(|tools| tools.remove(&id))
+                .is_some_and(|tools| tools.remove(&id)),
         };
         if waiting_changed || tool_changed {
             if self.is_waiting(&thread_id) && !self.threads.contains_key(&thread_id) {

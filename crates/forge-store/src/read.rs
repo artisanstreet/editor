@@ -818,13 +818,13 @@ pub(crate) fn changes_since(
                     id: state.id,
                     thread_id: state.thread_id,
                     status: state.status,
-                    holds_the_turn: false,
+                    holds_the_turn: Some(false),
                 }
             }
             "running_item_state" => {
                 let item: Item = from_body(&body)?;
                 Event::ItemState {
-                    holds_the_turn: item.holds_the_turn(),
+                    holds_the_turn: Some(item.holds_the_turn()),
                     id: item.id,
                     thread_id: item.thread_id,
                     status: item.status,

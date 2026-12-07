@@ -1032,7 +1032,7 @@ fn a_steer_typed_while_claude_waits_on_a_command_interrupts_the_command() {
             id: artisan_api::ItemId("tests".into()),
             thread_id: ThreadId("chat".into()),
             status: Status::Done,
-            holds_the_turn: false,
+            holds_the_turn: Some(false),
         }],
     );
     setup
@@ -1086,7 +1086,7 @@ fn a_command_seen_only_as_a_summary_still_makes_the_steer_interrupt() {
                 id: ItemId("tests".into()),
                 thread_id: ThreadId("chat".into()),
                 status: Status::Running,
-                holds_the_turn: true,
+                holds_the_turn: Some(true),
             },
         ],
     );
@@ -1099,6 +1099,21 @@ fn a_command_seen_only_as_a_summary_still_makes_the_steer_interrupt() {
         setup.composer.primary(setup.forge.host()).0,
         Primary::InterruptSteer,
         "a command that started while the thread was in the background holds the turn too"
+    );
+
+    publish(
+        &mut setup,
+        vec![Event::ItemState {
+            id: ItemId("tests".into()),
+            thread_id: ThreadId("chat".into()),
+            status: Status::Running,
+            holds_the_turn: None,
+        }],
+    );
+    assert_eq!(
+        setup.composer.primary(setup.forge.host()).0,
+        Primary::InterruptSteer,
+        "an older Forge that does not say whether the command holds the turn leaves it holding"
     );
 }
 

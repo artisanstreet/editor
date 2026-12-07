@@ -46,7 +46,7 @@ pub enum Event {
         thread_id: ThreadId,
         status: Status,
         #[serde(default)]
-        holds_the_turn: bool,
+        holds_the_turn: Option<bool>,
     },
     Setting {
         key: String,

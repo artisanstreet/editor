@@ -372,7 +372,7 @@ async fn a_summarised_catch_up_says_which_running_items_hold_the_turn() {
     let thread = thread_in(&store).await;
     put_running(&store, &thread, "command", None, running_shell(false)).await;
     put_running(&store, &thread, "watcher", None, running_shell(true)).await;
-    let states: Vec<(String, bool)> = store
+    let states: Vec<(String, Option<bool>)> = store
         .changes_since_scoped(0, 100, true, None)
         .await
         .unwrap()
@@ -391,6 +391,9 @@ async fn a_summarised_catch_up_says_which_running_items_hold_the_turn() {
         .collect();
     assert_eq!(
         states,
-        [("command".to_owned(), true), ("watcher".to_owned(), false)]
+        [
+            ("command".to_owned(), Some(true)),
+            ("watcher".to_owned(), Some(false))
+        ]
     );
 }
