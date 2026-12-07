@@ -81,6 +81,15 @@ impl BackgroundShell {
     }
 }
 
+#[must_use]
+pub fn background_shells(terminals: &[InspectorTerminal]) -> Vec<BackgroundShell> {
+    terminals
+        .iter()
+        .filter(|terminal| terminal.background)
+        .map(BackgroundShell::of)
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct Overview {
     pub project: Option<String>,
@@ -127,13 +136,7 @@ impl Overview {
                     card: agent_card(agent, host),
                 })
                 .collect(),
-            shells: inspector
-                .summary()
-                .terminals
-                .iter()
-                .filter(|terminal| terminal.background)
-                .map(BackgroundShell::of)
-                .collect(),
+            shells: background_shells(&inspector.summary().terminals),
         }
     }
 
