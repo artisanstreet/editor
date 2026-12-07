@@ -17,7 +17,7 @@ http = ["tokio", "dep:axum", "dep:serde_json", "dep:futures"]
 net = ["dep:socket2"]
 items = ["dep:artisan-api"]
 clock = ["dep:artisan-api", "dep:editor-core"]
-editor-core = ["clock", "http", "dep:artisan-account", "dep:futures", "dep:serde", "dep:serde_json", "dep:tokio-rustls", "dep:tempfile", "dep:image", "dep:url", "artisan-api/tls"]
+editor-core = ["clock", "http", "dep:aqua", "dep:artisan-account", "dep:base64", "dep:futures", "dep:serde", "dep:serde_json", "dep:tokio-rustls", "dep:tempfile", "dep:image", "dep:url", "artisan-api/tls"]
 editor = ["editor-core", "items", "dep:tempfile", "dep:aqua", "dep:aqua-core", "dep:aqua-text", "dep:aqua-ui", "dep:editor-core", "dep:editor-ui", "dep:editor-conversation"]
 shell = ["editor", "dep:editor-aqua"]
 transcript = ["dep:serde", "dep:serde_json", "dep:thiserror"]
@@ -37,6 +37,7 @@ aqua-ui = { workspace = true, optional = true }
 artisan-account = { workspace = true, optional = true }
 artisan-api = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 editor-aqua = { workspace = true, optional = true, features = ["test-support"] }
 editor-conversation = { workspace = true, optional = true, features = ["test-support"] }

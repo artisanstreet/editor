@@ -212,6 +212,14 @@ pub fn png(shade: u8) -> Vec<u8> {
     bytes.into_inner()
 }
 
+pub fn png_data_url(shade: u8) -> String {
+    use base64::Engine as _;
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png(shade))
+    )
+}
+
 pub fn empty_state() -> State {
     State {
         head: 0,

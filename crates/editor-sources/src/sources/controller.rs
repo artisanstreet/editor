@@ -330,6 +330,7 @@ impl ContentText {
 
     pub fn drain(&mut self, core: &Core) -> Option<CopiedSource> {
         if !self.reconcile(core) {
+            self.window.drain();
             self.delivery.drain();
             return None;
         }
@@ -479,6 +480,7 @@ impl<T: serde::de::DeserializeOwned + Send + 'static> CollectionBrowser<T> {
 
     pub fn drain(&mut self, core: &Core) -> bool {
         if !self.reconcile(core) {
+            self.window.drain();
             return false;
         }
         self.window.drain()

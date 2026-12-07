@@ -7,7 +7,7 @@ use super::{
     resource_cache::{Load, LoadTicket, ResourceLoader},
     source::{self, MediaBytes, MediaFetcher, MediaLoadError, MediaSource, Owned, Parsed},
 };
-use editor_core::{delivery::Delivery, media_http, runtime};
+use editor_core::{delivery::OwnedDelivery, media_http, runtime};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ImageError {
@@ -81,7 +81,7 @@ struct Job {
 struct State {
     next: u64,
     jobs: BTreeMap<u64, Job>,
-    delivery: Delivery<Completion>,
+    delivery: OwnedDelivery<Completion>,
 }
 
 impl Drop for State {
@@ -96,7 +96,6 @@ impl Drop for State {
 #[derive(Clone)]
 pub struct Images {
     state: Rc<RefCell<State>>,
-    mailbox: Rc<aqua::mailbox::Mailbox<()>>,
 }
 
 impl std::fmt::Debug for Images {
@@ -113,25 +112,22 @@ impl Default for Images {
 
 impl Images {
     pub fn new() -> Self {
-        let mailbox = Rc::new(aqua::mailbox::Mailbox::new(NonZeroUsize::MIN));
         Self {
             state: Rc::new(RefCell::new(State {
                 next: 0,
                 jobs: BTreeMap::new(),
-                delivery: Delivery::with_wake(
+                delivery: OwnedDelivery::new(
                     const {
                         NonZeroUsize::new(16)
                             .expect("invariant: the delivery capacity 16 is nonzero")
                     },
-                    mailbox.sender(),
                 ),
             })),
-            mailbox,
         }
     }
 
-    pub fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
-        &self.mailbox
+    pub fn bind(&self, ctx: &aqua::AppCtx<'_>, window: aqua::prelude::AquaWindowId) {
+        ctx.bind_mailbox(window, self.state.borrow().delivery.mailbox());
     }
 
     pub fn request(

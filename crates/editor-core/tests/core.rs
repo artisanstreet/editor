@@ -10,6 +10,8 @@ mod client_error;
 mod connection;
 #[path = "core/host/database_rollback.rs"]
 mod database_rollback;
+#[path = "core/delivery.rs"]
+mod delivery;
 #[path = "core/settings.rs"]
 mod editor_settings;
 #[path = "core/host.rs"]

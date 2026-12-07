@@ -2,6 +2,7 @@ pub mod account;
 pub mod core;
 pub mod forge;
 pub mod media;
+pub mod wake;
 
 #[cfg(feature = "editor")]
 pub mod rich;
