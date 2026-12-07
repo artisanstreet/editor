@@ -72,7 +72,9 @@ pub enum Browsers {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ListenProblem {
     PortInUse,
-    Failed { error: String },
+    NotPermitted,
+    AddressUnavailable,
+    Failed,
 }
 
 impl Browsers {

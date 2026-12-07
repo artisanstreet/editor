@@ -34,11 +34,12 @@ pub use completion::{CompletionKey, CompletionScope, CompletionSlot};
 pub use connection::ConnectionStatus;
 pub use host::{
     Adoption, Attention, BlobImage, BrowserPairing, BrowserRemoval, CatalogMark, CatalogRead,
-    DEFAULT_ENGINE_CONFIG_KEY, EditReport, EditThreadError, HandBack, HostData, HostEvent,
-    HostInstance, HostSettingError, HostSettings, HostSwitch, LiveSnapshot, LoadThreadError,
-    LocalSend, MCP_SERVERS_KEY, McpServersError, NewThread, Outage, PostGate, ProjectionLoad,
-    Restaged, SendAttempt, SendReceipt, SendSettlement, Staging, ThreadEdit, ThreadPage,
-    ThreadPageDirection, ThreadSummary, ThreadUnavailable, WslMachine, WslRecovery, WslStatus,
+    DEFAULT_ENGINE_CONFIG_KEY, EditReport, EditThreadError, ForgeLocation, HandBack, HostData,
+    HostEvent, HostInstance, HostSettingError, HostSettings, HostSwitch, LiveSnapshot,
+    LoadThreadError, LocalSend, MCP_SERVERS_KEY, McpServersError, NewThread, Outage, PostGate,
+    ProjectionLoad, Restaged, SendAttempt, SendReceipt, SendSettlement, Staging, ThreadEdit,
+    ThreadPage, ThreadPageDirection, ThreadSummary, ThreadUnavailable, WslMachine, WslRecovery,
+    WslStatus,
 };
 pub use hosts::{
     DataDirError, EditorFiles, EditorSettings, HostConfig, HostId, HostKind, IdentityError,

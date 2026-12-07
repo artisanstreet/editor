@@ -1,5 +1,6 @@
 use artisan_api::{
-    BrowserConnection, BrowserId, BrowserPairCode, Browsers, Event, PairedBrowser, Timestamp,
+    BrowserConnection, BrowserId, BrowserPairCode, Browsers, Event, ListenProblem, PairedBrowser,
+    Timestamp,
 };
 use editor_aqua::core::{BrowserPairing, Screen, SettingsPage, SettingsSection};
 use editor_aqua::settings::{
@@ -42,14 +43,33 @@ struct Page {
     actions: Rc<RefCell<Vec<ViewAction>>>,
 }
 
+fn listening(paired: Vec<PairedBrowser>) -> artisan_api::State {
+    let mut state = empty_state();
+    state.browsers = Some(Browsers::Listening {
+        address: "127.0.0.1:47901".into(),
+        paired,
+    });
+    state
+}
+
 impl Page {
     fn open(paired: Vec<PairedBrowser>, clock: &std::sync::Arc<ManualClock>) -> Self {
-        let mut state = empty_state();
-        state.browsers = Some(Browsers::Listening {
-            address: "127.0.0.1:47901".into(),
-            paired,
-        });
-        let mut stubbed = StubbedHost::start_with_clock(state, axum::Router::new(), clock.clock());
+        Self::show(StubbedHost::start_on_this_computer(
+            listening(paired),
+            axum::Router::new(),
+            clock.clock(),
+        ))
+    }
+
+    fn open_elsewhere(clock: &std::sync::Arc<ManualClock>) -> Self {
+        Self::show(StubbedHost::start_with_clock(
+            listening(Vec::new()),
+            axum::Router::new(),
+            clock.clock(),
+        ))
+    }
+
+    fn show(mut stubbed: StubbedHost) -> Self {
         stubbed
             .core
             .navigate(Screen::Settings(SettingsPage::Section(
@@ -173,7 +193,7 @@ fn pairing_a_browser_shows_a_copyable_code_until_the_browser_appears_in_the_list
 }
 
 #[test]
-fn an_unpaired_forge_says_so_and_names_why_browsers_cannot_connect() {
+fn a_starting_listener_stays_quiet_and_a_failed_one_names_why_browsers_cannot_connect() {
     let clock = ManualClock::starting_at(START);
     let mut page = Page::open(Vec::new(), &clock);
     assert!(
@@ -182,11 +202,28 @@ fn an_unpaired_forge_says_so_and_names_why_browsers_cannot_connect() {
             .any(|text| text == "No browsers paired yet")
     );
     page.stubbed.forge.publish(Event::Browsers {
+        browsers: Browsers::Starting {
+            address: "127.0.0.1:47901".into(),
+        },
+        revision: None,
+    });
+    page.stubbed.apply_published();
+    let texts = page.texts();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Forge is getting ready for browsers…"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.starts_with("Browsers can't")),
+        "a starting listener is not a problem: {texts:?}"
+    );
+
+    page.stubbed.forge.publish(Event::Browsers {
         browsers: Browsers::Unavailable {
             address: "127.0.0.1:47901".into(),
-            problem: artisan_api::ListenProblem::Failed {
-                error: "permission denied".into(),
-            },
+            problem: ListenProblem::NotPermitted,
             paired: vec![helium()],
         },
         revision: None,
@@ -200,6 +237,25 @@ fn an_unpaired_forge_says_so_and_names_why_browsers_cannot_connect() {
         "{texts:?}"
     );
     assert!(texts.iter().any(|text| text == "Helium"), "{texts:?}");
+}
+
+#[test]
+fn a_forge_on_another_computer_says_browsers_cannot_pair_with_it() {
+    let clock = ManualClock::starting_at(START);
+    let page = Page::open_elsewhere(&clock);
+    let texts = page.texts();
+    assert!(
+        texts.iter().any(|text| text
+            == "Browsers pair with a Forge on this computer. Stub runs on another computer, so its agents can't use this browser yet."),
+        "{texts:?}"
+    );
+    let mut app = page.render();
+    click(&mut app, "settings-browser-pair");
+    assert!(
+        page.actions.borrow().is_empty(),
+        "the Pair button is disabled: {:?}",
+        page.actions.borrow()
+    );
 }
 
 #[test]

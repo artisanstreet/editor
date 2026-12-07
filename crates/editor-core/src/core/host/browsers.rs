@@ -1,6 +1,7 @@
 use super::{HostCompletion, HostData, HostEvent, HostMessage};
 use crate::core::Problem;
 use crate::core::client::CallError;
+use crate::core::hosts::{self, HostKind};
 use artisan_api::{BrowserId, BrowserPairCode, Browsers, ExtensionFailure, Failure};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_util::task::AbortOnDropHandle;
@@ -32,10 +33,28 @@ enum Removal {
 
 #[derive(Default)]
 pub(super) struct BrowserPanel {
+    forge: ForgeLocation,
     list: Option<Browsers>,
     pairing: Pairing,
     removals: BTreeMap<BrowserId, Removal>,
     generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ForgeLocation {
+    #[default]
+    AnotherComputer,
+    ThisComputer,
+}
+
+impl ForgeLocation {
+    fn of(kind: &HostKind, address: &str) -> Self {
+        match kind {
+            HostKind::Local | HostKind::Wsl { .. } => Self::ThisComputer,
+            HostKind::Remote if hosts::is_loopback(address) => Self::ThisComputer,
+            HostKind::Remote | HostKind::Account { .. } => Self::AnotherComputer,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +89,15 @@ impl BrowserPanel {
 
 impl HostData {
     #[must_use]
+    pub const fn forge_location(&self) -> ForgeLocation {
+        self.browsers.forge
+    }
+
+    pub(super) fn locate_forge(&mut self, kind: &HostKind, address: &str) {
+        self.browsers.forge = ForgeLocation::of(kind, address);
+    }
+
+    #[must_use]
     pub const fn browsers(&self) -> Option<&Browsers> {
         self.browsers.list.as_ref()
     }
@@ -97,7 +125,10 @@ impl HostData {
     }
 
     pub fn pair_browser(&mut self) {
-        if matches!(self.browser_pairing(), BrowserPairing::Requesting) || !self.is_live() {
+        if matches!(self.browser_pairing(), BrowserPairing::Requesting)
+            || !self.is_live()
+            || self.browsers.forge == ForgeLocation::AnotherComputer
+        {
             return;
         }
         let generation = self.browsers.next_generation();

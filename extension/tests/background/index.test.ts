@@ -1,12 +1,33 @@
-import { createHash, pbkdf2Sync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Effect, Either } from "effect";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
-import { WebSocketServer, type WebSocket } from "ws";
+import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import {
+  type Bytes,
+  Device,
+  Session,
+  agree,
+  browser_signs,
+  code_key,
+  concat,
+  decode,
+  encode,
+  forge_signs,
+  mac,
+  new_device,
+  new_share,
+  open,
+  seal,
+  sign,
+  text_bytes,
+  transcript,
+  verify,
+} from "../../src/connection/keys.ts";
 
 const extension_dir = fileURLToPath(new URL("../../dist", import.meta.url));
 const chrome_binary = chromium.executablePath();
@@ -14,30 +35,31 @@ const within_ms = 60_000;
 
 type Frame = Record<string, unknown>;
 
-const sha256_hex = (text: string) => createHash("sha256").update(text).digest("hex");
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 
-const normalised = (code: string) => code.replace(/[^0-9a-z]/gi, "").toUpperCase();
+const bytes = (text: unknown) => Either.getOrThrow(decode(String(text), "fixture"));
 
-const code_key_of = (code: string) => pbkdf2Sync(normalised(code), "artisan-browser/pair", 200_000, 32, "sha256").toString("hex");
+const as_bytes = (data: RawData): Bytes => new Uint8Array(Buffer.isBuffer(data) ? data : Buffer.concat(data as Array<Buffer>));
 
-const paired_proof_of = (code: string, nonce: string, key: string) =>
-  sha256_hex(`artisan-browser/paired\n${code_key_of(code)}\n${nonce}\n${key}`);
-
-const code_proof_of = (code: string, nonce: string) => sha256_hex(`artisan-browser/pair\n${code_key_of(code)}\n${nonce}`);
-
-const proof_of = (role: "forge" | "browser", key: string, browser_nonce: string, forge_nonce: string) =>
-  sha256_hex(`artisan-browser/${role}\n${sha256_hex(key)}\n${browser_nonce}\n${forge_nonce}`);
+type Pending = { readonly browser: string; readonly greeting: Bytes; readonly share: Awaited<ReturnType<typeof run<import("../../src/connection/keys.ts").Share, never>>>; readonly browser_share: Bytes };
 
 class FakeForge {
   readonly server: WebSocketServer;
   readonly origins: Array<string> = [];
   socket: WebSocket | undefined;
-  key = "";
   impostor = false;
   refuse = false;
-  private browser_nonce = "";
-  private readonly forge_nonce = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+  outdated = false;
+  drop_pairs = false;
+  private identity: Device | undefined;
+  private stranger: Device | undefined;
+  private readonly devices = new Map<string, Bytes>();
+  private session: Session | undefined;
+  private pending: Pending | undefined;
+  private incoming: Promise<void> = Promise.resolve();
+  private outgoing: Promise<void> = Promise.resolve();
   private frames: Array<Frame> = [];
+  readonly broken: Array<string> = [];
   private waiters: Array<() => void> = [];
   private next_id = 1;
 
@@ -46,27 +68,63 @@ class FakeForge {
     this.server.on("connection", (socket, request) => {
       this.origins.push(request.headers.origin ?? "");
       this.socket = socket;
-      socket.on("message", (data) => {
-        const frame = JSON.parse(String(data)) as Frame;
-        if (frame["type"] === "ping") {
-          socket.send(JSON.stringify({ type: "pong" }));
-          return;
-        }
-        if (frame["type"] === "hello" && this.refuse) {
-          socket.send(JSON.stringify({ type: "refused", reason: "unpaired", message: "Who are you?" }));
-        }
-        if (frame["type"] === "hello" && !this.refuse) {
-          this.browser_nonce = String(frame["nonce"]);
-          const proof = this.impostor ? "0".repeat(64) : proof_of("forge", this.key, this.browser_nonce, this.forge_nonce);
-          socket.send(JSON.stringify({ type: "challenge", nonce: this.forge_nonce, proof }));
-        }
-        if (frame["type"] === "prove" && frame["proof"] === proof_of("browser", this.key, this.browser_nonce, this.forge_nonce)) {
-          socket.send(JSON.stringify({ type: "welcome", forge_version: "9.9.9" }));
-        }
-        this.frames.push(frame);
-        this.waiters.splice(0).forEach((wake) => wake());
+      this.session = undefined;
+      this.pending = undefined;
+      socket.on("message", (data, binary) => {
+        this.incoming = this.incoming
+          .then(() => this.receive(socket, data, binary))
+          .catch((error: unknown) => {
+            this.broken.push(String(error));
+          });
       });
     });
+  }
+
+  private async keys() {
+    this.identity ??= await run(new_device);
+    this.stranger ??= await run(new_device);
+    return { identity: this.identity, stranger: this.stranger };
+  }
+
+  private async receive(socket: WebSocket, data: RawData, binary: boolean) {
+    if (socket !== this.socket) return;
+    const text = binary && this.session ? await run(open(this.session, as_bytes(data))) : String(data);
+    const frame = JSON.parse(text) as Frame;
+    if (frame["type"] === "ping") this.send({ type: "pong" });
+    if ((frame["type"] === "hello" || frame["type"] === "pair") && this.outdated) {
+      this.send_clear({ type: "refused", reason: "outdated", message: "Update the Artisan extension." });
+    }
+    if (frame["type"] === "pair" && this.drop_pairs) socket.close();
+    if (frame["type"] === "hello" && this.refuse && !this.outdated) {
+      this.send_clear({ type: "refused", reason: "unpaired", message: "Who are you?" });
+    }
+    if (frame["type"] === "hello" && !this.refuse && !this.outdated) await this.challenge(frame);
+    if (frame["type"] === "prove") await this.check_proof(frame);
+    this.frames.push(frame);
+    this.waiters.splice(0).forEach((wake) => wake());
+  }
+
+  private async challenge(frame: Frame) {
+    const { identity, stranger } = await this.keys();
+    const browser = String(frame["browser"]);
+    const browser_share = bytes(frame["share"]);
+    const share = await run(new_share);
+    const greeting = await run(
+      transcript("artisan-browser/2 hello", [text_bytes(browser), this.devices.get(browser) ?? new Uint8Array(), browser_share, identity.identity, share.public_key]),
+    );
+    const signature = await run(sign(this.impostor ? stranger : identity, concat([forge_signs, greeting])));
+    this.pending = { browser, greeting, share, browser_share };
+    this.send_clear({ type: "challenge", share: encode(share.public_key), signature });
+  }
+
+  private async check_proof(frame: Frame) {
+    const pending = this.pending;
+    const device = pending && this.devices.get(pending.browser);
+    if (!pending || !device) return;
+    const genuine = await run(verify(device, concat([browser_signs, pending.greeting]), bytes(frame["signature"])));
+    if (!genuine) return;
+    this.session = await run(agree(pending.share, pending.browser_share, pending.greeting, "forge"));
+    this.send({ type: "welcome", forge_version: "9.9.9" });
   }
 
   get port() {
@@ -80,7 +138,7 @@ class FakeForge {
       const index = this.frames.findIndex(predicate);
       if (index >= 0) return this.frames.splice(index, 1)[0] as Frame;
       const left = deadline - Date.now();
-      if (left <= 0) throw new Error(`Forge never heard the expected frame; heard ${JSON.stringify(this.frames)}`);
+      if (left <= 0) throw new Error(`Forge never heard the expected frame; heard ${JSON.stringify(this.frames)}; broken ${JSON.stringify(this.broken)}`);
       await new Promise<void>((wake) => {
         const timer = setTimeout(wake, left);
         this.waiters.push(() => {
@@ -91,18 +149,41 @@ class FakeForge {
     }
   }
 
-  answer_pair(pair: Frame, code: string, browser: string, key: string, honest: boolean) {
-    expect(pair["code_proof"]).toBe(code_proof_of(code, String(pair["nonce"])));
-    const proof = honest ? paired_proof_of(code, String(pair["nonce"]), key) : "0".repeat(64);
-    this.send({ type: "paired", browser, key, forge_version: "9.9.9", proof });
+  async answer_pair(pair: Frame, code: string, browser: string, honest: boolean) {
+    const { identity } = await this.keys();
+    const key = await run(code_key(code));
+    const share = bytes(pair["share"]);
+    const device = bytes(pair["identity"]);
+    const offered = await run(transcript("artisan-browser/2 pair", [share, device]));
+    expect(pair["code_proof"]).toBe(await run(mac(key, offered)));
+    const ours = await run(new_share);
+    const settled = await run(
+      transcript("artisan-browser/2 paired", [share, device, text_bytes(browser), identity.identity, ours.public_key]),
+    );
+    const proof = honest ? await run(mac(key, settled)) : encode(new Uint8Array(32));
+    this.send_clear({ type: "paired", browser, forge: encode(identity.identity), share: encode(ours.public_key), proof });
+    if (!honest) return;
+    this.devices.set(browser, device);
+    this.session = await run(agree(ours, share, settled, "forge"));
+    this.send({ type: "welcome", forge_version: "9.9.9" });
   }
 
   heard(predicate: (frame: Frame) => boolean) {
     return this.frames.some(predicate);
   }
 
+  private send_clear(frame: Frame) {
+    const socket = this.socket;
+    this.outgoing = this.outgoing.then(() => socket?.send(JSON.stringify(frame)));
+  }
+
   send(frame: Frame) {
-    this.socket?.send(JSON.stringify(frame));
+    const socket = this.socket;
+    const session = this.session;
+    this.outgoing = this.outgoing.then(async () => {
+      if (!session) return socket?.send(JSON.stringify(frame));
+      socket?.send(await run(seal(session, JSON.stringify(frame))));
+    });
   }
 
   async call(command: Frame): Promise<Frame> {
@@ -173,7 +254,22 @@ beforeAll(async () => {
   const extension_id = new URL(worker.url()).host;
   options = await context.newPage();
   await options.goto(`chrome-extension://${extension_id}/src/options/options.html`);
+  await options.evaluate(() => {
+    const seen: Array<string> = [];
+    Object.assign(window, { seen });
+    chrome.storage.session.onChanged.addListener((changes) => {
+      const status = changes["status"]?.newValue;
+      if (status !== undefined) seen.push(JSON.stringify(status));
+    });
+  });
 });
+
+const saw_status = (text: string) =>
+  options.waitForFunction(
+    (text) => ((window as unknown as { seen: Array<string> }).seen ?? []).some((status) => status.includes(text)),
+    text,
+    { timeout: within_ms, polling: 100 },
+  );
 
 afterAll(async () => {
   await context?.close();
@@ -192,21 +288,19 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   await options.click("#pair-form button");
 
   const tricked = await forge.next((frame) => frame["type"] === "pair");
-  expect(tricked).toMatchObject({ name: "Test Chromium", protocol: 1 });
+  expect(tricked).toMatchObject({ name: "Test Chromium", protocol: 2 });
   expect(tricked["code"]).toBeUndefined();
   expect(tricked["replaces"]).toBeUndefined();
   expect(forge.origins.at(-1)).toMatch(/^chrome-extension:\/\//);
-  forge.answer_pair(tricked, "abcd-efgh", "brw_impostor", "stolen-key", false);
-  await options.waitForFunction(() => document.getElementById("status-detail")?.textContent?.includes("trusted it with nothing"), null, {
-    timeout: within_ms,
-  });
-  expect(await options.evaluate(async () => (await chrome.storage.local.get("key"))["key"])).toBeUndefined();
+  await forge.answer_pair(tricked, "abcd-efgh", "brw_impostor", false);
+  await saw_status("trusted it with nothing");
+  expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBeUndefined();
 
   const pair = await forge.next((frame) => frame["type"] === "pair");
-  forge.key = "secret-key";
-  forge.answer_pair(pair, "abcd-efgh", "brw_test", forge.key, true);
+  await forge.answer_pair(pair, "abcd-efgh", "brw_test", true);
   await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
     timeout: within_ms,
+    polling: 100,
   });
 
   const site = `http://127.0.0.1:${port_of(pages)}`;
@@ -321,12 +415,65 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   const card = target!.locator("artisan-handoff");
   await card.waitFor({ state: "visible", timeout: within_ms });
   await target!.bringToFront();
+  await target!.evaluate(() => {
+    document.querySelector("artisan-handoff")?.remove();
+    const cover = document.createElement("div");
+    cover.id = "cover";
+    cover.setAttribute("popover", "manual");
+    cover.style.cssText = "position: fixed; inset: 0; width: 100vw; height: 100vh; margin: 0";
+    const wall = document.createElement("dialog");
+    wall.id = "wall";
+    wall.style.cssText = "width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0";
+    document.body.append(cover, wall);
+    cover.showPopover();
+    wall.showModal();
+  });
+  const topmost = () =>
+    target!.evaluate(() => {
+      const host = document.querySelector("artisan-handoff");
+      const rect = host?.getBoundingClientRect();
+      return rect !== undefined && document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === host;
+    });
+  await expect.poll(topmost, { timeout: within_ms }).toBe(true);
   const box = await card.boundingBox();
   expect(box).toBeTruthy();
   await target!.mouse.click(box!.x + box!.width - 16 - 40, box!.y + box!.height - 14 - 15);
   const handed = await forge.result(handing);
   expect((handed["ok"] as Frame)["outcome"]).toBe("continued");
   await expect.poll(() => card.count(), { timeout: within_ms }).toBe(0);
+  await target!.evaluate(() => {
+    document.querySelector<HTMLDialogElement>("#wall")?.close();
+    document.querySelector<HTMLElement>("#cover")?.hidePopover();
+  });
+
+  const shadowed = forge.start({ op: "handoff", tab: peek, message: "Confirm the order.", timeout_ms: 20000 });
+  await card.waitFor({ state: "visible", timeout: within_ms });
+  await target!.evaluate(() => {
+    const widget = document.createElement("shop-checkout");
+    widget.id = "widget";
+    const root = widget.attachShadow({ mode: "open" });
+    const wall = document.createElement("dialog");
+    wall.style.cssText = "width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0";
+    const field = document.createElement("input");
+    wall.append(field);
+    root.append(wall);
+    document.body.append(widget);
+    wall.showModal();
+  });
+  const topmost_in_shadow = () =>
+    target!.evaluate(() => {
+      const root = document.querySelector("#widget")?.shadowRoot;
+      const host = root?.querySelector("artisan-handoff");
+      const rect = host?.getBoundingClientRect();
+      return root !== undefined && root !== null && rect !== undefined && root.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === host;
+    });
+  await expect.poll(topmost_in_shadow, { timeout: within_ms }).toBe(true);
+  const shadow_box = await card.boundingBox();
+  expect(shadow_box).toBeTruthy();
+  await target!.mouse.click(shadow_box!.x + shadow_box!.width - 16 - 40, shadow_box!.y + shadow_box!.height - 14 - 15);
+  const confirmed = await forge.result(shadowed);
+  expect((confirmed["ok"] as Frame)["outcome"]).toBe("continued");
+  await target!.evaluate(() => document.querySelector("#widget")?.remove());
 
   const waiting = forge.start({ op: "wait_for", tab, text: "never appears", gone: false, timeout_ms: 60000 });
   forge.send({ type: "cancel", id: waiting });
@@ -347,6 +494,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   await forge.next((frame) => frame["type"] === "prove");
   await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
     timeout: within_ms,
+    polling: 100,
   });
 
   forge.refuse = true;
@@ -354,13 +502,15 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   await forge.next((frame) => frame["type"] === "hello");
   await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Not connected", null, {
     timeout: within_ms,
+    polling: 100,
   });
-  expect(await options.evaluate(async () => (await chrome.storage.local.get("key"))["key"])).toBe("secret-key");
+  expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBe("brw_test");
   forge.refuse = false;
   await options.click("#address-form button");
   await forge.next((frame) => frame["type"] === "prove");
   await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
     timeout: within_ms,
+    polling: 100,
   });
 
   const address = `127.0.0.1:${forge.port}`;
@@ -370,12 +520,54 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   );
   const repair = await forge.next((frame) => frame["type"] === "pair");
   expect(repair["replaces"]).toBe("brw_test");
-  forge.key = "fresh-key";
-  forge.answer_pair(repair, "WXYZ2345", "brw_fresh", forge.key, true);
+  await forge.answer_pair(repair, "WXYZ2345", "brw_fresh", true);
   await expect
     .poll(async () => options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"]), { timeout: within_ms })
     .toBe("brw_fresh");
   const after_repair = await forge.call({ op: "tabs" });
   expect((after_repair["ok"] as Frame)["tabs"]).toEqual([]);
   expect(context.pages().some((page) => page.url() === `${site}/form.html?peek`)).toBe(true);
+
+  forge.drop_pairs = true;
+  await options.evaluate(
+    (address) => chrome.runtime.sendMessage({ _tag: "Pair", code: "kmnp-qrst", name: "Test Chromium", address }),
+    address,
+  );
+  await forge.next((frame) => frame["type"] === "pair");
+  await forge.next((frame) => frame["type"] === "pair");
+  await forge.next((frame) => frame["type"] === "pair");
+  await saw_status("after 3 tries");
+  expect(forge.heard((frame) => frame["type"] === "pair")).toBe(false);
+  forge.drop_pairs = false;
+
+  forge.outdated = true;
+  forge.socket?.close();
+  await forge.next((frame) => frame["type"] === "hello");
+  await saw_status("Update the Artisan extension.");
+  forge.outdated = false;
+  await options.click("#address-form button");
+  await forge.next((frame) => frame["type"] === "prove");
+  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
+    timeout: within_ms,
+    polling: 100,
+  });
+
+  const worker = context.serviceWorkers()[0];
+  expect(worker).toBeTruthy();
+  await worker!.evaluate(() => {
+    const refusing = {
+      open: () => {
+        const request: { error: DOMException; onerror?: () => void } = { error: new DOMException("the disk is full") };
+        setTimeout(() => request.onerror?.());
+        return request;
+      },
+    };
+    Object.defineProperty(globalThis, "indexedDB", { value: refusing, configurable: true });
+  });
+  const live = forge.socket!;
+  const kicked = new Promise<void>((done) => live.once("close", () => done()));
+  const unpaired = await options.evaluate(() => chrome.runtime.sendMessage({ _tag: "Unpair" }));
+  expect(unpaired["_tag"]).toBe("Rejected");
+  await kicked;
+  expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBeUndefined();
 }, 300_000);

@@ -853,7 +853,7 @@ async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Re
 }
 
 async fn pair_browser(AppState(app): AppState<App>) -> Result<Json<artisan_api::BrowserPairCode>> {
-    Ok(Json(app.browsers.pair_code()?))
+    Ok(Json(app.browsers.pair_code().await?))
 }
 
 async fn remove_browser(

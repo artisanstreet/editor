@@ -1,4 +1,4 @@
-import { Clock, Data, Deferred, Duration, Effect, Either, FiberId, FiberMap, Match, Option, Queue, Ref, pipe } from "effect";
+import { Clock, Data, Deferred, Duration, Effect, Either, FiberId, FiberMap, Match, Option, Ref, pipe } from "effect";
 import { run_command } from "../commands/dispatch.ts";
 import { call_error } from "../protocol/call-error.ts";
 import { decode_command } from "../protocol/command.ts";
@@ -17,11 +17,29 @@ import {
   result_frame,
 } from "../protocol/frames.ts";
 import { PairRequest } from "./messages.ts";
-import { code_key, code_proof, fresh_nonce, paired_proof, proof } from "./proof.ts";
+import {
+  Bytes,
+  agree,
+  browser_signs,
+  code_key,
+  concat,
+  decode,
+  encode,
+  forge_signs,
+  mac,
+  new_device,
+  new_share,
+  sign,
+  text_bytes,
+  transcript,
+  verify,
+} from "./keys.ts";
+import { keep_device, read_device } from "./vault.ts";
 import { release_every_tab } from "../tabs/lifecycle.ts";
 import {
   Pairing,
   Settings,
+  default_browser_name,
   drop_pending_pair,
   hold_pending_pair,
   load_settings,
@@ -132,25 +150,31 @@ const serve = (socket: Socket) =>
   Effect.gen(function* () {
     const calls = yield* FiberMap.make<string>();
     const last_pong = yield* Ref.make(yield* Clock.currentTimeMillis);
+    const act_on = (frame: Inbound) =>
+      Match.value(frame).pipe(
+        Match.tag("call", (call) => FiberMap.run(calls, call.id, handle_call(socket, call)).pipe(Effect.as(Option.none<RoundEnd>()))),
+        Match.tag("cancel", ({ id }) => FiberMap.remove(calls, id).pipe(Effect.as(Option.none<RoundEnd>()))),
+        Match.tag("pong", () =>
+          Effect.flatMap(Clock.currentTimeMillis, (now) => Ref.set(last_pong, now)).pipe(Effect.as(Option.none<RoundEnd>())),
+        ),
+        Match.tag("refused", (refusal) =>
+          Effect.succeed(Option.some(RoundEnd.Rejected({ reason: refusal.reason, message: refusal.message }))),
+        ),
+        Match.orElse(() => Effect.succeed(Option.none<RoundEnd>())),
+      );
     const handle_event = (event: SocketEvent): Effect.Effect<Option.Option<RoundEnd>> =>
       SocketEvent.$match(event, {
         Closed: ({ code }) => Effect.succeed(Option.some(RoundEnd.Lost({ connected: true, problem: `Forge closed the connection (${code})` }))),
-        Message: ({ text }) =>
-          Either.match(decode_inbound(text), {
-            onLeft: (problem) => Effect.as(answer_unreadable(socket, text, problem), Option.none()),
-            onRight: (frame) =>
-              Effect.as(
-                Match.value(frame).pipe(
-                  Match.tag("call", (call) => FiberMap.run(calls, call.id, handle_call(socket, call)).pipe(Effect.asVoid)),
-                  Match.tag("cancel", ({ id }) => FiberMap.remove(calls, id)),
-                  Match.tag("pong", () => Effect.flatMap(Clock.currentTimeMillis, (now) => Ref.set(last_pong, now))),
-                  Match.orElse(() => Effect.void),
-                ),
-                Option.none(),
-              ),
-          }),
+        Broken: ({ problem }) => Effect.succeed(Option.some(RoundEnd.Lost({ connected: true, problem }))),
+        Message: ({ text, sealed }) =>
+          sealed
+            ? Either.match(decode_inbound(text), {
+                onLeft: (problem) => Effect.as(answer_unreadable(socket, text, problem), Option.none<RoundEnd>()),
+                onRight: act_on,
+              })
+            : Effect.succeed(Option.some(RoundEnd.Lost({ connected: true, problem: "Forge sent an unsealed frame after the handshake" }))),
       });
-    const listen = Queue.take(socket.events).pipe(
+    const listen = socket.take.pipe(
       Effect.flatMap(handle_event),
       Effect.repeat({ until: Option.isSome }),
       Effect.map(Option.getOrElse(() => RoundEnd.Lost({ connected: true, problem: "connection ended" }))),
@@ -158,17 +182,20 @@ const serve = (socket: Socket) =>
     return yield* Effect.raceFirst(listen, heartbeat(socket, last_pong));
   });
 
+class Reply extends Data.Class<{ readonly frame: Inbound; readonly sealed: boolean }> {}
+
 const first_reply = (socket: Socket) =>
-  Queue.take(socket.events).pipe(
+  socket.take.pipe(
     Effect.map(
       SocketEvent.$match({
-        Closed: ({ code }) => Either.left(`Forge closed the connection (${code})`),
-        Message: ({ text }) => decode_inbound(text),
+        Closed: ({ code }): Either.Either<Reply, string> => Either.left(`Forge closed the connection (${code})`),
+        Broken: ({ problem }) => Either.left(problem),
+        Message: ({ text, sealed }) => Either.map(decode_inbound(text), (frame) => new Reply({ frame, sealed })),
       }),
     ),
     Effect.timeoutTo({
       duration: answer_within,
-      onTimeout: (): Either.Either<Inbound, string> => Either.left("Forge did not answer"),
+      onTimeout: (): Either.Either<Reply, string> => Either.left("Forge did not answer"),
       onSuccess: (reply) => reply,
     }),
   );
@@ -190,23 +217,31 @@ const reply_or_end = (socket: Socket) =>
     Either.match({ onLeft: (problem) => Effect.fail(lost(problem)), onRight: Effect.succeed }),
   );
 
-const paired_frame = (frame: Inbound) =>
-  Match.value(frame).pipe(
+const paired_frame = (reply: Reply) =>
+  Match.value(reply.frame).pipe(
     Match.tag("paired", (paired) => Effect.succeed(paired)),
     Match.orElse((other) => Effect.fail(refused(other))),
   );
 
-const challenge_frame = (frame: Inbound) =>
-  Match.value(frame).pipe(
+const challenge_frame = (reply: Reply) =>
+  Match.value(reply.frame).pipe(
     Match.tag("challenge", (challenge) => Effect.succeed(challenge)),
     Match.orElse((other) => Effect.fail(refused(other))),
   );
 
-const welcome_frame = (frame: Inbound) =>
-  Match.value(frame).pipe(
-    Match.tag("welcome", (welcome) => Effect.succeed(welcome)),
+const welcome_frame = (reply: Reply) =>
+  Match.value(reply.frame).pipe(
+    Match.tag("welcome", (welcome) => (reply.sealed ? Effect.succeed(welcome) : Effect.fail(lost("Forge welcomed this browser without sealing it")))),
     Match.orElse((other) => Effect.fail(refused(other))),
   );
+
+const decoded = (text: string, what: string, address: string) =>
+  Either.match(decode(text, what), {
+    onLeft: () => Effect.fail(RoundEnd.Impostor({ address })),
+    onRight: (bytes) => Effect.succeed(bytes),
+  });
+
+const crypto_lost = (error: { readonly step: string; readonly message: string }) => lost(`${error.step}: ${error.message}`);
 
 const pair_with = (socket: Socket, address: string, request: PairRequest, replaces: Option.Option<string>) =>
   Effect.gen(function* () {
@@ -223,16 +258,20 @@ const pair_with = (socket: Socket, address: string, request: PairRequest, replac
       ),
       () => tries > pair_tries_at_most,
     );
-    const nonce = yield* fresh_nonce;
-    const key_of_code = yield* code_key(request.code);
-    const sent_proof = yield* code_proof(key_of_code, nonce);
+    const device = yield* Effect.mapError(new_device, crypto_lost);
+    const share = yield* Effect.mapError(new_share, crypto_lost);
+    const key_of_code = yield* Effect.mapError(code_key(request.code), crypto_lost);
+    const offered = yield* Effect.mapError(transcript("artisan-browser/2 pair", [share.public_key, device.identity]), crypto_lost);
+    const code_proof = yield* Effect.mapError(mac(key_of_code, offered), crypto_lost);
+    const name = request.name.trim() || default_browser_name();
     yield* socket.send(
       encode_outbound(
         Pair.make({
           protocol: protocol_version,
-          nonce,
-          code_proof: sent_proof,
-          name: request.name,
+          share: encode(share.public_key),
+          identity: encode(device.identity),
+          code_proof,
+          name,
           product: product(),
           ...Option.match(replaces, { onNone: () => ({}), onSome: (browser) => ({ replaces: browser }) }),
         }),
@@ -240,38 +279,63 @@ const pair_with = (socket: Socket, address: string, request: PairRequest, replac
     );
     const reply = yield* reply_or_end(socket);
     const paired = yield* paired_frame(reply).pipe(Effect.tapError(() => answered(request)));
-    yield* Effect.filterOrFail(
-      paired_proof(key_of_code, nonce, paired.key),
-      (expected) => expected === paired.proof,
-      () => RoundEnd.Impostor({ address }),
+    const forge: Bytes = yield* decoded(paired.forge, "identity", address);
+    const forge_share: Bytes = yield* decoded(paired.share, "key share", address);
+    const settled = yield* Effect.mapError(
+      transcript("artisan-browser/2 paired", [share.public_key, device.identity, text_bytes(paired.browser), forge, forge_share]),
+      crypto_lost,
     );
+    const expected = yield* Effect.mapError(mac(key_of_code, settled), crypto_lost);
+    yield* Effect.when(Effect.fail(RoundEnd.Impostor({ address })), () => expected !== paired.proof);
+    const keys = yield* Effect.mapError(agree(share, forge_share, settled, "browser"), crypto_lost);
+    yield* socket.secure(keys);
+    const welcome = yield* Effect.flatMap(reply_or_end(socket), welcome_frame);
     yield* answered(request);
     yield* release_every_tab.pipe(
       Effect.mapError((error) => lost(`the extension couldn't take back the tabs of its previous pairing (${error.message})`)),
     );
-    yield* save_pairing(new Pairing({ browser: paired.browser, key: paired.key }), request.name, address).pipe(
+    yield* keep_device(paired.browser, device).pipe(
+      Effect.zipRight(save_pairing(new Pairing({ browser: paired.browser, forge: paired.forge }), name, address)),
       Effect.mapError((error) =>
         lost(
           `Forge paired this browser but the extension couldn't save its key (${error.message}); remove it in the Artisan Editor and pair again`,
         ),
       ),
     );
-    yield* publish_status(Connected.make({ address, forge_version: paired.forge_version }));
+    yield* publish_status(Connected.make({ address, forge_version: welcome.forge_version }));
     return yield* serve(socket);
   }).pipe(Effect.merge);
 
+const missing_key = RoundEnd.Rejected({
+  reason: "bad_key",
+  message: "The extension lost this browser's key. Remove the browser in the Artisan Editor and pair it again.",
+});
+
 const return_to = (socket: Socket, address: string, pairing: Pairing) =>
   Effect.gen(function* () {
-    const browser_nonce = yield* fresh_nonce;
-    yield* socket.send(encode_outbound(Hello.make({ protocol: protocol_version, browser: pairing.browser, nonce: browser_nonce, product: product() })));
-    const challenge = yield* Effect.flatMap(reply_or_end(socket), challenge_frame);
-    yield* Effect.filterOrFail(
-      proof("forge", pairing.key, browser_nonce, challenge.nonce),
-      (expected) => expected === challenge.proof,
-      () => RoundEnd.Impostor({ address }),
+    const held = yield* read_device(pairing.browser).pipe(Effect.mapError((error) => lost(`${error.step}: ${error.message}`)));
+    const device = yield* Option.match(held, { onNone: () => Effect.fail(missing_key), onSome: Effect.succeed });
+    const forge: Bytes = yield* Either.match(decode(pairing.forge, "identity"), {
+      onLeft: () => Effect.fail(missing_key),
+      onRight: (bytes) => Effect.succeed(bytes),
+    });
+    const share = yield* Effect.mapError(new_share, crypto_lost);
+    yield* socket.send(
+      encode_outbound(Hello.make({ protocol: protocol_version, browser: pairing.browser, share: encode(share.public_key), product: product() })),
     );
-    const answer = yield* proof("browser", pairing.key, browser_nonce, challenge.nonce);
-    yield* socket.send(encode_outbound(Prove.make({ proof: answer })));
+    const challenge = yield* Effect.flatMap(reply_or_end(socket), challenge_frame);
+    const forge_share: Bytes = yield* decoded(challenge.share, "key share", address);
+    const forge_signature: Bytes = yield* decoded(challenge.signature, "signature", address);
+    const greeting = yield* Effect.mapError(
+      transcript("artisan-browser/2 hello", [text_bytes(pairing.browser), device.identity, share.public_key, forge, forge_share]),
+      crypto_lost,
+    );
+    const genuine = yield* Effect.mapError(verify(forge, concat([forge_signs, greeting]), forge_signature), crypto_lost);
+    yield* Effect.when(Effect.fail(RoundEnd.Impostor({ address })), () => !genuine);
+    const signature = yield* Effect.mapError(sign(device, concat([browser_signs, greeting])), crypto_lost);
+    const keys = yield* Effect.mapError(agree(share, forge_share, greeting, "browser"), crypto_lost);
+    yield* socket.send(encode_outbound(Prove.make({ signature })));
+    yield* socket.secure(keys);
     const welcome = yield* Effect.flatMap(reply_or_end(socket), welcome_frame);
     yield* publish_status(Connected.make({ address, forge_version: welcome.forge_version }));
     return yield* serve(socket);
@@ -301,8 +365,11 @@ const refusal_text = (reason: RefusalReason, message: string) =>
     Match.when("outdated", () =>
       message || "This extension is older or newer than your Forge. Rebuild the extension from the same Artisan version and reload it.",
     ),
+    Match.when("replaced", () => message || "Another browser profile took over this pairing. Pair this profile on its own in the Artisan Editor."),
     Match.orElse(() => "Pair again from the Artisan Editor."),
   );
+
+const waits_for_the_user = (reason: RefusalReason) => reason === "replaced" || reason === "outdated";
 
 const after_refusal = (reason: RefusalReason, message: string) =>
   publish_status(Refused.make({ reason, message: refusal_text(reason, message) }));
@@ -371,7 +438,9 @@ const connect_with = (signal: Deferred.Deferred<void>, attempt: number, settings
                 Rejected: ({ reason, message }) =>
                   Effect.gen(function* () {
                     yield* after_refusal(reason, message);
-                    yield* Effect.timeoutOption(Deferred.await(signal), refused_retry_ms);
+                    yield* waits_for_the_user(reason)
+                      ? Deferred.await(signal)
+                      : Effect.asVoid(Effect.timeoutOption(Deferred.await(signal), refused_retry_ms));
                     return attempt + 1;
                   }),
                 Lost: ({ connected, problem }) =>

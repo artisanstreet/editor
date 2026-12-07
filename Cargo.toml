@@ -196,6 +196,7 @@ webp = { version = "=0.3.1", default-features = false }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 sha2 = "=0.11.0"
 ring = { version = "=0.17.14", default-features = false }
+num-bigint = "=0.4.8"
 hex = "=0.4.3"
 similar = "=2.7.0"
 socket2 = "=0.6.5"

@@ -10,7 +10,7 @@ use super::{
     ui::{self, Ink},
     view::ViewAction,
 };
-use editor_core::{BrowserPairing, BrowserRemoval, HostData, Problem};
+use editor_core::{BrowserPairing, BrowserRemoval, ForgeLocation, HostData, Problem};
 use editor_ui::{
     carved::{
         Carve, Type,
@@ -39,16 +39,17 @@ fn pair_button(
     };
     let send = Rc::clone(emit);
     let instance = host.instance();
-    let listening = matches!(
-        host.browsers(),
-        Some(Browsers::Listening { .. } | Browsers::Starting { .. })
-    );
+    let reachable = host.forge_location() == ForgeLocation::ThisComputer
+        && matches!(
+            host.browsers(),
+            Some(Browsers::Listening { .. } | Browsers::Starting { .. })
+        );
     ui::button(
         theme,
         "settings-browser-pair",
         label,
         tone,
-        busy || !host.is_live() || !listening,
+        busy || !host.is_live() || !reachable,
         move || send(ViewAction::PairBrowser(instance)),
     )
 }
@@ -109,6 +110,68 @@ fn code_block(
     ui::form_block(theme, content)
 }
 
+fn listen_problem(address: &str, problem: &ListenProblem) -> Problem {
+    match problem {
+        ListenProblem::PortInUse => Problem::detailed(
+            "Browsers can't connect yet.",
+            format!(
+                "Something else is using {address}. While Forge updates, the previous Forge holds it until its runs finish."
+            ),
+        ),
+        ListenProblem::NotPermitted => Problem::detailed(
+            "Browsers can't connect to this Forge.",
+            format!("Forge isn't allowed to listen on {address}."),
+        ),
+        ListenProblem::AddressUnavailable => Problem::detailed(
+            "Browsers can't connect to this Forge.",
+            format!("{address} isn't available on that computer."),
+        ),
+        ListenProblem::Failed => Problem::detailed(
+            "Browsers can't connect to this Forge.",
+            format!("Forge can't listen on {address}. Its log has the reason."),
+        ),
+    }
+}
+
+fn readiness(theme: &ArtisanTheme, host: &HostData) -> Option<Element> {
+    if host.forge_location() == ForgeLocation::AnotherComputer {
+        return Some(ui::note(
+            theme,
+            &format!(
+                "Browsers pair with a Forge on this computer. {} runs on another computer, so its agents can't use this browser yet.",
+                host.name
+            ),
+        ));
+    }
+    match host.browsers() {
+        None => Some(ui::block(
+            ui::problem(
+                theme,
+                "settings-browser-forge-too-old",
+                &Problem::detailed(
+                    "This Forge doesn't know about browsers yet.",
+                    "Update Artisan on that computer to pair a browser.".to_owned(),
+                ),
+            )
+            .build(),
+        )),
+        Some(Browsers::Starting { .. }) => {
+            Some(ui::note(theme, "Forge is getting ready for browsers…"))
+        }
+        Some(Browsers::Listening { .. }) => None,
+        Some(Browsers::Unavailable {
+            address, problem, ..
+        }) => Some(ui::block(
+            ui::problem(
+                theme,
+                "settings-browser-unavailable",
+                &listen_problem(address, problem),
+            )
+            .build(),
+        )),
+    }
+}
+
 fn setup(
     theme: &ArtisanTheme,
     host: &HostData,
@@ -117,6 +180,12 @@ fn setup(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let open = Rc::clone(emit);
+    let pair_copy = match host.forge_location() {
+        ForgeLocation::ThisComputer => {
+            "Pairing gives the extension its own key for this Forge. Use a browser on this computer."
+        }
+        ForgeLocation::AnotherComputer => "Pairing gives the extension its own key for this Forge.",
+    };
     let mut rows = vec![
         ui::row(
             theme,
@@ -134,7 +203,7 @@ fn setup(
         ui::row(
             theme,
             "Pair the extension",
-            "Pairing gives the extension its own key for this Forge. The browser has to run on the same computer as this Forge.",
+            pair_copy,
             Some(pair_button(theme, host, pairing, emit)),
         ),
     ];
@@ -145,39 +214,7 @@ fn setup(
         )),
         BrowserPairing::Idle | BrowserPairing::Requesting => {}
     }
-    if host.browsers().is_none() {
-        rows.push(ui::block(
-            ui::problem(
-                theme,
-                "settings-browser-forge-too-old",
-                &Problem::detailed(
-                    "This Forge doesn't know about browsers yet.",
-                    "Update Artisan on that computer to pair a browser.".to_owned(),
-                ),
-            )
-            .build(),
-        ));
-    }
-    if let Some(Browsers::Unavailable {
-        address, problem, ..
-    }) = host.browsers()
-    {
-        let shown = match problem {
-            ListenProblem::PortInUse => Problem::detailed(
-                "Browsers can't connect yet.",
-                format!(
-                    "Something else is using {address}. While Forge updates, the previous Forge holds it until its runs finish."
-                ),
-            ),
-            ListenProblem::Failed { error } => Problem::detailed(
-                "Browsers can't connect to this Forge.",
-                format!("Forge can't listen on {address}: {error}"),
-            ),
-        };
-        rows.push(ui::block(
-            ui::problem(theme, "settings-browser-unavailable", &shown).build(),
-        ));
-    }
+    rows.extend(readiness(theme, host));
     ui::card(theme, rows)
 }
 

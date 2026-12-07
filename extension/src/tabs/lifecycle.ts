@@ -1,5 +1,6 @@
 import { Array, Effect, HashMap, Match, Option, pipe } from "effect";
-import { forget_pairing } from "../connection/settings.ts";
+import { StorageError, forget_pairing } from "../connection/settings.ts";
+import { forget_devices } from "../connection/vault.ts";
 import { detach, forget_attachment } from "../cdp/attach.ts";
 import { message_of } from "../cdp/send.ts";
 import { abort_tab, await_cleanup, finish_handoff, forget_tab, retire_tab, spared_call } from "../calls/tab-calls.ts";
@@ -120,7 +121,10 @@ export const release_every_tab = Effect.gen(function* () {
   });
 });
 
-export const end_pairing = Effect.zipRight(release_every_tab, forget_pairing);
+export const every_step = <E, R>(steps: ReadonlyArray<Effect.Effect<unknown, E, R>>) =>
+  Effect.forEach(steps, Effect.exit).pipe(Effect.flatMap((exits) => Effect.forEach(exits, (exit) => exit, { discard: true })));
+
+export const end_pairing = every_step<CallError | StorageError, never>([release_every_tab, forget_pairing, forget_devices]);
 
 export const tab_closed = (tab: number) =>
   Effect.uninterruptible(Effect.gen(function* () {

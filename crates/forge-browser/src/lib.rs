@@ -1,5 +1,6 @@
 mod broker;
 mod command;
+mod keys;
 mod listener;
 mod mcp;
 mod pairings;
@@ -8,7 +9,8 @@ mod tools;
 mod wire;
 
 pub use broker::{
-    Broker, CallError, LoadPairingsError, PairCodeError, RemoveBrowserError, SavePairingsError,
+    Broker, CallError, CodesError, LoadPairingsError, PairCodeError, RemoveBrowserError,
+    SavePairingsError,
 };
 pub use listener::serve;
 pub use mcp::{BrowserError, BrowserMcp};

@@ -367,3 +367,21 @@ pub(crate) fn unenrolled_ae(args: &[&str]) -> Result<String, AeError> {
         }),
     }
 }
+
+pub(crate) fn enrolled_ae(
+    account_id: String,
+    machine_id: String,
+) -> impl Fn(&[&str]) -> Result<String, AeError> + Send + Sync {
+    move |args| match args {
+        ["account", .., "status", "--json"] => Ok(serde_json::json!({
+            "enrolled": true,
+            "machine_id": machine_id,
+            "account_id": account_id,
+        })
+        .to_string()),
+        _ => Err(AeError::Failed {
+            command: args.join(" "),
+            detail: "component tests have no `ae`".to_owned(),
+        }),
+    }
+}
