@@ -38,6 +38,7 @@ pub(super) struct Running {
     cancel: CancellationToken,
     drained: JoinHandle<()>,
     news: mpsc::UnboundedReceiver<ResidentNews>,
+    residency: Residency,
 }
 
 impl Running {
@@ -62,6 +63,13 @@ impl Running {
 
     pub(super) async fn drained(self) {
         self.drained.await.unwrap();
+    }
+
+    pub(super) async fn close_residents(&self) {
+        self.residency.close();
+        tokio::time::timeout(test_support::wait::LIVENESS, self.residency.closed())
+            .await
+            .expect("parked sessions close within the liveness bound once Forge stops");
     }
 
     pub(super) async fn news(&mut self) -> ResidentNews {
@@ -106,7 +114,7 @@ fn launch(turn: Turn, grace: std::sync::Arc<dyn InputGrace>, woken: bool) -> Run
         inbox,
         events,
         cancel: cancel.clone(),
-        residency,
+        residency: residency.clone(),
     };
     let harness = ClaudeHarness::new(grace);
     let outcome = tokio::spawn(if woken {
@@ -121,5 +129,6 @@ fn launch(turn: Turn, grace: std::sync::Arc<dyn InputGrace>, woken: bool) -> Run
         cancel,
         drained,
         news,
+        residency,
     }
 }

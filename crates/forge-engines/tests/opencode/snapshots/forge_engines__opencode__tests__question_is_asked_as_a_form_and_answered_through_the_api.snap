@@ -141,6 +141,7 @@ expression: "replay(\"question\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     10424,
                 ),
@@ -243,6 +244,7 @@ expression: "replay(\"question\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     10593,
                 ),
@@ -331,6 +333,7 @@ expression: "replay(\"question\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     10730,
                 ),
@@ -382,6 +385,7 @@ expression: "replay(\"question\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     10834,
                 ),

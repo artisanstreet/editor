@@ -3,8 +3,12 @@ on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
   schedule:
-    - cron: '0 22 * * *'
-    - cron: '0 23 * * *'
+    - cron: '17 22 * * *'
+    - cron: '17 23 * * *'
+    - cron: '17 0 * * *'
+    - cron: '17 1 * * *'
+    - cron: '17 2 * * *'
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       release_ref:
@@ -51,22 +55,29 @@ jobs:
           python3 - <<'PY'
           import datetime
           import os
-          from src.release import night_in_oslo, version_for, run
+          import subprocess
+          from src.release import nightly_cutoff, version_for, run
           reference = os.environ['RELEASE_REF']
           now = datetime.datetime.now(datetime.timezone.utc)
           version_for(reference, '0' * 40, '20000101000000')
           sha = run('git', 'rev-parse', f'{reference}^{{commit}}')
+          if os.environ['GITHUB_EVENT_NAME'] == 'schedule':
+              sha = run('git', 'rev-list', '-1', '--first-parent', f'--before={nightly_cutoff(now).isoformat()}', sha)
           run('git', 'merge-base', '--is-ancestor', sha, 'origin/master')
           version, tag = version_for(reference, sha, now.strftime('%Y%m%d%H%M%S'))
-          skip = os.environ['GITHUB_EVENT_NAME'] == 'schedule' and not night_in_oslo(now)
+          skip = False
           if tag == 'nightly':
               refs = run('git', 'ls-remote', 'origin', 'refs/tags/nightly').split()
-              skip = skip or (bool(refs) and refs[0] == sha)
+              if refs:
+                  contained = subprocess.run(['git', 'merge-base', '--is-ancestor', sha, refs[0]]).returncode
+                  if contained not in (0, 1):
+                      raise SystemExit(f'git merge-base --is-ancestor {sha} {refs[0]} exited with {contained}')
+                  skip = contained == 0
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'sha={sha}\nversion={version}\ntag={tag}\nskip={str(skip).lower()}\n')
           PY
           if grep -qx 'skip=true' "$GITHUB_OUTPUT"; then exit 0; fi
-          sha="$(git rev-parse "$RELEASE_REF^{commit}")"
+          sha="$(sed -n 's/^sha=//p' "$GITHUB_OUTPUT")"
           python3 src/release.py gate --repository "$GITHUB_REPOSITORY" --sha "$sha"
   advisories:
     needs: select
@@ -330,12 +341,16 @@ jobs:
             gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | while read -r stale; do
               if [[ ! -e "immutable-release/$stale" ]]; then gh release delete-asset nightly "$stale" --repo "$GITHUB_REPOSITORY" --yes; fi
             done
-            stable="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts --json tagName --jq '[.[] | select(.tagName != "nightly")] | length')"
-            if [[ "$stable" == 0 ]]; then
-              gh release edit nightly --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest --title "Artisan nightly $RELEASE_VERSION"
-            else
-              gh release edit nightly --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false --title "Artisan nightly $RELEASE_VERSION"
+            if ! previous="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> latest-error)"; then
+              grep -q 'HTTP 404' latest-error || { cat latest-error >&2; exit 1; }
             fi
+            if [[ ! "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              gh release edit "$immutable" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+              if [[ "$previous" =~ ^v0\.0\.0-nightly\. && "$previous" != "$immutable" ]]; then
+                gh release edit "$previous" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false
+              fi
+            fi
+            gh release edit nightly --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false --title "Artisan nightly $RELEASE_VERSION"
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$RELEASE_SHA" -F force=true
           else
             if latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> latest-error)"; then

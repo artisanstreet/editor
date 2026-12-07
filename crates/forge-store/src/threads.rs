@@ -11,9 +11,9 @@ pub const MAX_LIVE_PROJECTS: usize = 1000;
 pub const MAX_PROJECT_PATH_BYTES: usize = 4096;
 pub const MAX_PROJECT_NAME_BYTES: usize = 256;
 pub const STATE_BYTES: usize = 24 * 1024 * 1024;
-const STATE_THREADS: u32 = 200;
+const STATE_THREADS: u32 = 100;
 const PINNED_THREADS: usize = 200;
-const LIVE_RUNS: usize = 400;
+pub(crate) const LIVE_RUNS: usize = 400;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateProjectFailure {
@@ -190,9 +190,25 @@ impl Store {
         &self,
         query: artisan_api::ThreadsQuery,
     ) -> Result<artisan_api::ThreadsPage, ThreadsPageError> {
+        self.threads_page_with(query, read::RunInclusion::All).await
+    }
+
+    pub async fn threads_page_compact(
+        &self,
+        query: artisan_api::ThreadsQuery,
+    ) -> Result<artisan_api::ThreadsPage, ThreadsPageError> {
+        self.threads_page_with(query, read::RunInclusion::ActiveOnly)
+            .await
+    }
+
+    async fn threads_page_with(
+        &self,
+        query: artisan_api::ThreadsQuery,
+        runs: read::RunInclusion,
+    ) -> Result<artisan_api::ThreadsPage, ThreadsPageError> {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
-            let page = read::threads_page(&tx, &query)?;
+            let page = read::threads_page(&tx, &query, runs)?;
             tx.commit().at("end the read snapshot")?;
             Ok(page)
         })
@@ -255,10 +271,18 @@ impl Store {
     }
 
     pub async fn state(&self) -> Result<Snapshot, StateError> {
+        self.state_with(read::RunInclusion::All).await
+    }
+
+    pub async fn state_compact(&self) -> Result<Snapshot, StateError> {
+        self.state_with(read::RunInclusion::ActiveOnly).await
+    }
+
+    async fn state_with(&self, runs: read::RunInclusion) -> Result<Snapshot, StateError> {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
             let head = read::max_seq(&tx)?;
-            let snapshot = snapshot(&tx, head)?;
+            let snapshot = snapshot(&tx, head, runs)?;
             tx.commit().at("end the read snapshot")?;
             Ok(snapshot)
         })
@@ -556,7 +580,11 @@ fn fit_page(mut used: usize, page: artisan_api::ThreadsPage) -> Result<FittedPag
     })
 }
 
-fn snapshot(conn: &rusqlite::Connection, head: Seq) -> Result<Snapshot, StorageError> {
+fn snapshot(
+    conn: &rusqlite::Connection,
+    head: Seq,
+    runs: read::RunInclusion,
+) -> Result<Snapshot, StorageError> {
     let projects: Vec<Project> = read::many(
         conn,
         "state/projects.sql",
@@ -581,6 +609,7 @@ fn snapshot(conn: &rusqlite::Connection, head: Seq) -> Result<Snapshot, StorageE
             limit: Some(STATE_THREADS),
             ..Default::default()
         },
+        runs,
     )
     .map_err(|failure| match failure {
         read::ThreadsPageFailure::Storage(error) => error,

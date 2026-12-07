@@ -14,10 +14,9 @@ impl RootViews {
         now: std::time::Instant,
     ) -> bool {
         let working = match shell.core.screen() {
-            Screen::Thread { host, thread } => shell
-                .core
-                .host(host)
-                .is_some_and(|host| host.is_working(thread)),
+            Screen::Thread { host, thread } => shell.core.host(host).is_some_and(|host| {
+                host.status == crate::core::ConnectionStatus::Live && host.is_working(thread)
+            }),
             Screen::Home
             | Screen::NewThread { .. }
             | Screen::Settings(_)
@@ -43,6 +42,41 @@ impl RootViews {
         self.work_clock = Some(next);
         ctx.request_animation_deadline(window, ctx.now() + next.saturating_duration_since(now));
         due
+    }
+
+    pub(super) fn tick_cache_expiry(
+        &mut self,
+        shell: &Shell,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+    ) -> bool {
+        let top_level = shell
+            .entry
+            .workspace()
+            .is_none_or(|workspace| workspace.conversation.agent.is_none());
+        let Screen::Thread { host, thread } = shell.core.screen() else {
+            self.cache_expiry = None;
+            return false;
+        };
+        if !top_level {
+            self.cache_expiry = None;
+            return false;
+        }
+        let run = shell.core.host(host).and_then(|host| host.runs.get(thread));
+        match crate::shell::cache_banner::sync_watch(
+            &mut self.cache_expiry,
+            host,
+            thread,
+            run,
+            shell.core.clock().timestamp(),
+        ) {
+            crate::shell::cache_banner::ExpiryCheck::Idle => false,
+            crate::shell::cache_banner::ExpiryCheck::Schedule(wait) => {
+                ctx.request_animation_deadline(window, ctx.now() + wait);
+                false
+            }
+            crate::shell::cache_banner::ExpiryCheck::Expired => true,
+        }
     }
 
     pub(super) fn reduced(ui: &UiApp) -> bool {
@@ -78,6 +112,7 @@ impl RootViews {
         }
         let sidebar_events = self.sidebar_views.sidebar.take_events(now, reduced);
         let clock = self.tick_work_clock(shell, ctx, window, now);
+        let cache_expired = self.tick_cache_expiry(shell, ctx, window);
         let sidebar_moved = self.sidebar_views.sidebar.tick(now, reduced);
         let sidebar = match (sidebar_resizing, self.sidebar_views.sidebar.resizing()) {
             (true, false) => Cause::SidebarSettled,
@@ -88,6 +123,7 @@ impl RootViews {
             (Cause::RevealActed, revealing == reveal::Progress::Acted),
             (Cause::SidebarEvents, sidebar_events),
             (Cause::WorkClock, clock),
+            (Cause::CacheExpiry, cache_expired),
             (sidebar, sidebar_moved),
             (Cause::Signing, signing),
         ];

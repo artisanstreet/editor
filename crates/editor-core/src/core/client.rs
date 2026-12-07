@@ -4,8 +4,8 @@ use crate::core::runtime::runtime;
 use artisan_api::tls::Identity;
 use artisan_api::{
     Answer, ApiError, BlobHash, BlobRef, CreateProject, CreateThread, DirListing, EngineId,
-    EngineStatus, Item, ItemId, ItemsPage, ItemsQuery, PairRequest, PairResponse, Project,
-    ProjectId, SendMessage, State, Thread, ThreadId, UpdateThread,
+    EngineStatus, ImageSize, Item, ItemId, ItemsPage, ItemsQuery, PairRequest, PairResponse,
+    Project, ProjectId, SendMessage, State, Thread, ThreadId, UpdateThread,
 };
 pub use error::{
     CallError, CallFailure, CopyContentError, ExportContentError, ForgeFault, NewClientError,
@@ -22,10 +22,18 @@ pub enum SettingAck {
     Unversioned,
 }
 
+#[derive(Debug)]
+enum InitialState {
+    Empty,
+    Ready(Box<State>),
+    Pending(tokio::sync::oneshot::Receiver<Result<State, CallError>>),
+}
+
 #[derive(Debug, Clone)]
 pub struct ForgeClient {
     http: reqwest::Client,
     transport: Transport,
+    initial_state: Arc<std::sync::Mutex<InitialState>>,
 }
 
 #[derive(Clone)]
@@ -118,6 +126,7 @@ impl ForgeClient {
         Ok(Self {
             http,
             transport: Transport::Direct(format!("https://{address}")),
+            initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
     }
 
@@ -260,14 +269,58 @@ impl ForgeClient {
             .map_err(failed)
     }
 
-    pub async fn state(&self) -> Result<State, CallError> {
+    pub(crate) fn prefetch_state(&self) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut slot = self
+                .initial_state
+                .lock()
+                .expect("invariant: initial_state mutex is never poisoned");
+            if !matches!(*slot, InitialState::Empty) {
+                return;
+            }
+            *slot = InitialState::Pending(rx);
+        }
+        let client = Self {
+            http: self.http.clone(),
+            transport: self.transport.clone(),
+            initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
+        };
+        runtime().spawn(async move {
+            let result = client.fetch_state().await;
+            if tx.send(result).is_err() {
+                tracing::debug!("startup state prefetch completed after the client dropped");
+            }
+        });
+    }
+
+    async fn fetch_state(&self) -> Result<State, CallError> {
         self.call_decoded(
-            self.request(reqwest::Method::GET, "/state"),
+            self.request(reqwest::Method::GET, "/state")
+                .query(&[("compact", "true")]),
             BodyLimit::ANSWER,
             None,
             |bytes| decode_state(&bytes),
         )
         .await
+    }
+
+    pub async fn state(&self) -> Result<State, CallError> {
+        let initial = std::mem::replace(
+            &mut *self
+                .initial_state
+                .lock()
+                .expect("invariant: initial_state mutex is never poisoned"),
+            InitialState::Empty,
+        );
+        match initial {
+            InitialState::Ready(state) => Ok(*state),
+            InitialState::Pending(rx) => match rx.await {
+                Ok(result) => result,
+                Err(_dropped) => self.fetch_state().await,
+            },
+            InitialState::Empty => self.fetch_state().await,
+        }
     }
 
     pub async fn transcript(
@@ -280,7 +333,8 @@ impl ForgeClient {
                 reqwest::Method::GET,
                 &format!("/threads/{thread}/transcript"),
             )
-            .query(query),
+            .query(query)
+            .query(&[("compact", "true")]),
         )
         .await
     }
@@ -292,7 +346,8 @@ impl ForgeClient {
     ) -> Result<ItemsPage, CallError> {
         self.call(
             self.request(reqwest::Method::GET, &format!("/threads/{thread}/work"))
-                .query(query),
+                .query(query)
+                .query(&[("compact", "true")]),
         )
         .await
     }
@@ -308,7 +363,8 @@ impl ForgeClient {
                 reqwest::Method::GET,
                 &format!("/threads/{thread}/agents/{agent}/items"),
             )
-            .query(query),
+            .query(query)
+            .query(&[("compact", "true")]),
         )
         .await
     }
@@ -319,6 +375,7 @@ impl ForgeClient {
         path: &str,
         from_home: bool,
         item: Option<&str>,
+        size: ImageSize,
     ) -> Result<Vec<u8>, CallError> {
         let shown = item.map(|item| ("item", item));
         self.call_bytes(
@@ -327,7 +384,14 @@ impl ForgeClient {
                     ("path", path),
                     ("from_home", if from_home { "true" } else { "false" }),
                 ])
-                .query(&shown.into_iter().collect::<Vec<_>>()),
+                .query(&shown.into_iter().collect::<Vec<_>>())
+                .query(
+                    &size
+                        .edge()
+                        .map(|edge| ("edge", edge))
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                ),
             BodyLimit::RESOURCE,
         )
         .await
@@ -444,8 +508,12 @@ impl ForgeClient {
         &self,
         query: &artisan_api::ThreadsQuery,
     ) -> Result<artisan_api::ThreadsPage, CallError> {
-        self.call(self.request(reqwest::Method::GET, "/threads").query(query))
-            .await
+        self.call(
+            self.request(reqwest::Method::GET, "/threads")
+                .query(query)
+                .query(&[("compact", "true")]),
+        )
+        .await
     }
 
     pub async fn text_search(
@@ -911,12 +979,35 @@ impl ForgeClient {
             .await
     }
 
-    pub async fn blob(&self, hash: &BlobHash) -> Result<Vec<u8>, CallError> {
+    pub async fn blob(&self, hash: &BlobHash, size: ImageSize) -> Result<Vec<u8>, CallError> {
         self.call_bytes(
-            self.request(reqwest::Method::GET, &format!("/blobs/{hash}")),
+            self.request(reqwest::Method::GET, &format!("/blobs/{hash}"))
+                .query(
+                    &size
+                        .edge()
+                        .map(|edge| ("edge", edge))
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                ),
             BodyLimit::BLOB,
         )
         .await
+    }
+
+    pub(crate) async fn engines_compact(&self) -> Result<Vec<EngineStatus>, CallError> {
+        self.call(
+            self.request(reqwest::Method::GET, "/engines")
+                .query(&[("compact", "true")]),
+        )
+        .await
+    }
+
+    pub(crate) async fn engine_commands(
+        &self,
+        engine: EngineId,
+    ) -> Result<Vec<artisan_api::SlashCommand>, CallError> {
+        self.call(self.request(reqwest::Method::GET, &format!("/engines/{engine}/commands")))
+            .await
     }
 
     pub async fn engine_action(
@@ -1102,6 +1193,10 @@ impl ForgeClient {
         request: crate::core::services::RelayDialRequest,
         ctx: &artisan_account::relay_client::RelayDialContext,
     ) -> Result<Self, RelayClientError> {
+        #[derive(serde::Deserialize)]
+        struct Probe {
+            protocol: Option<u64>,
+        }
         let relay = artisan_account::relay_client::RelayClient::connect(
             &ctx.relay_base_url,
             &request.account_id,
@@ -1114,17 +1209,21 @@ impl ForgeClient {
         )
         .await
         .map_err(RelayClientError::Connect)?;
-        let live: serde_json::Value = relay
-            .request_json("GET", "/state", None)
+        let bytes = relay
+            .raw_bytes("GET", "/state?compact=true", None, BodyLimit::ANSWER.0)
             .await
             .map_err(RelayClientError::State)?;
-        let protocol = live.get("protocol").and_then(serde_json::Value::as_u64);
-        if protocol != Some(u64::from(artisan_api::PROTOCOL_VERSION)) {
-            return Err(RelayClientError::Incompatible { protocol });
+        let probe: Probe = serde_json::from_slice(&bytes).map_err(RelayClientError::DecodeState)?;
+        if probe.protocol != Some(u64::from(artisan_api::PROTOCOL_VERSION)) {
+            return Err(RelayClientError::Incompatible {
+                protocol: probe.protocol,
+            });
         }
+        let state: State = serde_json::from_slice(&bytes).map_err(RelayClientError::DecodeState)?;
         Ok(Self {
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(relay)),
+            initial_state: Arc::new(std::sync::Mutex::new(InitialState::Ready(Box::new(state)))),
         })
     }
 }
@@ -1189,3 +1288,7 @@ fn source_ranges() -> &'static Arc<tokio::sync::Semaphore> {
     static RANGES: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
     RANGES.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
 }
+
+#[cfg(test)]
+#[path = "../../tests/core/client/unit.rs"]
+mod tests;

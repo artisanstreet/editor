@@ -10,8 +10,6 @@
 
 **Very fast, and very small.** Artisan Editor is built on [Aqua](https://github.com/artisanstreet/aqua), a GUI framework by Artisan Street.
 
-*And of course, the Artisan experience.* Every interaction, every pixel is carefully placed. The usual.
-
 <p align="center">
   <br>
   <a href="https://artisan.st/auth"><img src="assets/repo-buttons/syf632g96tr4ry7u8fc21rb5.svg" alt="Create your account"></a>
@@ -24,8 +22,7 @@
 
 #### About contributing
 We welcome you to open issues for bugs and feature requests. Pull requests are closed and we do not
-accept them from anyone but Artisan Street staff. AI written or assisted issues are welcome. Staff: building, running
-and testing are described in [docs/development.md](docs/development.md).
+accept them from anyone but Artisan Street staff. AI written or assisted issues are welcome.
 
 #### About licensing
-Artisan Editor is licensed under [BSD-3-Clause](LICENSE.md). Bundled fonts, icons, artwork and Rust crates keep their own licences; the Editor, ae and Forge ship them in `NOTICES.txt`, and the Editor opens them from Settings → About. If your company builds on it, we'd appreciate you reaching out to us first; we're happy to work out an arrangement.
+Artisan Editor is licensed under [BSD-3-Clause](LICENSE.md). If your company builds on it, we'd appreciate you reaching out to us first; we're happy to work out an arrangement.

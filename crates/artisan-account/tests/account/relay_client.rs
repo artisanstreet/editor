@@ -305,6 +305,7 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         noise: confirmed_pair(&channel.to_string()),
         pending: VecDeque::new(),
         reassembly: Reassembly::new(),
+        stream_decoder: None,
     };
     let client = RelayClient {
         route: Arc::new(Route {
@@ -319,13 +320,10 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         cancel: CancellationToken::new(),
         exchange_deadline: Duration::from_millis(100),
     };
-    let first = tokio::time::timeout(
-        WAIT,
-        client.request_json::<serde_json::Value>("PUT", "/drafts/thread", None),
-    )
-    .await
-    .expect("a silent Forge holds the unary channel forever")
-    .unwrap_err();
+    let first = tokio::time::timeout(WAIT, client.raw_bytes("PUT", "/drafts/thread", None, 1024))
+        .await
+        .expect("a silent Forge holds the unary channel forever")
+        .unwrap_err();
     assert!(matches!(*first.failure, CallFailure::TimedOut), "{first:?}");
     let unary = tokio::time::timeout(WAIT, client.unary.lock())
         .await
@@ -375,6 +373,7 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
             noise: editor,
             pending: VecDeque::new(),
             reassembly: Reassembly::new(),
+            stream_decoder: None,
         },
         stream_id: channel.clone(),
         liveness: Liveness::Unproven,
@@ -394,4 +393,41 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
         "the stream is given the whole silence deadline after its heartbeat"
     );
     relay.abort();
+}
+
+#[test]
+fn unary_and_streaming_zstd_payloads_decode_and_bound_decompression() {
+    let raw = serde_json::to_vec(&serde_json::json!({
+        "id": "r1",
+        "status": 200,
+        "body": {"text": "hello world ".repeat(200)}
+    }))
+    .unwrap();
+    let compressed = zstd::bulk::compress(&raw, 3).unwrap();
+    assert!(compressed.starts_with(&ZSTD_MAGIC));
+    assert!(compressed.len() * 4 < raw.len());
+    assert_eq!(decompress_zstd(&compressed).unwrap(), raw);
+
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    let mut decoder = StreamDecoder::new().unwrap();
+    let mut out = VecDeque::new();
+    for seq in 1_u64..=3 {
+        let msg = serde_json::to_vec(&serde_json::json!({
+            "$event": {"stream": "7", "envelope": {"seq": seq, "type": "reset"}}
+        }))
+        .unwrap();
+        let len = u32::try_from(msg.len()).unwrap();
+        encoder.write_all(&len.to_be_bytes()).unwrap();
+        encoder.write_all(&msg).unwrap();
+        encoder.flush().unwrap();
+        let chunk = std::mem::take(encoder.get_mut());
+        decoder.push(&chunk, &mut out).unwrap();
+        assert_eq!(out.pop_front().unwrap(), msg);
+    }
+    assert_eq!(with_zstd_query("/state"), "/state?zstd=1");
+    assert_eq!(
+        with_zstd_query("/state?compact=true"),
+        "/state?compact=true&zstd=1"
+    );
+    assert_eq!(with_zstd_query("/state?zstd=1"), "/state?zstd=1");
 }

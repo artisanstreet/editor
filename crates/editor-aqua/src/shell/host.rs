@@ -68,16 +68,17 @@ fn running_build() -> BuildInfo {
 
 impl Shell {
     pub fn new(files: EditorFiles, images: ImageAssets) -> (Self, ShellUpdates) {
-        Self::opening(files, images, None)
+        Self::opening(files, crate::core::StartupPrefetch::empty(), images, None)
     }
 
     pub(crate) fn opening(
         files: EditorFiles,
+        prefetch: crate::core::StartupPrefetch,
         images: ImageAssets,
         link: Option<Screen>,
     ) -> (Self, ShellUpdates) {
         aqua::native::startup_mark("core_init_begin");
-        let (mut core, failures) = Core::init(files);
+        let (mut core, failures) = Core::init_with_prefetch(files, prefetch);
         aqua::native::startup_mark("core_init_done");
         if let Some(screen) = link {
             core.navigate(screen);

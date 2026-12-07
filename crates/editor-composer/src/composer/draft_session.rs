@@ -31,6 +31,11 @@ impl Submission {
         self
     }
 
+    fn steered(mut self, steer: artisan_api::Steer) -> Self {
+        self.message.steer = steer;
+        self
+    }
+
     fn resends(&self, other: &Self) -> bool {
         let same_thread = match (&self.create, &other.create) {
             (None, None) => self.thread == other.thread,
@@ -186,6 +191,13 @@ pub enum DraftFailure {
 }
 
 impl DraftFailure {
+    fn unanswered(&self) -> bool {
+        match self {
+            Self::Load { source, .. } | Self::Save { source, .. } => source.went_unanswered(),
+            Self::Send { .. } | Self::SetAside { .. } | Self::Upload { .. } => false,
+        }
+    }
+
     fn problem(&self) -> editor_core::Problem {
         let headline = format!("{self}.");
         match self {
@@ -1008,7 +1020,7 @@ impl DraftSession {
                 Halt::Conflict { .. } => Some(editor_core::Problem::new(CONFLICT)),
                 Halt::Failed(failure) => draft
                     .set_aside_failure()
-                    .or_else(|| Some(failure.problem())),
+                    .or_else(|| (!failure.unanswered()).then(|| failure.problem())),
                 Halt::Clear => draft.set_aside_failure().or_else(|| {
                     draft
                         .adopting
@@ -1314,6 +1326,12 @@ impl DraftSession {
             .map(|outgoing| &outgoing.request.thread)
     }
 
+    pub(crate) fn waiting_on_forge(&self) -> bool {
+        self.draft().is_some_and(
+            |draft| matches!(&draft.halt, Halt::Failed(failure) if failure.unanswered()),
+        )
+    }
+
     pub fn send_failed(&self) -> bool {
         self.draft().is_some_and(Draft::released)
     }
@@ -1369,7 +1387,9 @@ impl DraftSession {
             return Err(SendRefusal::AlreadySending);
         }
         let request = match std::mem::replace(&mut draft.send, Send::Idle) {
-            Send::Outgoing(failed) if failed.request.resends(&submission) => failed.request,
+            Send::Outgoing(failed) if failed.request.resends(&submission) => {
+                failed.request.steered(submission.message.steer)
+            }
             Send::Outgoing(failed) => submission.retrying(&failed.request),
             Send::Idle | Send::Accepted(_) => submission,
         };

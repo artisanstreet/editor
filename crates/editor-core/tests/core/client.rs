@@ -26,11 +26,23 @@ fn a_file_the_relay_cannot_carry_does_not_open_over_a_direct_connection_either()
     let client = server.client();
     let thread = ThreadId::from("thread");
     let fits = runtime()
-        .block_on(client.resource(&thread, "fits.bin", false, None))
+        .block_on(client.resource(
+            &thread,
+            "fits.bin",
+            false,
+            None,
+            artisan_api::ImageSize::Original,
+        ))
         .expect("a file of exactly the Relay limit opens");
     assert_eq!(fits.len(), TUNNEL_BODY_MAX_BYTES);
     let over = runtime()
-        .block_on(client.resource(&thread, "over.bin", false, None))
+        .block_on(client.resource(
+            &thread,
+            "over.bin",
+            false,
+            None,
+            artisan_api::ImageSize::Original,
+        ))
         .expect_err("a file one byte over the Relay limit is refused on every transport");
     assert!(
         matches!(

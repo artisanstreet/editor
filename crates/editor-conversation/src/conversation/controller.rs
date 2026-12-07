@@ -3,7 +3,7 @@ use super::fold::{self, Row, RowKey, RunSummary};
 use super::shared::Shared;
 use super::thread::{self, AnswerRequest, ItemAnswer, ThreadView};
 use super::viewport::{Effect, Fetch, Input, Jump};
-use artisan_api::{Answer, Item, ItemId, ItemKind, ItemsPage, RunId, Seq, ThreadId};
+use artisan_api::{Answer, Item, ItemId, ItemKind, ItemsPage, RunId, Seq, ThreadId, Timestamp};
 use editor_core::{
     Core, CoreEvent, HostEvent, HostId, HostInstance, Problem, Screen, client::CallError,
     delivery::Delivery, runtime::runtime,
@@ -163,6 +163,7 @@ pub struct Conversation {
     rows_epoch: u64,
     row_positions: RefCell<(u64, usize, HashMap<RowKey, usize>)>,
     pub(crate) runs: Shared<BTreeMap<RunId, RunSummary>>,
+    frozen_at: Option<Timestamp>,
     pub(crate) turns: Shared<fold::Turns>,
     pub disclosures: DisclosureState,
     pub question_pages: super::questions::QuestionPages,
@@ -248,6 +249,7 @@ impl Conversation {
             rows_epoch: next_rows_epoch(),
             row_positions: RefCell::new((0, 0, HashMap::new())),
             runs: Shared::default(),
+            frozen_at: None,
             turns: Shared::default(),
             disclosures: DisclosureState::default(),
             question_pages: super::questions::QuestionPages::default(),
@@ -569,6 +571,34 @@ impl Conversation {
         ))
     }
 
+    #[must_use]
+    pub fn wants_skill_catalog(&self) -> Option<(&HostId, HostInstance)> {
+        let (host, _) = self.open.as_ref()?;
+        let instance = self.host_instance?;
+        let needs = self.view.as_ref().is_some_and(|view| {
+            view.items.values().any(|item| match &item.kind {
+                ItemKind::UserMessage {
+                    text: artisan_api::TextContent::Inline(text),
+                    ..
+                } => text.split_whitespace().any(|word| word.starts_with('$')),
+                ItemKind::UserMessage {
+                    text: artisan_api::TextContent::Stored(_),
+                    ..
+                } => true,
+                ItemKind::AssistantMessage { .. }
+                | ItemKind::Tool { .. }
+                | ItemKind::Agent { .. }
+                | ItemKind::Question { .. }
+                | ItemKind::Plan { .. }
+                | ItemKind::Image { .. }
+                | ItemKind::Compaction { .. }
+                | ItemKind::Notice { .. }
+                | ItemKind::Error { .. } => false,
+            })
+        });
+        needs.then_some((host, instance))
+    }
+
     pub(crate) fn work_idle(&self) -> bool {
         self.work_reading.is_none()
     }
@@ -745,7 +775,15 @@ impl Conversation {
                 self.retain_row_heights();
             }
             self.disclosures.index_disclosure_rows(&self.rows);
-            self.runs = Shared::new(folded.runs);
+            self.frozen_at = if self.reachable(core) {
+                None
+            } else {
+                Some(self.frozen_at.unwrap_or_else(|| core.clock().timestamp()))
+            };
+            self.runs = Shared::new(match self.frozen_at {
+                None => folded.runs,
+                Some(at) => fold::frozen(folded.runs, at),
+            });
             self.turns = Shared::new(folded.turns);
             super::open_timing::rebuilt(
                 caller_line,
@@ -1450,6 +1488,22 @@ impl Conversation {
         }
     }
 
+    fn connection_changed(&mut self, core: &Core) {
+        if self.reachable(core) == self.frozen_at.is_some() {
+            self.rebuild(core);
+        }
+    }
+
+    fn reachable(&self, core: &Core) -> bool {
+        self.open
+            .as_ref()
+            .zip(self.host_instance)
+            .is_some_and(|((host, _), instance)| {
+                core.host_if_instance(host, instance)
+                    .is_some_and(|host| host.status == editor_core::ConnectionStatus::Live)
+            })
+    }
+
     fn host_event(&mut self, core: &Core, event: &HostEvent, watched: bool) {
         if let HostEvent::ThreadChanged { thread_id } = event {
             self.fetch_once_created(core, thread_id);
@@ -1538,14 +1592,15 @@ impl Conversation {
                 self.perform(core, effects);
                 self.rebuild(core);
             }
+            HostEvent::Changed => self.connection_changed(core),
             HostEvent::ImagesChanged
             | HostEvent::EngineInstall { .. }
             | HostEvent::ThreadSummaryChanged { .. }
-            | HostEvent::Changed
             | HostEvent::WslDistro { .. }
             | HostEvent::ThreadChanged { .. }
             | HostEvent::Live { .. }
-            | HostEvent::EditorCall { .. } => {}
+            | HostEvent::EditorCall { .. }
+            | HostEvent::Snapshot(_) => {}
         }
     }
 
@@ -1635,6 +1690,11 @@ impl Conversation {
                                 });
                             }
                             let (items, spans) = (page.items.len(), page.work.len());
+                            if let Some(host) =
+                                core.host_mut_if_instance(&origin.host, origin.instance)
+                            {
+                                host.adopt_runs(&page.runs);
+                            }
                             retire_echoes(core, &origin, &view.thread, &page.items);
                             let apply_started = Instant::now();
                             let effects = view.apply_page(fetch, page);
@@ -1683,6 +1743,11 @@ impl Conversation {
                     match result {
                         Ok(page) => {
                             self.load_error = None;
+                            if let Some(host) =
+                                core.host_mut_if_instance(&origin.host, origin.instance)
+                            {
+                                host.adopt_runs(&page.runs);
+                            }
                             retire_echoes(core, &origin, &view.thread, &page.items);
                             if view.apply_work(first, page) {
                                 self.rebuild(core);

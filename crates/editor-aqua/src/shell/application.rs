@@ -302,11 +302,12 @@ impl<V: SectionViews> ShellApplication<V> {
 
     pub(crate) fn opening(
         files: crate::core::EditorFiles,
+        prefetch: crate::core::StartupPrefetch,
         resources: ShellResources,
         views: V,
         link: Option<crate::core::Screen>,
     ) -> Self {
-        let (shell, initial) = Shell::opening(files, resources.images.clone(), link);
+        let (shell, initial) = Shell::opening(files, prefetch, resources.images.clone(), link);
         Self::from_shell(shell, initial, resources, views)
     }
 

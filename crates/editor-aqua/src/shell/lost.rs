@@ -1,0 +1,511 @@
+use crate::core::{ConnectionStatus, Core, Outage, Screen, SettingsPage};
+use crate::ui::chrome::glide::CubicBezier;
+use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::surface::Surface;
+use crate::ui::kit::{HitArea, IconSize, Space, Spaced, TextRole};
+use crate::ui::theme::{ArtisanTheme, Oklch};
+use aqua_core::{LiveRegion, Role, Transform2D};
+use aqua_ui::element::{Container, Element};
+use aqua_ui::style::{Length, Style};
+use aqua_ui::{AlignItems, JustifyContent};
+use editor_assets::AssetId;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+pub const GRACE: Duration = Duration::from_millis(1500);
+pub const LEAVE: Duration = Duration::from_millis(260);
+const RETURN: Duration = Duration::from_millis(320);
+pub const SETTLE: Duration = Duration::from_millis(700);
+pub const EXPLAIN_AFTER: Duration = Duration::from_secs(5);
+const CROSSFADE: Duration = Duration::from_millis(500);
+const SHEEN_PERIOD: Duration = Duration::from_millis(2600);
+const EXPLAIN_FADE: Duration = Duration::from_millis(500);
+const GEAR_DELAY: Duration = Duration::from_millis(300);
+const GEAR_FADE: Duration = Duration::from_millis(400);
+const SHEEN_HALF_WIDTH: f32 = 0.51;
+const SHEEN_TRAVEL: f32 = 2.0;
+const REVEAL_EDGE: f32 = 0.6;
+const INK_LEVELS: f32 = 64.0;
+const SHRUNK: f32 = 0.975;
+const GEAR_SIZE: f32 = 40.0;
+const GEAR_INSET: f32 = 12.0;
+const GEAR_RISE: f32 = 6.0;
+const MESSAGE_RISE: f32 = 3.0;
+const MESSAGE_WIDTH: f32 = 360.0;
+const LEAVING: CubicBezier = CubicBezier::new(0.4, 0.0, 1.0, 1.0);
+const ARRIVING: CubicBezier = CubicBezier::new(0.0, 0.0, 0.2, 1.0);
+const STANDARD: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
+const GENTLE: CubicBezier = CubicBezier::new(0.45, 0.0, 0.55, 1.0);
+
+pub const SCREEN: &str = "lost-screen";
+pub const WORDMARK: &str = "lost-wordmark";
+pub const GEAR: &str = "lost-settings";
+const READ_ONLY_NOTE: &str = "read-only-note";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Connected,
+    Suspect { since: Instant },
+    Away { since: Instant },
+    Returning { since: Instant, away: Instant },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Live,
+    Down,
+    NoMachines,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Workspace {
+    pub(crate) opacity: f32,
+    pub(crate) scale: f32,
+}
+
+impl Phase {
+    #[must_use]
+    pub fn next(self, reach: Reach, ever_live: bool, now: Instant, reduced: bool) -> Self {
+        match (self, reach) {
+            (Self::Connected | Self::Suspect { .. }, Reach::Live | Reach::NoMachines) => {
+                Self::Connected
+            }
+            (Self::Connected, Reach::Down) if ever_live => Self::Suspect { since: now },
+            (Self::Connected, Reach::Down) => Self::Away {
+                since: now.checked_sub(LEAVE).unwrap_or(now),
+            },
+            (Self::Suspect { since }, Reach::Down) if now >= since + GRACE => Self::Away {
+                since: since + GRACE,
+            },
+            (Self::Suspect { since }, Reach::Down) => Self::Suspect { since },
+            (Self::Away { .. }, Reach::Live | Reach::NoMachines) if reduced => Self::Connected,
+            (Self::Away { since }, Reach::Live | Reach::NoMachines) => Self::Returning {
+                since: now,
+                away: since,
+            },
+            (Self::Away { since }, Reach::Down) => Self::Away { since },
+            (Self::Returning { .. }, Reach::Down) => Self::Away { since: now },
+            (Self::Returning { since, .. }, Reach::Live | Reach::NoMachines)
+                if reduced || now >= since + SETTLE =>
+            {
+                Self::Connected
+            }
+            (returning @ Self::Returning { .. }, Reach::Live | Reach::NoMachines) => returning,
+        }
+    }
+
+    #[must_use]
+    pub fn workspace(self, now: Instant, reduced: bool) -> Option<Workspace> {
+        let shown = |progress: f32| Workspace {
+            opacity: progress,
+            scale: (1.0 - SHRUNK).mul_add(progress, SHRUNK),
+        };
+        match self {
+            Self::Connected | Self::Suspect { .. } => Some(shown(1.0)),
+            Self::Away { .. } if reduced => None,
+            Self::Away { since } => {
+                let left = 1.0 - eased(LEAVING, now, since, LEAVE);
+                (left > 0.0).then(|| shown(left))
+            }
+            Self::Returning { since, .. } => Some(shown(eased(ARRIVING, now, since, RETURN))),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn covers(self) -> bool {
+        matches!(self, Self::Away { .. } | Self::Returning { .. })
+    }
+
+    #[must_use]
+    pub fn explained(self, now: Instant, reduced: bool) -> f32 {
+        match self {
+            Self::Away { since } if reduced => {
+                if now >= since + EXPLAIN_AFTER {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::Away { since } => eased(GENTLE, now, since + EXPLAIN_AFTER, EXPLAIN_FADE),
+            Self::Connected | Self::Suspect { .. } | Self::Returning { .. } => 0.0,
+        }
+    }
+
+    #[must_use]
+    fn gear(self, now: Instant, reduced: bool) -> f32 {
+        match self {
+            Self::Away { since } if reduced => {
+                if now >= since + EXPLAIN_AFTER {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::Away { since } => {
+                eased(ARRIVING, now, since + EXPLAIN_AFTER + GEAR_DELAY, GEAR_FADE)
+            }
+            Self::Connected | Self::Suspect { .. } | Self::Returning { .. } => 0.0,
+        }
+    }
+
+    #[must_use]
+    pub fn ink(self, across: f32, now: Instant, reduced: bool) -> f32 {
+        match self {
+            Self::Connected | Self::Suspect { .. } => 1.0,
+            Self::Away { .. } if reduced => 0.0,
+            Self::Away { since } => {
+                let solid = 1.0 - eased(STANDARD, now, since + LEAVE, CROSSFADE);
+                (1.0 - solid).mul_add(sheen(across, now, since + LEAVE), solid)
+            }
+            Self::Returning { .. } if reduced => 1.0,
+            Self::Returning { since, away } => {
+                let front =
+                    SHEEN_TRAVEL.mul_add(eased(STANDARD, now, since, SETTLE), -(REVEAL_EDGE + 0.2));
+                let solid = (1.0 - (across - front) / REVEAL_EDGE).clamp(0.0, 1.0);
+                (1.0 - solid).mul_add(sheen(across, now, away + LEAVE), solid)
+            }
+        }
+    }
+
+    #[must_use]
+    fn deadline(self, now: Instant, reduced: bool) -> Option<Instant> {
+        let deadline = match self {
+            Self::Suspect { since } => Some(since + GRACE),
+            Self::Away { since } if reduced => Some(since + EXPLAIN_AFTER),
+            Self::Connected | Self::Away { .. } | Self::Returning { .. } => None,
+        };
+        deadline.filter(|deadline| *deadline > now)
+    }
+
+    #[must_use]
+    const fn animating(self, reduced: bool) -> bool {
+        !reduced && matches!(self, Self::Away { .. } | Self::Returning { .. })
+    }
+}
+
+fn eased(curve: CubicBezier, now: Instant, start: Instant, length: Duration) -> f32 {
+    let elapsed = now.saturating_duration_since(start).as_secs_f64();
+    crate::measure::narrow(curve.sample(elapsed / length.as_secs_f64()))
+}
+
+fn sheen(across: f32, now: Instant, start: Instant) -> f32 {
+    let Some(elapsed) = now.checked_duration_since(start) else {
+        return 0.0;
+    };
+    let cycle =
+        crate::measure::narrow((elapsed.as_secs_f64() / SHEEN_PERIOD.as_secs_f64()).fract());
+    let centre = SHEEN_TRAVEL.mul_add(cycle, -0.5);
+    let distance = (across - centre).abs() / SHEEN_HALF_WIDTH;
+    if distance >= 1.0 {
+        0.0
+    } else {
+        (distance * std::f32::consts::PI).cos().mul_add(0.5, 0.5)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slice {
+    pub left: f32,
+    pub right: f32,
+    pub level: f32,
+}
+
+#[must_use]
+pub fn slices(origin: f32, width: f32, scale: f32, ink: impl Fn(f32) -> f32) -> Vec<Slice> {
+    let first = crate::measure::saturate((origin * scale).floor());
+    let last = crate::measure::saturate(((origin + width) * scale).ceil());
+    let mut slices: Vec<Slice> = Vec::new();
+    for column in first..last {
+        let column = crate::measure::exact(column);
+        let centre = (column + 0.5) / scale;
+        let level =
+            (ink((centre - origin) / width).clamp(0.0, 1.0) * INK_LEVELS).round() / INK_LEVELS;
+        let left = column / scale - origin;
+        let right = (column + 1.0) / scale - origin;
+        match slices.last_mut() {
+            Some(slice) if (slice.level - level).abs() < f32::EPSILON => slice.right = right,
+            Some(_) | None => slices.push(Slice { left, right, level }),
+        }
+    }
+    slices
+}
+
+#[derive(Debug, Default)]
+pub struct LostScreen {
+    phase: Option<Phase>,
+    ever_live: bool,
+    settings: Rc<Cell<bool>>,
+}
+
+#[derive(Debug)]
+pub struct Cover<'a> {
+    pub theme: &'a ArtisanTheme,
+    pub scale: f32,
+    pub now: Instant,
+    pub reduced: bool,
+}
+
+impl LostScreen {
+    pub fn advance(&mut self, core: &Core, now: Instant, reduced: bool) -> Phase {
+        let reach = reach(core);
+        self.ever_live |= reach == Reach::Live;
+        let warm = self.ever_live || has_warm_connecting_host(core);
+        let phase = self
+            .phase
+            .unwrap_or(Phase::Connected)
+            .next(reach, warm, now, reduced);
+        self.phase = Some(phase);
+        phase
+    }
+
+    pub(crate) const fn reset(&mut self) {
+        self.phase = None;
+    }
+
+    #[must_use]
+    fn phase(&self) -> Phase {
+        self.phase.unwrap_or(Phase::Connected)
+    }
+
+    pub fn dispatch(&self, core: &mut Core) {
+        if self.settings.replace(false) {
+            core.navigate(Screen::Settings(SettingsPage::General));
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn deadline(&self, now: Instant, reduced: bool) -> Option<Instant> {
+        self.phase().deadline(now, reduced)
+    }
+
+    #[must_use]
+    pub(crate) fn animating(&self, reduced: bool) -> bool {
+        self.phase().animating(reduced)
+    }
+
+    #[must_use]
+    pub fn cover(&self, core: &Core, cover: &Cover<'_>) -> Element {
+        let phase = self.phase();
+        let explained = phase.explained(cover.now, cover.reduced);
+        let gear = phase.gear(cover.now, cover.reduced);
+        let (say, why) = words(core);
+        let message = Container::column()
+            .style(
+                Style::new()
+                    .align(AlignItems::CENTER)
+                    .max_width(Length::Px(MESSAGE_WIDTH))
+                    .opacity(explained)
+                    .transform(Transform2D::translate(
+                        0.0,
+                        MESSAGE_RISE * (1.0 - explained),
+                    )),
+            )
+            .child(line(cover.theme, &say, cover.theme.colors.text, Line::Say).aria_hidden())
+            .child(line(cover.theme, why, cover.theme.colors.text_muted, Line::Why).aria_hidden())
+            .build()
+            .role(Role::Text)
+            .aria_label(format!("{say} {why}"))
+            .aria_live(LiveRegion::Polite);
+        let mut layer = Container::new()
+            .style(
+                Style::new()
+                    .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .align(AlignItems::CENTER)
+                    .justify(JustifyContent::CENTER),
+            )
+            .child(wordmark(phase, cover))
+            .children((explained > 0.0).then_some(message));
+        if gear > 0.0 {
+            layer = layer.child(self.gear(cover.theme, gear));
+        }
+        layer.build().debug_selector(SCREEN)
+    }
+
+    fn gear(&self, theme: &ArtisanTheme, shown: f32) -> Element {
+        let settings = Rc::clone(&self.settings);
+        Container::new()
+            .width(GEAR_SIZE)
+            .height(GEAR_SIZE)
+            .style(
+                Style::new()
+                    .absolute_at(Some(GEAR_INSET), None, None, Some(GEAR_INSET))
+                    .opacity(shown)
+                    .transform(Transform2D::translate(0.0, GEAR_RISE * (1.0 - shown))),
+            )
+            .child(live::track(
+                HitArea::new(GEAR, theme, Role::Button, "Settings")
+                    .child(live::layer(Hover::Neutral, theme, 10.0, false))
+                    .child(
+                        Container::new()
+                            .style(
+                                Style::new()
+                                    .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                                    .align(AlignItems::CENTER)
+                                    .justify(JustifyContent::CENTER),
+                            )
+                            .child(IconSize::Md.glyph(
+                                AssetId::TABLER_SETTINGS,
+                                theme.colors.text_muted.to_reference_paint(),
+                            ))
+                            .build()
+                            .exclude_from_hit_testing(),
+                    )
+                    .on_activate(move || settings.set(true))
+                    .build()
+                    .debug_selector(GEAR),
+            ))
+            .build()
+    }
+}
+
+fn reach(core: &Core) -> Reach {
+    let mut hosts = core.hosts().map(|(_, host)| host).peekable();
+    if hosts.peek().is_none() {
+        return Reach::NoMachines;
+    }
+    if hosts.any(|host| host.status == ConnectionStatus::Live) {
+        Reach::Live
+    } else {
+        Reach::Down
+    }
+}
+
+fn has_warm_connecting_host(core: &Core) -> bool {
+    core.hosts()
+        .any(|(_, host)| host.status == ConnectionStatus::Connecting && host.has_cached_workspace())
+}
+
+const BACK: &str = "We're doing everything we can to get it back online.";
+const STARTING: &str = "We're starting it back up for you.";
+const RECONNECT: &str = "We'll reconnect as soon as it's back online.";
+const READ_ONLY: &str =
+    "We'll reconnect as soon as it's back online. Until then this thread is read-only.";
+
+fn words(core: &Core) -> (String, &'static str) {
+    let outage = core
+        .active_host()
+        .and_then(crate::core::HostData::outage)
+        .or_else(|| core.hosts().find_map(|(_, host)| host.outage()));
+    explain(outage)
+}
+
+#[must_use]
+fn explain(outage: Option<Outage>) -> (String, &'static str) {
+    match outage {
+        Some(Outage::WslHung { distro }) => (format!("{distro} isn't responding."), BACK),
+        Some(Outage::WslStopped { distro }) => (format!("{distro} isn't running."), STARTING),
+        Some(Outage::ForgeStopped { restarting: true }) => {
+            ("Forge isn't running.".to_owned(), STARTING)
+        }
+        Some(Outage::ForgeStopped { restarting: false }) => {
+            ("Forge isn't running.".to_owned(), RECONNECT)
+        }
+        Some(Outage::ForgeStalled) => ("Forge isn't answering.".to_owned(), BACK),
+        Some(Outage::MachineOffline { machine }) => (format!("{machine} is offline."), RECONNECT),
+        Some(Outage::Unauthorized) => (
+            "Forge didn't recognise this Editor.".to_owned(),
+            "Pair it again under Settings, Forges.",
+        ),
+        Some(Outage::Incompatible) => (
+            "Forge and the Editor are on different versions.".to_owned(),
+            "Update both to the same version to reconnect.",
+        ),
+        None => (
+            "Connecting to Forge.".to_owned(),
+            "This is taking a little longer than usual.",
+        ),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Line {
+    Say,
+    Why,
+}
+
+fn line(theme: &ArtisanTheme, words: &str, ink: Oklch, kind: Line) -> Element {
+    let role = match kind {
+        Line::Say => TextRole::LabelStrong,
+        Line::Why => TextRole::Label,
+    };
+    role.text(theme, words.to_owned())
+        .hsl_color(ink.to_reference_text_color())
+        .wrap(true)
+        .build()
+}
+
+fn wordmark(phase: Phase, cover: &Cover<'_>) -> Element {
+    let (left, top) = crate::frame::view::wordmark_origin();
+    let (width, height) = crate::frame::view::wordmark_size();
+    let base = cover.theme.colors.text_muted;
+    let peak = cover.theme.colors.text;
+    let rows = crate::frame::wordmark::Wordmark::default().shown(cover.now);
+    let layers = slices(left, width, cover.scale, |across| {
+        phase.ink(across, cover.now, cover.reduced)
+    })
+    .into_iter()
+    .map(|slice| {
+        Container::new()
+            .style(
+                Style::new()
+                    .absolute_at(Some(slice.left), Some(0.0), None, Some(0.0))
+                    .width(Length::Px(slice.right - slice.left))
+                    .clip(true),
+            )
+            .child(
+                Container::new()
+                    .style(Style::new().absolute_at(Some(-slice.left), Some(0.0), None, None))
+                    .child(crate::frame::view::wordmark_ink(
+                        cover.theme,
+                        &rows,
+                        base.animate_to(peak, slice.level),
+                    ))
+                    .build(),
+            )
+            .build()
+    });
+    Container::new()
+        .width(width)
+        .height(height)
+        .style(Style::new().absolute_at(Some(left), Some(top), None, None))
+        .children(layers)
+        .build()
+        .with_key(WORDMARK)
+        .debug_selector(WORDMARK)
+        .role(Role::ProgressIndicator)
+        .aria_label("Artisan")
+}
+
+#[must_use]
+pub(crate) fn shrink(workspace: Workspace, viewport: crate::shell::layout::Size) -> Transform2D {
+    let x = viewport.width / 2.0;
+    let y = viewport.height * 0.45;
+    Transform2D::translate(-x, -y)
+        .then(Transform2D::scale(workspace.scale, workspace.scale))
+        .then(Transform2D::translate(x, y))
+}
+
+#[must_use]
+pub(crate) fn read_only_note(
+    theme: &ArtisanTheme,
+    host: &crate::core::HostData,
+) -> Option<Element> {
+    let (say, _) = explain(Some(host.outage()?));
+    Some(
+        Surface::Inset
+            .build(
+                theme,
+                vec![
+                    Container::column()
+                        .width(Length::Pct(100.0))
+                        .padded(Space::S16)
+                        .style(Style::new().align(AlignItems::CENTER))
+                        .child(line(theme, &say, theme.colors.text, Line::Say))
+                        .child(line(theme, READ_ONLY, theme.colors.text_muted, Line::Why))
+                        .build(),
+                ],
+            )
+            .debug_selector(READ_ONLY_NOTE),
+    )
+}

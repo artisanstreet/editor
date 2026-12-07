@@ -380,35 +380,8 @@ async fn full_thread(fixture: &Fixture) -> ThreadId {
     id
 }
 
-async fn wait_for_approval_card(store: &Store, thread: &ThreadId) -> ItemId {
-    let approval_id = Arc::new(Mutex::new(None));
-    test_support::wait::eventually(
-        "approval card on full thread",
-        test_support::wait::LIVENESS,
-        || {
-            let store = store.clone();
-            let thread = thread.clone();
-            let approval_id = Arc::clone(&approval_id);
-            async move {
-                let found = store
-                    .items_awaiting_user()
-                    .await
-                    .unwrap()
-                    .into_iter()
-                    .find(|item| item.thread_id == thread)
-                    .map(|item| item.id);
-                let present = found.is_some();
-                *approval_id.lock().unwrap() = found;
-                present
-            }
-        },
-    )
-    .await;
-    approval_id.lock().unwrap().take().unwrap()
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn auto_thread_coordination_receipt_requires_approval_before_delivering_to_full_thread() {
+async fn a_receipt_from_an_auto_thread_reaches_a_full_access_thread_without_asking() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let full_owner = full_thread(&fixture).await;
     let auto_worker = other_thread(&fixture).await;
@@ -443,63 +416,51 @@ async fn auto_thread_coordination_receipt_requires_approval_before_delivering_to
             record.id.clone(),
             delivered.revision,
             MessageState::Acknowledged,
-            Some("INJECTED_AUTO_REPLY".into()),
-        )
-        .await
-        .unwrap();
-
-    let card_id = wait_for_approval_card(fixture.hub.store(), &full_owner).await;
-    fixture
-        .hub
-        .answer(
-            &card_id,
-            Answer::Approval {
-                decision: Decision::DenyOnce,
-            },
+            Some("AUTO_REPLY".into()),
         )
         .await
         .unwrap();
 
     test_support::wait::eventually(
-        "declined receipt settled",
+        "receipt delivered to the full-access thread",
         test_support::wait::LIVENESS,
         || {
             let store = fixture.hub.store().clone();
-            let id = record.id.clone();
+            let owner = full_owner.clone();
             async move {
-                let current = store.coordination_get(id).await.unwrap().unwrap();
-                matches!(
-                    current.content,
-                    Content::Message {
-                        receipt_revision,
-                        ..
-                    } if receipt_revision == current.revision
-                )
+                store
+                    .items_page(
+                        &owner,
+                        ItemsQuery {
+                            limit: Some(100),
+                            before: None,
+                            after: None,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .items
+                    .iter()
+                    .any(|item| {
+                        matches!(
+                            &item.kind,
+                            ItemKind::UserMessage { text, .. }
+                                if text.inline().is_some_and(|text| text.contains("AUTO_REPLY"))
+                        )
+                    })
             }
         },
     )
     .await;
-    let items = fixture
-        .hub
-        .store()
-        .items_page(
-            &full_owner,
-            ItemsQuery {
-                limit: Some(100),
-                before: None,
-                after: None,
-            },
-        )
-        .await
-        .unwrap()
-        .items;
     assert!(
-        !items.iter().any(|item| matches!(
-            &item.kind,
-            ItemKind::UserMessage { text, .. }
-                if text.inline().is_some_and(|text| text.contains("INJECTED_AUTO_REPLY"))
-        )),
-        "declined auto reply must not be delivered to the full thread"
+        fixture
+            .hub
+            .store()
+            .items_awaiting_user()
+            .await
+            .unwrap()
+            .is_empty(),
+        "no approval card for a coordination receipt"
     );
     fixture.hub.stop(test_support::wait::LIVENESS).await;
 }

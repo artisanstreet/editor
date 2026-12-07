@@ -393,7 +393,7 @@ impl Attachments {
         let client = self.client.clone();
         let sender = self.delivery.sender();
         runtime().spawn(async move {
-            let result = client.blob(&hash).await;
+            let result = client.blob(&hash, artisan_api::ImageSize::Original).await;
             sender.offer(Completion::Restored(key, result)).await;
         });
     }

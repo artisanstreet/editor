@@ -985,6 +985,36 @@ impl ComposerOwner {
         self.editor.set_tokenizer(Some(tokenizer));
     }
 
+    #[must_use]
+    pub fn wants_skill_catalog(&self) -> bool {
+        self.controller
+            .borrow()
+            .editor
+            .borrow()
+            .text()
+            .split_whitespace()
+            .any(|word| word.starts_with('$'))
+    }
+
+    #[must_use]
+    pub fn wants_engine_commands(&self) -> bool {
+        self.controller
+            .borrow()
+            .editor
+            .borrow()
+            .text()
+            .trim_start()
+            .starts_with('/')
+    }
+
+    #[must_use]
+    pub fn effective_config(
+        &self,
+        host: &editor_core::HostData,
+    ) -> Option<artisan_api::EngineConfig> {
+        self.controller.borrow().effective_config(host)
+    }
+
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         self.reduced_motion = reduced;
     }

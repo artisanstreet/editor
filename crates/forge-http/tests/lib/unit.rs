@@ -842,7 +842,7 @@ async fn a_failing_store_answers_content_reads_as_internal_while_bad_ranges_stay
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn remote_editors_get_item_pages_zstd_compressed_but_events_stay_plain() {
+async fn remote_editors_get_item_pages_and_events_zstd_compressed() {
     let (_dir, address, store) = forge().await;
     let invite = invite(&store).await.unwrap();
     let identity = Identity::generate("artisan-editor").unwrap();
@@ -860,8 +860,16 @@ async fn remote_editors_get_item_pages_zstd_compressed_but_events_stay_plain() {
         code: invite.code,
         device_name: "compression".into(),
     };
-    let paired = editor.post(url("/pair")).json(&pair).send().await.unwrap();
-    assert!(paired.status().is_success());
+    assert!(
+        editor
+            .post(url("/pair"))
+            .json(&pair)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
     let project = store
         .create_project(CreateProject {
             id: ProjectId::new(),
@@ -900,20 +908,18 @@ async fn remote_editors_get_item_pages_zstd_compressed_but_events_stay_plain() {
             .unwrap();
     }
     let items = url(&format!("/threads/{}/items?limit=40", thread.id));
-
-    let compressed = wire.get(&items).header("accept-encoding", "zstd");
-    let compressed = compressed.send().await.unwrap();
+    let compressed = wire
+        .get(&items)
+        .header("accept-encoding", "zstd")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(compressed.headers()["content-encoding"], "zstd");
     let compressed = compressed.bytes().await.unwrap().len();
     let plain = wire.get(&items).send().await.unwrap();
     assert!(plain.headers().get("content-encoding").is_none());
     let plain = plain.bytes().await.unwrap();
-    assert!(
-        compressed * 3 < plain.len(),
-        "{compressed} compressed bytes for {} plain",
-        plain.len()
-    );
-
+    assert!(compressed * 3 < plain.len());
     let page: artisan_api::ItemsPage = editor
         .get(&items)
         .send()
@@ -923,16 +929,49 @@ async fn remote_editors_get_item_pages_zstd_compressed_but_events_stay_plain() {
         .await
         .unwrap();
     let expected: artisan_api::ItemsPage = serde_json::from_slice(&plain).unwrap();
-    assert_eq!(page.items.len(), 40);
     assert_eq!(page.items, expected.items);
 
-    let events = wire
-        .get(url("/events?since=0"))
+    let live = editor.get(url("/events?since=0")).send().await.unwrap();
+    let received = read_events(live, "flushed zstd sse", |envelope| {
+        if matches!(envelope.event, Event::Hello { .. }) {
+            store.publish_live(Event::Setting {
+                key: "zstd_live".to_owned(),
+                value: serde_json::Value::Bool(true),
+            });
+        }
+        matches!(&envelope.event, Event::Setting { key, .. } if key == "zstd_live")
+    })
+    .await;
+    assert!(received.len() >= 42);
+    assert_zstd_sse_smaller_than_plain(&wire, &url("/events?since=0"), &store).await;
+}
+
+async fn assert_zstd_sse_smaller_than_plain(wire: &reqwest::Client, url: &str, store: &Store) {
+    use futures::StreamExt as _;
+    let compressed = wire
+        .get(url)
         .header("accept-encoding", "zstd")
         .send()
         .await
         .unwrap();
-    assert!(events.headers().get("content-encoding").is_none());
+    assert_eq!(compressed.headers()["content-encoding"], "zstd");
+    let plain = wire.get(url).send().await.unwrap();
+    assert!(plain.headers().get("content-encoding").is_none());
+    let (mut compressed_stream, mut plain_stream) =
+        (compressed.bytes_stream(), plain.bytes_stream());
+    let mut compressed_len = compressed_stream.next().await.unwrap().unwrap().len();
+    let mut plain_len = plain_stream.next().await.unwrap().unwrap().len();
+    store.publish_live(Event::Reset);
+    while let Some(chunk) = compressed_stream.next().await {
+        compressed_len += chunk.unwrap().len();
+    }
+    while let Some(chunk) = plain_stream.next().await {
+        plain_len += chunk.unwrap().len();
+    }
+    assert!(
+        compressed_len * 3 < plain_len,
+        "{compressed_len} zstd SSE bytes for {plain_len} plain"
+    );
 }
 
 const EDITOR_ANSWER_BYTES: usize = 32 * 1024 * 1024;
@@ -1315,6 +1354,117 @@ async fn private_images_are_never_stored_by_shared_caches() {
         directives.contains(&"private") && directives.contains(&"no-store"),
         "a shared cache may keep the user's image: {cache}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
+async fn images_asked_for_at_an_edge_come_back_display_sized() {
+    let (dir, address, store) = forge().await;
+    let invite = invite(&store).await.unwrap();
+    let editor = device(&invite.forge_certificate, address);
+    let paired = editor
+        .http
+        .post(editor.url("/pair"))
+        .json(&PairRequest {
+            code: invite.code,
+            device_name: "display sizes".into(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(paired.status().is_success());
+    let lossless = |width: u32, height: u32| {
+        let pixels = vec![90; usize::try_from(width * height * 3).unwrap()];
+        webp::Encoder::from_rgb(&pixels, width, height)
+            .encode_lossless()
+            .to_vec()
+    };
+    let size = |bytes: &[u8]| {
+        let image = webp::Decoder::new(bytes).decode().expect("a WebP image");
+        (image.width(), image.height())
+    };
+    let blob: artisan_api::BlobRef = editor
+        .http
+        .put(editor.url("/blobs"))
+        .body(lossless(3000, 1500))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let blob_url = editor.url(&format!("/blobs/{}", blob.hash));
+    let fitted = editor
+        .http
+        .get(&blob_url)
+        .query(&[("edge", "700")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fitted.status(), 200);
+    assert_eq!(fitted.headers()["content-type"], "image/webp");
+    assert_eq!(size(&fitted.bytes().await.unwrap()), (768, 384));
+    let original = editor.http.get(&blob_url).send().await.unwrap();
+    assert_eq!(size(&original.bytes().await.unwrap()), (3000, 1500));
+
+    let project_dir = dir.path().join("display-sized-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let small = lossless(200, 100);
+    std::fs::write(project_dir.join("large.webp"), lossless(1600, 3200)).unwrap();
+    std::fs::write(project_dir.join("small.webp"), &small).unwrap();
+    let project = CreateProject {
+        id: ProjectId::new(),
+        path: project_dir.display().to_string(),
+        name: None,
+    };
+    assert!(
+        editor
+            .http
+            .post(editor.url("/projects"))
+            .json(&project)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let thread = CreateThread {
+        id: ThreadId::new(),
+        project_id: project.id,
+        config: EngineConfig::new(EngineId::Claude),
+        title: None,
+        parent_thread_id: None,
+        spawned_by: None,
+    };
+    assert!(
+        editor
+            .http
+            .post(editor.url("/threads"))
+            .json(&thread)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let endpoint = editor.url(&format!("/threads/{}/resource", thread.id));
+    let resource = |path: &'static str, edge: Option<&'static str>| {
+        let mut request = editor.http.get(&endpoint).query(&[("path", path)]);
+        if let Some(edge) = edge {
+            request = request.query(&[("edge", edge)]);
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200, "{path} at {edge:?}");
+            response.bytes().await.unwrap()
+        }
+    };
+    assert_eq!(
+        size(&resource("large.webp", Some("1000")).await),
+        (512, 1024)
+    );
+    assert_eq!(size(&resource("large.webp", None).await), (1600, 3200));
+    assert_eq!(&resource("small.webp", Some("1000")).await[..], &small[..]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2059,4 +2209,212 @@ async fn forge_rolls_back_a_newer_database_and_tells_editors_until_one_dismisses
         .unwrap();
     assert_eq!(dismissed.status(), 204);
     assert_eq!(state().await.database_rollback, None);
+}
+
+fn finished_run(
+    thread_id: &ThreadId,
+    outcome: artisan_api::RunOutcome,
+    session_id: &str,
+    context_used: Option<u64>,
+) -> artisan_api::Run {
+    artisan_api::Run {
+        id: artisan_api::RunId::new(),
+        thread_id: thread_id.clone(),
+        engine: EngineId::Claude,
+        model: Some("claude-opus".into()),
+        config: Some(EngineConfig::new(EngineId::Claude)),
+        input_cutoff: 0,
+        state: artisan_api::RunState::Finished {
+            outcome,
+            error: (outcome == artisan_api::RunOutcome::Failed).then(|| "failed".into()),
+            ended_at: 200,
+        },
+        usage: artisan_api::Usage {
+            context_used,
+            context_window: context_used.map(|_| 200_000),
+            ..artisan_api::Usage::default()
+        },
+        session_id: Some(session_id.into()),
+        seq: 0,
+        started_at: 100,
+        continuation: None,
+    }
+}
+
+async fn get_json<T: serde::de::DeserializeOwned>(editor: &Device, path: &str) -> T {
+    editor
+        .http
+        .get(editor.url(path))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn add_prompt(store: &Store, thread_id: &ThreadId, text: &str) {
+    store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: thread_id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: artisan_api::Status::Done,
+            kind: artisan_api::ItemKind::UserMessage {
+                text: text.into(),
+                images: Vec::new(),
+                steer: false,
+                from_agent: None,
+                sender: None,
+            },
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compact_queries_strip_done_runs_and_unused_run_fields_while_legacy_keeps_them() {
+    use artisan_api::{ItemsPage, RunOutcome, ThreadsPage};
+
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "compact-test").await;
+    let project_dir = tempfile::tempdir().unwrap();
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: project_dir.path().display().to_string(),
+            name: Some("compact".into()),
+        })
+        .await
+        .unwrap();
+    let make_thread = |title: &str| CreateThread {
+        id: ThreadId::new(),
+        project_id: project.id.clone(),
+        config: EngineConfig::new(EngineId::Claude),
+        title: Some(title.into()),
+        parent_thread_id: None,
+        spawned_by: None,
+    };
+    let done_thread = store.create_thread(make_thread("Done")).await.unwrap();
+    let failed_thread = store.create_thread(make_thread("Failed")).await.unwrap();
+    let done_run = store
+        .upsert_run(finished_run(
+            &done_thread.id,
+            RunOutcome::Done,
+            "sess-done",
+            Some(8_000),
+        ))
+        .await
+        .unwrap();
+    add_prompt(&store, &done_thread.id, "first prompt").await;
+    add_prompt(&store, &done_thread.id, "second prompt").await;
+    let failed_run = store
+        .upsert_run(finished_run(
+            &failed_thread.id,
+            RunOutcome::Failed,
+            "sess-failed",
+            None,
+        ))
+        .await
+        .unwrap();
+
+    let compact_state: State = get_json(&editor, "/state?compact=true").await;
+    assert!(!compact_state.runs.iter().any(|run| run.id == done_run.id));
+    let kept = compact_state
+        .runs
+        .iter()
+        .find(|run| run.id == failed_run.id)
+        .expect("active/failed run stays in compact state");
+    assert_eq!((&kept.session_id, &kept.config), (&None, &None));
+    assert!(
+        compact_state
+            .engines
+            .iter()
+            .flat_map(|engine| engine.models.iter())
+            .all(|model| model.evidence.is_empty())
+    );
+
+    let legacy_state: State = get_json(&editor, "/state").await;
+    let legacy_done = legacy_state
+        .runs
+        .iter()
+        .find(|run| run.id == done_run.id)
+        .expect("legacy state still carries done runs");
+    assert_eq!(legacy_done.session_id.as_deref(), Some("sess-done"));
+    assert!(legacy_done.config.is_some());
+
+    let compact_threads: ThreadsPage = get_json(&editor, "/threads?compact=true").await;
+    assert!(!compact_threads.runs.iter().any(|run| run.id == done_run.id));
+    let page_failed = compact_threads
+        .runs
+        .iter()
+        .find(|run| run.id == failed_run.id)
+        .expect("compact threads page keeps non-done runs");
+    assert_eq!(
+        (&page_failed.session_id, &page_failed.config),
+        (&None, &None)
+    );
+
+    let compact_transcript: ItemsPage = get_json(
+        &editor,
+        &format!(
+            "/threads/{}/transcript?compact=true&limit=1",
+            done_thread.id
+        ),
+    )
+    .await;
+    assert!(compact_transcript.more);
+    let transcript_run = compact_transcript
+        .runs
+        .iter()
+        .find(|run| run.id == done_run.id)
+        .expect("opening a thread supplies its latest done run");
+    assert_eq!(
+        (&transcript_run.session_id, &transcript_run.config),
+        (&None, &None)
+    );
+    assert_eq!(transcript_run.usage.context_used, Some(8_000));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compact_state_omits_commands_and_commands_route_supplies_them_on_demand() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "commands-test").await;
+
+    let legacy: State = get_json(&editor, "/state").await;
+    let legacy_claude = legacy
+        .engines
+        .iter()
+        .find(|status| status.engine == EngineId::Claude)
+        .expect("Claude is listed");
+    assert!(
+        !legacy_claude.commands.is_empty(),
+        "legacy /state keeps built-in slash commands"
+    );
+    assert!(!legacy_claude.partial_commands);
+
+    let compact: State = get_json(&editor, "/state?compact=true").await;
+    let compact_claude = compact
+        .engines
+        .iter()
+        .find(|status| status.engine == EngineId::Claude)
+        .expect("Claude is listed in compact state");
+    assert!(compact_claude.commands.is_empty());
+    assert!(compact_claude.partial_commands);
+
+    let commands: Vec<artisan_api::SlashCommand> =
+        get_json(&editor, "/engines/claude/commands").await;
+    assert_eq!(commands.as_slice(), legacy_claude.commands.as_ref());
+
+    let compact_engines: Vec<artisan_api::EngineStatus> =
+        get_json(&editor, "/engines?compact=true").await;
+    let engines_claude = compact_engines
+        .iter()
+        .find(|status| status.engine == EngineId::Claude)
+        .expect("Claude is listed in /engines?compact=true");
+    assert!(!engines_claude.partial_models);
+    assert!(engines_claude.commands.is_empty());
+    assert!(engines_claude.partial_commands);
 }

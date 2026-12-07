@@ -16,8 +16,12 @@ mod delivery;
 mod editor_settings;
 #[path = "core/host.rs"]
 mod host;
+#[path = "core/host/wsl.rs"]
+mod host_wsl;
 #[path = "core/hosts.rs"]
 mod hosts;
+#[path = "core/host/images.rs"]
+mod images;
 #[path = "core/host/inspector_outline.rs"]
 mod inspector_outline;
 #[path = "core/mcp_sign_in.rs"]
@@ -46,6 +50,8 @@ mod sending;
 mod settings;
 #[path = "core/settings_writer.rs"]
 mod settings_writer;
+#[path = "core/host/snapshot.rs"]
+mod snapshot;
 #[path = "core/store.rs"]
 mod store;
 #[path = "core/hosts/wsl.rs"]

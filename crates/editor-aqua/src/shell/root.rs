@@ -52,6 +52,7 @@ enum ConversationAction {
     RetryControls(crate::conversation::presentation::PresentationScope),
     RetryThread(crate::conversation::presentation::PresentationScope),
     RetryLoad(crate::conversation::presentation::PresentationScope),
+    StartNewThread(crate::conversation::presentation::PresentationScope),
     Blob(
         crate::conversation::presentation::PresentationScope,
         artisan_api::ItemId,
@@ -137,8 +138,9 @@ pub struct RootViews {
     ui_now: aqua::Instant,
     sign_in_dirty: bool,
     work_clock: Option<std::time::Instant>,
+    cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
     context_reading: Option<crate::shell::context_meter::ContextReading>,
-    connection: crate::shell::connection::ConnectionPresenter,
+    lost: crate::shell::lost::LostScreen,
     thread_loading: crate::shell::connection::WordmarkLoader,
     thread_landing: crate::shell::connection::WordmarkLoader,
     pending_stall: PendingStall,

@@ -116,6 +116,7 @@ pub(crate) struct ClaudeDecoder {
     replays: VecDeque<Replay>,
     title: Title,
     usage: Usage,
+    session_cost_usd: f64,
     limit_reached: Option<LimitReached>,
     result: TurnResult,
     turn: MainTurn,
@@ -557,6 +558,15 @@ impl ClaudeDecoder {
         }
     }
 
+    pub(crate) fn start_next_run(&mut self) {
+        self.said_since_work.clear();
+        self.usage = Usage {
+            context_used: self.usage.context_used,
+            context_window: self.usage.context_window,
+            ..Usage::default()
+        };
+    }
+
     pub(crate) fn start_compaction(&mut self) -> Option<EngineEvent> {
         if self.compacting.is_some() {
             return None;
@@ -901,6 +911,9 @@ impl ClaudeDecoder {
                     self.streamed.insert(id.to_owned());
                     self.current = Some(id.to_owned());
                 }
+                if let Some(ttl) = cache_ttl_seconds(&event["message"]["usage"]) {
+                    self.usage.cache_ttl_seconds = Some(ttl);
+                }
                 if let MainTurn::Active { refusal } = &mut self.turn
                     && let Refusal::Rerouting { fallback, .. } = refusal
                     && str_at(&event["message"], "model") == Some(fallback.as_str())
@@ -1026,6 +1039,8 @@ impl ClaudeDecoder {
         let streamed = self.streamed.contains(&id);
         if let Some(parent) = &parent {
             self.agent_context(parent, message, out);
+        } else if let Some(ttl) = cache_ttl_seconds(&message["usage"]) {
+            self.usage.cache_ttl_seconds = Some(ttl);
         }
         for block in message["content"].as_array().into_iter().flatten() {
             let entry = self.messages.entry(id.clone()).or_insert_with(|| Message {
@@ -1280,6 +1295,12 @@ impl ClaudeDecoder {
         });
     }
 
+    fn note_cache_ttl(&mut self, usage: &Value) {
+        if self.usage.cache_ttl_seconds.is_none() {
+            self.usage.cache_ttl_seconds = cache_ttl_seconds(usage);
+        }
+    }
+
     fn result(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {
         self.tools_interrupted = false;
         let refused = match std::mem::take(&mut self.turn) {
@@ -1299,8 +1320,11 @@ impl ClaudeDecoder {
         self.usage.cache_read += count("cache_read_input_tokens");
         self.usage.cache_write =
             Some(self.usage.cache_write.unwrap_or_default() + count("cache_creation_input_tokens"));
-        if let Some(cost) = frame["total_cost_usd"].as_f64() {
-            self.usage.cost_usd = Some(self.usage.cost_usd.unwrap_or_default() + cost);
+        self.note_cache_ttl(usage);
+        if let Some(session_cost) = frame["total_cost_usd"].as_f64() {
+            let turn_cost = (session_cost - self.session_cost_usd).max(0.0);
+            self.session_cost_usd = session_cost;
+            self.usage.cost_usd = Some(self.usage.cost_usd.unwrap_or_default() + turn_cost);
         }
         if let Some(window) = frame["modelUsage"].as_object().and_then(|models| {
             models
@@ -1760,6 +1784,27 @@ fn error_item(key: String, kind: ErrorKind, message: String, retryable: bool) ->
             retryable,
         },
     }
+}
+
+fn cache_ttl_seconds(usage: &Value) -> Option<u64> {
+    const FIVE_MINUTES_SECONDS: u64 = 300;
+    const ONE_HOUR_SECONDS: u64 = 3_600;
+    let creation = usage.get("cache_creation")?;
+    if creation
+        .get("ephemeral_1h_input_tokens")
+        .and_then(Value::as_u64)
+        .is_some_and(|tokens| tokens > 0)
+    {
+        return Some(ONE_HOUR_SECONDS);
+    }
+    if creation
+        .get("ephemeral_5m_input_tokens")
+        .and_then(Value::as_u64)
+        .is_some_and(|tokens| tokens > 0)
+    {
+        return Some(FIVE_MINUTES_SECONDS);
+    }
+    None
 }
 
 pub(super) fn str_at<'a>(value: &'a Value, field: &str) -> Option<&'a str> {

@@ -83,6 +83,10 @@ impl HeldRequest {
         );
     }
 
+    pub fn wait_abandoned(self, what: &str, limit: Duration) {
+        crate::wait::wait_until(what, limit, || self.reply.is_closed());
+    }
+
     fn send(self, response: Response) {
         match self.reply.send(response) {
             Ok(()) | Err(_) => {}
@@ -231,6 +235,7 @@ pub fn empty_state() -> State {
         runs: Vec::new(),
         settings: serde_json::Map::new(),
         engines: Vec::new(),
+        engines_revision: None,
         waiting: Vec::new(),
         turn_holders: Vec::new(),
         account: None,
@@ -239,6 +244,7 @@ pub fn empty_state() -> State {
             address: "127.0.0.1:47901".into(),
             paired: Vec::new(),
         }),
+        browsers_revision: None,
     }
 }
 

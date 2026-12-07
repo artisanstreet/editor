@@ -186,6 +186,11 @@ impl ComposerOwner {
                     composer.picker.menu = None;
                 } else {
                     composer.open_picker(super::super::picker::Menu::Model, host);
+                    let host_id = host.id.clone();
+                    let instance = host.instance();
+                    if let Some(host) = core.host_mut_if_instance(&host_id, instance) {
+                        host.load_engine_models();
+                    }
                 }
             }
             ComposerAction::ClosePicker => {

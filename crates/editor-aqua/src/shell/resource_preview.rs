@@ -223,7 +223,16 @@ impl ResourcePreview {
         let sender = delivery.sender();
         let request = tokio_util::task::AbortOnDropHandle::new(
             crate::core::runtime::runtime().spawn(async move {
-                let result = match client.resource(&thread, &fetch_path, false, None).await {
+                let result = match client
+                    .resource(
+                        &thread,
+                        &fetch_path,
+                        false,
+                        None,
+                        artisan_api::ImageSize::Original,
+                    )
+                    .await
+                {
                     Ok(bytes) => String::from_utf8(bytes)
                         .map(|text| PreviewText::new(text, target_line))
                         .map_err(|source| PreviewError::NotText {

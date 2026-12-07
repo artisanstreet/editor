@@ -1,6 +1,6 @@
 use super::{HostCompletion, HostData, HostMessage};
 use aqua::images::{ImageAssets, ImageHandle, ImageStatus, WeakImageHandle};
-use artisan_api::BlobHash;
+use artisan_api::{BlobHash, Edge, ImageSize};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -36,10 +36,43 @@ impl Retained {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BlobRequest {
+    hash: BlobHash,
+    size: ImageSize,
+}
+
+type Shown = (BlobHash, Edge);
+
+enum OriginalStage {
+    Fetching { _task: AbortOnDropHandle<()> },
+    Decoding { _task: AbortOnDropHandle<()> },
+    Settled(Result<Arc<ImageHandle>, Arc<str>>),
+}
+
+struct Original {
+    hash: BlobHash,
+    generation: u64,
+    stage: OriginalStage,
+}
+
+impl Original {
+    fn awaits(&self, request: &BlobRequest, generation: u64, decoding: bool) -> bool {
+        self.hash == request.hash
+            && self.generation == generation
+            && match self.stage {
+                OriginalStage::Fetching { .. } => !decoding,
+                OriginalStage::Decoding { .. } => decoding,
+                OriginalStage::Settled(_) => false,
+            }
+    }
+}
+
 #[derive(Default)]
 struct ImageValues {
-    kept: HashMap<BlobHash, BlobImage>,
-    retained: HashMap<BlobHash, Retained>,
+    kept: HashMap<Shown, BlobImage>,
+    retained: HashMap<Shown, Retained>,
+    original: Option<Original>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,25 +80,62 @@ pub struct BlobImages {
     values: Weak<RefCell<ImageValues>>,
 }
 impl BlobImages {
-    pub fn lookup(&self, hash: &BlobHash) -> Option<BlobImage> {
-        self.values.upgrade()?.borrow().lookup(hash)
+    pub fn lookup(&self, hash: &BlobHash, edge: Edge) -> Option<BlobImage> {
+        self.values
+            .upgrade()?
+            .borrow()
+            .lookup(&(hash.clone(), edge))
+    }
+    pub fn take_original(&self, hash: &BlobHash) -> Option<BlobImage> {
+        let values = self.values.upgrade()?;
+        let mut values = values.borrow_mut();
+        match &values.original {
+            Some(original) if original.hash != *hash => None,
+            None => None,
+            Some(Original {
+                stage: OriginalStage::Fetching { .. } | OriginalStage::Decoding { .. },
+                ..
+            }) => Some(BlobImage::Loading),
+            Some(Original {
+                stage: OriginalStage::Settled(_),
+                ..
+            }) => match values.original.take().map(|original| original.stage) {
+                Some(OriginalStage::Settled(Ok(image))) => Some(BlobImage::Ready(image)),
+                Some(OriginalStage::Settled(Err(error))) => Some(BlobImage::Failed(error)),
+                Some(OriginalStage::Fetching { .. } | OriginalStage::Decoding { .. }) | None => {
+                    unreachable!("invariant: the original of blob {hash} was settled")
+                }
+            },
+        }
+    }
+    pub fn release_original(&self, hash: &BlobHash) {
+        if let Some(values) = self.values.upgrade() {
+            let mut values = values.borrow_mut();
+            if values
+                .original
+                .as_ref()
+                .is_some_and(|original| original.hash == *hash)
+            {
+                values.original = None;
+            }
+        }
     }
 }
 impl ImageValues {
-    fn lookup(&self, hash: &BlobHash) -> Option<BlobImage> {
+    fn lookup(&self, shown: &Shown) -> Option<BlobImage> {
         self.kept
-            .get(hash)
+            .get(shown)
             .cloned()
-            .or_else(|| self.retained.get(hash).and_then(Retained::upgrade))
+            .or_else(|| self.retained.get(shown).and_then(Retained::upgrade))
     }
 }
 
 #[derive(Default)]
 pub(super) struct ImageCache {
     values: Rc<RefCell<ImageValues>>,
-    loads: HashMap<BlobHash, (u64, AbortOnDropHandle<()>)>,
-    decoding: HashMap<BlobHash, (u64, AbortOnDropHandle<()>)>,
-    order: VecDeque<BlobHash>,
+    loads: HashMap<BlobRequest, (u64, AbortOnDropHandle<()>)>,
+    decoding: HashMap<BlobRequest, (u64, AbortOnDropHandle<()>)>,
+    order: VecDeque<Shown>,
     generation: u64,
     assets: Option<ImageAssets>,
 }
@@ -74,100 +144,134 @@ impl HostData {
     pub(crate) fn set_image_assets(&mut self, assets: ImageAssets) {
         self.images.assets = Some(assets);
     }
-    pub fn image(&self, hash: &BlobHash) -> Option<BlobImage> {
-        self.images.values.borrow().lookup(hash)
+    pub fn image(&self, hash: &BlobHash, edge: Edge) -> Option<BlobImage> {
+        self.images.values.borrow().lookup(&(hash.clone(), edge))
     }
     pub fn blob_images(&self) -> BlobImages {
         BlobImages {
             values: Rc::downgrade(&self.images.values),
         }
     }
-    pub fn load_image(&mut self, hash: BlobHash, retry: bool) {
+    pub fn load_image(&mut self, hash: BlobHash, edge: Edge, retry: bool) {
+        let shown = (hash, edge);
         let mut values = self.images.values.borrow_mut();
         values.retained.retain(|_, result| result.alive());
-        if retry && matches!(values.lookup(&hash), Some(BlobImage::Failed(_))) {
-            values.retained.remove(&hash);
-            values.kept.remove(&hash);
-            self.images.order.retain(|old| old != &hash);
+        if retry && matches!(values.lookup(&shown), Some(BlobImage::Failed(_))) {
+            values.retained.remove(&shown);
+            values.kept.remove(&shown);
+            self.images.order.retain(|old| old != &shown);
         }
-        if matches!(values.kept.get(&hash), Some(BlobImage::Ready(_))) {
-            self.images.order.retain(|old| old != &hash);
-            self.images.order.push_back(hash);
+        if matches!(values.kept.get(&shown), Some(BlobImage::Ready(_))) {
+            self.images.order.retain(|old| old != &shown);
+            self.images.order.push_back(shown);
             return;
         }
-        if values.kept.contains_key(&hash)
+        if values.kept.contains_key(&shown)
             || values
                 .retained
-                .get(&hash)
+                .get(&shown)
                 .and_then(Retained::upgrade)
                 .is_some()
             || self.images.loads.len() + self.images.decoding.len() >= 4
         {
             return;
         }
-        values.kept.insert(hash.clone(), BlobImage::Loading);
+        values.kept.insert(shown.clone(), BlobImage::Loading);
         drop(values);
+        let (hash, edge) = shown;
+        let request = BlobRequest {
+            hash,
+            size: ImageSize::Fit(edge),
+        };
+        let fetch = self.fetch_image(&request);
+        self.images.loads.insert(request, fetch);
+    }
+    pub fn load_original(&mut self, hash: BlobHash) {
+        let (generation, task) = self.fetch_image(&BlobRequest {
+            hash: hash.clone(),
+            size: ImageSize::Original,
+        });
+        self.images.values.borrow_mut().original = Some(Original {
+            hash,
+            generation,
+            stage: OriginalStage::Fetching { _task: task },
+        });
+    }
+    fn fetch_image(&mut self, request: &BlobRequest) -> (u64, AbortOnDropHandle<()>) {
         self.images.generation = self.images.generation.wrapping_add(1);
         let generation = self.images.generation;
         let client = self.client.clone();
         let sender = self.delivery.sender().map(HostMessage::completion);
-        let key = hash.clone();
-        let task_hash = hash.clone();
+        let key = request.clone();
         let task = crate::core::runtime::runtime().spawn(async move {
-            let result = client.blob(&task_hash).await;
+            let result = client.blob(&key.hash, key.size).await;
             sender
                 .offer(HostCompletion::Image(key, generation, result))
                 .await;
         });
-        self.images
-            .loads
-            .insert(hash, (generation, AbortOnDropHandle::new(task)));
+        (generation, AbortOnDropHandle::new(task))
+    }
+    fn awaited(&self, request: &BlobRequest, generation: u64, decoding: bool) -> bool {
+        match request.size {
+            ImageSize::Fit(_) => {
+                let tasks = if decoding {
+                    &self.images.decoding
+                } else {
+                    &self.images.loads
+                };
+                tasks
+                    .get(request)
+                    .is_some_and(|(current, _)| *current == generation)
+            }
+            ImageSize::Original => self
+                .images
+                .values
+                .borrow()
+                .original
+                .as_ref()
+                .is_some_and(|original| original.awaits(request, generation, decoding)),
+        }
     }
     pub(super) fn finish_image_download(
         &mut self,
-        hash: BlobHash,
+        request: BlobRequest,
         generation: u64,
         result: Result<Vec<u8>, crate::core::client::CallError>,
     ) -> bool {
-        if self
-            .images
-            .loads
-            .get(&hash)
-            .is_none_or(|(current, _)| *current != generation)
-        {
+        if !self.awaited(&request, generation, false) {
             return false;
         }
-        self.images.loads.remove(&hash);
+        self.images.loads.remove(&request);
         match (result, self.images.assets.as_ref()) {
             (Ok(bytes), Some(_)) if bytes.len() > artisan_api::TUNNEL_BODY_MAX_BYTES => {
-                self.finish_image(hash, Err(DECODE_FAILURE.into()));
+                self.finish_image(request, Err(DECODE_FAILURE.into()));
                 true
             }
             (Ok(bytes), Some(assets)) => match assets.decode_preview(Arc::<[u8]>::from(bytes)) {
                 Ok(handle) => {
                     let assets = assets.clone();
-                    self.watch_decode(hash, generation, &assets, handle);
+                    self.watch_decode(request, generation, &assets, handle);
                     false
                 }
                 Err(error) => {
-                    tracing::debug!(host = %self.id, image = %hash, %error, "couldn't start decoding an image");
-                    self.finish_image(hash, Err(DECODE_FAILURE.into()));
+                    tracing::debug!(host = %self.id, image = %request.hash, %error, "couldn't start decoding an image");
+                    self.finish_image(request, Err(DECODE_FAILURE.into()));
                     true
                 }
             },
             (Ok(_), None) => {
-                self.finish_image(hash, Err("This Editor can't decode images.".into()));
+                self.finish_image(request, Err("This Editor can't decode images.".into()));
                 true
             }
             (Err(error), _) => {
-                self.finish_image(hash, Err(::diagnostics::chain(&error)));
+                self.finish_image(request, Err(::diagnostics::chain(&error)));
                 true
             }
         }
     }
     fn watch_decode(
         &mut self,
-        hash: BlobHash,
+        request: BlobRequest,
         generation: u64,
         assets: &ImageAssets,
         handle: ImageHandle,
@@ -176,7 +280,7 @@ impl HostData {
         let signal = Arc::clone(&notify);
         let subscription = assets.subscribe(Arc::new(move || signal.notify_one()));
         let sender = self.delivery.sender().map(HostMessage::completion);
-        let task_hash = hash.clone();
+        let key = request.clone();
         let task = crate::core::runtime::runtime().spawn(async move {
             let _subscription = subscription;
             let result = loop {
@@ -184,49 +288,65 @@ impl HostData {
                     ImageStatus::Pending => notify.notified().await,
                     ImageStatus::Ready { .. } => break Ok(Arc::new(handle)),
                     ImageStatus::Failed(error) => {
-                        tracing::debug!(image = %task_hash, %error, "couldn't decode an image");
+                        tracing::debug!(image = %key.hash, %error, "couldn't decode an image");
                         break Err(DECODE_FAILURE.to_owned());
                     }
                     ImageStatus::Cancelled => break Err(DECODE_FAILURE.to_owned()),
                 }
             };
             sender
-                .offer(HostCompletion::DecodedImage(task_hash, generation, result))
+                .offer(HostCompletion::DecodedImage(key, generation, result))
                 .await;
         });
-        self.images
-            .decoding
-            .insert(hash, (generation, AbortOnDropHandle::new(task)));
+        let task = AbortOnDropHandle::new(task);
+        match request.size {
+            ImageSize::Fit(_) => {
+                self.images.decoding.insert(request, (generation, task));
+            }
+            ImageSize::Original => {
+                let mut values = self.images.values.borrow_mut();
+                let original = values
+                    .original
+                    .as_mut()
+                    .expect("invariant: the viewer's original is still wanted while it decodes");
+                original.stage = OriginalStage::Decoding { _task: task };
+            }
+        }
     }
     pub(super) fn finish_decoded_image(
         &mut self,
-        hash: BlobHash,
+        request: BlobRequest,
         generation: u64,
         result: Result<Arc<ImageHandle>, String>,
     ) -> bool {
-        if self
-            .images
-            .decoding
-            .get(&hash)
-            .is_none_or(|(current, _)| *current != generation)
-        {
+        if !self.awaited(&request, generation, true) {
             return false;
         }
-        self.images.decoding.remove(&hash);
-        self.finish_image(hash, result);
+        self.images.decoding.remove(&request);
+        self.finish_image(request, result);
         true
     }
-    fn finish_image(&mut self, hash: BlobHash, result: Result<Arc<ImageHandle>, String>) {
+    fn finish_image(&mut self, request: BlobRequest, result: Result<Arc<ImageHandle>, String>) {
         let mut values = self.images.values.borrow_mut();
-        values.retained.remove(&hash);
-        values.kept.insert(
-            hash.clone(),
-            match result {
-                Ok(image) => BlobImage::Ready(image),
-                Err(error) => BlobImage::Failed(error.into()),
-            },
-        );
-        self.images.order.push_back(hash);
+        let edge = match request.size {
+            ImageSize::Fit(edge) => edge,
+            ImageSize::Original => {
+                let original = values
+                    .original
+                    .as_mut()
+                    .expect("invariant: the viewer's original is still wanted when it settles");
+                original.stage = OriginalStage::Settled(result.map_err(Arc::from));
+                return;
+            }
+        };
+        let image = match result {
+            Ok(image) => BlobImage::Ready(image),
+            Err(error) => BlobImage::Failed(error.into()),
+        };
+        let shown = (request.hash, edge);
+        values.retained.remove(&shown);
+        values.kept.insert(shown.clone(), image);
+        self.images.order.push_back(shown);
         while values.kept.len() > 32
             || values
                 .kept

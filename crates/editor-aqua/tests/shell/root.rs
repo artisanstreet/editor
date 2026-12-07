@@ -510,6 +510,107 @@ fn ctrl_alt_b_swaps_the_overview_for_the_full_inspector() {
 }
 
 #[test]
+fn the_context_meter_respects_the_configured_compaction_window() {
+    use artisan_api::{EngineConfig, EngineId, ProjectId, Run, RunId, RunState, Thread, Usage};
+
+    const OPUS: &str = "claude-opus-5-5";
+    const SONNET: &str = "claude-sonnet-5-5";
+    const CONFIGURED: Option<&str> = Some("context_window");
+
+    let mut opened = ThreadShell::open("context-host", "context-thread", Motion::Reduced);
+    opened.workspace().conversation_mut().landing = None;
+    let window = wide(&mut opened, 1800.0);
+    let ThreadShell {
+        mut shell,
+        mut resources,
+        host,
+        thread,
+        ..
+    } = opened;
+    let mut root = RootViews::default();
+    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
+    resources.ui.mount(|_| element).unwrap();
+
+    for (option, saved_model, config_in_run, reported, expected) in [
+        (CONFIGURED, OPUS, false, Some(1_000_000), 80.0),
+        (
+            Some("compaction_window"),
+            OPUS,
+            false,
+            Some(1_000_000),
+            80.0,
+        ),
+        (CONFIGURED, OPUS, false, None, 80.0),
+        (CONFIGURED, OPUS, false, Some(400_000), 100.0),
+        (None, OPUS, false, Some(1_000_000), 40.0),
+        (CONFIGURED, SONNET, false, Some(1_000_000), 40.0),
+        (CONFIGURED, SONNET, true, Some(1_000_000), 80.0),
+    ] {
+        let mut config = EngineConfig::new(EngineId::Claude);
+        config.model = Some(OPUS.into());
+        config
+            .options
+            .extend(option.map(|key| (key.into(), 500_000.into())));
+        let mut saved_config = config.clone();
+        saved_config.model = Some(saved_model.into());
+
+        let host = shell.core.host_mut(&host.id).unwrap();
+        host.threads.insert(
+            thread.clone(),
+            Thread {
+                id: thread.clone(),
+                project_id: ProjectId("context-project".into()),
+                title: None,
+                config: saved_config,
+                activity_seq: 1,
+                activity_at: 0,
+                read_seq: 1,
+                marked_unread: false,
+                settled_seq: 0,
+                seq: 1,
+                created_at: 0,
+                updated_at: 0,
+                archived: false,
+                parent_thread_id: None,
+                spawned_by: None,
+                parked_until: None,
+            },
+        );
+        host.runs.insert(
+            thread.clone(),
+            Run {
+                config: config_in_run.then_some(config),
+                id: RunId("context-run".into()),
+                thread_id: thread.clone(),
+                engine: EngineId::Claude,
+                model: Some(OPUS.into()),
+                input_cutoff: 0,
+                state: RunState::Running,
+                usage: Usage {
+                    context_used: Some(400_000),
+                    context_window: reported,
+                    ..Usage::default()
+                },
+                session_id: None,
+                seq: 1,
+                started_at: 0,
+                continuation: None,
+            },
+        );
+        rebuild(&mut root, &mut shell, &mut resources.ui, &window);
+        let meter = resources
+            .ui
+            .tree()
+            .emit_semantics()
+            .into_iter()
+            .filter(|node| node.role == aqua_core::Role::ProgressIndicator)
+            .find_map(|node| node.numeric_range)
+            .expect("the overview shows the numeric thread context meter");
+        test_support::assert_near!(meter.value, expected);
+    }
+}
+
+#[test]
 fn the_overview_shows_as_soon_as_the_chat_keeps_its_full_reading_column() {
     struct Measured {
         overview: bool,
@@ -697,5 +798,190 @@ fn a_wheel_notch_on_the_transcript_glides_by_the_frame_clock() {
     assert!(
         !root.glide_active(),
         "a second of frames after the notch the glide has come to rest"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario from warm thread through expiry to the new thread"
+)]
+fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project() {
+    use artisan_api::{
+        EngineConfig, EngineId, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
+    };
+    use editor_aqua::shell::cache_banner::NEW_THREAD_BUTTON_KEY;
+    use editor_aqua::shell::refresh::Refresh;
+    use std::time::Duration;
+    use test_support::editor::ui::{click, painted_texts};
+
+    enum Drive {
+        Wake,
+        Animate,
+    }
+
+    struct Driver<'a> {
+        root: &'a mut RootViews,
+        shell: &'a mut editor_aqua::shell::host::Shell,
+        ui: &'a mut aqua::UiApp,
+        mode: Drive,
+        changed: bool,
+    }
+
+    impl aqua::Application for Driver<'_> {
+        fn on_window_event(
+            &mut self,
+            _: &mut aqua::AppCtx<'_>,
+            _: aqua::prelude::AquaWindowId,
+            _: &aqua::prelude::WindowEvent,
+        ) {
+        }
+
+        fn on_input(
+            &mut self,
+            _: &mut aqua::AppCtx<'_>,
+            _: aqua::prelude::AquaWindowId,
+            _: &aqua::prelude::InputEvent,
+        ) {
+        }
+
+        fn build_scene(
+            &mut self,
+            _: &aqua::prelude::ObservedWindowState,
+            _: aqua::Instant,
+        ) -> Option<aqua::Instant> {
+            None
+        }
+
+        fn on_wake(&mut self, ctx: &mut aqua::AppCtx<'_>, id: aqua::prelude::AquaWindowId) {
+            self.changed = match self.mode {
+                Drive::Wake => self.root.wake(self.shell, self.ui, ctx, id),
+                Drive::Animate => self.root.animate(self.shell, self.ui, ctx, id),
+            };
+        }
+    }
+
+    let started_at = 1_700_000_000_000;
+    let clock = ManualClock::starting_at(started_at);
+    let mut opened =
+        ThreadShell::open_at("cache-host", "cache-thread", Motion::Reduced, clock.clock());
+    opened.workspace().conversation_mut().landing = None;
+    let host_id = opened.host.id.clone();
+    let project = ProjectId("cache-project".into());
+    let host = opened.shell.core.host_mut(&host_id).unwrap();
+    host.threads.insert(
+        opened.thread.clone(),
+        Thread {
+            id: opened.thread.clone(),
+            project_id: project.clone(),
+            title: Some("Overnight thread".into()),
+            config: EngineConfig::new(EngineId::Claude),
+            activity_seq: 1,
+            activity_at: started_at,
+            read_seq: 1,
+            marked_unread: false,
+            settled_seq: 1,
+            seq: 1,
+            created_at: started_at - 10_000,
+            updated_at: started_at,
+            archived: false,
+            parent_thread_id: None,
+            spawned_by: None,
+            parked_until: None,
+        },
+    );
+    host.runs.insert(
+        opened.thread.clone(),
+        Run {
+            config: None,
+            id: RunId("cache-run".into()),
+            thread_id: opened.thread.clone(),
+            engine: EngineId::Claude,
+            model: Some("claude-opus-5-5".into()),
+            input_cutoff: 0,
+            state: RunState::Finished {
+                outcome: RunOutcome::Done,
+                error: None,
+                ended_at: started_at,
+            },
+            usage: Usage {
+                context_used: Some(226_884),
+                context_window: Some(1_000_000),
+                cache_ttl_seconds: Some(300),
+                ..Usage::default()
+            },
+            session_id: Some("session-1".into()),
+            seq: 1,
+            started_at: started_at - 10_000,
+            continuation: None,
+        },
+    );
+    let window = opened.window("cache");
+    let ThreadShell {
+        mut shell,
+        mut resources,
+        ..
+    } = opened;
+    let mut root = RootViews::default();
+    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
+    resources.ui.mount(|_| element).unwrap();
+    resources.ui.build_frame().unwrap();
+    assert!(
+        !painted_texts(&resources.ui)
+            .iter()
+            .any(|text| text.contains("not cached")),
+        "warm threads must not show the uncached banner"
+    );
+
+    let mut runtime = headless(window.clone());
+    let mut driver = Driver {
+        root: &mut root,
+        shell: &mut shell,
+        ui: &mut resources.ui,
+        mode: Drive::Wake,
+        changed: false,
+    };
+    runtime.dispatch_wake(&mut driver, window_id());
+    assert!(!driver.changed, "arming a warm watch must not rebuild");
+
+    clock.advance(Duration::from_secs(300));
+    driver.mode = Drive::Animate;
+    runtime.dispatch_wake(&mut driver, window_id());
+    assert!(driver.changed, "crossing cache TTL must trigger a rebuild");
+    assert_eq!(
+        driver.root.take_invalidation().refresh(),
+        Refresh::Workspace
+    );
+
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
+    let texts = painted_texts(&resources.ui);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Artisan Editor has determined this thread is not cached"),
+        "expected uncached headline in {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| {
+            text == "Sending another message to this thread will cost you 227K tokens. Start a new thread instead."
+        }),
+        "expected uncached body in {texts:?}"
+    );
+
+    click(&mut resources.ui, NEW_THREAD_BUTTON_KEY);
+    let mut driver = Driver {
+        root: &mut root,
+        shell: &mut shell,
+        ui: &mut resources.ui,
+        mode: Drive::Wake,
+        changed: false,
+    };
+    runtime.dispatch_wake(&mut driver, window_id());
+    assert_eq!(
+        shell.core.screen(),
+        &Screen::NewThread {
+            host: host_id,
+            project: Some(project),
+        }
     );
 }

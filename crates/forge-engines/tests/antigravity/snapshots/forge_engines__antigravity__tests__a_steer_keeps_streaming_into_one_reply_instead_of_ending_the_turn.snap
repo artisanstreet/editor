@@ -93,6 +93,7 @@ expression: "replay(\"steer\", Permissions::Auto)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: None,
                 context_used: Some(
                     0,
                 ),
@@ -138,6 +139,7 @@ expression: "replay(\"steer\", Permissions::Auto)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: None,
                 context_used: Some(
                     8997,
                 ),
@@ -165,6 +167,7 @@ expression: "replay(\"steer\", Permissions::Auto)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: None,
                 context_used: Some(
                     9338,
                 ),
@@ -192,6 +195,7 @@ expression: "replay(\"steer\", Permissions::Auto)"
                 reasoning: 0,
                 cache_read: 0,
                 cache_write: None,
+                cache_ttl_seconds: None,
                 context_used: Some(
                     9415,
                 ),
@@ -225,6 +229,7 @@ expression: "replay(\"steer\", Permissions::Auto)"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     9415,
                 ),

@@ -15,13 +15,15 @@ pub use settings::{
     DEFAULT_ENGINE_CONFIG_KEY, HostSettingError, HostSettings, HostSwitch, MCP_SERVERS_KEY,
     McpServersError, Restaged, Staging,
 };
+mod snapshot;
 pub mod stopping;
 mod wsl;
 pub use database_rollback::RollbackNotice;
 pub use overlay::{EditReport, EditThreadError, PostGate, ThreadEdit};
 pub use pages::{LoadThreadError, ThreadPage, ThreadPageDirection, ThreadUnavailable};
 pub use sending::{HandBack, LocalSend, NewThread, SendAttempt, SendReceipt, SendSettlement};
-pub use wsl::WslStatus;
+pub use snapshot::ThreadSnapshot;
+pub use wsl::{Outage, WslMachine, WslRecovery, WslStatus};
 
 use crate::core::{
     ForgeClient,
@@ -144,6 +146,7 @@ pub enum HostEvent {
         id: String,
         call: artisan_api::EditorCall,
     },
+    Snapshot(Arc<ThreadSnapshot>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -229,7 +232,7 @@ pub(super) enum HostCompletion {
     SendSettled(SendAttempt, SendSettlement),
     SettingReleased(String, StageId),
     DecodedImage(
-        artisan_api::BlobHash,
+        images::BlobRequest,
         u64,
         Result<Arc<aqua::images::ImageHandle>, String>,
     ),
@@ -239,7 +242,7 @@ pub(super) enum HostCompletion {
         Result<Option<artisan_api::BlobHash>, crate::core::client::CallError>,
     ),
     Image(
-        artisan_api::BlobHash,
+        images::BlobRequest,
         u64,
         Result<Vec<u8>, crate::core::client::CallError>,
     ),
@@ -252,9 +255,9 @@ pub(super) enum HostCompletion {
     WslProbe(
         u64,
         wsl::WslTarget,
-        Result<Vec<crate::core::hosts::WslDistro>, crate::core::hosts::WslStateError>,
+        Result<crate::core::hosts::WslProbe, crate::core::hosts::WslStateError>,
     ),
-    WslStarted(String, Result<(), crate::core::hosts::StartWslForgeError>),
+    WslStarted(String, Result<(), crate::core::hosts::RecoverWslError>),
     RollbackDismissed(Result<(), crate::core::client::CallError>),
     ThreadPage {
         archived: bool,
@@ -286,6 +289,15 @@ pub(super) enum HostCompletion {
     Catalog(
         u64,
         Result<Vec<artisan_api::CatalogSkill>, crate::core::client::CallError>,
+    ),
+    EngineModels(
+        u64,
+        Result<Vec<EngineStatus>, crate::core::client::CallError>,
+    ),
+    EngineCommands(
+        EngineId,
+        u64,
+        Result<Vec<artisan_api::SlashCommand>, crate::core::client::CallError>,
     ),
     Repository(
         ProjectId,
@@ -352,6 +364,7 @@ pub struct HostData {
     pub client: ForgeClient,
     pub status: ConnectionStatus,
     pub forge_version: Option<String>,
+    cached_snapshot: bool,
     rollback_notice: RollbackNotice,
     pub projects: BTreeMap<ProjectId, Project>,
     pub threads: HashMap<ThreadId, Thread>,
@@ -359,6 +372,9 @@ pub struct HostData {
     stopping: HashMap<ThreadId, stopping::Stopping>,
     pub settings: HostSettings,
     pub engines: BTreeMap<EngineId, EngineStatus>,
+    engine_models_load: Option<(u64, AbortOnDropHandle<()>)>,
+    engine_commands_reads: HashMap<EngineId, (u64, AbortOnDropHandle<()>)>,
+    engine_load_generation: u64,
     browsers: browsers::BrowserPanel,
     account: Option<Account>,
     pub global_prompt: Option<Arc<artisan_api::GlobalPrompt>>,
@@ -385,6 +401,9 @@ pub struct HostData {
     wsl_start: Option<AbortOnDropHandle<()>>,
     wsl_awake: Option<tokio::process::Child>,
     wsl_generation: u64,
+    wsl_attempted: Option<std::time::Instant>,
+    remote: bool,
+    last_fault: Option<crate::core::client::ForgeFault>,
     live: HashMap<ThreadId, HashMap<LiveTarget, LiveSnapshot>>,
     live_streams: u64,
     suggestions: HashMap<ThreadId, String>,
@@ -415,6 +434,10 @@ impl HostData {
     }
     pub(crate) fn revoke_source_providers(&self) {
         *self.source_authority.borrow_mut() = Rc::new(());
+    }
+    #[must_use]
+    pub const fn has_cached_workspace(&self) -> bool {
+        self.cached_snapshot || self.forge_version.is_some()
     }
     pub(crate) fn new(
         id: HostId,
@@ -456,6 +479,7 @@ impl HostData {
             client,
             status: ConnectionStatus::Connecting,
             forge_version: None,
+            cached_snapshot: false,
             rollback_notice: RollbackNotice::Hidden,
             projects: BTreeMap::new(),
             threads: HashMap::new(),
@@ -463,6 +487,9 @@ impl HostData {
             stopping: HashMap::new(),
             settings,
             engines: BTreeMap::new(),
+            engine_models_load: None,
+            engine_commands_reads: HashMap::new(),
+            engine_load_generation: 0,
             browsers: browsers::BrowserPanel::default(),
             account: None,
             global_prompt: None,
@@ -489,6 +516,9 @@ impl HostData {
             wsl_start: None,
             wsl_awake: None,
             wsl_generation: 0,
+            wsl_attempted: None,
+            remote: false,
+            last_fault: None,
             live: HashMap::new(),
             live_streams: 0,
             suggestions: HashMap::new(),
@@ -552,7 +582,7 @@ impl HostData {
         self.connection.abort();
         self.client.close_relay();
     }
-    pub fn retry_now(&self) {
+    pub(crate) fn retry_now(&self) {
         self.retry.notify_one();
     }
     pub fn attention(&self) -> Attention {
@@ -668,6 +698,23 @@ impl HostData {
         };
         self.runs.insert(thread, run);
         true
+    }
+
+    pub fn adopt_runs(&mut self, runs: &[Run]) {
+        let mut changed = false;
+        for run in runs {
+            let previous = self.runs.get(&run.thread_id).cloned();
+            if self.remember_run(run.clone()) && previous.as_ref() != self.runs.get(&run.thread_id)
+            {
+                self.pending_events.push(HostEvent::ThreadChanged {
+                    thread_id: run.thread_id.clone(),
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            self.pending_events.push(HostEvent::Changed);
+        }
     }
     #[must_use]
     pub fn skill_catalog(&self) -> Option<&Arc<[artisan_api::CatalogSkill]>> {
@@ -884,11 +931,15 @@ impl HostData {
             | Event::Project { .. }
             | Event::Thread { .. }
             | Event::ThreadRemoved { .. }
+            | Event::RunUsage { .. }
             | Event::Setting { .. }
             | Event::Live { .. }
             | Event::Suggestion { .. }
             | Event::Engine { .. }
             | Event::EngineInstall { .. }
+            | Event::EngineUsage { .. }
+            | Event::EngineDiscovery { .. }
+            | Event::EngineSignIn { .. }
             | Event::EditorCall { .. }
             | Event::Browsers { .. }
             | Event::Reset => false,
@@ -972,6 +1023,58 @@ impl HostData {
         self.pending_events.push(HostEvent::Changed);
     }
 
+    pub fn load_engine_models(&mut self) {
+        if !self.is_live()
+            || self.engine_models_load.is_some()
+            || !self.engines.values().any(|status| status.partial_models)
+        {
+            return;
+        }
+        self.engine_load_generation = self.engine_load_generation.wrapping_add(1);
+        let generation = self.engine_load_generation;
+        let client = self.client.clone();
+        let sender = self.delivery.sender().map(HostMessage::completion);
+        let task = crate::core::runtime::runtime().spawn(async move {
+            let result = client.engines_compact().await;
+            sender
+                .offer(HostCompletion::EngineModels(generation, result))
+                .await;
+        });
+        self.engine_models_load = Some((generation, AbortOnDropHandle::new(task)));
+    }
+
+    pub fn ensure_model_loaded(&mut self, engine: EngineId, model: &str) {
+        if self.engines.get(&engine).is_some_and(|status| {
+            status.partial_models && !status.models.iter().any(|known| known.id == model)
+        }) {
+            self.load_engine_models();
+        }
+    }
+
+    pub fn load_engine_commands(&mut self, engine: EngineId) {
+        if !self.is_live()
+            || self.engine_commands_reads.contains_key(&engine)
+            || !self
+                .engines
+                .get(&engine)
+                .is_some_and(|status| status.partial_commands)
+        {
+            return;
+        }
+        self.engine_load_generation = self.engine_load_generation.wrapping_add(1);
+        let generation = self.engine_load_generation;
+        let client = self.client.clone();
+        let sender = self.delivery.sender().map(HostMessage::completion);
+        let task = crate::core::runtime::runtime().spawn(async move {
+            let result = client.engine_commands(engine).await;
+            sender
+                .offer(HostCompletion::EngineCommands(engine, generation, result))
+                .await;
+        });
+        self.engine_commands_reads
+            .insert(engine, (generation, AbortOnDropHandle::new(task)));
+    }
+
     pub fn repository(&self, project: &ProjectId) -> Option<&artisan_api::ProjectRepository> {
         self.repositories.get(project)?.value.as_ref()
     }
@@ -1037,10 +1140,23 @@ impl HostData {
         match update {
             Update::Status(status) => {
                 if self.status != status {
+                    if self.is_live() {
+                        self.publish_snapshot();
+                    }
+                    match &status {
+                        ConnectionStatus::Live => self.last_fault = None,
+                        ConnectionStatus::Offline { fault, .. } => {
+                            self.last_fault =
+                                Some(fault.unwrap_or(crate::core::client::ForgeFault::Unreachable));
+                        }
+                        ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. } => {}
+                    }
                     self.status = status;
                     if !self.is_live() {
                         self.prompt_load = Projection::default();
                         self.catalog_load = Projection::default();
+                        self.engine_models_load = None;
+                        self.engine_commands_reads.clear();
                     }
                     self.summary_connection_changed();
                     self.wsl_connection_changed();
@@ -1111,6 +1227,8 @@ impl HostData {
         );
         self.account = state.account;
         self.wsl_connection_changed();
+        self.engine_models_load = None;
+        self.engine_commands_reads.clear();
         self.engines = state
             .engines
             .into_iter()
@@ -1142,6 +1260,7 @@ impl HostData {
             self.release_creation_edits(thread);
         }
         self.reset_thread_summary();
+        self.publish_snapshot();
         events.push(HostEvent::Reset);
         events.push(HostEvent::Changed);
     }
@@ -1228,6 +1347,12 @@ impl HostData {
             }
             HostCompletion::Catalog(generation, result) => {
                 self.finish_catalog(generation, result, events);
+            }
+            HostCompletion::EngineModels(generation, result) => {
+                self.finish_engine_models(generation, result, events);
+            }
+            HostCompletion::EngineCommands(engine, generation, result) => {
+                self.finish_engine_commands(engine, generation, result, events);
             }
             HostCompletion::Repository(project, generation, result) => {
                 if self.finish_repository(project, generation, result) {
@@ -1353,6 +1478,90 @@ impl HostData {
         }
         events.push(HostEvent::Changed);
     }
+    fn finish_engine_models(
+        &mut self,
+        generation: u64,
+        result: Result<Vec<EngineStatus>, crate::core::client::CallError>,
+        events: &HostEffects,
+    ) {
+        if self
+            .engine_models_load
+            .as_ref()
+            .is_none_or(|(active, _)| *active != generation)
+        {
+            return;
+        }
+        self.engine_models_load = None;
+        match result {
+            Ok(statuses) => {
+                for status in statuses {
+                    self.merge_engine_status(status);
+                }
+                events.push(HostEvent::Changed);
+            }
+            Err(error) => {
+                tracing::info!(
+                    host = %self.id,
+                    error = diagnostics::chain(&error),
+                    "load full engine models"
+                );
+            }
+        }
+    }
+    fn finish_engine_commands(
+        &mut self,
+        engine: EngineId,
+        generation: u64,
+        result: Result<Vec<artisan_api::SlashCommand>, crate::core::client::CallError>,
+        events: &HostEffects,
+    ) {
+        if self
+            .engine_commands_reads
+            .get(&engine)
+            .is_none_or(|(active, _)| *active != generation)
+        {
+            return;
+        }
+        self.engine_commands_reads.remove(&engine);
+        match result {
+            Ok(commands) => {
+                if let Some(status) = self.engines.get_mut(&engine) {
+                    status.commands = Arc::from(commands);
+                    status.partial_commands = false;
+                    events.push(HostEvent::Changed);
+                }
+            }
+            Err(error) => {
+                tracing::info!(
+                    host = %self.id,
+                    %engine,
+                    error = diagnostics::chain(&error),
+                    "load engine slash commands"
+                );
+            }
+        }
+    }
+    fn merge_engine_status(&mut self, mut status: EngineStatus) {
+        if let Some(previous) = self.engines.get(&status.engine) {
+            if status.partial_models
+                && !previous.partial_models
+                && previous.install == status.install
+                && previous.discovery == status.discovery
+                && previous.sign_in == status.sign_in
+            {
+                status.models = Arc::clone(&previous.models);
+                status.partial_models = false;
+            }
+            if status.partial_commands
+                && !previous.partial_commands
+                && previous.install == status.install
+            {
+                status.commands = Arc::clone(&previous.commands);
+                status.partial_commands = false;
+            }
+        }
+        self.engines.insert(status.engine, status);
+    }
     fn finish_repository(
         &mut self,
         project: ProjectId,
@@ -1456,54 +1665,49 @@ impl HostData {
                 }
                 events.push(HostEvent::ThreadChanged { thread_id });
             }
+            Event::RunUsage {
+                id,
+                thread_id,
+                usage,
+            } => {
+                if let Some(run) = self.runs.get_mut(&thread_id)
+                    && run.id == id
+                    && seq.is_none_or(|seq| seq >= run.seq)
+                {
+                    run.usage = usage;
+                    if let Some(seq) = seq {
+                        run.seq = seq;
+                    }
+                    events.push(HostEvent::ThreadChanged { thread_id });
+                }
+            }
             Event::Setting { key, value } => {
                 self.apply_setting(&key, value, seq);
                 events.push(HostEvent::Changed);
             }
-            Event::EngineInstall { engine, install } => {
-                if let Some(status) = self.engines.get_mut(&engine)
-                    && status.install != install
-                {
-                    status.install = install;
-                    events.push(HostEvent::EngineInstall { engine });
-                }
+            Event::EngineInstall {
+                engine, install, ..
+            } => self.apply_engine_install(engine, install, events),
+            Event::EngineUsage { engine, usage, .. } => {
+                self.apply_engine_field(engine, usage, |status| &mut status.usage, events);
             }
-            Event::Engine { status } => {
-                if self
-                    .engines
-                    .get(&status.engine)
-                    .is_none_or(|previous| previous.install != status.install)
-                {
-                    self.invalidate_prompt();
-                    self.refresh_skill_catalog();
-                }
-                self.engines.insert(status.engine, status);
-                events.push(HostEvent::Changed);
+            Event::EngineDiscovery {
+                engine, discovery, ..
+            } => {
+                self.apply_engine_field(engine, discovery, |status| &mut status.discovery, events);
             }
+            Event::EngineSignIn {
+                engine, sign_in, ..
+            } => {
+                self.apply_engine_field(engine, sign_in, |status| &mut status.sign_in, events);
+            }
+            Event::Engine { status, .. } => self.apply_engine_status(status, events),
             Event::Item { item } => self.apply_item(item, events),
             Event::ItemState {
                 id,
                 thread_id,
                 status,
-            } => {
-                let waiting = self.waiting.entry(thread_id.clone()).or_default();
-                let waiting_changed = if status == Status::AwaitingUser {
-                    waiting.insert(id.clone())
-                } else {
-                    waiting.remove(&id)
-                };
-                let tool_changed = status != Status::Running
-                    && self
-                        .turn_holders
-                        .get_mut(&thread_id)
-                        .is_some_and(|tools| tools.remove(&id));
-                if waiting_changed || tool_changed {
-                    if self.is_waiting(&thread_id) && !self.threads.contains_key(&thread_id) {
-                        self.ensure_thread(&thread_id);
-                    }
-                    events.push(HostEvent::ThreadChanged { thread_id });
-                }
-            }
+            } => self.apply_item_state(&id, thread_id, status, events),
             Event::Live {
                 thread_id,
                 target,
@@ -1519,11 +1723,76 @@ impl HostData {
                 events.push(HostEvent::ThreadChanged { thread_id });
             }
             Event::EditorCall { id, call } => events.push(HostEvent::EditorCall { id, call }),
-            Event::Browsers { browsers } => {
+            Event::Browsers { browsers, .. } => {
                 self.learn_browsers(browsers);
                 events.push(HostEvent::Changed);
             }
             Event::Reset => {}
+        }
+    }
+    fn apply_engine_install(
+        &mut self,
+        engine: EngineId,
+        install: artisan_api::InstallState,
+        events: &HostEffects,
+    ) {
+        if let Some(status) = self.engines.get_mut(&engine)
+            && status.install != install
+        {
+            status.install = install;
+            events.push(HostEvent::EngineInstall { engine });
+        }
+    }
+    fn apply_engine_field<T: PartialEq>(
+        &mut self,
+        engine: EngineId,
+        value: T,
+        field: impl FnOnce(&mut EngineStatus) -> &mut T,
+        events: &HostEffects,
+    ) {
+        if let Some(status) = self.engines.get_mut(&engine) {
+            let slot = field(status);
+            if *slot != value {
+                *slot = value;
+                events.push(HostEvent::Changed);
+            }
+        }
+    }
+    fn apply_engine_status(&mut self, status: EngineStatus, events: &HostEffects) {
+        if self
+            .engines
+            .get(&status.engine)
+            .is_none_or(|previous| previous.install != status.install)
+        {
+            self.invalidate_prompt();
+            self.refresh_skill_catalog();
+        }
+        self.merge_engine_status(status);
+        events.push(HostEvent::Changed);
+    }
+    fn apply_item_state(
+        &mut self,
+        id: &ItemId,
+        thread_id: ThreadId,
+        status: Status,
+        events: &HostEffects,
+    ) {
+        let waiting = self.waiting.entry(thread_id.clone()).or_default();
+        let waiting_changed = if status == Status::AwaitingUser {
+            waiting.insert(id.clone())
+        } else {
+            waiting.remove(id)
+        };
+        let tool_changed = status != Status::Running
+            && self
+                .turn_holders
+                .get_mut(&thread_id)
+                .is_some_and(|tools| tools.remove(id));
+        if waiting_changed || tool_changed {
+            if self.is_waiting(&thread_id) && !self.threads.contains_key(&thread_id) {
+                self.ensure_thread(&thread_id);
+            }
+            events.push(HostEvent::ThreadChanged { thread_id });
         }
     }
     fn apply_project(&mut self, project: Project, events: &HostEffects) {

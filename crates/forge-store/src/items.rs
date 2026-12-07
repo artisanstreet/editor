@@ -129,6 +129,10 @@ operation_error!(
     "read the foreground tools holding a turn"
 );
 operation_error!(
+    StreamSeedError(StorageError),
+    "seed the event stream's active state"
+);
+operation_error!(
     PendingThreadsError(StorageError),
     "read the threads with pending input"
 );
@@ -382,10 +386,11 @@ impl Store {
     pub async fn settle_carried(
         &self,
         thread: ThreadId,
+        carried: Vec<String>,
         settled: Vec<(String, Status)>,
     ) -> Result<usize, SettleCarriedError> {
         let asked = thread.clone();
-        self.write(move |tx| tx.settle_carried(&thread, &settled))
+        self.write(move |tx| tx.settle_carried(&thread, &carried, &settled))
             .await
             .map_err(|cause| SettleCarriedError {
                 thread: asked,
@@ -873,6 +878,14 @@ impl Store {
         self.read(read::items_holding_the_turn)
             .await
             .map_err(|cause| TurnHoldersError {
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn stream_seed(&self) -> Result<read::StreamSeed, StreamSeedError> {
+        self.read(read::stream_seed)
+            .await
+            .map_err(|cause| StreamSeedError {
                 cause: Box::new(cause),
             })
     }

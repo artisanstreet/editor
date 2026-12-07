@@ -97,6 +97,10 @@ impl EditorFiles {
         Ok(Self { dir })
     }
 
+    pub(crate) fn existing_identity(&self) -> Result<Option<Identity>, ReadConfigError> {
+        config_file::read(&self.dir.join("identity.json"))
+    }
+
     pub fn identity(&self) -> Result<Identity, IdentityError> {
         let path = self.dir.join("identity.json");
         if let Some(identity) =
@@ -140,6 +144,28 @@ impl EditorFiles {
         change: impl FnOnce(&mut EditorSettings),
     ) -> Result<EditorSettings, UpdateConfigError> {
         config_file::update(&self.settings_path(), change).map(|(settings, ())| settings)
+    }
+
+    pub(crate) fn thread_snapshot(
+        &self,
+        host: &HostId,
+    ) -> Result<crate::core::host::ThreadSnapshot, ReadConfigError> {
+        config_file::read(&self.snapshot_path(host))
+    }
+
+    pub(crate) fn snapshot_path(&self, host: &HostId) -> PathBuf {
+        let name: String = host
+            .0
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
+                    char::from(byte).to_string()
+                } else {
+                    format!("_{byte:02x}")
+                }
+            })
+            .collect();
+        self.dir.join("snapshots").join(format!("{name}.json"))
     }
 
     fn hosts_path(&self) -> PathBuf {
@@ -222,6 +248,22 @@ pub struct StartWslForgeError {
     distro: String,
     #[source]
     source: WslCommandError,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("shut WSL down")]
+pub struct ShutdownWslError(#[source] WslCommandError);
+
+#[derive(Debug, thiserror::Error)]
+pub enum RecoverWslError {
+    #[error("restart WSL before starting Forge in {distro}")]
+    Shutdown {
+        distro: String,
+        #[source]
+        source: ShutdownWslError,
+    },
+    #[error(transparent)]
+    Start(#[from] StartWslForgeError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -394,6 +436,62 @@ pub async fn wsl_state() -> Result<Vec<WslDistro>, WslStateError> {
     let verbose = verbose.map_err(WslStateError)?;
     let running = running_or_none(running).map_err(WslStateError)?;
     Ok(parse_wsl_listing(&verbose, &running))
+}
+
+const WSL_RESPONSE_SECONDS: u64 = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WslProbe {
+    pub(crate) distros: Vec<WslDistro>,
+    pub(crate) responsive: Option<bool>,
+}
+
+pub(crate) async fn probe_wsl(target: Option<String>) -> Result<WslProbe, WslStateError> {
+    let distros = wsl_state().await?;
+    let running = target.or_else(|| {
+        distros
+            .iter()
+            .find(|distro| distro.default)
+            .map(|distro| distro.name.clone())
+    });
+    let responsive = match running {
+        Some(name)
+            if distros
+                .iter()
+                .any(|distro| distro.name == name && distro.running) =>
+        {
+            Some(wsl_responds(&name).await.map_err(WslStateError)?)
+        }
+        Some(_) | None => None,
+    };
+    Ok(WslProbe {
+        distros,
+        responsive,
+    })
+}
+
+async fn wsl_responds(distro: &str) -> Result<bool, WslCommandError> {
+    let mut command = wsl_exe();
+    command.args(["-d", distro, "--exec", "true"]);
+    match run_wsl(command, WSL_RESPONSE_SECONDS).await {
+        Ok(_) => Ok(true),
+        Err(WslCommandError::TimedOut { .. }) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) async fn restart_wsl_forge(distro: String) -> Result<(), RecoverWslError> {
+    let mut command = wsl_exe();
+    command.arg("--shutdown");
+    run_wsl(command, 60)
+        .await
+        .map_err(|source| RecoverWslError::Shutdown {
+            distro: distro.clone(),
+            source: ShutdownWslError(source),
+        })?;
+    start_wsl_forge(distro)
+        .await
+        .map_err(RecoverWslError::Start)
 }
 
 pub(crate) async fn start_wsl_forge(distro: String) -> Result<(), StartWslForgeError> {

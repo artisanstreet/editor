@@ -501,3 +501,86 @@ fn an_accepted_answer_stays_answered_after_leaving_and_returning_to_the_thread()
         "an accepted answer is not sent twice after returning"
     );
 }
+
+#[test]
+fn opening_a_thread_adopts_its_done_run_into_the_host_and_tracks_skill_mention_need() {
+    use artisan_api::{EngineId, Run, RunId, RunOutcome, RunState, Usage};
+
+    let (_dir, _listener, mut core, mut conversation) = fixture();
+    let host_id = HostId(HOST.into());
+    let thread_id = ThreadId("first".into());
+    assert!(!core.host(&host_id).unwrap().runs.contains_key(&thread_id));
+
+    let mut plain = page("first");
+    plain.runs.push(Run {
+        id: RunId::from("done-run"),
+        thread_id: thread_id.clone(),
+        engine: EngineId::Claude,
+        model: Some("claude-opus".into()),
+        config: None,
+        input_cutoff: 0,
+        state: RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 200,
+        },
+        usage: Usage {
+            context_used: Some(42_000),
+            context_window: Some(200_000),
+            ..Usage::default()
+        },
+        session_id: None,
+        seq: 10,
+        started_at: 100,
+        continuation: None,
+    });
+    let origin = current(&conversation);
+    deliver(
+        &mut conversation,
+        &mut core,
+        Completion::Page {
+            origin,
+            fetch: Fetch::Tail,
+            asked: Instant::now(),
+            result: Ok(plain),
+        },
+    );
+
+    let adopted = core
+        .host(&host_id)
+        .unwrap()
+        .runs
+        .get(&thread_id)
+        .expect("opening a thread populates host.runs from the transcript page");
+    assert_eq!(adopted.id, RunId::from("done-run"));
+    assert_eq!(adopted.usage.context_used, Some(42_000));
+    assert!(
+        conversation.wants_skill_catalog().is_none(),
+        "a thread without $ mentions does not require the skill catalog"
+    );
+
+    conversation.open_thread(&mut core, host_id, ThreadId("second".into()));
+    let mut with_skill = page("second");
+    with_skill.items[0].kind = ItemKind::UserMessage {
+        text: "run $review on this".into(),
+        images: Vec::new(),
+        steer: false,
+        from_agent: None,
+        sender: None,
+    };
+    let origin = current(&conversation);
+    deliver(
+        &mut conversation,
+        &mut core,
+        Completion::Page {
+            origin,
+            fetch: Fetch::Tail,
+            asked: Instant::now(),
+            result: Ok(with_skill),
+        },
+    );
+    assert!(
+        conversation.wants_skill_catalog().is_some(),
+        "a thread with a $ mention requests the skill catalog"
+    );
+}

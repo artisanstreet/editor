@@ -173,6 +173,8 @@ pub enum RelayClientError {
     Connect(#[source] artisan_account::relay_client::ConnectRelayError),
     #[error("read the Forge's protocol through the Relay")]
     State(#[source] artisan_account::relay_client::RelayCallError),
+    #[error("decode the Forge's initial state through the Relay")]
+    DecodeState(#[source] serde_json::Error),
     #[error("the Forge behind the Relay speaks protocol {protocol:?}; update Forge or the Editor")]
     Incompatible { protocol: Option<u64> },
     #[error("the Relay dial task stopped")]
@@ -180,11 +182,6 @@ pub enum RelayClientError {
 }
 
 impl CallError {
-    #[must_use]
-    pub(crate) fn timed_out(&self) -> bool {
-        matches!(&*self.failure, CallFailure::Reach(error) if error.is_timeout())
-    }
-
     #[must_use]
     pub fn refused(&self) -> Option<&Failure> {
         self.failure.refused()
@@ -205,6 +202,14 @@ impl CallError {
     #[must_use]
     pub fn fault(&self) -> ForgeFault {
         self.failure.fault()
+    }
+
+    #[must_use]
+    pub fn went_unanswered(&self) -> bool {
+        matches!(
+            self.fault(),
+            ForgeFault::Unreachable | ForgeFault::Unresponsive
+        )
     }
 }
 
@@ -282,6 +287,9 @@ impl CallFailure {
                 Relay::TooLarge { .. } => ForgeFault::TooLarge,
                 Relay::Decode(_) | Relay::Bytes(_) => ForgeFault::Unreadable,
             },
+            Self::Reach(error) if error.is_timeout() && !error.is_connect() => {
+                ForgeFault::Unresponsive
+            }
             Self::Reach(_) | Self::Task(_) => ForgeFault::Unreachable,
             Self::Read(ReadBodyError::TooLarge { .. }) => ForgeFault::TooLarge,
             Self::Read(ReadBodyError::Chunk(_)) | Self::Decode(_) | Self::Inconsistent { .. } => {

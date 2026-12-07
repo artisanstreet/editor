@@ -8,6 +8,7 @@ use futures::StreamExt as _;
 use sse_core::{SseDecoder, SseEvent, SseStream, SseStreamError};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio_util::task::AbortOnDropHandle;
@@ -51,14 +52,50 @@ enum End {
 #[derive(Clone, Copy, Debug)]
 pub struct Deadlines {
     pub open: Duration,
-    pub heartbeat: Duration,
+    pub unannounced_silence: Duration,
 }
 
 impl Deadlines {
     pub const FORGE: Self = Self {
         open: Duration::from_secs(30),
-        heartbeat: Duration::from_secs(45),
+        unannounced_silence: Duration::from_secs(45),
     };
+}
+
+const SILENCE_MARGIN: Duration = Duration::from_secs(5);
+
+fn silence_cutoff(heartbeat: Duration) -> Duration {
+    heartbeat.saturating_mul(2).saturating_add(SILENCE_MARGIN)
+}
+
+#[derive(Clone, Debug)]
+struct Silence(Arc<AtomicU64>);
+
+impl Silence {
+    fn new(cutoff: Duration) -> Self {
+        Self(Arc::new(AtomicU64::new(millis(cutoff))))
+    }
+
+    fn cutoff(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Relaxed))
+    }
+
+    fn learn(&self, event: &Event) {
+        if let Event::Hello {
+            heartbeat_ms: Some(heartbeat @ 1..),
+            ..
+        } = event
+        {
+            self.0.store(
+                millis(silence_cutoff(Duration::from_millis(*heartbeat))),
+                Ordering::Relaxed,
+            );
+        }
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -96,13 +133,13 @@ impl SessionError {
         match self {
             Self::Silent { .. } | Self::OpenTimedOut { .. } => true,
             Self::Open(error) | Self::Read(error) => error.is_timeout(),
-            Self::State(error) => error.timed_out(),
+            Self::State(error) => error.fault() == ForgeFault::Unresponsive,
             Self::Refused(_)
+            | Self::ProtocolChanged { .. }
+            | Self::Subscribe(_)
             | Self::FrameTooLarge { .. }
             | Self::InvalidEvent(_)
             | Self::UnsequencedSetting { .. }
-            | Self::ProtocolChanged { .. }
-            | Self::Subscribe(_)
             | Self::RelayEvent(_)
             | Self::Encode(_) => false,
         }
@@ -210,6 +247,8 @@ pub async fn run(
         let (reason, fault) = match result {
             Ok(End::Reset) => {
                 cursor.since = None;
+                cursor.engines_revision = None;
+                cursor.browsers_revision = None;
                 opening = Opening::Fresh;
                 continue;
             }
@@ -225,8 +264,12 @@ pub async fn run(
                 None,
             ),
             Err(error) => {
-                let fault = if error.timed_out() && client.accepts_connections().await {
-                    Some(ForgeFault::Unresponsive)
+                let fault = if error.timed_out() {
+                    Some(if client.accepts_connections().await {
+                        ForgeFault::Unresponsive
+                    } else {
+                        ForgeFault::Unreachable
+                    })
                 } else {
                     error.fault()
                 };
@@ -296,7 +339,20 @@ impl Opening {
 #[derive(Debug, Default)]
 struct Cursor {
     since: Option<Seq>,
+    engines_revision: Option<u64>,
+    browsers_revision: Option<u64>,
     live_since: Option<tokio::time::Instant>,
+}
+
+impl Cursor {
+    fn note_revisions(&mut self, event: &Event) {
+        if let Some(revision) = event.engines_revision() {
+            self.engines_revision = Some(revision);
+        }
+        if let Some(revision) = event.browsers_revision() {
+            self.browsers_revision = Some(revision);
+        }
+    }
 }
 
 fn backoff(attempt: u32) -> Duration {
@@ -306,13 +362,23 @@ fn backoff(attempt: u32) -> Duration {
 async fn open_events(
     client: &ForgeClient,
     head: Seq,
+    cursor: &Cursor,
     observed: &mut watch::Receiver<Option<ThreadId>>,
     deadlines: Deadlines,
 ) -> Result<reqwest::Response, SessionError> {
     let observation = observed.borrow_and_update().clone();
-    let mut query = vec![("summary", "true".to_owned())];
+    let mut query = vec![
+        ("summary", "true".to_owned()),
+        ("deltas", "true".to_owned()),
+    ];
     if let Some(thread) = observation {
         query.push(("thread", thread.to_string()));
+    }
+    if let Some(revision) = cursor.engines_revision {
+        query.push(("engines_since", revision.to_string()));
+    }
+    if let Some(revision) = cursor.browsers_revision {
+        query.push(("browsers_since", revision.to_string()));
     }
     tokio::time::timeout(deadlines.open, async {
         let response = client
@@ -347,10 +413,14 @@ async fn session(
     } else {
         let state = client.state().await.map_err(SessionError::State)?;
         let head = state.head;
+        let engines_revision = state.engines_revision;
+        let browsers_revision = state.browsers_revision;
         if !updates.deliver(Update::State(Box::new(state))).await {
             return Ok(End::Dropped);
         }
         cursor.since = Some(head);
+        cursor.engines_revision = engines_revision;
+        cursor.browsers_revision = browsers_revision;
         head
     };
     if client.is_relay() {
@@ -359,7 +429,7 @@ async fn session(
         )
         .await;
     }
-    let response = open_events(client, head, observed, deadlines).await?;
+    let response = open_events(client, head, cursor, observed, deadlines).await?;
     if !updates
         .deliver(Update::Status(ConnectionStatus::Live))
         .await
@@ -367,8 +437,9 @@ async fn session(
         return Ok(End::Dropped);
     }
     cursor.live_since = Some(tokio::time::Instant::now());
+    let silence = Silence::new(deadlines.unannounced_silence);
     let mut stream = SseStream::with_decoder(SseDecoder::with_limit(FRAME_LIMIT));
-    stream.attach(with_heartbeat(response.bytes_stream(), deadlines.heartbeat));
+    stream.attach(with_heartbeat(response.bytes_stream(), silence.clone()));
     loop {
         let event = tokio::select! {
             event = stream.next() => event,
@@ -385,7 +456,7 @@ async fn session(
             }
             Err(SseStreamError::Inner(Transport::Silent)) => {
                 return Err(SessionError::Silent {
-                    silent_for: deadlines.heartbeat,
+                    silent_for: silence.cutoff(),
                 });
             }
             Err(SseStreamError::PayloadTooLarge(_)) => {
@@ -399,6 +470,7 @@ async fn session(
             continue;
         };
         let envelope = decode_envelope(&message.data, &mut cursor.since)?;
+        silence.learn(&envelope.event);
         let Some(admitted) = admit(
             envelope,
             message.data.len(),
@@ -415,6 +487,7 @@ async fn session(
             Admitted::Reset => return Ok(End::Reset),
             Admitted::Event(envelope, permit) => {
                 let seq = envelope.seq;
+                cursor.note_revisions(&envelope.event);
                 if !updates.deliver(Update::Event(envelope, permit)).await {
                     return Ok(End::Dropped);
                 }
@@ -442,15 +515,18 @@ impl std::fmt::Display for Transport {
 
 fn with_heartbeat<B: Send + 'static>(
     bytes: impl futures::Stream<Item = reqwest::Result<B>> + Send + 'static,
-    deadline: Duration,
+    silence: Silence,
 ) -> futures::stream::BoxStream<'static, Result<B, Transport>> {
-    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| async move {
-        let mut bytes = bytes?;
-        match tokio::time::timeout(deadline, bytes.next()).await {
-            Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
-            Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
-            Ok(None) => None,
-            Err(_elapsed) => Some((Err(Transport::Silent), None)),
+    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| {
+        let cutoff = silence.cutoff();
+        async move {
+            let mut bytes = bytes?;
+            match tokio::time::timeout(cutoff, bytes.next()).await {
+                Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
+                Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
+                Ok(None) => None,
+                Err(_elapsed) => Some((Err(Transport::Silent), None)),
+            }
         }
     })
     .boxed()
@@ -525,10 +601,18 @@ async fn relay_session(
             .expect("invariant: a relay session runs only for a Relay client"),
     );
     let observation = observed.borrow_and_update().clone();
-    let mut path = format!("/events?since={head}&summary=true&browsers=true");
+    let mut path = format!("/events?since={head}&summary=true&browsers=true&deltas=true");
     if let Some(thread) = observation {
         path.push_str("&thread=");
         path.push_str(&thread.to_string());
+    }
+    if let Some(revision) = cursor.engines_revision {
+        path.push_str("&engines_since=");
+        path.push_str(&revision.to_string());
+    }
+    if let Some(revision) = cursor.browsers_revision {
+        path.push_str("&browsers_since=");
+        path.push_str(&revision.to_string());
     }
     let mut stream = relay
         .subscribe(&path)
@@ -541,9 +625,10 @@ async fn relay_session(
         return Ok(End::Dropped);
     }
     cursor.live_since = Some(tokio::time::Instant::now());
+    let silence = Silence::new(deadlines.unannounced_silence);
     loop {
         let next = tokio::select! {
-            next = stream.next_event(deadlines.heartbeat) => next,
+            next = stream.next_event(silence.cutoff()) => next,
             () = retry.notified() => {
                 unsubscribe(&mut stream).await;
                 return Ok(End::Observation);
@@ -556,6 +641,7 @@ async fn relay_session(
         let Some(envelope) = next.map_err(SessionError::RelayEvent)? else {
             return Ok(End::Closed);
         };
+        silence.learn(&envelope.event);
         let bytes = serde_json::to_vec(&envelope)
             .map_err(SessionError::Encode)?
             .len();
@@ -569,6 +655,7 @@ async fn relay_session(
             Admitted::Reset => return Ok(End::Reset),
             Admitted::Event(envelope, permit) => {
                 let seq = envelope.seq;
+                cursor.note_revisions(&envelope.event);
                 if !updates.deliver(Update::Event(envelope, permit)).await {
                     return Ok(End::Dropped);
                 }

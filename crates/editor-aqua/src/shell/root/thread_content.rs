@@ -105,6 +105,7 @@ impl RootViews {
                                 &request.path,
                                 request.from_home,
                                 request.item.as_deref(),
+                                request.size,
                             )
                             .await
                             .map(std::sync::Arc::<[u8]>::from)
@@ -233,6 +234,7 @@ impl RootViews {
                 }),
                 stored: Rc::clone(&self.transcript.stored),
                 images: blob_images,
+                scale: media_resources.scale,
                 on_blob: Rc::new(move |item, revision, action| {
                     blob_actions
                         .borrow_mut()
@@ -447,6 +449,25 @@ impl RootViews {
                 );
             }
             controls.push(notice.build());
+        }
+        if workspace.conversation.agent.is_none()
+            && unavailable.is_none()
+            && let Some(crate::shell::cache_banner::CacheState::Cold { context_tokens }) = core
+                .host_if_instance(&scope.host, scope.instance)
+                .and_then(|host| host.runs.get(&scope.thread))
+                .map(|run| crate::shell::cache_banner::state(run, core.clock().timestamp()))
+        {
+            let actions = Rc::clone(&self.transcript.conversation_actions);
+            let scope = scope.clone();
+            controls.push(crate::shell::cache_banner::banner(
+                theme,
+                context_tokens,
+                move || {
+                    actions
+                        .borrow_mut()
+                        .push_back(ConversationAction::StartNewThread(scope.clone()));
+                },
+            ));
         }
         let above_composer = if controls.is_empty() {
             None

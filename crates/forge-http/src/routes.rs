@@ -2,7 +2,7 @@ use crate::events;
 use crate::repository::{Icon, IconSource};
 use artisan_api::{
     Answer, ApiError, BlobHash, BlobRef, ContentId, CreateProject, CreateThread, DirEntry,
-    DirListing, EngineId, EngineStatus, ErrorCode, Item, ItemId, ItemsPage, ItemsQuery,
+    DirListing, EngineId, EngineStatus, ErrorCode, ImageSize, Item, ItemId, ItemsPage, ItemsQuery,
     PairRequest, PairResponse, Project, ProjectId, SendMessage, State, Thread, ThreadId,
     UpdateThread,
 };
@@ -15,6 +15,7 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use forge_runs::Hub;
 use forge_runs::failure as wire;
+use forge_store::ImageVariant;
 use serde::Deserialize;
 use sha2::Digest as _;
 use std::path::PathBuf;
@@ -166,7 +167,10 @@ pub(crate) fn router(app: App) -> Router {
         .route("/blobs", put(put_blob))
         .route("/blobs/{hash}", get(get_blob))
         .route("/engines", get(engines))
-        .route("/engines/{engine}/commands", post(engine_action))
+        .route(
+            "/engines/{engine}/commands",
+            get(engine_commands).post(engine_action),
+        )
         .route("/skills", get(crate::extensions::skills))
         .route("/skills/catalog", get(crate::extensions::catalog))
         .route(
@@ -204,7 +208,7 @@ fn compression() -> CompressionLayer<impl Predicate> {
     CompressionLayer::new()
         .quality(CompressionLevel::Fastest)
         .compress_when(
-            SizeAbove::new(1024)
+            SizeAbove::new(256)
                 .and(NotForContentType::IMAGES)
                 .and(NotForContentType::SSE)
                 .and(NotForContentType::GRPC),
@@ -594,6 +598,8 @@ route_errors! {
     ReadBlob(ReadBlobError) => internal,
     ReceiveBlob(ReceiveBlobError) => |_| artisan_api::Failure::Resource(artisan_api::ResourceFailure::UploadInterrupted),
     ReadResource(ReadResourceError) => |error| error.source.wire(&error.path),
+    BlobVariant(forge_store::BlobVariantError) => internal,
+    ImageVariant(forge_store::ImageVariantError) => internal,
     Authorize(forge_store::AuthorizeError) => internal,
     AwaitingItems(forge_store::AwaitingItemsError) => internal,
     TurnHolders(forge_store::TurnHoldersError) => internal,
@@ -733,12 +739,100 @@ async fn log_internal(request: Request, next: Next) -> Response {
 
 pub(crate) type Result<T> = std::result::Result<T, Failure>;
 
-async fn state(AppState(app): AppState<App>) -> Result<Json<State>> {
-    let snapshot = app.hub.store().state().await?;
-    let engines = EngineId::ALL
+#[derive(Default, Deserialize)]
+struct WireMode {
+    #[serde(default)]
+    compact: bool,
+}
+
+fn strip_wire_runs(runs: &mut [artisan_api::Run]) {
+    for run in runs {
+        run.session_id = None;
+        run.config = None;
+    }
+}
+
+pub(crate) fn compact_engine_status(
+    mut status: EngineStatus,
+    keep_model: Option<&str>,
+    trim_models: bool,
+) -> EngineStatus {
+    if !status.commands.is_empty() {
+        status.commands = Arc::from([]);
+        status.partial_commands = true;
+    }
+    let full_len = status.models.len();
+    let models: Vec<_> = if trim_models && full_len > 1 {
+        let mut kept: Vec<_> = status
+            .models
+            .iter()
+            .filter(|model| {
+                status.default_model.as_deref() == Some(model.id.as_str())
+                    || keep_model == Some(model.id.as_str())
+            })
+            .cloned()
+            .collect();
+        if kept.is_empty()
+            && let Some(first) = status.models.first()
+        {
+            kept.push(first.clone());
+        }
+        kept
+    } else {
+        status.models.to_vec()
+    };
+    let models: Vec<_> = models
         .into_iter()
-        .map(|engine| app.hub.engines().status(engine))
+        .map(|mut model| {
+            model.evidence = artisan_api::ModelEvidence::default();
+            model
+        })
         .collect();
+    status.partial_models = models.len() < full_len;
+    status.models = Arc::from(models);
+    status
+}
+
+fn default_engine_model(
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(EngineId, String)> {
+    let config = settings.get("default_engine_config").and_then(|value| {
+        serde_json::from_value::<artisan_api::EngineConfig>(value.clone()).ok()
+    })?;
+    Some((config.engine, config.model?))
+}
+
+async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Result<Json<State>> {
+    let mut snapshot = if wire.compact {
+        app.hub.store().state_compact().await?
+    } else {
+        app.hub.store().state().await?
+    };
+    let engines_revision = app.hub.engines().revision();
+    let preferred = wire
+        .compact
+        .then(|| default_engine_model(&snapshot.settings))
+        .flatten();
+    let engines: Vec<_> = EngineId::ALL
+        .into_iter()
+        .map(|engine| {
+            let status = app.hub.engines().status(engine);
+            if wire.compact {
+                let keep = preferred
+                    .as_ref()
+                    .filter(|(preferred_engine, _)| *preferred_engine == engine)
+                    .map(|(_, model)| model.as_str());
+                compact_engine_status(status, keep, true)
+            } else {
+                status
+            }
+        })
+        .collect();
+    if wire.compact {
+        strip_wire_runs(&mut snapshot.runs);
+    }
+    let browsers_revision = app.browsers.revision();
+    let browsers = app.browsers.browsers();
     let waiting = app.hub.store().items_awaiting_user().await?;
     let turn_holders = app.hub.store().items_holding_the_turn().await?;
     Ok(Json(State {
@@ -754,7 +848,9 @@ async fn state(AppState(app): AppState<App>) -> Result<Json<State>> {
         runs: snapshot.runs,
         settings: snapshot.settings,
         engines,
-        browsers: Some(app.browsers.browsers()),
+        engines_revision: Some(engines_revision),
+        browsers: Some(browsers),
+        browsers_revision: Some(browsers_revision),
         database_rollback: snapshot.database_rollback,
     }))
 }
@@ -963,8 +1059,17 @@ async fn create_thread(
 async fn threads_page(
     AppState(app): AppState<App>,
     Query(query): Query<artisan_api::ThreadsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<artisan_api::ThreadsPage>> {
-    Ok(Json(app.hub.store().threads_page(query).await?))
+    let mut page = if wire.compact {
+        app.hub.store().threads_page_compact(query).await?
+    } else {
+        app.hub.store().threads_page(query).await?
+    };
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn thread(AppState(app): AppState<App>, Path(id): Path<ThreadId>) -> Result<Json<Thread>> {
@@ -1015,26 +1120,34 @@ async fn items(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<ItemsPage>> {
-    Ok(Json(
-        app.hub
-            .store()
-            .transcript_page(&ThreadId(id), None, query)
-            .await?,
-    ))
+    let mut page = app
+        .hub
+        .store()
+        .transcript_page(&ThreadId(id), None, query)
+        .await?;
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn transcript(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<ItemsPage>> {
-    Ok(Json(
-        app.hub
-            .store()
-            .transcript_rows(&ThreadId(id), query)
-            .await?,
-    ))
+    let mut page = app
+        .hub
+        .store()
+        .transcript_rows(&ThreadId(id), query)
+        .await?;
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn text_search(
@@ -1048,14 +1161,20 @@ async fn work(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
     Query(query): Query<ItemsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<ItemsPage>> {
-    Ok(Json(app.hub.store().work_page(&ThreadId(id), query).await?))
+    let mut page = app.hub.store().work_page(&ThreadId(id), query).await?;
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn agent_items(
     AppState(app): AppState<App>,
     Path((thread, agent)): Path<(ThreadId, ItemId)>,
     Query(query): Query<ItemsQuery>,
+    Query(wire): Query<WireMode>,
 ) -> Result<Json<ItemsPage>> {
     let owner = app
         .hub
@@ -1066,12 +1185,15 @@ async fn agent_items(
     if owner.thread_id != thread || !matches!(owner.kind, artisan_api::ItemKind::Agent { .. }) {
         return Err(Missing::AgentInThread { thread, agent }.into());
     }
-    Ok(Json(
-        app.hub
-            .store()
-            .transcript_page(&thread, Some(&agent), query)
-            .await?,
-    ))
+    let mut page = app
+        .hub
+        .store()
+        .transcript_page(&thread, Some(&agent), query)
+        .await?;
+    if wire.compact {
+        strip_wire_runs(&mut page.runs);
+    }
+    Ok(Json(page))
 }
 
 async fn inspector(
@@ -1152,13 +1274,19 @@ struct ResourceQuery {
     #[serde(default)]
     from_home: bool,
     item: Option<ItemId>,
+    edge: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct BlobQuery {
+    edge: Option<u32>,
 }
 
 async fn resource(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
     Query(query): Query<ResourceQuery>,
-) -> Result<Bytes> {
+) -> Result<Response> {
     use forge_runs::resources::Written;
     let thread = app
         .hub
@@ -1170,17 +1298,29 @@ async fn resource(
         path: query.path,
         from_home: query.from_home,
     };
-    app.hub
+    let bytes = match app
+        .hub
         .read_resource(&thread, query.item.as_ref(), &written)
         .await
-        .map(Bytes::from)
-        .map_err(|source| {
-            ReadResourceError {
+    {
+        Ok(bytes) => bytes,
+        Err(source) => {
+            return Err(ReadResourceError {
                 path: written.path,
                 source,
             }
-            .into()
-        })
+            .into());
+        }
+    };
+    match ImageSize::requested(query.edge) {
+        ImageSize::Original => Ok(Bytes::from(bytes).into_response()),
+        ImageSize::Fit(edge) => match app.hub.store().image_variant(bytes, edge).await? {
+            ImageVariant::Original(bytes) => Ok(Bytes::from(bytes).into_response()),
+            ImageVariant::Webp(bytes) => {
+                Ok(([(header::CONTENT_TYPE, "image/webp")], bytes).into_response())
+            }
+        },
+    }
 }
 
 async fn send_message(
@@ -1361,14 +1501,26 @@ async fn put_blob(AppState(app): AppState<App>, body: axum::body::Body) -> Resul
     Ok(Json(upload.put(bytes.to_vec()).await?))
 }
 
-async fn get_blob(AppState(app): AppState<App>, Path(hash): Path<String>) -> Result<Response> {
+async fn get_blob(
+    AppState(app): AppState<App>,
+    Path(hash): Path<String>,
+    Query(query): Query<BlobQuery>,
+) -> Result<Response> {
     let hash = BlobHash(hash);
-    let Some(path) = app.hub.store().blob_path(&hash) else {
-        return Err(Missing::Blob(hash).into());
-    };
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(bytes) => bytes,
-        Err(source) => return Err(ReadBlobError { hash, path, source }.into()),
+    let bytes = match ImageSize::requested(query.edge) {
+        ImageSize::Original => {
+            let Some(path) = app.hub.store().blob_path(&hash) else {
+                return Err(Missing::Blob(hash).into());
+            };
+            match tokio::fs::read(&path).await {
+                Ok(bytes) => bytes,
+                Err(source) => return Err(ReadBlobError { hash, path, source }.into()),
+            }
+        }
+        ImageSize::Fit(edge) => match app.hub.store().blob_variant(&hash, edge).await? {
+            Some(ImageVariant::Original(bytes) | ImageVariant::Webp(bytes)) => bytes,
+            None => return Err(Missing::Blob(hash).into()),
+        },
     };
     Ok((
         [
@@ -1380,13 +1532,30 @@ async fn get_blob(AppState(app): AppState<App>, Path(hash): Path<String>) -> Res
         .into_response())
 }
 
-async fn engines(AppState(app): AppState<App>) -> Json<Vec<EngineStatus>> {
+async fn engines(
+    AppState(app): AppState<App>,
+    Query(wire): Query<WireMode>,
+) -> Json<Vec<EngineStatus>> {
     Json(
         EngineId::ALL
             .into_iter()
-            .map(|engine| app.hub.engines().status(engine))
+            .map(|engine| {
+                let status = app.hub.engines().status(engine);
+                if wire.compact {
+                    compact_engine_status(status, None, false)
+                } else {
+                    status
+                }
+            })
             .collect(),
     )
+}
+
+async fn engine_commands(
+    AppState(app): AppState<App>,
+    Path(engine): Path<EngineId>,
+) -> Json<Arc<[artisan_api::SlashCommand]>> {
+    Json(app.hub.engines().commands(engine))
 }
 
 async fn engine_action(

@@ -98,6 +98,9 @@ expression: "(events, outcome)"
                 cache_write: Some(
                     16011,
                 ),
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: None,
                 context_window: Some(
                     1000000,
@@ -407,12 +410,15 @@ expression: "(events, outcome)"
                 cache_write: Some(
                     16562,
                 ),
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: None,
                 context_window: Some(
                     1000000,
                 ),
                 cost_usd: Some(
-                    0.010881595,
+                    0.007253515,
                 ),
             },
         ),
@@ -581,12 +587,15 @@ expression: "(events, outcome)"
                 cache_write: Some(
                     17306,
                 ),
+                cache_ttl_seconds: Some(
+                    3600,
+                ),
                 context_used: None,
                 context_window: Some(
                     1000000,
                 ),
                 cost_usd: Some(
-                    0.018828105,
+                    0.00794651,
                 ),
             },
         ),

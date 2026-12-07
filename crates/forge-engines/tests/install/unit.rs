@@ -173,6 +173,9 @@ async fn updates_swap_current_and_keep_one_previous() {
         let install = match status {
             crate::EngineChange::Full(status) => status.install,
             crate::EngineChange::Install { install, .. } => install,
+            crate::EngineChange::Usage { .. }
+            | crate::EngineChange::Discovery { .. }
+            | crate::EngineChange::SignIn { .. } => continue,
         };
         seen.push(std::mem::discriminant(&install));
     }

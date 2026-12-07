@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<Seq>,
     #[serde(skip)]
     pub live_revision: u64,
@@ -17,6 +18,8 @@ pub enum Event {
         head: Seq,
         protocol: u32,
         forge_version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat_ms: Option<u64>,
     },
     Project {
         project: Project,
@@ -32,6 +35,11 @@ pub enum Event {
     },
     Run {
         run: Run,
+    },
+    RunUsage {
+        id: RunId,
+        thread_id: ThreadId,
+        usage: crate::Usage,
     },
     ItemState {
         id: ItemId,
@@ -55,10 +63,33 @@ pub enum Event {
     },
     Engine {
         status: EngineStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     EngineInstall {
         engine: crate::EngineId,
         install: crate::InstallState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    EngineUsage {
+        engine: crate::EngineId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<crate::UsageLimits>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    EngineDiscovery {
+        engine: crate::EngineId,
+        discovery: crate::DiscoveryState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    EngineSignIn {
+        engine: crate::EngineId,
+        sign_in: crate::SignInState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     EditorCall {
         id: String,
@@ -66,6 +97,8 @@ pub enum Event {
     },
     Browsers {
         browsers: crate::Browsers,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     Reset,
 }
@@ -102,6 +135,7 @@ impl Event {
             Self::Run { run } => Some(&run.thread_id),
             Self::Live { thread_id, .. }
             | Self::ThreadRemoved { thread_id }
+            | Self::RunUsage { thread_id, .. }
             | Self::ItemState { thread_id, .. }
             | Self::Suggestion { thread_id, .. } => Some(thread_id),
             Self::Hello { .. }
@@ -109,8 +143,61 @@ impl Event {
             | Self::Setting { .. }
             | Self::Engine { .. }
             | Self::EngineInstall { .. }
+            | Self::EngineUsage { .. }
+            | Self::EngineDiscovery { .. }
+            | Self::EngineSignIn { .. }
             | Self::EditorCall { .. }
             | Self::Browsers { .. }
+            | Self::Reset => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn engines_revision(&self) -> Option<u64> {
+        match self {
+            Self::Engine { revision, .. }
+            | Self::EngineInstall { revision, .. }
+            | Self::EngineUsage { revision, .. }
+            | Self::EngineDiscovery { revision, .. }
+            | Self::EngineSignIn { revision, .. } => *revision,
+            Self::Hello { .. }
+            | Self::Project { .. }
+            | Self::Thread { .. }
+            | Self::ThreadRemoved { .. }
+            | Self::Item { .. }
+            | Self::Run { .. }
+            | Self::RunUsage { .. }
+            | Self::ItemState { .. }
+            | Self::Setting { .. }
+            | Self::Live { .. }
+            | Self::Suggestion { .. }
+            | Self::EditorCall { .. }
+            | Self::Browsers { .. }
+            | Self::Reset => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn browsers_revision(&self) -> Option<u64> {
+        match self {
+            Self::Browsers { revision, .. } => *revision,
+            Self::Hello { .. }
+            | Self::Project { .. }
+            | Self::Thread { .. }
+            | Self::ThreadRemoved { .. }
+            | Self::Item { .. }
+            | Self::Run { .. }
+            | Self::RunUsage { .. }
+            | Self::ItemState { .. }
+            | Self::Setting { .. }
+            | Self::Live { .. }
+            | Self::Suggestion { .. }
+            | Self::Engine { .. }
+            | Self::EngineInstall { .. }
+            | Self::EngineUsage { .. }
+            | Self::EngineDiscovery { .. }
+            | Self::EngineSignIn { .. }
+            | Self::EditorCall { .. }
             | Self::Reset => None,
         }
     }

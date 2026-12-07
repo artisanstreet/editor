@@ -104,7 +104,7 @@ impl RootViews {
         let wheel = self.sync_wheel(shell, ui, ctx, window);
         let dispatched = self.dispatch_conversation(shell, ui, ctx, window);
         let sidebar = self.sync_sidebar(shell, ui, ctx, window);
-        let connecting = self.connection.animating(now, reduced);
+        let connecting = self.lost.animating(reduced);
         let loading = self.thread_loading.animating(now, reduced);
         let landing = self.thread_landing.animating(now, reduced);
         let composer_resized = if let Some(height) = self.composer_measurement.take()

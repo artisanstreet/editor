@@ -5,6 +5,7 @@ use artisan_account::{
 use artisan_api::Reassembly;
 use futures::{SinkExt as _, StreamExt as _};
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::sync::Arc;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
@@ -16,11 +17,13 @@ type WsSink = futures::stream::SplitSink<
 >;
 
 const QUEUED_BYTES: usize = 64 * 1024 * 1024;
-const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(15);
+const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
 const RELAY_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
 const RELAY_PING: &str = "ping";
 const RELAY_PONG: &str = "pong";
 const CHANNEL_REQUESTS: usize = 16;
+const RELAY_COMPRESS_MIN_BYTES: usize = 256;
+const STREAM_ZSTD_PREFIX: u8 = 0x01;
 
 #[derive(Debug, thiserror::Error)]
 #[error("send the Relay {frame:?} frame on channel {channel}")]
@@ -128,6 +131,7 @@ struct Channel {
     noise: NoiseChannel,
     client: Client,
     stream: Option<Stream>,
+    stream_encoder: Option<zstd::stream::write::Encoder<'static, Vec<u8>>>,
     requests: tokio::task::JoinSet<()>,
 }
 
@@ -143,7 +147,8 @@ struct Charged {
 }
 
 enum StreamMsg {
-    Frame(Charged),
+    Unary(Charged),
+    Event(Charged),
     End { reason: &'static str },
 }
 
@@ -167,10 +172,18 @@ impl Outbound {
         }
     }
 
-    async fn send(&self, channel: ChannelId, bytes: Vec<u8>) -> bool {
+    async fn send_unary(&self, channel: ChannelId, bytes: Vec<u8>) -> bool {
         let charged = self.charge(bytes).await;
         self.tx
-            .send((channel, StreamMsg::Frame(charged)))
+            .send((channel, StreamMsg::Unary(charged)))
+            .await
+            .is_ok()
+    }
+
+    async fn send_event(&self, channel: ChannelId, bytes: Vec<u8>) -> bool {
+        let charged = self.charge(bytes).await;
+        self.tx
+            .send((channel, StreamMsg::Event(charged)))
             .await
             .is_ok()
     }
@@ -193,7 +206,11 @@ impl TunnelSink {
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            if !self.outbound.send(self.channel, heartbeat.clone()).await {
+            if !self
+                .outbound
+                .send_event(self.channel, heartbeat.clone())
+                .await
+            {
                 return;
             }
         }
@@ -217,7 +234,7 @@ impl crate::events::EnvelopeSink for TunnelSink {
                 event: artisan_api::Event::Reset,
             })?;
         }
-        if self.outbound.send(self.channel, bytes).await {
+        if self.outbound.send_event(self.channel, bytes).await {
             Ok(())
         } else {
             Err(crate::events::SinkError::Gone)
@@ -416,6 +433,7 @@ async fn handle_frame(
                     noise,
                     client: Client::Awaiting,
                     stream: None,
+                    stream_encoder: None,
                     requests: tokio::task::JoinSet::new(),
                 },
             );
@@ -577,11 +595,10 @@ async fn dispatch_app_bytes(
     match request.method.as_str() {
         artisan_api::METHOD_SUBSCRIBE => subscribe(id, &request, connection, sink).await,
         artisan_api::METHOD_UNSUBSCRIBE => {
-            let existed = connection
-                .channels
-                .get_mut(&id)
-                .and_then(|channel| channel.stream.take())
-                .is_some();
+            let existed = connection.channels.get_mut(&id).is_some_and(|channel| {
+                channel.stream_encoder = None;
+                channel.stream.take().is_some()
+            });
             let response = artisan_api::TunnelResponse::ok(
                 &request.id,
                 serde_json::json!({"unsubscribed": existed}),
@@ -604,12 +621,16 @@ async fn dispatch_app_bytes(
             let router = crate::routes::router(connection.app.clone());
             let outbound = connection.outbound.clone();
             let request_id = request.id.clone();
+            let (clean_path, compress) = strip_zstd_query(&request.path);
+            let mut clean_request = request;
+            clean_request.path = clean_path;
             let started = start_request(channel, async move {
-                let response = dispatch_request(&request, &router, auth).await;
+                let response = dispatch_request(&clean_request, &router, auth).await;
                 let bytes = serde_json::to_vec(&response)
                     .expect("invariant: a tunneled response is plain JSON");
-                if !outbound.send(id, bytes).await {
-                    tracing::debug!(channel = %id, request = %request.id, "the Relay connection closed before the response");
+                let bytes = maybe_compress_unary(bytes, compress);
+                if !outbound.send_unary(id, bytes).await {
+                    tracing::debug!(channel = %id, request = %clean_request.id, "the Relay connection closed before the response");
                 }
             });
             if started {
@@ -644,7 +665,8 @@ async fn subscribe(
     sink: &mut WsSink,
 ) -> Result<(), ChannelError> {
     let channels = &mut connection.channels;
-    let Some(since) = crate::events::Since::from_events_path(&request.path) else {
+    let (clean_path, compress) = strip_zstd_query(&request.path);
+    let Some(since) = crate::events::Since::from_events_path(&clean_path) else {
         let response = artisan_api::TunnelResponse::error(&request.id, 400, "bad subscribe path");
         return send_response(id, &response, channels, sink).await;
     };
@@ -693,6 +715,10 @@ async fn subscribe(
     channel.stream = Some(Stream {
         _pump: tokio_util::task::AbortOnDropHandle::new(pump),
     });
+    channel.stream_encoder = compress.then(|| {
+        zstd::stream::write::Encoder::new(Vec::new(), 3)
+            .expect("invariant: zstd level 3 encoder always initializes")
+    });
     Ok(())
 }
 
@@ -712,21 +738,98 @@ async fn handle_stream_msg(
         tracing::debug!(channel = %id, "dropped stream output for a closed Relay channel");
         return Ok(());
     };
-    let bytes = match msg {
-        StreamMsg::Frame(Charged { bytes, .. }) => bytes,
+    match msg {
+        StreamMsg::Unary(Charged { bytes, .. }) => send_payload(id, &bytes, channel, sink).await,
+        StreamMsg::Event(Charged { bytes, .. }) => {
+            send_stream_frame(id, &bytes, channel, sink).await
+        }
         StreamMsg::End { reason } => {
-            channel.stream = None;
-            serde_json::to_vec(
+            let bytes = serde_json::to_vec(
                 &serde_json::json!({"$event": {"stream": id.to_string(), "end": reason}}),
             )
             .map_err(|source| ChannelError::Encode {
                 channel: id,
                 what: "stream end",
                 source,
-            })?
+            })?;
+            let result = send_stream_frame(id, &bytes, channel, sink).await;
+            channel.stream = None;
+            channel.stream_encoder = None;
+            result
         }
+    }
+}
+
+async fn send_stream_frame(
+    id: ChannelId,
+    bytes: &[u8],
+    channel: &mut Channel,
+    sink: &mut WsSink,
+) -> Result<(), ChannelError> {
+    if let Some(encoder) = channel.stream_encoder.as_mut() {
+        let len = u32::try_from(bytes.len())
+            .expect("invariant: a stream frame fits the 64 MiB tunnel budget");
+        encoder
+            .write_all(&len.to_be_bytes())
+            .expect("invariant: writing to an in-memory zstd stream never fails");
+        encoder
+            .write_all(bytes)
+            .expect("invariant: writing to an in-memory zstd stream never fails");
+        encoder
+            .flush()
+            .expect("invariant: flushing an in-memory zstd stream never fails");
+        let compressed = std::mem::take(encoder.get_mut());
+        let mut frame = Vec::with_capacity(1 + compressed.len());
+        frame.push(STREAM_ZSTD_PREFIX);
+        frame.extend_from_slice(&compressed);
+        return send_payload(id, &frame, channel, sink).await;
+    }
+    send_payload(id, bytes, channel, sink).await
+}
+
+fn strip_zstd_query(path: &str) -> (String, bool) {
+    let Some((base, query)) = path.split_once('?') else {
+        return (path.to_owned(), false);
     };
-    send_payload(id, &bytes, channel, sink).await
+    let mut found = false;
+    let remaining: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            if *pair == "zstd=1" {
+                found = true;
+                false
+            } else {
+                !pair.is_empty()
+            }
+        })
+        .collect();
+    if !found {
+        return (path.to_owned(), false);
+    }
+    if remaining.is_empty() {
+        (base.to_owned(), true)
+    } else {
+        (format!("{base}?{}", remaining.join("&")), true)
+    }
+}
+
+fn maybe_compress_unary(bytes: Vec<u8>, compress: bool) -> Vec<u8> {
+    if !compress || bytes.len() < RELAY_COMPRESS_MIN_BYTES {
+        return bytes;
+    }
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3)
+        .expect("invariant: zstd level 3 encoder always initializes");
+    encoder
+        .write_all(&bytes)
+        .expect("invariant: writing to an in-memory zstd encoder never fails");
+    let compressed = encoder
+        .finish()
+        .expect("invariant: finishing an in-memory zstd encoder never fails");
+    if compressed.len() < bytes.len() {
+        compressed
+    } else {
+        bytes
+    }
 }
 
 async fn send_response(

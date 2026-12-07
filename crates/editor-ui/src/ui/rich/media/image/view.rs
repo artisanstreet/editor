@@ -16,6 +16,7 @@ use aqua_ui::{
     style::{Length, Style},
     tree::AccessibilityRequest,
 };
+use artisan_api::ImageSize;
 
 use super::super::{menu_anchor, opens_context_menu};
 use super::{ImageBlock, gallery_rows};
@@ -31,7 +32,7 @@ static NEXT_WAITER: AtomicU64 = AtomicU64::new(1 << 63);
 
 enum Loaded {
     Loading,
-    Ready(ImageHandle),
+    Ready(ImageHandle, ImageSize),
     Failed(ImageError),
 }
 
@@ -53,6 +54,7 @@ pub(crate) struct ImageState {
     loader: Images,
     fetcher: MediaFetcher,
     sources: Vec<MediaSource>,
+    size: ImageSize,
     loaded: Vec<Loaded>,
     anchors: Vec<Rc<Cell<Option<aqua_core::Point>>>>,
     waiters: Vec<u64>,
@@ -60,7 +62,12 @@ pub(crate) struct ImageState {
 }
 
 impl ImageState {
-    pub(crate) fn new(block: &ImageBlock, fetcher: MediaFetcher, loader: Images) -> Self {
+    pub(crate) fn new(
+        block: &ImageBlock,
+        fetcher: MediaFetcher,
+        loader: Images,
+        size: ImageSize,
+    ) -> Self {
         let sources: Vec<_> = block.images.iter().map(|image| image.src.clone()).collect();
         let loading = sources.iter().map(|_| Loaded::Loading).collect();
         let anchors = sources.iter().map(|_| Rc::new(Cell::new(None))).collect();
@@ -72,6 +79,7 @@ impl ImageState {
             loader,
             fetcher,
             sources,
+            size,
             loaded: loading,
             anchors,
             waiters,
@@ -89,31 +97,49 @@ impl ImageState {
         &self.wake
     }
 
+    pub(crate) fn resize(&mut self, size: ImageSize) -> bool {
+        if self.size.covers(size) {
+            return false;
+        }
+        for (index, source) in self.sources.iter().enumerate() {
+            let part = format!("image-{index}");
+            let outgrown = cache_key(&self.fetcher, source, &part, self.size);
+            if outgrown != cache_key(&self.fetcher, source, &part, size) {
+                self.fetcher.resources().forget::<ImageLoader>(&outgrown);
+            }
+        }
+        self.size = size;
+        self.refresh()
+    }
+
     pub(crate) fn refresh(&mut self) -> bool {
         self.wake.drain();
         let mut changed = false;
         for (index, source) in self.sources.iter().enumerate() {
             match &self.loaded[index] {
-                Loaded::Ready(_) | Loaded::Failed(ImageError::Load(_) | ImageError::Decode) => {
-                    continue;
-                }
-                Loaded::Loading | Loaded::Failed(ImageError::NeedsConsent) => {}
+                Loaded::Ready(_, asked) if asked.covers(self.size) => continue,
+                Loaded::Failed(ImageError::Load(_) | ImageError::Decode) => continue,
+                Loaded::Ready(..) | Loaded::Loading | Loaded::Failed(ImageError::NeedsConsent) => {}
             }
             let wake = crate::ui::media::wake_on(&self.wake);
-            let next = match self.loader.request(
+            let answer = self.loader.request(
                 &self.fetcher,
                 source,
                 &format!("image-{index}"),
+                self.size,
                 self.waiters[index],
                 wake,
-            ) {
-                None => Loaded::Loading,
-                Some(Ok(image)) => Loaded::Ready(image),
-                Some(Err(error)) => Loaded::Failed(error),
+            );
+            let next = match (answer, &self.loaded[index]) {
+                (None, Loaded::Ready(shown, asked)) => Loaded::Ready(shown.clone(), *asked),
+                (None, Loaded::Loading | Loaded::Failed(_)) => Loaded::Loading,
+                (Some(Ok(image)), _) => Loaded::Ready(image, self.size),
+                (Some(Err(_)), Loaded::Ready(shown, _)) => Loaded::Ready(shown.clone(), self.size),
+                (Some(Err(error)), Loaded::Loading | Loaded::Failed(_)) => Loaded::Failed(error),
             };
             let same = match (&self.loaded[index], &next) {
                 (Loaded::Loading, Loaded::Loading) => true,
-                (Loaded::Ready(a), Loaded::Ready(b)) => a.id() == b.id(),
+                (Loaded::Ready(a, _), Loaded::Ready(b, _)) => a.id() == b.id(),
                 (Loaded::Failed(a), Loaded::Failed(b)) => a == b,
                 _ => false,
             };
@@ -135,7 +161,7 @@ impl ImageState {
         if !matches!(&self.loaded[index], Loaded::Failed(error) if error.retryable()) {
             return false;
         }
-        let key = cache_key(&self.fetcher, source, &format!("image-{index}"));
+        let key = cache_key(&self.fetcher, source, &format!("image-{index}"), self.size);
         self.fetcher.resources().forget::<ImageLoader>(&key);
         self.loaded[index] = Loaded::Loading;
         self.refresh();
@@ -218,14 +244,14 @@ impl ImageState {
                     .role(aqua_core::Role::Image)
                     .aria_label(alt.to_owned());
                 let activation = match loaded {
-                    Loaded::Ready(image) => Some(Action::Open {
+                    Loaded::Ready(image, _) => Some(Action::Open {
                         index: slot,
                         image: image.clone(),
                     }),
                     Loaded::Failed(ImageError::NeedsConsent) => Some(Action::AllowRemote),
                     Loaded::Loading | Loaded::Failed(_) => None,
                 };
-                let opens_on_press = matches!(loaded, Loaded::Ready(_));
+                let opens_on_press = matches!(loaded, Loaded::Ready(..));
                 let pressed = Rc::new(Cell::new(None));
                 let down = Rc::clone(&pressed);
                 let anchor = Rc::clone(&self.anchors[index]);
@@ -321,7 +347,7 @@ impl ImageState {
                             }
                         });
                 match loaded {
-                    Loaded::Ready(image) => {
+                    Loaded::Ready(image, _) => {
                         let image = image.clone();
                         let cancelled = Rc::clone(&pressed);
                         let activate = Rc::clone(emit);
@@ -430,7 +456,7 @@ impl ImageState {
     reason = "image dimensions are bounded by the decoder"
 )]
 fn image_aspect(image: &Loaded, hint: super::super::SizeHint) -> f32 {
-    if let Loaded::Ready(image) = image
+    if let Loaded::Ready(image, _) = image
         && let ImageStatus::Ready { width, height } = image.status()
         && width > 0
         && height > 0
@@ -449,7 +475,7 @@ fn content(
     retry: Option<aqua_ui::element::Element>,
 ) -> aqua_ui::element::Element {
     match image {
-        Loaded::Ready(image) => Container::new()
+        Loaded::Ready(image, _) => Container::new()
             .width(width)
             .height(height)
             .clip(true)

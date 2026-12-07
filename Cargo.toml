@@ -206,6 +206,7 @@ tokio = { version = "=1.53.3", default-features = false }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 toml = "=1.1.4"
 uuid = { version = "=1.26.0", default-features = false, features = ["std", "v7"] }
+zstd = { version = "=0.14.4", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

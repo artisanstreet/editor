@@ -32,6 +32,7 @@ fn hello() -> String {
             head: 0,
             protocol: artisan_api::PROTOCOL_VERSION,
             forge_version: "test".into(),
+            heartbeat_ms: None,
         },
     };
     serde_json::to_string(&envelope).expect("encode Hello")
@@ -39,6 +40,28 @@ fn hello() -> String {
 
 async fn hello_then_silence() -> Response {
     event_stream([hello()], StreamEnd::Hang)
+}
+
+fn announcing_hello(heartbeat_ms: u64) -> String {
+    let envelope = Envelope {
+        seq: None,
+        live_revision: 0,
+        event: Event::Hello {
+            head: 0,
+            protocol: artisan_api::PROTOCOL_VERSION,
+            forge_version: "test".into(),
+            heartbeat_ms: Some(heartbeat_ms),
+        },
+    };
+    serde_json::to_string(&envelope).expect("encode Hello")
+}
+
+async fn announced_hello_then_silence() -> Response {
+    event_stream([announcing_hello(5_000)], StreamEnd::Hang)
+}
+
+async fn zero_heartbeat_then_silence() -> Response {
+    event_stream([announcing_hello(0)], StreamEnd::Hang)
 }
 
 async fn hello_then_close() -> Response {
@@ -139,6 +162,49 @@ fn a_stream_that_stops_sending_heartbeats_goes_offline() {
                 .detail()
                 .is_some_and(|detail| detail.contains("heartbeat")),
             "the reason names the silence: {reason:?}"
+        );
+    });
+}
+
+#[test]
+fn a_forge_that_announces_its_heartbeat_is_called_silent_after_two_missed_beats() {
+    current_thread(Duration::from_secs(600), async {
+        let mut follower = Follower::start(
+            axum::Router::new().route("/events", axum::routing::get(announced_hello_then_silence)),
+            Deadlines::FORGE,
+        )
+        .await;
+        while follower.status().await != ConnectionStatus::Live {}
+        let started = tokio::time::Instant::now();
+        let (_, reason) = test_support::clock::paused(follower.offline()).await;
+        let waited = started.elapsed();
+        assert!(
+            reason
+                .detail()
+                .is_some_and(|detail| detail.contains("for 15 seconds")),
+            "a 5 s heartbeat is called silent after 15 s, not the unannounced 45 s: {reason:?}"
+        );
+        assert!(
+            waited < Deadlines::FORGE.unannounced_silence,
+            "the announced cutoff ends the wait early: {waited:?}"
+        );
+    });
+}
+
+#[test]
+fn a_forge_announcing_a_zero_heartbeat_keeps_the_unannounced_cutoff() {
+    current_thread(Duration::from_secs(600), async {
+        let mut follower = Follower::start(
+            axum::Router::new().route("/events", axum::routing::get(zero_heartbeat_then_silence)),
+            Deadlines::FORGE,
+        )
+        .await;
+        while follower.status().await != ConnectionStatus::Live {}
+        let started = tokio::time::Instant::now();
+        let (_, reason) = test_support::clock::paused(follower.offline()).await;
+        assert!(
+            started.elapsed() >= Deadlines::FORGE.unannounced_silence,
+            "a zero heartbeat doesn't shorten the wait: {reason:?}"
         );
     });
 }

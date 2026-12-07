@@ -6,6 +6,7 @@ use futures::future::BoxFuture;
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 #[derive(Clone, Debug)]
 pub struct Turn {
@@ -90,6 +91,7 @@ pub enum EngineEvent {
     },
     Parked {
         live: Vec<String>,
+        lodging: Lodging,
     },
 }
 
@@ -286,31 +288,70 @@ pub struct RunIo {
     pub residency: Residency,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Lodging(u64);
+
+impl Lodging {
+    pub(crate) fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResidentNews {
     Woke {
         thread: ThreadId,
+        lodging: Lodging,
     },
     Closed {
         thread: ThreadId,
+        lodging: Lodging,
+        carried: Vec<String>,
         settled: Vec<(String, Status)>,
     },
 }
 
 #[derive(Clone, Debug)]
-pub struct Residency(mpsc::UnboundedSender<ResidentNews>);
+pub struct Residency {
+    news: mpsc::UnboundedSender<ResidentNews>,
+    residents: TaskTracker,
+    closing: CancellationToken,
+}
 
 impl Residency {
     #[must_use]
     pub fn channel() -> (Self, mpsc::UnboundedReceiver<ResidentNews>) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        (Self(sender), receiver)
+        let (news, receiver) = mpsc::unbounded_channel();
+        let residency = Self {
+            news,
+            residents: TaskTracker::new(),
+            closing: CancellationToken::new(),
+        };
+        (residency, receiver)
     }
 
     pub(crate) fn tell(&self, news: ResidentNews) {
-        if let Err(unheard) = self.0.send(news) {
+        if let Err(unheard) = self.news.send(news) {
             tracing::warn!(news = ?unheard.0, "nobody hears the parked session any more");
         }
+    }
+
+    pub(crate) fn lodge(&self, resident: impl Future<Output = ()> + Send + 'static) {
+        self.residents.spawn(resident);
+    }
+
+    pub(crate) fn closing(&self) -> &CancellationToken {
+        &self.closing
+    }
+
+    pub fn close(&self) {
+        self.closing.cancel();
+        self.residents.close();
+    }
+
+    pub async fn closed(&self) {
+        self.residents.wait().await;
     }
 }
 
@@ -342,7 +383,11 @@ pub trait Harness: Send + Sync {
         Box::pin(async move { Outcome::failed(format!("{engine} never parks a session")) })
     }
 
-    fn release(&self, _thread: &ThreadId) {}
+    fn release(&self, _thread: &ThreadId, _lodging: Lodging) {}
+
+    fn lodges(&self, _thread: &ThreadId, _lodging: Lodging) -> bool {
+        false
+    }
 
     fn set_title(
         &self,

@@ -2,6 +2,8 @@ use super::*;
 use aqua::images::ImageAssets;
 use std::sync::Arc;
 
+const SHOWN: ImageSize = ImageSize::Fit(artisan_api::Edge::fit(768));
+
 fn fetcher() -> MediaFetcher {
     MediaFetcher::new("test", |_| {
         Box::pin(async { Err(MediaLoadError::Fetch(MediaFailure::Missing)) })
@@ -15,7 +17,7 @@ fn model() -> ImageCompare {
 
 #[test]
 fn slider_keyboard_drag_and_toggle_follow_source_rules() {
-    let mut state = CompareState::new(&model(), fetcher(), Images::new());
+    let mut state = CompareState::new(&model(), fetcher(), Images::new(), SHOWN);
     assert!(state.dispatch(Action::Key {
         key: Key::Named(NamedKey::Right),
         shift: false
@@ -85,19 +87,19 @@ fn data_images_use_asset_decoder_and_release_leases_on_scope_change() {
     let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let loader = Images::new();
     let fetcher = fetcher();
-    let mut state = CompareState::new(&model, fetcher.clone(), loader.clone());
+    let mut state = CompareState::new(&model, fetcher.clone(), loader.clone(), SHOWN);
     test_support::wait::wait_until(
         "both images to decode",
         test_support::wait::LIVENESS,
         || {
             loader.drain(&assets);
             state.refresh();
-            state.images.iter().all(|image| matches!(image, ImageState::Decoding(handle) if matches!(handle.status(), ImageStatus::Ready { width: 2, height: 1 })))
+            state.images.iter().all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { width: 2, height: 1 })))
         },
     );
     assert_eq!(frame_size(&state.images, model.hint), (2.0, 48.0));
-    assert!(!state.reconcile(&model, fetcher.clone(), false));
-    assert!(state.reconcile(&model, fetcher.clone(), true));
+    assert!(!state.reconcile(&model, fetcher.clone(), false, SHOWN));
+    assert!(state.reconcile(&model, fetcher.clone(), true, SHOWN));
     drop(state);
     fetcher.retain_resources(&[]);
     assert_eq!(assets.stats().images, 0);
@@ -128,7 +130,7 @@ fn a_failed_side_offers_retry_that_refetches_only_that_side() {
     .unwrap();
     let loader = Images::new();
     let assets = ImageAssets::default();
-    let mut state = CompareState::new(&model, fetcher, loader.clone());
+    let mut state = CompareState::new(&model, fetcher, loader.clone(), SHOWN);
     test_support::wait::wait_until("both sides to fail", test_support::wait::LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -210,7 +212,7 @@ fn the_comparison_frame_is_a_named_slider_or_switch_that_assistive_tech_operates
         r#"{"before":{"src":"","label":"Old"},"after":{"src":"","label":"New"}}"#,
     )
     .unwrap();
-    let mut state = CompareState::new(&model, fetcher(), Images::new());
+    let mut state = CompareState::new(&model, fetcher(), Images::new(), SHOWN);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let render = |state: &CompareState| {
         let sink = Rc::clone(&actions);
@@ -333,7 +335,7 @@ fn evicted_compare_images_stay_ready_without_refetching() {
     .unwrap();
     let loader = Images::new();
     let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = CompareState::new(&model, fetcher.clone(), loader.clone());
+    let mut state = CompareState::new(&model, fetcher.clone(), loader.clone(), SHOWN);
     test_support::wait::wait_until(
         "both comparison images to load",
         test_support::wait::LIVENESS,
@@ -343,12 +345,17 @@ fn evicted_compare_images_stay_ready_without_refetching() {
             state
                 .images
                 .iter()
-                .all(|image| matches!(image, ImageState::Decoding(handle) if matches!(handle.status(), ImageStatus::Ready { .. })))
+                .all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. })))
         },
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     for side in [Side::Before, Side::After] {
-        let key = cache_key(&fetcher, state.source(side), CompareState::part(side));
+        let key = cache_key(
+            &fetcher,
+            state.source(side),
+            CompareState::part(side),
+            SHOWN,
+        );
         fetcher.resources().forget::<ImageLoader>(&key);
     }
     assert!(!state.refresh());
@@ -356,7 +363,85 @@ fn evicted_compare_images_stay_ready_without_refetching() {
         state
             .images
             .iter()
-            .all(|image| matches!(image, ImageState::Decoding(handle) if matches!(handle.status(), ImageStatus::Ready { .. })))
+            .all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. })))
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+fn pair_ready(state: &CompareState) -> bool {
+    state.images.iter().all(|image| match image {
+        ImageState::Decoding(handle, _) => matches!(handle.status(), ImageStatus::Ready { .. }),
+        ImageState::Loading | ImageState::Failed(_) => false,
+    })
+}
+
+fn reconcile_from(shown: ImageSize, arriving: ImageSize) {
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 1)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let bytes: Arc<[u8]> = encoded.into_inner().into();
+    let fetcher = MediaFetcher::new("test", move |_| {
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let first: ImageCompare =
+        serde_json::from_str(r#"{"before":{"src":"before.png"},"after":{"src":"after.png"}}"#)
+            .unwrap();
+    let second: ImageCompare =
+        serde_json::from_str(r#"{"before":{"src":"old.png"},"after":{"src":"new.png"}}"#).unwrap();
+    let loader = Images::new();
+    let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+    let mut state = CompareState::new(&first, fetcher.clone(), loader.clone(), shown);
+    let settle = |state: &mut CompareState, what: &str| {
+        test_support::wait::wait_until(what, test_support::wait::LIVENESS, || {
+            loader.drain(&assets);
+            state.refresh();
+            pair_ready(state)
+        });
+    };
+    settle(&mut state, "the first pair to load");
+    assert!(state.reconcile(&second, fetcher.clone(), false, arriving));
+    if !state.resize(arriving) {
+        state.refresh();
+    }
+    settle(&mut state, "the second pair to load");
+    let wake: aqua::mailbox::Wake = Arc::new(|| {});
+    for (side, waiter) in [(Side::Before, 1), (Side::After, 2)] {
+        let part = CompareState::part(side);
+        let probe = |size| {
+            fetcher.resources().load::<ImageLoader>(
+                fetcher.owner(),
+                &cache_key(&fetcher, state.source(side), part, size),
+                1,
+                waiter,
+                Arc::clone(&wake),
+            )
+        };
+        assert!(
+            matches!(
+                probe(arriving),
+                crate::ui::media::resource_cache::Load::Ready(Ok(_))
+            ),
+            "the new {part} image is not cached at the width it arrived with"
+        );
+        assert!(
+            matches!(
+                probe(shown),
+                crate::ui::media::resource_cache::Load::Start(_)
+            ),
+            "the new {part} image was asked for at the old width"
+        );
+    }
+}
+
+#[test]
+fn new_sources_load_only_at_a_wider_width_they_arrive_with() {
+    reconcile_from(SHOWN, ImageSize::Fit(artisan_api::Edge::fit(1536)));
+}
+
+#[test]
+fn new_sources_load_only_at_a_narrower_width_they_arrive_with() {
+    reconcile_from(SHOWN, ImageSize::Fit(artisan_api::Edge::fit(256)));
 }

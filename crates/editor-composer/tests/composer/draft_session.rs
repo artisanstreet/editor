@@ -494,6 +494,33 @@ fn a_failed_load_hands_the_queued_message_back_with_its_identity() {
     assert_eq!(post(&mut state).message.id, ItemId::from("message"));
 }
 
+#[test]
+fn a_failed_send_tried_again_as_an_interrupt_goes_out_as_an_interrupt() {
+    let mut state = submitted("skip the tests");
+    write(&mut state);
+    saved(&mut state, 2, &typed("skip the tests"));
+    let first = post(&mut state);
+    state.posted(Err(not_sent(&first)), thread());
+    let interrupting = Submission {
+        message: SendMessage {
+            steer: artisan_api::Steer::Interrupt,
+            ..submission("second-attempt", "skip the tests").message
+        },
+        ..submission("second-attempt", "skip the tests")
+    };
+    state.submit(interrupting).unwrap();
+    let retried = post(&mut state);
+    assert_eq!(
+        retried.message.id, first.message.id,
+        "trying again keeps the message's identity"
+    );
+    assert_eq!(
+        retried.message.steer,
+        artisan_api::Steer::Interrupt,
+        "the interrupt the user chose this time is not lost to the earlier queued attempt"
+    );
+}
+
 fn sent_and_typed_over(sent: &str, typed_meanwhile: &str) -> (DraftSession, Submission) {
     let mut state = submitted(sent);
     write(&mut state);
@@ -1109,4 +1136,34 @@ fn resending_an_edited_retry_unchanged_reuses_its_message_so_forge_keeps_one_cop
         Some(second.message.id),
         "the unchanged resend carries the message id Forge may already hold"
     );
+}
+
+fn unanswered() -> CallError {
+    use artisan_account::relay_client::{CallFailure as Relay, RelayCallError};
+    use editor_core::client::CallFailure;
+    CallError {
+        method: reqwest::Method::PUT,
+        path: "/drafts".to_owned(),
+        failure: Box::new(CallFailure::Relay(RelayCallError {
+            method: "PUT".to_owned(),
+            path: "/drafts".to_owned(),
+            failure: Box::new(Relay::TimedOut),
+        })),
+    }
+}
+
+#[test]
+fn a_save_forge_never_answered_is_not_blamed_on_the_draft_and_is_saved_again() {
+    let mut state = loaded(1, &typed(""));
+    type_in(&mut state, typed("half a thought"));
+    let (revision, body) = write(&mut state);
+    assert_eq!((revision, body), (1, typed("half a thought")));
+    state.written(Err(unanswered()));
+    assert_eq!(state.error(), None);
+    assert!(state.waiting_on_forge());
+    state.retry();
+    load(&mut state, 1, &typed(""));
+    let (revision, body) = write(&mut state);
+    assert_eq!((revision, body), (1, typed("half a thought")));
+    assert_eq!(state.error(), None);
 }

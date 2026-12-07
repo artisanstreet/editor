@@ -272,6 +272,9 @@ enum ImageFailure {
 
 fn carried_usage(carried: Option<&Run>, config: &EngineConfig) -> Usage {
     Usage {
+        cache_ttl_seconds: carried
+            .filter(|run| run.model == config.model)
+            .and_then(|run| run.usage.cache_ttl_seconds),
         context_used: carried.and_then(|run| run.usage.context_used),
         context_window: carried
             .filter(|run| run.model == config.model)
@@ -314,6 +317,7 @@ pub(crate) async fn drive(
     if let Some(live) = hub.lock().get_mut(thread_id) {
         live.engine = Some(engine);
     }
+    let carried = hub.store().carried_items(thread_id).await?;
     let unstarted = unstarted(
         &thread,
         run_id.clone(),
@@ -334,7 +338,7 @@ pub(crate) async fn drive(
     hub.agent_attention(thread_id).await;
 
     let mut items = Work::new(hub, &thread, first_run, &pending);
-    items.carry(hub.store().carried_items(thread_id).await?);
+    items.carry(carried);
     hub.inner
         .side
         .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
@@ -888,8 +892,8 @@ async fn execute(
             break;
         }
     }
-    if !items.kept.is_empty() {
-        hub.park_gateway(&run.thread_id, gateway);
+    if let Some(lodging) = items.lodging {
+        hub.park_gateway(&run.thread_id, lodging, gateway);
     }
     if let Some(config) = &mut run.config {
         config.permissions = if approvals_lock(&approvals).full {
@@ -1200,6 +1204,7 @@ struct Work {
     by_key: HashMap<String, Tracked>,
     carried: HashMap<String, RunId>,
     kept: HashSet<String>,
+    lodging: Option<forge_engines::Lodging>,
     settled: Recent<Tracked>,
     initial: Option<(ItemId, Vec<ItemId>)>,
     weighed: crate::side::Work,
@@ -1608,14 +1613,21 @@ async fn apply(
         }
         EngineEvent::Commands(commands) => hub.engines().set_commands(run.engine, commands),
         EngineEvent::Usage(usage) => {
-            run.usage = Usage {
+            let next = Usage {
+                cache_ttl_seconds: usage.cache_ttl_seconds.or(run.usage.cache_ttl_seconds),
                 context_used: usage.context_used.or(run.usage.context_used),
                 context_window: usage.context_window.or(run.usage.context_window),
                 ..usage
             };
-            *run = store.upsert_run(run.clone()).await?;
+            if next != run.usage {
+                run.usage = next;
+                *run = store.upsert_run(run.clone()).await?;
+            }
         }
-        EngineEvent::Parked { live } => items.kept.extend(live),
+        EngineEvent::Parked { live, lodging } => {
+            items.kept.extend(live);
+            items.lodging = Some(lodging);
+        }
         EngineEvent::InputAccepted { id } => {
             let (ids, delivered) = items.initial.take_if(|(ack, _)| *ack == id).map_or_else(
                 || (vec![id], forge_store::Delivered::Steer),

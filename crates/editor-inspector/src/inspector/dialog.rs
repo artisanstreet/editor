@@ -235,7 +235,8 @@ impl TerminalDialog {
             | HostEvent::ThreadChanged { .. }
             | HostEvent::Item(_)
             | HostEvent::Live { .. }
-            | HostEvent::EditorCall { .. } => false,
+            | HostEvent::EditorCall { .. }
+            | HostEvent::Snapshot(_) => false,
         }
     }
 

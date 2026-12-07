@@ -105,8 +105,8 @@ def version_for(reference, sha, date):
     return reference[1:], reference
 
 
-def night_in_oslo(moment):
-    return moment.astimezone(ZoneInfo("Europe/Oslo")).hour < 6
+def nightly_cutoff(moment):
+    return moment.astimezone(ZoneInfo("Europe/Oslo")).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def ci_green(runs, sha):

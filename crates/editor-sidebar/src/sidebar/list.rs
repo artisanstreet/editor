@@ -324,11 +324,11 @@ impl HostSnapshot for editor_core::HostData {
     }
 
     fn is_waiting(&self, id: &ThreadId) -> bool {
-        self.is_waiting(id)
+        self.status == editor_core::ConnectionStatus::Live && self.is_waiting(id)
     }
 
     fn is_working(&self, id: &ThreadId) -> bool {
-        self.is_working(id)
+        self.status == editor_core::ConnectionStatus::Live && self.is_working(id)
     }
 
     fn run_status(&self, id: &ThreadId) -> Option<RunStatus> {

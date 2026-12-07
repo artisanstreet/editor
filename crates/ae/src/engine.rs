@@ -281,15 +281,16 @@ async fn login(engines: &Engines, engine: EngineId) -> Result<(), LoginError> {
     loop {
         tokio::select! {
             status = statuses.recv() => {
-                let status = match status {
-                    Ok(EngineChange::Full(status)) => status,
-                    Ok(EngineChange::Install {..}) | Err(RecvError::Lagged(_)) => continue,
+                let sign_in = match status {
+                    Ok(EngineChange::Full(status)) if status.engine == engine => status.sign_in,
+                    Ok(EngineChange::SignIn {
+                        engine: changed,
+                        sign_in,
+                    }) if changed == engine => sign_in,
+                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => return Err(LoginError::StoppedReporting { engine }),
                 };
-                if status.engine != engine {
-                    continue;
-                }
-                match status.sign_in {
+                match sign_in {
                     SignInState::LoggingIn { url, code, accepts_code, .. } => {
                         reads_code=accepts_code && interactive;
                         if url.is_some() && url != shown_url {

@@ -182,3 +182,64 @@ fn only_the_latest_note_of_idle_wake_ups_stays() {
         ["Here is the report.", "Another timer fired; still nothing."]
     );
 }
+
+fn messages_per_run(runs: &[&[String]]) -> Vec<Vec<(String, String, Phase)>> {
+    let mut decoder = ClaudeDecoder::default();
+    runs.iter()
+        .map(|frames| {
+            let mut said: Vec<(String, String, Phase)> = Vec::new();
+            for frame in *frames {
+                for event in decoder.feed(frame).unwrap() {
+                    let EngineEvent::Item {
+                        key,
+                        kind: ItemKind::AssistantMessage { text, phase },
+                        ..
+                    } = event
+                    else {
+                        continue;
+                    };
+                    let text = text.inline().unwrap_or_default().to_owned();
+                    match said.iter_mut().find(|(known, ..)| *known == key) {
+                        Some(entry) => *entry = (key, text, phase),
+                        None => said.push((key, text, phase)),
+                    }
+                }
+            }
+            decoder
+                .take_outcome()
+                .expect("every run ends at its turn's result");
+            decoder.start_next_run();
+            said
+        })
+        .collect()
+}
+
+#[test]
+fn each_woken_run_shows_only_its_own_reply() {
+    let first = [
+        says("m1", "Starting agents.", &[runs("t1", "spawn")], "tool_use"),
+        replies("m2", "Five agents are researching."),
+        turn_ends(),
+    ];
+    let second = [replies("m3", "Hydrology is back."), turn_ends()];
+    let third = [replies("m4", "Ecology is in too."), turn_ends()];
+    let runs = messages_per_run(&[&first, &second, &third]);
+    assert_eq!(
+        runs[1],
+        [(
+            "m3:0".to_owned(),
+            "Hydrology is back.".to_owned(),
+            Phase::Final
+        )],
+        "the second run repeated an earlier run's reply"
+    );
+    assert_eq!(
+        runs[2],
+        [(
+            "m4:0".to_owned(),
+            "Ecology is in too.".to_owned(),
+            Phase::Final
+        )],
+        "the third run repeated an earlier run's reply"
+    );
+}

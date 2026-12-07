@@ -2,6 +2,7 @@ pub mod composer_glide;
 pub mod connection;
 pub mod context_meter;
 pub mod layout;
+pub mod lost;
 pub use crate::ui::menu_keys;
 pub mod resource_preview;
 
@@ -18,6 +19,7 @@ pub mod palette;
 pub use crate::core::diagnostics::rebuild_stats;
 pub use crate::ui::preferences;
 pub mod browser;
+pub mod cache_banner;
 pub mod refresh;
 pub mod repository;
 pub mod root;

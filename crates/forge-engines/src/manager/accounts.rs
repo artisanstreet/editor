@@ -62,8 +62,12 @@ impl Engines {
     pub async fn check_sign_in(&self, engine: EngineId) -> SignInState {
         let sign_in = &self.slot(engine).sign_in;
         if let Some(lease) = self.lease(engine) {
+            let before = self.sign_in_state(engine);
             sign_in.check(lease.path()).await;
-            self.publish(engine);
+            let after = self.sign_in_state(engine);
+            if after != before {
+                self.publish_sign_in(engine, after);
+            }
         }
         sign_in.state()
     }
@@ -112,12 +116,20 @@ impl Engines {
             self.inner.usage.unreadable(engine);
             return None;
         };
+        let before_usage = self.inner.usage.cached(engine);
+        let before_sign_in = self.sign_in_state(engine);
         let usage = self
             .inner
             .usage
             .read(engine, lease.path(), &self.home(engine), force)
             .await;
-        self.publish(engine);
+        let after_sign_in = self.sign_in_state(engine);
+        if after_sign_in != before_sign_in {
+            self.publish_sign_in(engine, after_sign_in);
+        }
+        let after_usage = self.inner.usage.cached(engine);
+        let changed = after_usage != before_usage;
+        self.publish_usage(engine, after_usage, changed);
         usage
     }
 
@@ -143,7 +155,7 @@ impl Engines {
                     let state = changes.borrow_and_update().clone();
                     let Some(inner) = weak.upgrade() else { break };
                     let engines = Self { inner };
-                    engines.publish(engine);
+                    engines.publish_sign_in(engine, engines.sign_in_state(engine));
                     if matches!(
                         state,
                         SignInState::SignedIn { .. }

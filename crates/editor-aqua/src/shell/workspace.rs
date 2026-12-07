@@ -454,7 +454,8 @@ impl Workspace {
                         | HostEvent::ThreadSummaryChanged { .. }
                         | HostEvent::WslDistro { .. }
                         | HostEvent::Live { .. }
-                        | HostEvent::EditorCall { .. } => {}
+                        | HostEvent::EditorCall { .. }
+                        | HostEvent::Snapshot(_) => {}
                     }
                 }
             }
@@ -1096,8 +1097,32 @@ impl Workspace {
         core: &mut Core,
         theme: &crate::ui::theme::ArtisanTheme,
     ) {
-        if let (Some(_), Some((target, Some(instance)))) = (&self.composer, &self.composer_target)
+        if let (Some(owner), Some((target, Some(instance)))) =
+            (&self.composer, &self.composer_target)
             && let Some(host) = core.host_mut_if_instance(target.host(), *instance)
+        {
+            if owner.wants_skill_catalog() {
+                host.load_skill_catalog(false);
+            }
+            if let Some(config) = owner.effective_config(host) {
+                if owner.wants_engine_commands() {
+                    host.load_engine_commands(config.engine);
+                }
+                if let Some(model) = config.model.as_deref() {
+                    host.ensure_model_loaded(config.engine, model);
+                }
+            }
+            if let crate::composer::controller::ComposerTarget::Thread { thread, .. } = target
+                && let Some((engine, model)) = host
+                    .runs
+                    .get(thread)
+                    .and_then(|run| Some((run.engine, run.model.clone()?)))
+            {
+                host.ensure_model_loaded(engine, &model);
+            }
+        }
+        if let Some((host_id, instance)) = self.conversation.wants_skill_catalog()
+            && let Some(host) = core.host_mut_if_instance(host_id, instance)
         {
             host.load_skill_catalog(false);
         }

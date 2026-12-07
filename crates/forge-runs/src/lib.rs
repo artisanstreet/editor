@@ -126,7 +126,7 @@ struct Inner {
     disk: disk::Probe,
     stop_deadline: std::time::Duration,
     residency: forge_engines::Residency,
-    parked_gateways: Mutex<HashMap<ThreadId, gateway::GatewayPass>>,
+    parked_gateways: Mutex<HashMap<ThreadId, (forge_engines::Lodging, gateway::GatewayPass)>>,
 }
 
 struct Surroundings {
@@ -336,19 +336,36 @@ impl Hub {
 
     fn parked_gateways(
         &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<ThreadId, gateway::GatewayPass>> {
+    ) -> std::sync::MutexGuard<'_, HashMap<ThreadId, (forge_engines::Lodging, gateway::GatewayPass)>>
+    {
         self.inner
             .parked_gateways
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn park_gateway(&self, thread: &ThreadId, pass: gateway::GatewayPass) {
-        self.parked_gateways().insert(thread.clone(), pass);
+    fn park_gateway(
+        &self,
+        thread: &ThreadId,
+        lodging: forge_engines::Lodging,
+        pass: gateway::GatewayPass,
+    ) {
+        self.parked_gateways()
+            .insert(thread.clone(), (lodging, pass));
     }
 
     fn unpark_gateway(&self, thread: &ThreadId) {
         let released = self.parked_gateways().remove(thread);
+        drop(released);
+    }
+
+    fn unpark_lodging(&self, thread: &ThreadId, lodging: forge_engines::Lodging) {
+        let mut parked = self.parked_gateways();
+        let released = match parked.get(thread) {
+            Some((parked_lodging, _)) if *parked_lodging == lodging => parked.remove(thread),
+            Some(_) | None => None,
+        };
+        drop(parked);
         drop(released);
     }
 
@@ -360,41 +377,54 @@ impl Hub {
                     () = hub.inner.shutdown.cancelled() => break,
                     heard = news.recv() => match heard {
                         Some(heard) => hub.hear(heard).await,
-                        None => break,
+                        None => return,
                     },
                 }
+            }
+            let residents_closed = hub.inner.residency.closed();
+            tokio::pin!(residents_closed);
+            loop {
+                tokio::select! {
+                    biased;
+                    heard = news.recv() => match heard {
+                        Some(heard) => hub.hear_while_stopping(heard).await,
+                        None => return,
+                    },
+                    () = &mut residents_closed => break,
+                }
+            }
+            while let Ok(heard) = news.try_recv() {
+                hub.hear_while_stopping(heard).await;
             }
         });
     }
 
+    async fn hear_while_stopping(&self, news: forge_engines::ResidentNews) {
+        match news {
+            forge_engines::ResidentNews::Woke { thread, .. } => {
+                tracing::debug!(%thread, "a parked session woke as Forge stops; it ends with Forge");
+            }
+            closed @ forge_engines::ResidentNews::Closed { .. } => self.hear(closed).await,
+        }
+    }
+
     async fn hear(&self, news: forge_engines::ResidentNews) {
         match news {
-            forge_engines::ResidentNews::Woke { thread } => {
-                let engine = match self.store().thread(&thread).await {
-                    Ok(found) => found
-                        .filter(|found| !found.archived)
-                        .map(|found| found.config.engine),
-                    Err(error) => {
-                        tracing::error!(%thread, "read the thread whose parked session woke: {}", diagnostics::chain(&error));
-                        None
-                    }
-                };
-                if engine != Some(EngineId::Claude) {
-                    tracing::info!(%thread, ?engine, "a parked Claude session woke on a thread that no longer runs Claude; ending it");
-                    (self.inner.harness_for)(EngineId::Claude).release(&thread);
-                    return;
-                }
-                match self.store().request_wake(thread.clone()).await {
-                    Ok(()) => self.resume_pending(),
-                    Err(error) => {
-                        tracing::error!(%thread, "ask for a run to take over the woken session; ending it: {}", diagnostics::chain(&error));
-                        (self.inner.harness_for)(EngineId::Claude).release(&thread);
-                    }
-                }
+            forge_engines::ResidentNews::Woke { thread, lodging } => {
+                self.hear_wake(thread, lodging).await;
             }
-            forge_engines::ResidentNews::Closed { thread, settled } => {
-                self.unpark_gateway(&thread);
-                match self.store().settle_carried(thread.clone(), settled).await {
+            forge_engines::ResidentNews::Closed {
+                thread,
+                lodging,
+                carried,
+                settled,
+            } => {
+                self.unpark_lodging(&thread, lodging);
+                match self
+                    .store()
+                    .settle_carried(thread.clone(), carried, settled)
+                    .await
+                {
                     Ok(changed) => {
                         tracing::info!(%thread, changed, "settled the work a parked session carried");
                     }
@@ -404,6 +434,33 @@ impl Hub {
                 }
             }
         }
+    }
+
+    async fn hear_wake(&self, thread: ThreadId, lodging: forge_engines::Lodging) {
+        let claude = (self.inner.harness_for)(EngineId::Claude);
+        if !claude.lodges(&thread, lodging) {
+            tracing::debug!(%thread, "a run already took over the session that woke");
+            return;
+        }
+        let engine = match self.store().thread(&thread).await {
+            Ok(found) => found
+                .filter(|found| !found.archived)
+                .map(|found| found.config.engine),
+            Err(error) => {
+                tracing::error!(%thread, "read the thread whose parked session woke; the session waits for the next message: {}", diagnostics::chain(&error));
+                return;
+            }
+        };
+        if engine != Some(EngineId::Claude) {
+            tracing::info!(%thread, ?engine, "a parked Claude session woke on a thread that no longer runs Claude; ending it");
+            claude.release(&thread, lodging);
+            return;
+        }
+        if let Err(error) = self.store().request_wake(thread.clone()).await {
+            tracing::error!(%thread, "ask for a run to take over the woken session; the session waits for the next message: {}", diagnostics::chain(&error));
+            return;
+        }
+        self.resume_pending();
     }
 
     #[must_use]
@@ -1087,14 +1144,16 @@ impl Hub {
     pub fn shutdown(&self) {
         self.inner.shutdown.cancel();
         self.inner.tasks.close();
+        self.inner.residency.close();
     }
 
     pub async fn stop(&self, grace: std::time::Duration) {
         self.shutdown();
-        if tokio::time::timeout(grace, self.inner.tasks.wait())
-            .await
-            .is_err()
-        {
+        let settled = async {
+            self.inner.tasks.wait().await;
+            self.inner.residency.closed().await;
+        };
+        if tokio::time::timeout(grace, settled).await.is_err() {
             tracing::warn!(
                 "runs still settling after {}s; stopping anyway",
                 grace.as_secs()
@@ -1583,6 +1642,8 @@ impl Hub {
         let store = self.inner.store.clone();
         let stop = self.inner.shutdown.clone();
         self.inner.tasks.spawn(async move {
+            let mut last_usage: HashMap<EngineId, Option<artisan_api::UsageLimits>> =
+                HashMap::new();
             loop {
                 let received = tokio::select! {
                     () = stop.cancelled() => break,
@@ -1590,20 +1651,57 @@ impl Hub {
                 };
                 match received {
                     Ok(forge_engines::EngineChange::Full(status)) => {
-                        store.publish_live(Event::Engine { status });
+                        last_usage.insert(status.engine, status.usage.clone());
+                        store.publish_live(Event::Engine {
+                            status,
+                            revision: Some(engines.revision()),
+                        });
                     }
                     Ok(forge_engines::EngineChange::Install { engine, install }) => {
-                        store.publish_live(Event::EngineInstall { engine, install });
+                        store.publish_live(Event::EngineInstall {
+                            engine,
+                            install,
+                            revision: Some(engines.revision()),
+                        });
+                    }
+                    Ok(forge_engines::EngineChange::Usage { engine, usage }) => {
+                        if last_usage
+                            .get(&engine)
+                            .map_or_else(|| usage.is_none(), |known| *known == usage)
+                        {
+                            continue;
+                        }
+                        last_usage.insert(engine, usage.clone());
+                        store.publish_live(Event::EngineUsage {
+                            engine,
+                            usage,
+                            revision: Some(engines.revision()),
+                        });
+                    }
+                    Ok(forge_engines::EngineChange::Discovery { engine, discovery }) => {
+                        store.publish_live(Event::EngineDiscovery {
+                            engine,
+                            discovery,
+                            revision: Some(engines.revision()),
+                        });
+                    }
+                    Ok(forge_engines::EngineChange::SignIn { engine, sign_in }) => {
+                        store.publish_live(Event::EngineSignIn {
+                            engine,
+                            sign_in,
+                            revision: Some(engines.revision()),
+                        });
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
                         tracing::debug!(
                             missed,
                             "engine statuses lagged; publishing every engine's current one"
                         );
+                        let revision = Some(engines.revision());
                         for engine in EngineId::ALL {
-                            store.publish_live(Event::Engine {
-                                status: engines.status(engine),
-                            });
+                            let status = engines.status(engine);
+                            last_usage.insert(engine, status.usage.clone());
+                            store.publish_live(Event::Engine { status, revision });
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -1646,11 +1744,15 @@ fn snapshot_key(event: &Event) -> (Option<&ThreadId>, Option<&LiveTarget>, Optio
         | Event::ThreadRemoved { .. }
         | Event::Item { .. }
         | Event::Run { .. }
+        | Event::RunUsage { .. }
         | Event::ItemState { .. }
         | Event::Setting { .. }
         | Event::Suggestion { .. }
         | Event::Engine { .. }
         | Event::EngineInstall { .. }
+        | Event::EngineUsage { .. }
+        | Event::EngineDiscovery { .. }
+        | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
         | Event::Reset => (event.thread_id(), None, None),
     }

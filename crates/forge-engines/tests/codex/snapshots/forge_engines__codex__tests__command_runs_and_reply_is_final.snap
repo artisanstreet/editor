@@ -104,6 +104,7 @@ expression: "replay(\"command\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     13607,
                 ),
@@ -159,6 +160,7 @@ expression: "replay(\"command\")"
                 cache_write: Some(
                     0,
                 ),
+                cache_ttl_seconds: None,
                 context_used: Some(
                     13640,
                 ),

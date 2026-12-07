@@ -268,6 +268,9 @@ impl SettingsController {
         }
         if let SettingsPage::Engine(engine) = page.parent() {
             self.engines.prepare(engine);
+            if let Some(host) = host.as_ref().and_then(|id| core.host_mut(id)) {
+                host.load_engine_models();
+            }
         }
         if page.parent() == SettingsPage::Threads {
             self.archive

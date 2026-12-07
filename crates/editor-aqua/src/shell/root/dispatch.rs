@@ -21,7 +21,7 @@ impl RootViews {
         use crate::ui::color_copy_menu::ColorCopyEffect;
         use crate::ui::markdown::visual::LinkAction;
         let _tm = crate::shell::application::Tm::new("v.dispatch_conv");
-        self.connection.dispatch(&mut shell.core);
+        self.lost.dispatch(&mut shell.core);
         let invalidated = self.transcript.conversation_invalidated.replace(false);
         let mut changed = self.noted.note(Cause::ConversationInvalidated, invalidated);
         let rows_invalidated = self.rows_invalidated.replace(false);
@@ -73,7 +73,8 @@ impl RootViews {
                 | ConversationAction::Blob(scope, _, _, _)
                 | ConversationAction::RetryControls(scope)
                 | ConversationAction::RetryThread(scope)
-                | ConversationAction::RetryLoad(scope) => scope,
+                | ConversationAction::RetryLoad(scope)
+                | ConversationAction::StartNewThread(scope) => scope,
             };
             if !shell
                 .entry
@@ -155,6 +156,7 @@ impl RootViews {
                 | ConversationAction::RetryControls(_)
                 | ConversationAction::RetryThread(_)
                 | ConversationAction::RetryLoad(_)
+                | ConversationAction::StartNewThread(_)
                 | ConversationAction::Blob(..)) => action,
             };
             match action {
@@ -181,6 +183,18 @@ impl RootViews {
                         host.ensure_thread(&scope.thread);
                         changed = true;
                     }
+                }
+                ConversationAction::StartNewThread(scope) => {
+                    let project = shell
+                        .core
+                        .host_if_instance(&scope.host, scope.instance)
+                        .and_then(|host| host.threads.get(&scope.thread))
+                        .map(|thread| thread.project_id.clone());
+                    shell.core.navigate(crate::core::Screen::NewThread {
+                        host: scope.host,
+                        project,
+                    });
+                    changed = true;
                 }
                 ConversationAction::Copy(_, source) => {
                     if let Err(error) = ctx.clipboard().set_text(source.into_text()) {

@@ -64,22 +64,110 @@ fn saved_local_forge_is_dialed_while_the_binding_read_is_pending() {
         editor_aqua::core::RelayRoute::Off,
         editor_aqua::core::Clock::system(),
     );
-    let mut core = Core::with_services(files, services).unwrap();
+    let core = Core::with_services(files, services).unwrap();
     let id = HostId(MACHINE.into());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while core.host(&id).is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "the saved local Forge was not dialed while `ae account status` was pending"
-        );
-        core.drain_with(|_, _| {});
-        std::thread::yield_now();
-    }
+    assert!(
+        core.host(&id).is_some(),
+        "a saved local Forge attaches synchronously before any async drain"
+    );
     assert!(
         core.account().reading_local_forge(),
         "the binding read should still be pending"
     );
     drop(release);
+}
+
+#[test]
+fn startup_prefetch_hydrates_a_saved_local_forge_in_one_state_request() {
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let state_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hits = std::sync::Arc::clone(&state_hits);
+    let router = axum::Router::new()
+        .route(
+            "/state",
+            get(move || {
+                let hits = std::sync::Arc::clone(&hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let mut state = test_support::editor::forge::empty_state();
+                    state.head = 9;
+                    axum::Json(state)
+                }
+            }),
+        )
+        .route(
+            "/events",
+            get(|| async {
+                test_support::http::event_stream([], test_support::http::StreamEnd::Hang)
+            }),
+        );
+    let forge = editor_aqua::core::runtime::runtime()
+        .block_on(test_support::editor::forge::TlsServer::serve(router));
+    let directory = tempfile::tempdir().unwrap();
+    let files = EditorFiles {
+        dir: directory.path().to_owned(),
+    };
+    let _identity = files.identity().unwrap();
+    let profile = serde_json::json!({
+        "account_id": ACCOUNT,
+        "email": "dial@example.invalid",
+        "display_name": "Dial",
+        "totp_enrolled": false,
+        "machines": [{
+            "id": MACHINE,
+            "label": "Local Forge",
+            "public_key": {"kty": "OKP", "crv": "Ed25519", "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+            "created_at": "2026-01-01T00:00:00.000Z"
+        }]
+    });
+    let account = serde_json::json!({
+        "base_url": CORE_URL,
+        "session_token": "dial-session",
+        "profile": profile,
+    });
+    std::fs::write(files.dir.join("account.json"), account.to_string()).unwrap();
+    let hosts = serde_json::json!({
+        "hosts": [HostConfig {
+            id: HostId(MACHINE.into()),
+            name: "Local Forge".into(),
+            address: forge.address().to_owned(),
+            fingerprint: forge.fingerprint().to_owned(),
+            kind: HostKind::Local,
+        }],
+        "last": MACHINE,
+    });
+    std::fs::write(files.dir.join("hosts.json"), hosts.to_string()).unwrap();
+
+    let prefetch = editor_aqua::core::StartupPrefetch::start(files.clone());
+    test_support::wait::wait_until(
+        "startup prefetch requests /state before Core::init runs",
+        Duration::from_secs(10),
+        || state_hits.load(Ordering::SeqCst) == 1,
+    );
+
+    let (mut core, failures) = Core::init_with_prefetch(files, prefetch);
+    assert!(
+        failures.is_empty(),
+        "unexpected init failures: {failures:?}"
+    );
+    let id = HostId(MACHINE.into());
+    assert!(core.host(&id).is_some());
+    test_support::wait::wait_until(
+        "the prefetched host becomes live",
+        Duration::from_secs(10),
+        || {
+            core.drain_with(|_, _| {});
+            core.host(&id)
+                .is_some_and(|host| host.status == editor_aqua::core::ConnectionStatus::Live)
+        },
+    );
+    assert_eq!(
+        state_hits.load(Ordering::SeqCst),
+        1,
+        "Core must reuse the prefetched /state instead of requesting /state a second time"
+    );
 }
 
 #[cfg(unix)]

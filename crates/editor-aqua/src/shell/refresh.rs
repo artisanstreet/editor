@@ -63,6 +63,7 @@ pub enum Cause {
     SidebarMotion,
     SidebarTick,
     LandingExpiry,
+    CacheExpiry,
     RevealActed,
     SidebarEvents,
     WorkClock,
@@ -135,6 +136,7 @@ impl Cause {
             Self::SidebarMotion => "sidebar_motion",
             Self::SidebarTick => "sidebar_tick",
             Self::LandingExpiry => "landing_expiry",
+            Self::CacheExpiry => "cache_expiry",
             Self::RevealActed => "anim_reveal",
             Self::SidebarEvents => "anim_events",
             Self::WorkClock => "anim_clock",
@@ -196,6 +198,7 @@ impl Cause {
             | Self::Unmounted
             | Self::PopupAnimating
             | Self::UsageClock
+            | Self::CacheExpiry
             | Self::CodeFrame
             | Self::InspectorTick
             | Self::RevealActed

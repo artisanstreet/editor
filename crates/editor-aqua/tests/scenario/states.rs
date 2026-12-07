@@ -1,5 +1,5 @@
 use artisan_api::EngineId;
-use test_support::scenario::{Key, Modifiers, NamedKey, Opening, Role, Scenario};
+use test_support::scenario::{Key, Modifiers, Opening, Role, Scenario};
 
 #[test]
 fn a_thread_forge_does_not_have_says_so_without_an_empty_state_or_a_retry() {
@@ -21,36 +21,69 @@ fn a_thread_forge_does_not_have_says_so_without_an_empty_state_or_a_retry() {
 }
 
 #[test]
-fn a_message_sent_while_forge_is_down_stays_in_the_composer_with_a_retry() {
+fn a_thread_on_a_stopped_forge_turns_read_only_while_another_forge_is_live() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
+        .forge("Studio")
+        .thread("thread-b", "Studio work")
         .open(Opening::Thread("thread-a"));
     editor.shows("No messages yet.");
     editor.stop_forge();
-    editor.click(Role::TextInput, "Message");
-    editor.type_text("Say hello");
-    editor.press(Key::Named(NamedKey::Enter), Modifiers::NONE);
-    let settled = editor.settle("the failure to show", |view| {
-        view.shows("Couldn't") && view.find(Role::Button, "Try again").is_some()
+    let settled = editor.settle("the thread to turn read-only", |view| {
+        view.shows("Until then this thread is read-only.")
+            && view.shows("Forge isn't running.")
+            && view.shows("Forge is unavailable")
+            && view.find(Role::TextInput, "Message").is_none()
     });
-    insta::assert_snapshot!(settled);
+    assert!(
+        settled.contains("Studio work"),
+        "the live Forge's threads stay listed:\n{settled}"
+    );
     assert_eq!(editor.engine().launches(), 0, "nothing reached the engine");
 }
 
 #[test]
-fn a_thread_tells_assistive_tech_when_forge_goes_offline() {
+fn a_window_with_no_forge_left_tells_assistive_tech_why() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
         .open(Opening::Thread("thread-a"));
     editor.shows("No messages yet.");
-    assert!(
-        editor.view(|view| !view.shows("Lost the connection to Forge")),
-        "a live Forge is not reported as lost"
-    );
     editor.stop_forge();
-    insta::assert_snapshot!(editor.settle("the offline status", |view| {
-        view.shows("Lost the connection to Forge")
-    }));
+    let settled = editor.settle("the loading screen to explain", |view| {
+        !view.shows("No messages yet.")
+            && (view.shows("We'll reconnect as soon as it's back online.")
+                || view.shows("We're doing everything we can to get it back online.")
+                || view.shows("We're starting it back up for you."))
+    });
+    assert!(
+        !settled.contains("read-only"),
+        "the loading screen replaces the whole workspace:\n{settled}"
+    );
+}
+
+#[test]
+fn the_loading_screen_closes_a_command_palette_left_open_over_the_workspace() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("thread-a", "Greeting")
+        .open(Opening::Thread("thread-a"));
+    editor.shows("No messages yet.");
+    editor.press(Key::Char('k'), Modifiers::CONTROL);
+    editor.settle("the palette to open", |view| {
+        view.part(Role::Dialog, Some("Search threads and commands"))
+            .is_some()
+    });
+    editor.stop_forge();
+    let settled = editor.settle("the loading screen to replace the palette", |view| {
+        view.part(Role::Dialog, Some("Search threads and commands"))
+            .is_none()
+            && (view.shows("We'll reconnect as soon as it's back online.")
+                || view.shows("We're doing everything we can to get it back online.")
+                || view.shows("We're starting it back up for you."))
+    });
+    assert!(
+        !settled.contains("Search threads and commands"),
+        "no palette floats over the loading screen:\n{settled}"
+    );
 }
 
 #[test]
@@ -65,9 +98,17 @@ fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_
             &format!("Answer {turn}"),
         );
     }
-    let mut editor = scenario.open(Opening::Thread("thread-a"));
+    let mut editor = scenario
+        .forge("Studio")
+        .thread("thread-b", "Studio work")
+        .open(Opening::Thread("thread-a"));
     editor.shows("Answer 150");
     editor.stop_forge();
+    editor.settle("the thread to turn read-only", |view| {
+        view.find_showing(Role::Label, "Until then this thread is read-only.")
+            .is_some()
+            && view.find_showing(Role::List, "Answer").is_some()
+    });
     for _ in 0..80 {
         if editor.view(|view| view.shows(HEADLINE)) {
             break;
@@ -107,10 +148,10 @@ fn a_transcript_page_forge_fails_to_send_shows_one_problem_in_the_thread_with_a_
         .expect("the transcript is laid out");
     let composer = editor
         .view(|view| {
-            view.find(Role::TextInput, "Message")
+            view.find_showing(Role::Label, "Until then this thread is read-only.")
                 .and_then(|found| found.bounds)
         })
-        .expect("the composer is laid out");
+        .expect("the read-only note stands in for the composer");
     assert!(
         editor.view(|view| view.part_showing(Role::List, HEADLINE).is_none()),
         "the problem is not painted into the transcript's rows"
