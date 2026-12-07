@@ -302,7 +302,7 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                     }),
                     None => None,
                 },
-                minimum: Some("1.5.12"),
+                minimum: Some("1.5.22"),
                 device_login: Some(crate::antigravity::LOGIN_ARGS),
                 accepts_login_code: true,
                 logout: None,

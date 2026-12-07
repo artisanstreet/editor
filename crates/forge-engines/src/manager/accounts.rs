@@ -155,25 +155,29 @@ impl Engines {
                     let state = changes.borrow_and_update().clone();
                     let Some(inner) = weak.upgrade() else { break };
                     let engines = Self { inner };
-                    engines.publish_sign_in(engine, engines.sign_in_state(engine));
-                    if matches!(
+                    let settled = matches!(
                         state,
                         SignInState::SignedIn { .. }
                             | SignInState::SignedOut
                             | SignInState::Failed { .. }
-                    ) {
+                    );
+                    if settled {
                         engines.inner.usage.invalidate(engine);
-                        if matches!(state, SignInState::SignedIn { .. })
-                            || (engine == EngineId::OpenCode
-                                && matches!(state, SignInState::SignedOut))
-                        {
-                            if let Err(error) = engines.refresh_models(engine).await {
-                                tracing::info!(%engine, error = diagnostics::chain(&error), "couldn't refresh models after sign-in");
-                            }
-                        } else {
-                            engines.invalidate_models(engine);
-                            engines.publish(engine);
+                    }
+                    engines.publish_sign_in(engine, engines.sign_in_state(engine));
+                    if !settled {
+                        continue;
+                    }
+                    if matches!(state, SignInState::SignedIn { .. })
+                        || (engine == EngineId::OpenCode && matches!(state, SignInState::SignedOut))
+                    {
+                        if let Err(error) = engines.refresh_models(engine).await {
+                            tracing::info!(%engine, error = diagnostics::chain(&error), "couldn't refresh models after sign-in");
                         }
+                        engines.refresh_usage(engine, true).await;
+                    } else {
+                        engines.invalidate_models(engine);
+                        engines.publish(engine);
                     }
                 }
             },

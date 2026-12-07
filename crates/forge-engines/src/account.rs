@@ -313,7 +313,7 @@ fn parse_status(
     }
 }
 
-pub(crate) async fn antigravity_sign_in(binary: &Path, home: &Path) -> SignInState {
+async fn antigravity_sign_in(binary: &Path, home: &Path) -> SignInState {
     let engine = EngineId::Antigravity;
     let usage = match crate::install::usage_lock(home) {
         Ok(usage) => usage,
@@ -341,23 +341,8 @@ pub(crate) async fn antigravity_sign_in(binary: &Path, home: &Path) -> SignInSta
 }
 
 async fn opencode_sign_in(binary: &Path, home: &Path) -> SignInState {
-    match opencode_connections(binary, home).await {
-        Ok(connections) => {
-            let mut names: Vec<&str> = Vec::new();
-            for connection in &connections {
-                if !names.contains(&connection.name.as_str()) {
-                    names.push(&connection.name);
-                }
-            }
-            if names.is_empty() {
-                SignInState::SignedOut
-            } else {
-                SignInState::SignedIn {
-                    account: Some(names.join(", ")),
-                    plan: None,
-                }
-            }
-        }
+    match opencode_sign_in_state(binary, home).await {
+        Ok(state) => state,
         Err(error) => {
             let error = diagnostics::chain(&error);
             tracing::warn!(home = %home.display(), error, "OpenCode sign-in check failed");
@@ -368,102 +353,211 @@ async fn opencode_sign_in(binary: &Path, home: &Path) -> SignInState {
     }
 }
 
+async fn opencode_sign_in_state(
+    binary: &Path,
+    home: &Path,
+) -> Result<SignInState, OpenCodeListError> {
+    let credentials = opencode_credentials(binary, home).await?;
+    if credentials.is_empty() {
+        return Ok(SignInState::SignedOut);
+    }
+    if let Some(email) = credentials
+        .iter()
+        .find_map(|credential| match &credential.login {
+            Login::Account { email } => Some(email.clone()),
+            Login::Key | Login::Other => None,
+        })
+    {
+        return Ok(SignInState::SignedIn {
+            account: Some(email),
+            plan: None,
+        });
+    }
+    let integrations = opencode_list(binary, home, "integration.list")
+        .await
+        .and_then(|stdout| {
+            serde_json::from_str::<IntegrationListing>(&stdout).map_err(|source| {
+                OpenCodeListError::Decode {
+                    operation: "integration.list",
+                    source,
+                }
+            })
+        })?;
+    Ok(provider_sign_in(&credentials, &integrations.data))
+}
+
 #[derive(Debug, PartialEq, Eq)]
-struct Connection {
+struct Credential {
     integration: String,
-    name: String,
-    credential: Option<String>,
+    id: String,
+    login: Login,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Login {
+    Account { email: String },
+    Key,
+    Other,
+}
+
+#[derive(serde::Deserialize)]
+struct CredentialListing {
+    data: Vec<ListedCredential>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListedCredential {
+    id: String,
+    #[serde(rename = "integrationID")]
+    integration: String,
+    value: CredentialValue,
+}
+
+#[derive(serde::Deserialize)]
+struct CredentialValue {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    metadata: CredentialMetadata,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct CredentialMetadata {
+    email: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct IntegrationListing {
+    data: Vec<Integration>,
+}
+
+#[derive(serde::Deserialize)]
+struct Integration {
+    id: String,
+    name: Option<String>,
+}
+
+fn credential(listed: ListedCredential) -> Credential {
+    let email = listed
+        .value
+        .metadata
+        .email
+        .map(|email| email.trim().to_owned())
+        .filter(|email| !email.is_empty());
+    let login = match (listed.value.kind.as_str(), email) {
+        (_, Some(email)) => Login::Account { email },
+        ("key", None) => Login::Key,
+        (_, None) => Login::Other,
+    };
+    Credential {
+        integration: listed.integration,
+        id: listed.id,
+        login,
+    }
+}
+
+fn provider_sign_in(credentials: &[Credential], integrations: &[Integration]) -> SignInState {
+    let mut names: Vec<&str> = Vec::new();
+    for credential in credentials {
+        let name = integrations
+            .iter()
+            .find(|integration| integration.id == credential.integration)
+            .and_then(|integration| integration.name.as_deref())
+            .unwrap_or(&credential.integration);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let keys_only = credentials
+        .iter()
+        .all(|credential| credential.login == Login::Key);
+    SignInState::SignedIn {
+        account: Some(names.join(", ")),
+        plan: keys_only.then(|| "API Key".to_owned()),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum OpenCodeConnectionsError {
-    #[error("list OpenCode's integrations")]
-    Run(#[source] RunShortError),
-    #[error("OpenCode could not list its integrations ({stderr_bytes} bytes on stderr)")]
-    Refused { stderr_bytes: usize },
-    #[error("read OpenCode's integrations")]
-    Decode(#[source] serde_json::Error),
+pub(crate) enum OpenCodeListError {
+    #[error("run OpenCode's {operation}")]
+    Run {
+        operation: &'static str,
+        #[source]
+        source: RunShortError,
+    },
+    #[error("OpenCode refused {operation} ({stderr_bytes} bytes on stderr)")]
+    Refused {
+        operation: &'static str,
+        stderr_bytes: usize,
+    },
+    #[error("decode OpenCode's {operation}")]
+    Decode {
+        operation: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
-async fn opencode_connections(
+async fn opencode_list(
     binary: &Path,
     home: &Path,
-) -> Result<Vec<Connection>, OpenCodeConnectionsError> {
+    operation: &'static str,
+) -> Result<String, OpenCodeListError> {
     let (success, stdout, stderr) = run_short(
         EngineId::OpenCode,
         binary,
         home,
-        &["api", "--standalone", "integration.list"],
+        &["api", "--standalone", operation],
         CHECK_TIMEOUT,
     )
     .await
-    .map_err(OpenCodeConnectionsError::Run)?;
+    .map_err(|source| OpenCodeListError::Run { operation, source })?;
     if !success {
-        return Err(OpenCodeConnectionsError::Refused {
+        return Err(OpenCodeListError::Refused {
+            operation,
             stderr_bytes: stderr.len(),
         });
     }
-    let listing: serde_json::Value =
-        serde_json::from_str(&stdout).map_err(OpenCodeConnectionsError::Decode)?;
-    Ok(connections(&listing))
+    Ok(stdout)
 }
 
-fn connections(listing: &serde_json::Value) -> Vec<Connection> {
-    let text = |value: &serde_json::Value, key: &str| {
-        value
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    };
-    let mut found = Vec::new();
-    for integration in listing
-        .get("data")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(id) = text(integration, "id") else {
-            continue;
-        };
-        let name = text(integration, "name").unwrap_or_else(|| id.clone());
-        for connection in integration
-            .get("connections")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            found.push(Connection {
-                integration: id.clone(),
-                name: name.clone(),
-                credential: text(connection, "id"),
-            });
-        }
-    }
-    found
+async fn opencode_credentials(
+    binary: &Path,
+    home: &Path,
+) -> Result<Vec<Credential>, OpenCodeListError> {
+    let operation = "credential.list";
+    let stdout = opencode_list(binary, home, operation).await?;
+    let listing: CredentialListing = serde_json::from_str(&stdout)
+        .map_err(|source| OpenCodeListError::Decode { operation, source })?;
+    Ok(listing.data.into_iter().map(credential).collect())
 }
 
 #[derive(Debug, thiserror::Error)]
 enum OpenCodeLogoutError {
     #[error("find OpenCode's logins")]
-    Connections(#[source] OpenCodeConnectionsError),
-    #[error("sign out of {name}")]
+    Credentials(#[source] OpenCodeListError),
+    #[error("sign out of {integration} credential {credential}")]
     Run {
-        name: String,
+        integration: String,
+        credential: String,
         #[source]
-        source: RunShortError,
+        source: Box<RunShortError>,
     },
-    #[error("OpenCode refused to sign out of {name} ({stderr_bytes} bytes on stderr)")]
-    Refused { name: String, stderr_bytes: usize },
+    #[error(
+        "OpenCode refused to sign out of {integration} credential {credential} ({stderr_bytes} bytes on stderr)"
+    )]
+    Refused {
+        integration: String,
+        credential: String,
+        stderr_bytes: usize,
+    },
 }
 
 async fn opencode_logout(binary: &Path, home: &Path) -> Result<(), OpenCodeLogoutError> {
-    for connection in opencode_connections(binary, home)
+    for credential in opencode_credentials(binary, home)
         .await
-        .map_err(OpenCodeLogoutError::Connections)?
+        .map_err(OpenCodeLogoutError::Credentials)?
     {
-        let Some(credential) = &connection.credential else {
-            continue;
-        };
         let (success, _, stderr) = run_short(
             EngineId::OpenCode,
             binary,
@@ -472,19 +566,21 @@ async fn opencode_logout(binary: &Path, home: &Path) -> Result<(), OpenCodeLogou
                 "auth",
                 "logout",
                 "--standalone",
-                &connection.integration,
-                credential,
+                &credential.integration,
+                &credential.id,
             ],
             CHECK_TIMEOUT,
         )
         .await
         .map_err(|source| OpenCodeLogoutError::Run {
-            name: connection.name.clone(),
-            source,
+            integration: credential.integration.clone(),
+            credential: credential.id.clone(),
+            source: Box::new(source),
         })?;
         if !success {
             return Err(OpenCodeLogoutError::Refused {
-                name: connection.name,
+                integration: credential.integration,
+                credential: credential.id,
                 stderr_bytes: stderr.len(),
             });
         }
