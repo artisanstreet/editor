@@ -673,6 +673,7 @@ async fn interrupt_and_deliver(
                 item: input.id.clone(),
                 source,
             })?;
+        decoder.interrupt_sent();
     }
     send_user_line(engine, decoder, io, input, line).await
 }

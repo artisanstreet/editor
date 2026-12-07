@@ -102,7 +102,7 @@ enum TurnResult {
 
 #[derive(Debug, Default)]
 pub(crate) struct ClaudeDecoder {
-    tools_interrupted: bool,
+    interrupted_tools: HashSet<String>,
     reasoning_summary: crate::reasoning::Summary,
     session: Option<String>,
     model: Option<String>,
@@ -177,6 +177,15 @@ struct Tool {
     kind: ItemKind,
     status: Status,
     background: bool,
+}
+
+impl Tool {
+    const fn holds_the_turn(&self) -> bool {
+        matches!(self.status, Status::Running)
+            && !self.background
+            && self.parent.is_none()
+            && matches!(self.kind, ItemKind::Tool { .. } | ItemKind::Agent { .. })
+    }
 }
 
 #[derive(Debug)]
@@ -505,21 +514,26 @@ impl ClaudeDecoder {
         matches!(self.turn, MainTurn::Active { .. })
     }
 
-    fn foreground_tool_running(&self) -> bool {
+    fn uninterrupted_holders(&self) -> impl Iterator<Item = &String> {
         self.tools
-            .values()
-            .any(|tool| tool.status == Status::Running && !tool.background && tool.parent.is_none())
+            .iter()
+            .filter(|(id, tool)| tool.holds_the_turn() && !self.interrupted_tools.contains(*id))
+            .map(|(id, _)| id)
     }
 
-    pub(crate) fn tool_interrupt(&mut self) -> Option<Value> {
-        self.tools_interrupted = self.foreground_tool_running();
-        self.tools_interrupted.then(|| {
+    pub(crate) fn tool_interrupt(&self) -> Option<Value> {
+        self.uninterrupted_holders().next().map(|_| {
             json!({
                 "type": "control_request",
                 "request_id": "artisan-tool-interrupt",
                 "request": { "subtype": "interrupt" },
             })
         })
+    }
+
+    pub(crate) fn interrupt_sent(&mut self) {
+        let holders: Vec<String> = self.uninterrupted_holders().cloned().collect();
+        self.interrupted_tools.extend(holders);
     }
 
     pub(crate) fn take_result_seen(&mut self) -> bool {
@@ -1213,16 +1227,12 @@ impl ClaudeDecoder {
             self.replayed(frame, out);
             return;
         }
-        let failure = if self.tools_interrupted {
-            Status::Cancelled
-        } else {
-            Status::Failed
-        };
         for block in frame["message"]["content"].as_array().into_iter().flatten() {
             if str_at(block, "type") != Some("tool_result") {
                 continue;
             }
-            let Some(tool) = str_at(block, "tool_use_id").and_then(|id| self.tools.get_mut(id))
+            let Some((id, tool)) = str_at(block, "tool_use_id")
+                .and_then(|id| self.tools.get_mut(id).map(|tool| (id, tool)))
             else {
                 continue;
             };
@@ -1231,7 +1241,12 @@ impl ClaudeDecoder {
             }
             let failed = block["is_error"].as_bool() == Some(true);
             let text = crate::native::content_text(&block["content"]).unwrap_or_default();
-            let settled = if failed { failure } else { Status::Done };
+            let interrupted = self.interrupted_tools.remove(id);
+            let settled = match (failed, interrupted) {
+                (false, _) => Status::Done,
+                (true, true) => Status::Cancelled,
+                (true, false) => Status::Failed,
+            };
             match &mut tool.kind {
                 ItemKind::Agent { .. } if tool.background && !failed => continue,
                 ItemKind::Agent { result, .. } => {
@@ -1302,7 +1317,7 @@ impl ClaudeDecoder {
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {
-        self.tools_interrupted = false;
+        self.interrupted_tools.clear();
         let refused = match std::mem::take(&mut self.turn) {
             MainTurn::Active {
                 refusal: Refusal::Declined { reason },

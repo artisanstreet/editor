@@ -612,3 +612,72 @@ fn claude_cache_ttl_comes_from_root_cache_creation_buckets() {
         .expect("result emits usage");
     assert_eq!(usage.cache_ttl_seconds, Some(3_600));
 }
+
+fn settled_status(events: &[crate::EngineEvent], tool: &str) -> artisan_api::Status {
+    events
+        .iter()
+        .find_map(|event| {
+            if let crate::EngineEvent::Item { key, status, .. } = event
+                && key == tool
+            {
+                Some(*status)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("no event for {tool}: {events:?}"))
+}
+
+#[test]
+fn a_steer_never_interrupts_a_question_or_a_plan_awaiting_approval() {
+    let mut decoder = ClaudeDecoder::default();
+    decoder
+        .feed(r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"ask","name":"AskUserQuestion","input":{"questions":[{"question":"Which parser?","header":"Parser","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]}},{"type":"tool_use","id":"plan","name":"ExitPlanMode","input":{"plan":"Rewrite the parser"}}]}}"#)
+        .unwrap();
+    assert_eq!(
+        decoder.tool_interrupt(),
+        None,
+        "a steer must not cancel a prompt that waits on the user"
+    );
+}
+
+#[test]
+fn a_second_steer_does_not_interrupt_the_command_the_first_already_stopped() {
+    let mut decoder = ClaudeDecoder::default();
+    decoder
+        .feed(r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"tests","name":"Bash","input":{"command":"cargo test"}}]}}"#)
+        .unwrap();
+    assert!(decoder.tool_interrupt().is_some());
+    assert!(
+        decoder.tool_interrupt().is_some(),
+        "an interrupt that never reached Claude is sent again with the next steer"
+    );
+    decoder.interrupt_sent();
+    assert_eq!(
+        decoder.tool_interrupt(),
+        None,
+        "a second interrupt would abort Claude's answer to the first steer"
+    );
+}
+
+#[test]
+fn only_the_interrupted_command_settles_as_cancelled() {
+    let mut decoder = ClaudeDecoder::default();
+    decoder
+        .feed(r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"watch","name":"Bash","input":{"command":"tail -f log","run_in_background":true}},{"type":"tool_use","id":"tests","name":"Bash","input":{"command":"cargo test"}}]}}"#)
+        .unwrap();
+    assert!(decoder.tool_interrupt().is_some());
+    decoder.interrupt_sent();
+    let events = decoder
+        .feed(r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"watch","is_error":true,"content":"tail: log: No such file"},{"type":"tool_result","tool_use_id":"tests","is_error":true,"content":"Interrupted"}]}}"#)
+        .unwrap();
+    assert_eq!(
+        settled_status(&events, "watch"),
+        artisan_api::Status::Failed,
+        "a background command that failed on its own is not shown as stopped"
+    );
+    assert_eq!(
+        settled_status(&events, "tests"),
+        artisan_api::Status::Cancelled
+    );
+}
