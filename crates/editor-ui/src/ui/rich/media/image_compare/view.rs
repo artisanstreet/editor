@@ -289,9 +289,7 @@ impl CompareState {
         self.before = model.before.src.clone();
         self.after = model.after.src.clone();
         self.fetcher = fetcher;
-        if !self.size.covers(size) {
-            self.size = size;
-        }
+        self.size = size;
         self.images = [ImageState::Loading, ImageState::Loading];
         self.observed = [None, None];
         self.refresh();

@@ -296,13 +296,26 @@ fn a_widened_image_releases_its_smaller_copy() {
         state.refresh();
         matches!(state.loaded[0], Loaded::Ready(_, size) if size == wide)
     });
-    let smaller = cache_key(&fetcher, &state.sources[0], "image-0", INLINE);
     let wake: aqua::mailbox::Wake = Arc::new(|| {});
+    let probe = |size| {
+        fetcher.resources().load::<ImageLoader>(
+            fetcher.owner(),
+            &cache_key(&fetcher, &state.sources[0], "image-0", size),
+            1,
+            1,
+            Arc::clone(&wake),
+        )
+    };
     assert!(
         matches!(
-            fetcher
-                .resources()
-                .load::<ImageLoader>(fetcher.owner(), &smaller, 1, 1, wake),
+            probe(wide),
+            crate::ui::media::resource_cache::Load::Ready(Ok(_))
+        ),
+        "the wider copy is not in the image cache"
+    );
+    assert!(
+        matches!(
+            probe(INLINE),
             crate::ui::media::resource_cache::Load::Start(_)
         ),
         "the outgrown copy stayed in the image cache"

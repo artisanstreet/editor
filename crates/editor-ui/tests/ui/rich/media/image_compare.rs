@@ -368,8 +368,14 @@ fn evicted_compare_images_stay_ready_without_refetching() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
-#[test]
-fn new_sources_load_only_at_the_width_they_arrive_with() {
+fn pair_ready(state: &CompareState) -> bool {
+    state.images.iter().all(|image| match image {
+        ImageState::Decoding(handle, _) => matches!(handle.status(), ImageStatus::Ready { .. }),
+        ImageState::Loading | ImageState::Failed(_) => false,
+    })
+}
+
+fn reconcile_from(shown: ImageSize, arriving: ImageSize) {
     let mut encoded = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgba8(2, 1)
         .write_to(&mut encoded, image::ImageFormat::Png)
@@ -385,43 +391,57 @@ fn new_sources_load_only_at_the_width_they_arrive_with() {
             .unwrap();
     let second: ImageCompare =
         serde_json::from_str(r#"{"before":{"src":"old.png"},"after":{"src":"new.png"}}"#).unwrap();
-    let wider = ImageSize::Fit(artisan_api::Edge::fit(1536));
     let loader = Images::new();
     let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = CompareState::new(&first, fetcher.clone(), loader.clone(), SHOWN);
-    test_support::wait::wait_until(
-        "the first pair to load",
-        test_support::wait::LIVENESS,
-        || {
+    let mut state = CompareState::new(&first, fetcher.clone(), loader.clone(), shown);
+    let settle = |state: &mut CompareState, what: &str| {
+        test_support::wait::wait_until(what, test_support::wait::LIVENESS, || {
             loader.drain(&assets);
             state.refresh();
-            state.images.iter().all(|image| {
-            matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. }))
-        })
-        },
-    );
-    assert!(state.reconcile(&second, fetcher.clone(), false, wider));
+            pair_ready(state)
+        });
+    };
+    settle(&mut state, "the first pair to load");
+    assert!(state.reconcile(&second, fetcher.clone(), false, arriving));
+    if !state.resize(arriving) {
+        state.refresh();
+    }
+    settle(&mut state, "the second pair to load");
     let wake: aqua::mailbox::Wake = Arc::new(|| {});
     for (side, waiter) in [(Side::Before, 1), (Side::After, 2)] {
-        let narrow = cache_key(
-            &fetcher,
-            state.source(side),
-            CompareState::part(side),
-            SHOWN,
+        let part = CompareState::part(side);
+        let probe = |size| {
+            fetcher.resources().load::<ImageLoader>(
+                fetcher.owner(),
+                &cache_key(&fetcher, state.source(side), part, size),
+                1,
+                waiter,
+                Arc::clone(&wake),
+            )
+        };
+        assert!(
+            matches!(
+                probe(arriving),
+                crate::ui::media::resource_cache::Load::Ready(Ok(_))
+            ),
+            "the new {part} image is not cached at the width it arrived with"
         );
         assert!(
             matches!(
-                fetcher.resources().load::<ImageLoader>(
-                    fetcher.owner(),
-                    &narrow,
-                    1,
-                    waiter,
-                    Arc::clone(&wake)
-                ),
+                probe(shown),
                 crate::ui::media::resource_cache::Load::Start(_)
             ),
-            "the new {} image was asked for at the old width",
-            CompareState::part(side)
+            "the new {part} image was asked for at the old width"
         );
     }
+}
+
+#[test]
+fn new_sources_load_only_at_a_wider_width_they_arrive_with() {
+    reconcile_from(SHOWN, ImageSize::Fit(artisan_api::Edge::fit(1536)));
+}
+
+#[test]
+fn new_sources_load_only_at_a_narrower_width_they_arrive_with() {
+    reconcile_from(SHOWN, ImageSize::Fit(artisan_api::Edge::fit(256)));
 }
