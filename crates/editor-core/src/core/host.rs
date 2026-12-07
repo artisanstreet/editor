@@ -4,7 +4,7 @@ mod expected;
 mod images;
 mod overlay;
 mod pages;
-pub use browsers::{BrowserPairing, BrowserRemoval};
+pub use browsers::{BrowserPairing, BrowserRemoval, ForgeLocation};
 pub use images::{BlobImage, BlobImages};
 mod preferences;
 mod project_icons;

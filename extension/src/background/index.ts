@@ -2,14 +2,15 @@ import { Cause, Effect, Either, Match, Option, Schema, pipe } from "effect";
 import { CdpEvent, publish } from "../cdp/events.ts";
 import { connection_loop, kick, request_pairing } from "../connection/client.ts";
 import { Done, Rejected, Request } from "../connection/messages.ts";
-import { drop_any_pending_pair, load_settings, save_address, socket_url } from "../connection/settings.ts";
+import { StorageError, drop_any_pending_pair, load_settings, save_address, socket_url } from "../connection/settings.ts";
 import { publish_status, Unpaired } from "../connection/status.ts";
 import { lock_for } from "../calls/tab-calls.ts";
+import { CallError } from "../protocol/call-error.ts";
 import { ensure_attached, page_info } from "../cdp/attach.ts";
 import { request_paused } from "../origins/intercept.ts";
 import { allows } from "../origins/allowlist.ts";
 import { place_in_group } from "../tabs/groups.ts";
-import { close_if_idle, close_tab, debugger_cancelled, end_pairing, tab_closed } from "../tabs/lifecycle.ts";
+import { close_if_idle, close_tab, debugger_cancelled, end_pairing, every_step, tab_closed } from "../tabs/lifecycle.ts";
 import { OriginPattern } from "../origins/allowlist.ts";
 import { adopt_popup, add, idle_tabs, touch } from "../tabs/registry.ts";
 import { message_of } from "../cdp/send.ts";
@@ -100,10 +101,9 @@ const handle_request = (raw: unknown) =>
             ),
           Unpair: () =>
             pipe(
-              end_pairing,
-              Effect.zipRight(drop_any_pending_pair),
+              every_step<CallError | StorageError, never>([end_pairing, drop_any_pending_pair]),
               Effect.zipRight(publish_status(Unpaired.make({}))),
-              Effect.zipRight(kick),
+              Effect.ensuring(kick),
               Effect.as(Done.make({})),
               Effect.catchAll((error) => Effect.succeed(Rejected.make({ message: error.message }))),
             ),
@@ -116,7 +116,7 @@ const handle_request = (raw: unknown) =>
                   Effect.flatMap((current) => (current.address === address ? Effect.void : end_pairing)),
                   Effect.zipRight(drop_any_pending_pair),
                   Effect.zipRight(save_address(address)),
-                  Effect.zipRight(kick),
+                  Effect.ensuring(kick),
                   Effect.as(Done.make({})),
                   Effect.catchAll((error) => Effect.succeed(Rejected.make({ message: error.message }))),
                 ),
@@ -165,8 +165,10 @@ chrome.alarms.onAlarm.addListener((alarm) =>
   alarm.name === sweep_alarm ? void after_restore("idle sweep", sweep) : undefined,
 );
 
+const one_request_at_a_time = Effect.unsafeMakeSemaphore(1);
+
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-  void Effect.runPromise(handle_request(message)).then(respond);
+  void Effect.runPromise(one_request_at_a_time.withPermits(1)(handle_request(message))).then(respond);
   return true;
 });
 

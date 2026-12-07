@@ -1,6 +1,6 @@
-use crate::broker::{Admission, AdmitError, Admitted, Broker, Challenge};
-use crate::pairings::Proofs;
-use crate::wire::{FrameError, FromBrowser, PROTOCOL, PairRequest, Refusal, ToBrowser};
+use crate::broker::{Admission, AdmitError, Admitted, Broker, Challenge, Issued};
+use crate::keys::{OpenError, Session};
+use crate::wire::{FrameError, FromBrowser, Introduction, ProveFrame, Refusal, ToBrowser};
 use artisan_api::BrowserId;
 use futures::{SinkExt as _, StreamExt as _};
 use std::time::Duration;
@@ -19,6 +19,7 @@ const INTRODUCING_AT_ONCE: usize = 4;
 const SILENT_AT_MOST: Duration = Duration::from_secs(60);
 const BUSY_RETRY: Duration = Duration::from_secs(1);
 const FAILED_RETRY: Duration = Duration::from_secs(10);
+const HANDOVER_WITHIN: Duration = Duration::from_secs(30);
 const LARGEST_MESSAGE: usize = 64 << 20;
 const EXTENSION_ORIGINS: [&str; 1] = ["chrome-extension://"];
 
@@ -71,6 +72,14 @@ enum ConnectionError {
     },
     #[error("admit the browser")]
     Admit(#[source] AdmitError),
+    #[error("{party} sent a frame Forge couldn't open")]
+    Open {
+        party: Party,
+        #[source]
+        source: OpenError,
+    },
+    #[error("{party} sent an unsealed frame after the handshake")]
+    Unsealed { party: Party },
 }
 
 pub async fn serve(broker: Broker, stop: CancellationToken, tasks: TaskTracker) {
@@ -78,18 +87,16 @@ pub async fn serve(broker: Broker, stop: CancellationToken, tasks: TaskTracker) 
     let _close_connections = open.clone().drop_guard();
     let _retire = Retire(broker.clone());
     let address = broker.address();
+    let started = tokio::time::Instant::now();
     let listener = loop {
         match TcpListener::bind(address).await {
             Ok(listener) => break listener,
             Err(error) => {
                 let busy = error.kind() == std::io::ErrorKind::AddrInUse;
-                broker.unavailable(if busy {
-                    artisan_api::ListenProblem::PortInUse
-                } else {
-                    artisan_api::ListenProblem::Failed {
-                        error: error.to_string(),
-                    }
-                });
+                tracing::warn!(%address, "listen for browsers: {error}");
+                if !busy || started.elapsed() >= HANDOVER_WITHIN {
+                    broker.unavailable(listen_problem(error.kind()));
+                }
                 tokio::select! {
                     () = tokio::time::sleep(if busy { BUSY_RETRY } else { FAILED_RETRY }) => {}
                     () = stop.cancelled() => return,
@@ -130,6 +137,19 @@ pub async fn serve(broker: Broker, stop: CancellationToken, tasks: TaskTracker) 
     }
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "io::ErrorKind is non-exhaustive; every other kind is a failure the log explains"
+)]
+fn listen_problem(kind: std::io::ErrorKind) -> artisan_api::ListenProblem {
+    match kind {
+        std::io::ErrorKind::AddrInUse => artisan_api::ListenProblem::PortInUse,
+        std::io::ErrorKind::PermissionDenied => artisan_api::ListenProblem::NotPermitted,
+        std::io::ErrorKind::AddrNotAvailable => artisan_api::ListenProblem::AddressUnavailable,
+        _ => artisan_api::ListenProblem::Failed,
+    }
+}
+
 struct Retire(Broker);
 
 impl Drop for Retire {
@@ -162,9 +182,9 @@ fn extension_only(request: &Request, response: Response) -> Result<Response, Err
 async fn send(
     socket: &mut WebSocketStream<TcpStream>,
     party: &Party,
-    text: String,
+    message: Message,
 ) -> Result<(), ConnectionError> {
-    tokio::time::timeout(WRITE_WITHIN, socket.send(Message::text(text)))
+    tokio::time::timeout(WRITE_WITHIN, socket.send(message))
         .await
         .map_err(|source| ConnectionError::SlowWrite {
             party: party.clone(),
@@ -174,6 +194,15 @@ async fn send(
             party: party.clone(),
             source,
         })
+}
+
+async fn send_sealed(
+    socket: &mut WebSocketStream<TcpStream>,
+    party: &Party,
+    keys: &mut Session,
+    text: &str,
+) -> Result<(), ConnectionError> {
+    send(socket, party, Message::binary(keys.seal(text))).await
 }
 
 async fn close(
@@ -198,11 +227,14 @@ async fn refuse(
     send(
         socket,
         party,
-        ToBrowser::Refused { reason, message }.encode(),
+        Message::text(ToBrowser::Refused { reason, message }.encode()),
     )
     .await?;
     close(socket, party).await
 }
+
+const INTRODUCE_FIRST: &str = "Introduce the browser with pair or hello first.";
+const ANSWER_WITH_PROVE: &str = "Answer the challenge with prove.";
 
 async fn introduce(
     broker: &Broker,
@@ -211,17 +243,8 @@ async fn introduce(
 ) -> Result<Option<Admitted>, ConnectionError> {
     let stranger = Party::Unadmitted(peer);
     let first = match tokio::time::timeout(INTRODUCE_WITHIN, socket.next()).await {
-        Ok(Some(Ok(Message::Text(text)))) => FromBrowser::parse(&text),
-        Ok(Some(Ok(_)) | None) | Err(_) => {
-            refuse(
-                socket,
-                &stranger,
-                Refusal::Malformed,
-                "Introduce the browser with pair or hello first.",
-            )
-            .await?;
-            return Ok(None);
-        }
+        Ok(Some(Ok(Message::Text(text)))) => Introduction::parse(&text),
+        Ok(Some(Ok(_)) | None) | Err(_) => Introduction::Unreadable,
         Ok(Some(Err(source))) => {
             return Err(ConnectionError::Read {
                 party: stranger,
@@ -230,56 +253,26 @@ async fn introduce(
         }
     };
     let admission = match first {
-        Ok(
-            FromBrowser::Pair(PairRequest { protocol, .. }) | FromBrowser::Hello { protocol, .. },
-        ) if protocol != PROTOCOL => Admission::Refused(
+        Introduction::OtherProtocol => Admission::Refused(
             Refusal::Outdated,
             "This extension speaks another protocol than this Forge. Update the Artisan extension.",
         ),
-        Ok(FromBrowser::Pair(request)) => broker
+        Introduction::Unreadable => Admission::Refused(Refusal::Malformed, INTRODUCE_FIRST),
+        Introduction::Pair(request) => broker
             .admit_pair(request)
             .await
             .map_err(ConnectionError::Admit)?,
-        Ok(FromBrowser::Hello {
-            browser,
-            nonce,
-            product,
-            ..
-        }) => match broker
-            .challenge(&browser, &nonce)
+        Introduction::Hello(hello) => match broker
+            .challenge(hello)
             .await
             .map_err(ConnectionError::Admit)?
         {
             Challenge::Refused(reason, message) => Admission::Refused(reason, message),
-            Challenge::Issued {
-                forge_nonce,
-                proofs,
-            } => {
-                prove(
-                    broker,
-                    socket,
-                    &stranger,
-                    &browser,
-                    &forge_nonce,
-                    &proofs,
-                    product,
-                )
-                .await?
-            }
+            Challenge::Issued(issued) => prove(broker, socket, &stranger, *issued).await?,
         },
-        Ok(FromBrowser::Ping | FromBrowser::Prove { .. } | FromBrowser::Answer { .. }) | Err(_) => {
-            refuse(
-                socket,
-                &stranger,
-                Refusal::Malformed,
-                "Introduce the browser with pair or hello first.",
-            )
-            .await?;
-            return Ok(None);
-        }
     };
     match admission {
-        Admission::Admitted(admitted) => Ok(Some(admitted)),
+        Admission::Admitted(admitted) => Ok(Some(*admitted)),
         Admission::Refused(reason, message) => {
             refuse(socket, &stranger, reason, message).await?;
             Ok(None)
@@ -291,31 +284,19 @@ async fn prove(
     broker: &Broker,
     socket: &mut WebSocketStream<TcpStream>,
     stranger: &Party,
-    browser: &BrowserId,
-    forge_nonce: &str,
-    proofs: &Proofs,
-    product: String,
+    issued: Issued,
 ) -> Result<Admission, ConnectionError> {
-    send(
-        socket,
-        stranger,
-        ToBrowser::Challenge {
-            nonce: forge_nonce,
-            proof: &proofs.forge,
-        }
-        .encode(),
-    )
-    .await?;
+    send(socket, stranger, Message::text(issued.frame.clone())).await?;
     Ok(
         match tokio::time::timeout(INTRODUCE_WITHIN, socket.next()).await {
-            Ok(Some(Ok(Message::Text(text)))) => match FromBrowser::parse(&text) {
-                Ok(FromBrowser::Prove { proof }) => {
-                    broker.admit_proven(browser, proofs, &proof, product)
-                }
-                Ok(_) => Admission::Refused(Refusal::Malformed, "Answer the challenge with prove."),
+            Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<ProveFrame>(&text) {
+                Ok(ProveFrame::Prove { signature }) => broker.admit_proven(issued, &signature),
                 Err(error) => {
-                    tracing::info!(%browser, category = error.category(), "unreadable answer to the challenge");
-                    Admission::Refused(Refusal::Malformed, "Answer the challenge with prove.")
+                    tracing::info!(
+                        category = crate::wire::category(&error),
+                        "unreadable answer to the challenge"
+                    );
+                    Admission::Refused(Refusal::Malformed, ANSWER_WITH_PROVE)
                 }
             },
             Ok(Some(Err(source))) => {
@@ -325,7 +306,7 @@ async fn prove(
                 });
             }
             Ok(Some(Ok(_)) | None) | Err(_) => {
-                Admission::Refused(Refusal::Malformed, "Answer the challenge with prove.")
+                Admission::Refused(Refusal::Malformed, ANSWER_WITH_PROVE)
             }
         },
     )
@@ -360,33 +341,51 @@ async fn connection(
     let party = Party::Browser(browser.clone());
     let session = admitted.session;
     let served = async {
-        send(&mut socket, &party, admitted.welcome.clone()).await?;
+        if let Some(text) = admitted.in_clear.take() {
+            send(&mut socket, &party, Message::text(text)).await?;
+        }
+        let welcome = admitted.welcome.clone();
+        send_sealed(&mut socket, &party, &mut admitted.keys, &welcome).await?;
         let silent_at = tokio::time::sleep(SILENT_AT_MOST);
         tokio::pin!(silent_at);
         loop {
             tokio::select! {
                 biased;
-                () = admitted.revoked.cancelled() => return close(&mut socket, &party).await,
+                () = admitted.revoked.cancelled() => {
+                    while let Ok(text) = admitted.outbox.try_recv() {
+                        send_sealed(&mut socket, &party, &mut admitted.keys, &text).await?;
+                    }
+                    return close(&mut socket, &party).await;
+                }
                 incoming = socket.next() => match incoming {
-                    Some(Ok(Message::Text(text))) => {
+                    Some(Ok(Message::Binary(sealed))) => {
                         silent_at.as_mut().reset(tokio::time::Instant::now() + SILENT_AT_MOST);
+                        let text = match admitted.keys.open(sealed.to_vec()) {
+                            Ok(text) => text,
+                            Err(source) => {
+                                close(&mut socket, &party).await?;
+                                return Err(ConnectionError::Open { party: party.clone(), source });
+                            }
+                        };
                         match FromBrowser::parse(&text) {
-                        Ok(FromBrowser::Ping) => {
-                            send(&mut socket, &party, ToBrowser::Pong.encode()).await?;
-                        }
-                        Ok(FromBrowser::Answer { id, outcome }) => {
-                            broker.answered(&browser, session, id, outcome);
-                        }
-                        Ok(FromBrowser::Pair(_) | FromBrowser::Hello { .. } | FromBrowser::Prove { .. }) => {
-                            tracing::info!(%browser, "browser introduced itself twice; ignored");
-                        }
-                        Err(error) => {
-                            tracing::warn!(%browser, call = ?error.call(), category = error.category(), "unreadable frame from the browser");
-                            if let Some(id) = error.call() {
-                                broker.answered(&browser, session, id, FrameError::unreadable(id));
+                            Ok(FromBrowser::Ping) => {
+                                let pong = ToBrowser::Pong.encode();
+                                send_sealed(&mut socket, &party, &mut admitted.keys, &pong).await?;
+                            }
+                            Ok(FromBrowser::Answer { id, outcome }) => {
+                                broker.answered(&browser, session, id, outcome);
+                            }
+                            Err(error) => {
+                                tracing::warn!(%browser, call = ?error.call(), category = error.category(), "unreadable frame from the browser");
+                                if let Some(id) = error.call() {
+                                    broker.answered(&browser, session, id, FrameError::unreadable(id));
+                                }
                             }
                         }
-                        }
+                    }
+                    Some(Ok(Message::Text(_))) => {
+                        close(&mut socket, &party).await?;
+                        return Err(ConnectionError::Unsealed { party: party.clone() });
                     }
                     Some(Ok(Message::Close(_))) | None => return Ok(()),
                     Some(Ok(_)) => {}
@@ -402,7 +401,7 @@ async fn connection(
                     let Some(text) = outgoing else {
                         return close(&mut socket, &party).await;
                     };
-                    send(&mut socket, &party, text).await?;
+                    send_sealed(&mut socket, &party, &mut admitted.keys, &text).await?;
                 },
                 () = open.cancelled() => return close(&mut socket, &party).await,
             }

@@ -3,14 +3,14 @@
     {
       "type": "paired",
       "browser": "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b",
-      "key": "c2VjcmV0",
-      "forge_version": "1.4.0",
-      "proof": "1168d60b6df4a272a291699342f1e742538ec0953c8f76fdabe94b1d749ea448"
+      "forge": "BLx5pGub16EBuAGlA4aG2PwumerdQTnUc4eyfatL41zkSdeQUGRloqh8FkxeCxTtOwL143273AiQsKd2pWOvaiM",
+      "share": "BBt4meUQJL7dtat2GwgNVzaGA60qgLoUKnT-KWKLlabB0FWswC-Kpo1yPpokEYlXWkQT1dxZC9wYeTUF9zKSvs8",
+      "proof": "q1opCU2wBtWeSx1_hnhyiwMFQARLboE0OtxAa5GCDlU"
     },
     {
       "type": "challenge",
-      "nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-      "proof": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      "share": "BBt4meUQJL7dtat2GwgNVzaGA60qgLoUKnT-KWKLlabB0FWswC-Kpo1yPpokEYlXWkQT1dxZC9wYeTUF9zKSvs8",
+      "signature": "RoIut2tA0gTc-dY6TCtY2HfIrdY1XkOKSKfo7P69Ut1mp2Yeknpqk8iBjykHCKjl-e1DE-2vpwCj8vi-9P0Jng"
     },
     {
       "type": "welcome",
@@ -43,23 +43,24 @@
   "extension": [
     {
       "type": "pair",
-      "protocol": 1,
-      "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "code_proof": "be37f7927fc32f0749125be54094d98386c553d5bb7d93c1f723dcf8de293c79",
+      "protocol": 2,
+      "share": "BKyAd0mjw_J5WyAouZsTxMLkMKCJQBUFwx2pA4yRra8q0lUEeX7jGqVqsFdAV4cjGJvnx7nmFKCbpTHuzyscy-Q",
+      "identity": "BJfO5l1ZDjw5SSqR1ZdG4I_zv1PwIvxKby3t5EoHRpa29EEPvKtZtGnqzfFyv7hqpbnkpMGibdiE4b0ZrAu-gP8",
+      "code_proof": "SMphI7349UhbWsFkHX2t4-wtUucZ0lA2J-7mOrCZ6wI",
       "name": "Helium",
-      "product": "Chrome/138.0.0.0",
+      "product": "Helium 138",
       "replaces": "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b"
     },
     {
       "type": "hello",
-      "protocol": 1,
+      "protocol": 2,
       "browser": "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b",
-      "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "product": "Chrome/138.0.0.0"
+      "share": "BKyAd0mjw_J5WyAouZsTxMLkMKCJQBUFwx2pA4yRra8q0lUEeX7jGqVqsFdAV4cjGJvnx7nmFKCbpTHuzyscy-Q",
+      "product": "Helium 138"
     },
     {
       "type": "prove",
-      "proof": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      "signature": "hv3cxcz8SFaJwW5S9NTEU4wnnAp0ZWLTeFB1Arx-lAiou9IMNvX8NoJ5oPf8y41JZfbyL0d0SZLuwgL2TNvFZA"
     },
     {
       "type": "ping"
@@ -81,14 +82,21 @@
     }
   ],
   "proofs": {
-    "key": "secret-key",
-    "browser_nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-    "forge_nonce": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-    "forge": "0b824f62f87dcb91338d235b816df6e23fb0ee1a29ad3e92991302d16657b43b",
-    "browser": "348a8201dd1bc0ac49e6e40e058e5910e5ff78bd516258d5a4216ff3d694d579",
+    "browser": "brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b",
+    "identity": "BJfO5l1ZDjw5SSqR1ZdG4I_zv1PwIvxKby3t5EoHRpa29EEPvKtZtGnqzfFyv7hqpbnkpMGibdiE4b0ZrAu-gP8",
+    "share": "BKyAd0mjw_J5WyAouZsTxMLkMKCJQBUFwx2pA4yRra8q0lUEeX7jGqVqsFdAV4cjGJvnx7nmFKCbpTHuzyscy-Q",
+    "forge": "BLx5pGub16EBuAGlA4aG2PwumerdQTnUc4eyfatL41zkSdeQUGRloqh8FkxeCxTtOwL143273AiQsKd2pWOvaiM",
+    "forge_share": "BBt4meUQJL7dtat2GwgNVzaGA60qgLoUKnT-KWKLlabB0FWswC-Kpo1yPpokEYlXWkQT1dxZC9wYeTUF9zKSvs8",
     "code": "ABCD-EFGH",
-    "pair": "be37f7927fc32f0749125be54094d98386c553d5bb7d93c1f723dcf8de293c79",
-    "paired": "1168d60b6df4a272a291699342f1e742538ec0953c8f76fdabe94b1d749ea448",
-    "code_key": "6f0f5746a92dfe760ed1f18fa9d39e3ab37b242badc56824cd1f18a6073593fa"
+    "code_key": "6f0f5746a92dfe760ed1f18fa9d39e3ab37b242badc56824cd1f18a6073593fa",
+    "pair": "SMphI7349UhbWsFkHX2t4-wtUucZ0lA2J-7mOrCZ6wI",
+    "paired": "q1opCU2wBtWeSx1_hnhyiwMFQARLboE0OtxAa5GCDlU",
+    "forge_signature": "RoIut2tA0gTc-dY6TCtY2HfIrdY1XkOKSKfo7P69Ut1mp2Yeknpqk8iBjykHCKjl-e1DE-2vpwCj8vi-9P0Jng",
+    "browser_signature": "hv3cxcz8SFaJwW5S9NTEU4wnnAp0ZWLTeFB1Arx-lAiou9IMNvX8NoJ5oPf8y41JZfbyL0d0SZLuwgL2TNvFZA",
+    "secret": "JlfG6MTNCpuX02ocNGuVYZCly0R3_pLFDtW4UjV21fM",
+    "welcome": "{\"type\":\"welcome\",\"forge_version\":\"1.4.0\"}",
+    "sealed_welcome": "nsucMPjvqF1GJhM16t5alncYg3W6FfqBOEsCySSvD-PPrVInGCY2LCcHcNTGQYfZ96O3_3-_xqIInQ",
+    "ping": "{\"type\":\"ping\"}",
+    "sealed_ping": "wEkY9gdYm1MW1O9G_he99EvjyIm_-TgoclRT-Df5AA"
   }
 }

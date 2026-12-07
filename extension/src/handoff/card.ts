@@ -72,12 +72,14 @@ const host_style = [
   .map((rule) => `${rule} !important`)
   .join("; ");
 
-const install_card = (options: CardOptions & { readonly styles: string; readonly host_style: string }) => {
+const settles_per_frame = 8;
+
+const install_card = (
+  options: CardOptions & { readonly styles: string; readonly host_style: string; readonly settles_per_frame: number },
+) => {
   const world = globalThis as CardWorld;
   world.artisan_card_remove?.();
   const host = document.createElement("artisan-handoff");
-  host.setAttribute("style", options.host_style);
-  host.setAttribute("popover", "manual");
   const root = host.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
   style.textContent = options.styles;
@@ -117,33 +119,126 @@ const install_card = (options: CardOptions & { readonly styles: string; readonly
   actions.append(button);
   card.append(head, message, origin, actions);
   root.append(style, card);
-  const show = () => {
-    if (!host.isConnected) document.documentElement.append(host);
+  const state = {
+    live: true,
+    queued: false,
+    deferred: false,
+    raise: false,
+    dialogs_moved: false,
+    spent: 0,
+    frame: 0,
+    modals: [] as Array<Element>,
+    watched: document as Node,
+  };
+  const is_modal = (node: Element) => node.isConnected && node.matches("dialog:modal");
+  const own_modals = () => state.modals.filter(is_modal);
+  const modals_along_focus = (scope: Document | ShadowRoot): Array<Element> => {
+    const active = scope.activeElement;
+    if (active === null) return [];
+    const modal = active.closest("dialog:modal");
+    return [...(modal === null ? [] : [modal]), ...(active.shadowRoot === null ? [] : modals_along_focus(active.shadowRoot))];
+  };
+  const track_modals = () => {
+    const open = own_modals();
+    const found = [...Array.from(document.querySelectorAll("dialog:modal")), ...modals_along_focus(document)];
+    return [...open, ...found.filter((node, index) => !open.includes(node) && found.indexOf(node) === index)];
+  };
+  const target_parent = () => own_modals().at(-1) ?? document.documentElement;
+  const attributes_intact = () =>
+    host.attributes.length === 2 &&
+    host.getAttribute("style") === options.host_style &&
+    host.getAttribute("popover") === "manual";
+  const intact = () => {
+    const parent = target_parent();
+    return parent === null || (host.parentNode === parent && attributes_intact() && host.matches(":popover-open"));
+  };
+  const restore = (raise: boolean) => {
+    const parent = target_parent();
+    if (parent === null) return;
+    if (host.parentNode !== parent) parent.append(host);
+    const scope = parent.getRootNode();
+    if (scope !== state.watched) watch(scope);
+    if (!attributes_intact()) {
+      Array.from(host.attributes)
+        .filter((attribute) => attribute.name !== "style" && attribute.name !== "popover")
+        .forEach((attribute) => host.removeAttribute(attribute.name));
+      host.setAttribute("style", options.host_style);
+      host.setAttribute("popover", "manual");
+    }
+    if (raise && host.matches(":popover-open")) host.hidePopover();
     if (!host.matches(":popover-open")) host.showPopover();
   };
-  const keeper = new MutationObserver(() => {
-    if (!host.isConnected) show();
-  });
-  const mount = () => {
-    show();
-    keeper.observe(document.documentElement, { childList: true });
+  const settle = () => {
+    state.queued = false;
+    const raise = state.raise;
+    state.raise = false;
+    if (!state.live) return;
+    state.modals = state.dialogs_moved ? track_modals() : own_modals();
+    state.dialogs_moved = false;
+    if (!raise && intact()) return;
+    state.spent += 1;
+    if (state.frame === 0) state.frame = requestAnimationFrame(next_frame);
+    restore(raise);
   };
-  const waiter = new MutationObserver(() => {
-    if (!document.documentElement) return;
-    waiter.disconnect();
-    mount();
+  const next_frame = () => {
+    state.frame = 0;
+    state.spent = 0;
+    if (!state.deferred) return;
+    state.deferred = false;
+    settle();
+  };
+  const request = (raise: boolean) => {
+    state.raise = state.raise || raise;
+    if (state.queued || state.deferred || !state.live) return;
+    if (state.spent < options.settles_per_frame) {
+      state.queued = true;
+      queueMicrotask(settle);
+      return;
+    }
+    state.deferred = true;
+    if (state.frame === 0) state.frame = requestAnimationFrame(next_frame);
+  };
+  const keeper = new MutationObserver((records) => {
+    state.dialogs_moved = state.dialogs_moved || records.some((record) => record.attributeName === "open");
+    request(false);
   });
-  if (document.documentElement) mount();
-  else waiter.observe(document, { childList: true });
-  world.artisan_card_remove = () => {
+  const watch = (scope: Node) => {
+    const tree = { childList: true, subtree: true, attributeFilter: ["open"] };
     keeper.disconnect();
-    waiter.disconnect();
+    keeper.observe(document, tree);
+    keeper.observe(host, { attributes: true });
+    if (scope instanceof ShadowRoot) keeper.observe(scope, tree);
+    state.watched = scope;
+  };
+  const on_toggle = (event: Event) => {
+    const target = event.target;
+    if (target === host) event.stopImmediatePropagation();
+    state.dialogs_moved = state.dialogs_moved || (target instanceof Element && target.localName === "dialog");
+    request(target !== host && (event as ToggleEvent).newState === "open");
+  };
+  const on_focus = () => {
+    state.dialogs_moved = true;
+    request(false);
+  };
+  watch(document);
+  window.addEventListener("beforetoggle", on_toggle, true);
+  window.addEventListener("toggle", on_toggle, true);
+  window.addEventListener("focusin", on_focus, true);
+  state.modals = track_modals();
+  request(false);
+  world.artisan_card_remove = () => {
+    state.live = false;
+    keeper.disconnect();
+    window.removeEventListener("beforetoggle", on_toggle, true);
+    window.removeEventListener("toggle", on_toggle, true);
+    window.removeEventListener("focusin", on_focus, true);
+    cancelAnimationFrame(state.frame);
     host.remove();
     world.artisan_card_remove = undefined;
   };
 };
 
 export const card_source = (options: CardOptions) =>
-  `window === window.top && (${install_card.toString()})(${JSON.stringify({ ...options, styles: card_styles, host_style })});`;
+  `window === window.top && (${install_card.toString()})(${JSON.stringify({ ...options, styles: card_styles, host_style, settles_per_frame })});`;
 
 export const remove_source = "globalThis.artisan_card_remove?.();";

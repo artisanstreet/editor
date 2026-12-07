@@ -57,6 +57,7 @@ enum Remedy {
 
 impl HostData {
     pub(crate) fn set_pairing(&mut self, kind: &HostKind, address: &str) {
+        self.locate_forge(kind, address);
         self.remote = matches!(kind, HostKind::Remote | HostKind::Account { .. })
             && !hosts::is_loopback(address);
         self.wsl_target = match kind {

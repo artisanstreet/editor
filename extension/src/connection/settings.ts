@@ -8,10 +8,10 @@ const Stored = Schema.Struct({
   address: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
   browser: Schema.optional(Schema.String),
-  key: Schema.optional(Schema.String),
+  forge: Schema.optional(Schema.String),
 });
 
-export class Pairing extends Data.Class<{ readonly browser: string; readonly key: string }> {}
+export class Pairing extends Data.Class<{ readonly browser: string; readonly forge: string }> {}
 
 export class Settings extends Data.Class<{
   readonly address: string;
@@ -32,25 +32,28 @@ export const settings_from = (raw: unknown): Settings =>
         address: Option.getOrElse(non_empty(stored.address), () => default_address),
         name: non_empty(stored.name),
         pairing: Option.map(
-          Option.all([non_empty(stored.browser), non_empty(stored.key)]),
-          ([browser, key]) => new Pairing({ browser, key }),
+          Option.all([non_empty(stored.browser), non_empty(stored.forge)]),
+          ([browser, forge]) => new Pairing({ browser, forge }),
         ),
       }),
   );
 
 export const load_settings = Effect.tryPromise({
-  try: () => chrome.storage.local.get(["address", "name", "browser", "key"]),
+  try: () => chrome.storage.local.get(["address", "name", "browser", "forge"]),
   catch: (error) => new StorageError({ step: "load settings", message: message_of(error) }),
 }).pipe(Effect.map(settings_from));
 
 export const save_pairing = (pairing: Pairing, name: string, address: string) =>
   Effect.tryPromise({
-    try: () => chrome.storage.local.set({ browser: pairing.browser, key: pairing.key, name, address }),
+    try: async () => {
+      await chrome.storage.local.set({ browser: pairing.browser, forge: pairing.forge, name, address });
+      await chrome.storage.local.remove("key");
+    },
     catch: (error) => new StorageError({ step: "save pairing", message: message_of(error) }),
   });
 
 export const forget_pairing = Effect.tryPromise({
-  try: () => chrome.storage.local.remove(["browser", "key"]),
+  try: () => chrome.storage.local.remove(["browser", "forge", "key"]),
   catch: (error) => new StorageError({ step: "forget pairing", message: message_of(error) }),
 });
 
@@ -106,7 +109,6 @@ export const socket_url = (address: string): Either.Either<string, string> =>
     Either.map((url) => url.href),
   );
 
-export const product = () => pipe(/Chrome\/[\d.]+/.exec(navigator.userAgent)?.[0], Option.fromNullable, Option.getOrElse(() => "Chrome"));
 
 type UserAgentData = { readonly brands?: ReadonlyArray<{ readonly brand: string }> };
 
@@ -119,3 +121,11 @@ export const default_browser_name = () =>
     Option.map((brand) => brand.replace(/^Google /, "")),
     Option.getOrElse(() => "Chromium"),
   );
+
+const major_version = () => pipe(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1], Option.fromNullable);
+
+export const product = () =>
+  Option.match(major_version(), {
+    onNone: () => default_browser_name(),
+    onSome: (major) => `${default_browser_name()} ${major}`,
+  });

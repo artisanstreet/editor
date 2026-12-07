@@ -10,8 +10,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
 const WITHIN: Duration = Duration::from_secs(10);
 
-type Socket =
+type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+#[path = "browser_side.rs"]
+mod browser_side;
+use browser_side::{Browser, Share};
 
 struct Parked(tokio::sync::mpsc::UnboundedSender<()>);
 
@@ -42,7 +46,8 @@ struct Forge {
     broker: Broker,
     set: BrowserMcp,
     thread: artisan_api::ThreadId,
-    _dir: tempfile::TempDir,
+    later_by: Arc<std::sync::atomic::AtomicI64>,
+    dir: tempfile::TempDir,
 }
 
 async fn forge() -> Forge {
@@ -56,7 +61,18 @@ async fn forge() -> Forge {
     std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
     std::fs::write(entry, "").unwrap();
     std::fs::write(engine_dir.join("current"), "1.0.0").unwrap();
-    let store = forge_store::Store::open(&dir.path().join("forge")).unwrap();
+    let later_by = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let clock = Arc::clone(&later_by);
+    let store = forge_store::Store::open_in(
+        &dir.path().join("forge"),
+        forge_store::Environment {
+            clock: artisan_api::WallClock::new(move || {
+                artisan_api::now() + clock.load(std::sync::atomic::Ordering::SeqCst)
+            }),
+            ..forge_store::Environment::system()
+        },
+    )
+    .unwrap();
     let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
     let harness: Arc<dyn forge_engines::Harness> = Arc::new(Parked(started));
     let hub = forge_runs::Hub::with_harness(
@@ -128,14 +144,15 @@ async fn forge() -> Forge {
         broker: broker.clone(),
         set: BrowserMcp::new(hub, broker),
         thread: thread.id,
-        _dir: dir,
+        later_by,
+        dir,
     }
 }
 
 async fn open(
     forge: &Forge,
     origin: Option<&str>,
-) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+) -> Result<Ws, tokio_tungstenite::tungstenite::Error> {
     let mut request = format!("ws://{}/", forge.broker.browsers().address())
         .into_client_request()
         .unwrap();
@@ -149,21 +166,41 @@ async fn open(
         .map(|(socket, _)| socket)
 }
 
+struct Socket {
+    ws: Ws,
+    keys: Option<crate::keys::Session>,
+}
+
 async fn extension(forge: &Forge) -> Socket {
-    open(forge, Some("chrome-extension://abcdefghijklmnop"))
-        .await
-        .unwrap()
+    Socket {
+        ws: open(forge, Some("chrome-extension://abcdefghijklmnop"))
+            .await
+            .unwrap(),
+        keys: None,
+    }
 }
 
 async fn say(socket: &mut Socket, frame: Value) {
-    socket.send(Message::text(frame.to_string())).await.unwrap();
+    let text = frame.to_string();
+    let message = match &mut socket.keys {
+        Some(keys) => Message::binary(keys.seal(&text)),
+        None => Message::text(text),
+    };
+    socket.ws.send(message).await.unwrap();
 }
 
 async fn hear(socket: &mut Socket) -> Value {
     tokio::time::timeout(WITHIN, async {
         loop {
-            match socket.next().await {
+            match socket.ws.next().await {
                 Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
+                Some(Ok(Message::Binary(sealed))) => {
+                    let keys = socket
+                        .keys
+                        .as_mut()
+                        .expect("Forge sealed a frame before the handshake finished");
+                    return serde_json::from_str(&keys.open(sealed.to_vec()).unwrap()).unwrap();
+                }
                 Some(Ok(Message::Close(_))) | None => return json!({"type":"closed"}),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => panic!("the browser's socket failed: {error}"),
@@ -174,129 +211,159 @@ async fn hear(socket: &mut Socket) -> Value {
     .expect("the browser heard nothing from Forge")
 }
 
-async fn pair(forge: &Forge, code: &str, replaces: Option<&str>) -> (Socket, Value) {
-    let mut socket = extension(forge).await;
-    say(
-        &mut socket,
-        json!({
-            "type": "pair",
-            "protocol": 1,
-            "nonce": BROWSER_NONCE,
-            "code_proof": code_proof(code),
-            "name": "Helium",
-            "product": "Chrome/138",
-            "replaces": replaces,
-        }),
-    )
-    .await;
-    let reply = hear(&mut socket).await;
-    (socket, reply)
+struct Device {
+    browser: Browser,
+    forge: String,
 }
 
-async fn paired_replacing(forge: &Forge, replaces: Option<&str>) -> (Socket, String, String) {
-    let code = forge.broker.pair_code().unwrap().code;
-    let (socket, reply) = pair(forge, &code.to_lowercase(), replaces).await;
-    assert_eq!(reply["type"], "paired", "{reply}");
-    let key = reply["key"].as_str().unwrap().to_owned();
-    assert_eq!(
-        reply["proof"],
-        paired_proof(&code, &key),
-        "Forge proves it knows the code before the browser keeps the key"
-    );
-    (socket, reply["browser"].as_str().unwrap().to_owned(), key)
-}
-
-async fn paired(forge: &Forge) -> (Socket, String, String) {
-    paired_replacing(forge, None).await
-}
-
-const BROWSER_NONCE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-
-fn normalised(code: &str) -> String {
-    code.chars()
+fn code_key(code: &str) -> [u8; 32] {
+    let normalised: String = code
+        .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_uppercase())
-        .collect()
-}
-
-fn digest(text: &str) -> String {
-    use sha2::Digest as _;
-    hex(&sha2::Sha256::digest(text.as_bytes()))
-}
-
-fn code_key(code: &str) -> String {
+        .collect();
     let mut key = [0_u8; 32];
     ring::pbkdf2::derive(
         ring::pbkdf2::PBKDF2_HMAC_SHA256,
         std::num::NonZeroU32::new(200_000).unwrap(),
         b"artisan-browser/pair",
-        normalised(code).as_bytes(),
+        normalised.as_bytes(),
         &mut key,
     );
-    hex(&key)
+    key
 }
 
-fn code_proof(code: &str) -> String {
-    digest(&format!(
-        "artisan-browser/pair\n{}\n{BROWSER_NONCE}",
-        code_key(code)
-    ))
+struct Pairing {
+    socket: Socket,
+    reply: Value,
+    device: Device,
+    honest: bool,
 }
 
-fn paired_proof(code: &str, key: &str) -> String {
-    digest(&format!(
-        "artisan-browser/paired\n{}\n{BROWSER_NONCE}\n{key}",
-        code_key(code)
-    ))
+fn pair<'a>(
+    forge: &'a Forge,
+    code: &'a str,
+    replaces: Option<&'a str>,
+) -> futures::future::BoxFuture<'a, Pairing> {
+    Box::pin(pair_inner(forge, code, replaces))
 }
 
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        write!(text, "{byte:02x}").unwrap();
-        text
-    })
+async fn pair_inner(forge: &Forge, code: &str, replaces: Option<&str>) -> Pairing {
+    let mut socket = extension(forge).await;
+    let browser = Browser::new();
+    let share = Share::fresh();
+    let key = code_key(code);
+    say(
+        &mut socket,
+        json!({
+            "type": "pair",
+            "protocol": 2,
+            "share": share.encoded(),
+            "identity": browser.identity(),
+            "code_proof": browser_side::code_proof(&key, &share, &browser),
+            "name": "Helium",
+            "product": "Helium 138",
+            "replaces": replaces,
+        }),
+    )
+    .await;
+    let reply = hear(&mut socket).await;
+    if reply["type"] != "paired" {
+        return Pairing {
+            socket,
+            reply,
+            device: Device {
+                browser,
+                forge: String::new(),
+            },
+            honest: false,
+        };
+    }
+    let accepted = browser_side::accept_paired(&key, share, &browser, &reply);
+    let honest = accepted.session.is_some();
+    socket.keys = accepted.session;
+    Pairing {
+        socket,
+        reply,
+        device: Device {
+            browser,
+            forge: accepted.forge,
+        },
+        honest,
+    }
 }
 
-fn proof(role: &str, key: &str, forge_nonce: &str) -> String {
-    let secret = digest(key);
-    digest(&format!(
-        "artisan-browser/{role}\n{secret}\n{BROWSER_NONCE}\n{forge_nonce}"
-    ))
+fn paired_replacing<'a>(
+    forge: &'a Forge,
+    replaces: Option<&'a str>,
+) -> futures::future::BoxFuture<'a, (Socket, String, Device)> {
+    Box::pin(paired_replacing_inner(forge, replaces))
+}
+
+async fn paired_replacing_inner(forge: &Forge, replaces: Option<&str>) -> (Socket, String, Device) {
+    let code = forge.broker.pair_code().await.unwrap().code;
+    let mut pairing = pair(forge, &code.to_lowercase(), replaces).await;
+    assert_eq!(pairing.reply["type"], "paired", "{}", pairing.reply);
+    assert!(
+        pairing.honest,
+        "Forge proves it knows the code before the browser trusts it"
+    );
+    let welcome = hear(&mut pairing.socket).await;
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
+    (
+        pairing.socket,
+        pairing.reply["browser"].as_str().unwrap().to_owned(),
+        pairing.device,
+    )
+}
+
+fn paired(forge: &Forge) -> futures::future::BoxFuture<'_, (Socket, String, Device)> {
+    paired_replacing(forge, None)
 }
 
 struct Hello {
     socket: Socket,
-    forge_proved_the_key: bool,
+    forge_proved_itself: bool,
     reply: Value,
 }
 
-async fn hello(forge: &Forge, browser: &str, key: &str, product: &str) -> Hello {
+fn hello<'a>(
+    forge: &'a Forge,
+    browser: &'a str,
+    device: &'a Device,
+    product: &'a str,
+) -> futures::future::BoxFuture<'a, Hello> {
+    Box::pin(hello_inner(forge, browser, device, product))
+}
+
+async fn hello_inner(forge: &Forge, browser: &str, device: &Device, product: &str) -> Hello {
     let mut socket = extension(forge).await;
+    let share = Share::fresh();
     say(
         &mut socket,
-        json!({"type":"hello","protocol":1,"browser":browser,"nonce":BROWSER_NONCE,"product":product}),
+        json!({"type":"hello","protocol":2,"browser":browser,"share":share.encoded(),"product":product}),
     )
     .await;
     let challenge = hear(&mut socket).await;
     if challenge["type"] != "challenge" {
         return Hello {
             socket,
-            forge_proved_the_key: false,
+            forge_proved_itself: false,
             reply: challenge,
         };
     }
-    let forge_nonce = challenge["nonce"].as_str().unwrap().to_owned();
-    let forge_proved_the_key = challenge["proof"] == proof("forge", key, &forge_nonce);
+    let answer =
+        browser_side::answer_challenge(&device.browser, browser, share, &device.forge, &challenge);
     say(
         &mut socket,
-        json!({"type":"prove","proof":proof("browser", key, &forge_nonce)}),
+        json!({"type":"prove","signature":answer.signature}),
     )
     .await;
+    socket.keys = Some(answer.session);
     let reply = hear(&mut socket).await;
     Hello {
         socket,
-        forge_proved_the_key,
+        forge_proved_itself: answer.forge_proved_itself,
         reply,
     }
 }
@@ -330,19 +397,20 @@ async fn card_waiting(forge: &Forge) -> artisan_api::PendingItem {
 #[tokio::test]
 async fn a_browser_pairs_with_a_code_once_and_reconnects_with_its_key() {
     let forge = forge().await;
-    let code = forge.broker.pair_code().unwrap().code;
-    let (socket, reply) = pair(&forge, &code, None).await;
-    assert_eq!(reply["type"], "paired", "{reply}");
-    let browser = reply["browser"].as_str().unwrap().to_owned();
-    let key = reply["key"].as_str().unwrap().to_owned();
+    let code = forge.broker.pair_code().await.unwrap().code;
+    let mut pairing = pair(&forge, &code, None).await;
+    assert_eq!(pairing.reply["type"], "paired", "{}", pairing.reply);
+    assert!(pairing.honest, "Forge proved it knew the code");
+    assert_eq!(hear(&mut pairing.socket).await["type"], "welcome");
+    let browser = pairing.reply["browser"].as_str().unwrap().to_owned();
     until(&forge, |browsers| {
         browsers.paired().iter().any(|paired| {
             paired.name == "Helium"
-                && matches!(&paired.connection, BrowserConnection::Connected { product, .. } if product == "Chrome/138")
+                && matches!(&paired.connection, BrowserConnection::Connected { product, .. } if product == "Helium 138")
         })
     })
     .await;
-    drop(socket);
+    drop(pairing.socket);
     until(&forge, |browsers| {
         browsers
             .paired()
@@ -350,30 +418,131 @@ async fn a_browser_pairs_with_a_code_once_and_reconnects_with_its_key() {
             .all(|paired| matches!(paired.connection, BrowserConnection::Offline { .. }))
     })
     .await;
-    let again = hello(&forge, &browser, &key, "Chrome/139").await;
+    let again = hello(&forge, &browser, &pairing.device, "Helium 139").await;
     assert!(
-        again.forge_proved_the_key,
-        "Forge proves it holds the key before the browser proves anything"
+        again.forge_proved_itself,
+        "Forge proves who it is before the browser proves anything"
     );
-    assert_eq!(again.reply["type"], "welcome");
+    assert_eq!(again.reply["type"], "welcome", "{}", again.reply);
     until(&forge, |browsers| {
         browsers.paired().iter().any(|paired| {
             paired.id.as_str() == browser
-                && matches!(&paired.connection, BrowserConnection::Connected { product, .. } if product == "Chrome/139")
+                && matches!(&paired.connection, BrowserConnection::Connected { product, .. } if product == "Helium 139")
         })
     })
     .await;
     drop(again.socket);
     let code_is_spent = forge.broker.browsers().paired().len();
-    let (_reused, refused) = pair(&forge, &code, None).await;
-    assert_eq!(refused["reason"], "bad_code", "{refused}");
+    let reused = pair(&forge, &code, None).await;
+    assert_eq!(reused.reply["reason"], "bad_code", "{}", reused.reply);
     assert_eq!(forge.broker.browsers().paired().len(), code_is_spent);
+}
+
+#[tokio::test]
+async fn forge_keeps_no_credential_a_thief_could_reconnect_with() {
+    let forge = forge().await;
+    let (_socket, browser, device) = paired(&forge).await;
+    let stored = forge
+        .hub
+        .store()
+        .secret(crate::broker::PAIRINGS_KEY)
+        .await
+        .unwrap()
+        .unwrap();
+    let stolen: Value = serde_json::from_str(&stored).unwrap();
+    let identity = stolen[0]["identity"].as_str().unwrap().to_owned();
+    let mut thief = extension(&forge).await;
+    say(
+        &mut thief,
+        json!({"type":"hello","protocol":2,"browser":browser,"share":Share::fresh().encoded(),"product":"Helium 138"}),
+    )
+    .await;
+    assert_eq!(hear(&mut thief).await["type"], "challenge");
+    say(&mut thief, json!({"type":"prove","signature":identity})).await;
+    let refused = hear(&mut thief).await;
+    assert_eq!(
+        refused["reason"], "bad_key",
+        "the stored public key is no signature: {refused}"
+    );
+    let impostor = Device {
+        browser: Browser::new(),
+        forge: device.forge.clone(),
+    };
+    let wrong = hello(&forge, &browser, &impostor, "Helium 138").await;
+    assert_eq!(wrong.reply["reason"], "bad_key", "{}", wrong.reply);
+}
+
+#[tokio::test]
+async fn a_second_profile_with_the_same_pairing_takes_over_and_the_first_stops() {
+    let forge = forge().await;
+    let (mut first, browser, device) = paired(&forge).await;
+    let second = hello(&forge, &browser, &device, "Helium 138").await;
+    assert_eq!(second.reply["type"], "welcome");
+    let told = hear(&mut first).await;
+    assert_eq!(told["type"], "refused", "{told}");
+    assert_eq!(told["reason"], "replaced", "{told}");
+    assert_eq!(hear(&mut first).await["type"], "closed");
+}
+
+#[tokio::test]
+async fn a_code_made_before_forge_restarts_still_pairs() {
+    let forge = forge().await;
+    let code = forge.broker.pair_code().await.unwrap().code;
+    let successor = Broker::new(
+        forge.hub.clone(),
+        "127.0.0.1:0".parse().unwrap(),
+        "test".to_owned(),
+    );
+    successor.load().await.unwrap();
+    forge.stop.cancel();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _listener = stop.clone().drop_guard();
+    tokio::spawn(crate::serve(
+        successor.clone(),
+        stop,
+        tokio_util::task::TaskTracker::new(),
+    ));
+    let mut events = forge.hub.store().subscribe();
+    while !matches!(successor.browsers(), Browsers::Listening { .. }) {
+        tokio::time::timeout(WITHIN, events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let restarted = Forge {
+        broker: successor.clone(),
+        set: BrowserMcp::new(forge.hub.clone(), successor),
+        ..forge
+    };
+    let pairing = pair(&restarted, &code, None).await;
+    assert_eq!(pairing.reply["type"], "paired", "{}", pairing.reply);
+}
+
+#[tokio::test]
+async fn a_tampered_or_unsealed_frame_ends_the_connection() {
+    let forge = forge().await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
+    socket
+        .ws
+        .send(Message::text(json!({"type":"ping"}).to_string()))
+        .await
+        .unwrap();
+    assert_eq!(hear(&mut socket).await["type"], "closed");
+    let (mut socket, _browser, _device) = paired(&forge).await;
+    let mut sealed = socket
+        .keys
+        .as_mut()
+        .unwrap()
+        .seal(&json!({"type":"ping"}).to_string());
+    sealed[0] ^= 1;
+    socket.ws.send(Message::binary(sealed)).await.unwrap();
+    assert_eq!(hear(&mut socket).await["type"], "closed");
 }
 
 #[tokio::test]
 async fn re_pairing_a_browser_replaces_its_old_pairing_and_keeps_its_threads() {
     let forge = forge().await;
-    let (mut first, old, _key) = paired(&forge).await;
+    let (mut first, old, _device) = paired(&forge).await;
     let set = forge.set.clone();
     let thread = forge.thread.clone();
     let listing = tokio::spawn(async move { set.call(&thread, "tabs", json!({})).await });
@@ -385,7 +554,7 @@ async fn re_pairing_a_browser_replaces_its_old_pairing_and_keeps_its_threads() {
     .await;
     listing.await.unwrap().unwrap();
     drop(first);
-    let (mut again, new, _key) = paired_replacing(&forge, Some(&old)).await;
+    let (mut again, new, _device) = paired_replacing(&forge, Some(&old)).await;
     let ids: Vec<String> = forge
         .broker
         .browsers()
@@ -413,13 +582,14 @@ async fn re_pairing_a_browser_replaces_its_old_pairing_and_keeps_its_threads() {
 #[tokio::test]
 async fn a_pairing_without_the_code_never_gets_a_key() {
     let forge = forge().await;
-    let code = forge.broker.pair_code().unwrap().code;
-    let (_guess, refused) = pair(&forge, "AAAA-AAAA", None).await;
-    assert_eq!(refused["reason"], "bad_code", "{refused}");
-    let (_socket, reply) = pair(&forge, &code, None).await;
+    let code = forge.broker.pair_code().await.unwrap().code;
+    let guess = pair(&forge, "AAAA-AAAA", None).await;
+    assert_eq!(guess.reply["reason"], "bad_code", "{}", guess.reply);
+    let pairing = pair(&forge, &code, None).await;
     assert_eq!(
-        reply["type"], "paired",
-        "a wrong guess doesn't burn the real code: {reply}"
+        pairing.reply["type"], "paired",
+        "a wrong guess doesn't burn the real code: {}",
+        pairing.reply
     );
 }
 
@@ -434,11 +604,21 @@ async fn pages_wrong_keys_and_wrong_codes_are_turned_away() {
         open(&forge, None).await.is_err(),
         "a client without an origin opened the browser socket"
     );
-    let (_socket, browser, _key) = paired(&forge).await;
-    let wrong_key = hello(&forge, &browser, "not-the-key", "Chrome/138").await;
-    assert!(!wrong_key.forge_proved_the_key);
-    assert_eq!(wrong_key.reply["reason"], "bad_key");
-    let stranger = hello(&forge, "brw_unknown", "x", "Chrome/138").await;
+    let (_socket, browser, device) = paired(&forge).await;
+    let elsewhere = Device {
+        browser: Browser::new(),
+        forge: Browser::new().identity(),
+    };
+    let impostor_forge = Device {
+        browser: device.browser,
+        forge: elsewhere.forge.clone(),
+    };
+    let checked = hello(&forge, &browser, &impostor_forge, "Helium 138").await;
+    assert!(
+        !checked.forge_proved_itself,
+        "the browser tells a Forge it didn't pair with from its own"
+    );
+    let stranger = hello(&forge, "brw_unknown", &elsewhere, "Helium 138").await;
     assert_eq!(stranger.reply["reason"], "unpaired");
     let mut silent = extension(&forge).await;
     say(&mut silent, json!({"type":"ping"})).await;
@@ -448,7 +628,7 @@ async fn pages_wrong_keys_and_wrong_codes_are_turned_away() {
 #[tokio::test]
 async fn removing_a_browser_disconnects_it_and_its_key_stops_working() {
     let forge = forge().await;
-    let (mut socket, browser, key) = paired(&forge).await;
+    let (mut socket, browser, device) = paired(&forge).await;
     forge
         .broker
         .remove(&artisan_api::BrowserId::from(browser.as_str()))
@@ -456,7 +636,7 @@ async fn removing_a_browser_disconnects_it_and_its_key_stops_working() {
         .unwrap();
     assert_eq!(hear(&mut socket).await["type"], "closed");
     assert!(forge.broker.browsers().paired().is_empty());
-    let again = hello(&forge, &browser, &key, "Chrome/138").await;
+    let again = hello(&forge, &browser, &device, "Helium 138").await;
     assert_eq!(again.reply["reason"], "unpaired");
 }
 
@@ -476,7 +656,7 @@ async fn agent_calls_reach_the_browser_and_answers_come_back_to_the_agent() {
         .await
         .unwrap_err();
     assert!(none.to_string().contains("browser"), "{none}");
-    let (mut socket, _browser, _key) = paired(&forge).await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
     let set = forge.set.clone();
     let thread = forge.thread.clone();
     let navigating = tokio::spawn(async move {
@@ -548,7 +728,7 @@ async fn agent_calls_reach_the_browser_and_answers_come_back_to_the_agent() {
 #[tokio::test]
 async fn bad_arguments_never_reach_the_browser() {
     let forge = forge().await;
-    let (_socket, _browser, _key) = paired(&forge).await;
+    let (_socket, _browser, _device) = paired(&forge).await;
     for (tool, arguments, says) in [
         (
             "navigate",
@@ -585,7 +765,7 @@ async fn bad_arguments_never_reach_the_browser() {
 #[tokio::test]
 async fn a_withdrawn_call_tells_the_browser_to_stop() {
     let forge = forge().await;
-    let (mut socket, _browser, _key) = paired(&forge).await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
     let set = forge.set.clone();
     let thread = forge.thread.clone();
     let waiting = tokio::spawn(async move {
@@ -605,7 +785,7 @@ async fn a_withdrawn_call_tells_the_browser_to_stop() {
 #[tokio::test]
 async fn a_handoff_finished_in_the_editor_takes_the_card_down() {
     let forge = forge().await;
-    let (mut socket, _browser, _key) = paired(&forge).await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
     let set = forge.set.clone();
     let thread = forge.thread.clone();
     let handing = tokio::spawn(async move {
@@ -644,7 +824,7 @@ async fn a_handoff_finished_in_the_editor_takes_the_card_down() {
 #[tokio::test]
 async fn a_handoff_continued_in_the_page_settles_the_editor_card() {
     let forge = forge().await;
-    let (mut socket, _browser, _key) = paired(&forge).await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
     let set = forge.set.clone();
     let thread = forge.thread.clone();
     let handing = tokio::spawn(async move {
@@ -680,22 +860,31 @@ const WIRE: &str = include_str!("../../../../extension/tests/protocol/wire.json"
 
 #[test]
 fn forge_and_the_extension_speak_the_same_frames() {
-    use crate::wire::{CallId, FromBrowser, Refusal, ThreadRef, ToBrowser};
+    use crate::wire::{
+        CallId, FromBrowser, Introduction, ProveFrame, Refusal, ThreadRef, ToBrowser,
+    };
     use artisan_api::{BrowserId, ThreadId};
     let wire: Value = serde_json::from_str(WIRE).expect("the wire contract is JSON");
-    let browser = BrowserId::from("brw_0192e0b4-7d0e-7c3a-9a55-0c6f1d2e3a4b");
+    let v = |name: &str| wire["proofs"][name].as_str().unwrap().to_owned();
+    let browser = BrowserId::from(v("browser").as_str());
     let thread = ThreadId::from("01a22d70-74c7-76a2-9e7d-c5209ffc68be");
     let tabs = crate::command::Command::parse("tabs", json!({})).expect("tabs takes no arguments");
+    let (forge, forge_share, paired, forge_signature) = (
+        v("forge"),
+        v("forge_share"),
+        v("paired"),
+        v("forge_signature"),
+    );
     let sent: Vec<Value> = [
         ToBrowser::Paired {
             browser: &browser,
-            key: "c2VjcmV0",
-            forge_version: "1.4.0",
-            proof: "1168d60b6df4a272a291699342f1e742538ec0953c8f76fdabe94b1d749ea448",
+            forge: &forge,
+            share: &forge_share,
+            proof: &paired,
         },
         ToBrowser::Challenge {
-            nonce: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-            proof: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            share: &forge_share,
+            signature: &forge_signature,
         },
         ToBrowser::Welcome {
             forge_version: "1.4.0",
@@ -719,22 +908,21 @@ fn forge_and_the_extension_speak_the_same_frames() {
     .map(|frame| serde_json::from_str(&frame.encode()).expect("Forge sends JSON"))
     .collect();
     assert_eq!(Value::Array(sent), wire["forge"]);
-    assert_eq!(wire["proofs"]["browser_nonce"], BROWSER_NONCE);
-    let key = wire["proofs"]["key"].as_str().unwrap();
-    let forge_nonce = wire["proofs"]["forge_nonce"].as_str().unwrap();
-    assert_eq!(proof("forge", key, forge_nonce), wire["proofs"]["forge"]);
-    assert_eq!(
-        proof("browser", key, forge_nonce),
-        wire["proofs"]["browser"]
-    );
-    let code = wire["proofs"]["code"].as_str().unwrap();
-    assert_eq!(code_key(code), wire["proofs"]["code_key"]);
-    assert_eq!(code_proof(code), wire["proofs"]["pair"]);
-    assert_eq!(paired_proof(code, key), wire["proofs"]["paired"]);
-    for frame in wire["extension"]
+    let extension = wire["extension"]
         .as_array()
-        .expect("extension frames are a list")
-    {
+        .expect("extension frames are a list");
+    for frame in &extension[..2] {
+        assert!(
+            matches!(
+                Introduction::parse(&frame.to_string()),
+                Introduction::Pair(_) | Introduction::Hello(_)
+            ),
+            "Forge reads {frame}"
+        );
+    }
+    serde_json::from_str::<ProveFrame>(&extension[2].to_string())
+        .expect("Forge reads the extension's prove frame");
+    for frame in &extension[3..] {
         assert!(
             FromBrowser::parse(&frame.to_string()).is_ok(),
             "Forge reads {frame}"
@@ -742,10 +930,90 @@ fn forge_and_the_extension_speak_the_same_frames() {
     }
 }
 
+#[test]
+fn forge_and_the_extension_agree_on_every_proof_and_sealed_frame() {
+    use crate::keys::{
+        BROWSER_SIGNS, BrowserIdentity, CodeKey, FORGE_SIGNS, PairOffer, PeerShare, Session, Side,
+        Transcript,
+    };
+    use base64::Engine as _;
+    let wire: Value = serde_json::from_str(WIRE).expect("the wire contract is JSON");
+    let v = |name: &str| wire["proofs"][name].as_str().unwrap().to_owned();
+    let bytes = |name: &str| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(v(name))
+            .unwrap()
+    };
+    let browser = artisan_api::BrowserId::from(v("browser").as_str());
+    let key = CodeKey::new(code_key(&v("code")));
+    assert_eq!(
+        String::from(key.clone()),
+        v("code_key"),
+        "both sides stretch the code the same way"
+    );
+    let share = PeerShare::parse(&v("share")).unwrap();
+    let identity = BrowserIdentity::parse(&v("identity")).unwrap();
+    let offer = PairOffer {
+        share: &share,
+        identity: &identity,
+    };
+    assert!(offer.proven_by(&key, &v("pair")));
+    assert!(!offer.proven_by(&key, &v("paired")));
+    let settled = Transcript::of(
+        "artisan-browser/2 paired",
+        &[
+            &bytes("share"),
+            &bytes("identity"),
+            browser.as_str().as_bytes(),
+            &bytes("forge"),
+            &bytes("forge_share"),
+        ],
+    );
+    let mac = ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &code_key(&v("code"))),
+        settled.as_bytes(),
+    );
+    assert_eq!(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.as_ref()),
+        v("paired")
+    );
+    let hello = Transcript::of(
+        "artisan-browser/2 hello",
+        &[
+            browser.as_str().as_bytes(),
+            &bytes("identity"),
+            &bytes("share"),
+            &bytes("forge"),
+            &bytes("forge_share"),
+        ],
+    );
+    let verifies = |key: &str, prefix: &[u8], signature: &str| {
+        ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ECDSA_P256_SHA256_FIXED,
+            bytes(key),
+        )
+        .verify(&[prefix, hello.as_bytes()].concat(), &bytes(signature))
+        .is_ok()
+    };
+    assert!(verifies("forge", FORGE_SIGNS, "forge_signature"));
+    assert!(verifies("identity", BROWSER_SIGNS, "browser_signature"));
+    assert!(!verifies("identity", FORGE_SIGNS, "browser_signature"));
+    let mut forge_side = Session::derive(&bytes("secret"), &hello, Side::Forge);
+    assert_eq!(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(forge_side.seal(&v("welcome"))),
+        v("sealed_welcome")
+    );
+    assert_eq!(forge_side.open(bytes("sealed_ping")).unwrap(), v("ping"));
+    assert!(
+        forge_side.open(bytes("sealed_ping")).is_err(),
+        "a replayed frame doesn't open"
+    );
+}
+
 #[tokio::test]
 async fn a_script_runs_in_the_browser_only_after_the_user_allows_it() {
     let forge = forge().await;
-    let (mut socket, _browser, _key) = paired(&forge).await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
     let set = forge.set.clone();
     let thread = forge.thread.clone();
     let evaluating = tokio::spawn(async move {
@@ -848,7 +1116,7 @@ fn allowed_origins_reach_the_browser_in_one_form() {
 #[tokio::test]
 async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     let forge = forge().await;
-    let (mut helium, _helium_id, _key) = paired(&forge).await;
+    let (mut helium, _helium_id, _device) = paired(&forge).await;
     let tabs = |forge: &Forge| {
         let set = forge.set.clone();
         let thread = forge.thread.clone();
@@ -863,7 +1131,7 @@ async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     .await;
     first.await.unwrap().unwrap();
 
-    let (mut chrome, _chrome_id, _key) = paired(&forge).await;
+    let (mut chrome, _chrome_id, _device) = paired(&forge).await;
     let second = tabs(&forge);
     let call = hear(&mut helium).await;
     assert_eq!(
@@ -877,7 +1145,7 @@ async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     .await;
     second.await.unwrap().unwrap();
 
-    helium.close(None).await.unwrap();
+    helium.ws.close(None).await.unwrap();
     until(&forge, |browsers| {
         browsers
             .paired()
@@ -896,6 +1164,156 @@ async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
         json!({"type":"pong"}),
         "the other browser never got the thread's call"
     );
+}
+
+#[tokio::test]
+async fn an_identity_that_is_not_a_p256_point_is_refused_and_never_paired() {
+    use base64::Engine as _;
+    let forge = forge().await;
+    let code = forge.broker.pair_code().await.unwrap().code;
+    let key = code_key(&code);
+    let share = Share::fresh();
+    let off_curve = [[0x04_u8].as_slice(), &[7_u8; 64]].concat();
+    let mut socket = extension(&forge).await;
+    say(
+        &mut socket,
+        json!({
+            "type": "pair",
+            "protocol": 2,
+            "share": share.encoded(),
+            "identity": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&off_curve),
+            "code_proof": browser_side::code_proof_for(&key, &share, &off_curve),
+            "name": "Helium",
+            "product": "Helium 138",
+        }),
+    )
+    .await;
+    let refused = hear(&mut socket).await;
+    assert_eq!(refused["reason"], "malformed", "{refused}");
+    assert!(forge.broker.browsers().paired().is_empty());
+    let honest = pair(&forge, &code, None).await;
+    assert_eq!(honest.reply["type"], "paired", "{}", honest.reply);
+}
+
+#[tokio::test]
+async fn an_introduction_without_a_protocol_is_refused() {
+    let forge = forge().await;
+    let code = forge.broker.pair_code().await.unwrap().code;
+    let key = code_key(&code);
+    let share = Share::fresh();
+    let browser = Browser::new();
+    let mut socket = extension(&forge).await;
+    say(
+        &mut socket,
+        json!({
+            "type": "pair",
+            "share": share.encoded(),
+            "identity": browser.identity(),
+            "code_proof": browser_side::code_proof(&key, &share, &browser),
+            "name": "Helium",
+            "product": "Helium 138",
+        }),
+    )
+    .await;
+    let refused = hear(&mut socket).await;
+    assert_eq!(refused["reason"], "malformed", "{refused}");
+    assert!(forge.broker.browsers().paired().is_empty());
+}
+
+#[tokio::test]
+async fn a_thread_idle_for_an_hour_moves_to_a_connected_browser() {
+    let forge = forge().await;
+    let tabs = |forge: &Forge| {
+        let set = forge.set.clone();
+        let thread = forge.thread.clone();
+        tokio::spawn(async move { set.call(&thread, "tabs", json!({})).await })
+    };
+    let (mut helium, _helium_id, _device) = paired(&forge).await;
+    let first = tabs(&forge);
+    let call = hear(&mut helium).await;
+    say(
+        &mut helium,
+        json!({"type":"result","id":call["id"],"ok":{"tabs":[]}}),
+    )
+    .await;
+    first.await.unwrap().unwrap();
+
+    let (mut chrome, _chrome_id, _device) = paired(&forge).await;
+    helium.ws.close(None).await.unwrap();
+    until(&forge, |browsers| {
+        browsers
+            .paired()
+            .iter()
+            .filter(|browser| matches!(browser.connection, BrowserConnection::Connected { .. }))
+            .count()
+            == 1
+    })
+    .await;
+    forge
+        .later_by
+        .store(61 * 60 * 1000, std::sync::atomic::Ordering::SeqCst);
+    let later = tabs(&forge);
+    let call = hear(&mut chrome).await;
+    assert_eq!(
+        call["type"], "call",
+        "an hour later the thread uses the connected browser: {call}"
+    );
+    say(
+        &mut chrome,
+        json!({"type":"result","id":call["id"],"ok":{"tabs":[]}}),
+    )
+    .await;
+    later.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_code_forge_cannot_spend_pairs_nothing_and_still_pairs_once_later() {
+    let forge = forge().await;
+    let code = forge.broker.pair_code().await.unwrap().code;
+    let database =
+        rusqlite::Connection::open(forge.dir.path().join("forge").join("forge.sqlite3")).unwrap();
+    database
+        .execute_batch(
+            "CREATE TRIGGER spending_fails BEFORE UPDATE ON secrets
+             WHEN NEW.key = 'browser_pair_codes'
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let share = Share::fresh();
+    let browser = Browser::new();
+    let mut socket = extension(&forge).await;
+    say(
+        &mut socket,
+        json!({
+            "type": "pair",
+            "protocol": 2,
+            "share": share.encoded(),
+            "identity": browser.identity(),
+            "code_proof": browser_side::code_proof(&code_key(&code), &share, &browser),
+            "name": "Helium",
+            "product": "Helium 138",
+        }),
+    )
+    .await;
+    let ended = tokio::time::timeout(WITHIN, socket.ws.next())
+        .await
+        .expect("Forge kept the connection open");
+    assert!(
+        !matches!(ended, Some(Ok(Message::Text(_) | Message::Binary(_)))),
+        "Forge answered a pairing it couldn't finish: {ended:?}"
+    );
+    assert!(
+        forge.broker.browsers().paired().is_empty(),
+        "a pairing whose code is still open was kept"
+    );
+    database
+        .execute_batch("DROP TRIGGER spending_fails;")
+        .unwrap();
+    let retried = pair(&forge, &code, None).await;
+    assert_eq!(retried.reply["type"], "paired", "{}", retried.reply);
+    let reused = pair(&forge, &code, None).await;
+    assert_eq!(reused.reply["reason"], "bad_code", "{}", reused.reply);
+    assert_eq!(forge.broker.browsers().paired().len(), 1);
 }
 
 #[test]
@@ -925,7 +1343,7 @@ fn bare_addresses_open_as_web_pages_and_other_schemes_are_refused() {
 #[tokio::test]
 async fn an_answer_forge_cannot_read_fails_the_call_at_once() {
     let forge = forge().await;
-    let (mut socket, _browser, _key) = paired(&forge).await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
     let set = forge.set.clone();
     let thread = forge.thread.clone();
     let listing = tokio::spawn(async move { set.call(&thread, "tabs", json!({})).await });
@@ -950,7 +1368,7 @@ async fn an_answer_forge_cannot_read_fails_the_call_at_once() {
 #[tokio::test]
 async fn a_browser_removed_by_another_forge_is_cut_off_at_the_next_call() {
     let forge = forge().await;
-    let (mut socket, _browser, _key) = paired(&forge).await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
     forge
         .hub
         .store()
@@ -980,7 +1398,7 @@ async fn an_extension_on_another_protocol_is_told_to_update() {
     let mut socket = extension(&forge).await;
     say(
         &mut socket,
-        json!({"type":"hello","protocol":2,"browser":"brw_x","nonce":BROWSER_NONCE,"product":"Chrome/138"}),
+        json!({"type":"hello","protocol":1,"browser":"brw_x","nonce":"AAAA","product":"Chrome/138"}),
     )
     .await;
     assert_eq!(hear(&mut socket).await["reason"], "outdated");
@@ -989,7 +1407,7 @@ async fn an_extension_on_another_protocol_is_told_to_update() {
 #[tokio::test]
 async fn runs_left_on_a_retired_forge_are_told_forge_is_updating() {
     let forge = forge().await;
-    let (_socket, _browser, _key) = paired(&forge).await;
+    let (_socket, _browser, _device) = paired(&forge).await;
     forge.stop.cancel();
     until(&forge, |browsers| {
         matches!(browsers, Browsers::Starting { .. })
