@@ -55,13 +55,17 @@ impl RootViews {
         for effect in self.sidebar_views.sidebar.take_effects() {
             match effect {
                 Effect::FlipTheme => {
-                    let dark = !shell.preferences.theme().colors.mode.is_dark();
-                    crate::shell::application::begin_theme_transition(ctx, window, dark, reduced);
-                    if let Err(error) = shell.core.set_setting("theme", dark.into()) {
-                        tracing::error!(
+                    use crate::core::ThemePreference::{Dark, Light};
+                    let dark = !shell.preferences.theme.is_dark();
+                    let choice = if dark { Dark } else { Light };
+                    match shell.core.set_setting("theme", choice.as_str().into()) {
+                        Ok(()) => crate::shell::application::begin_theme_transition(
+                            ctx, window, dark, reduced,
+                        ),
+                        Err(error) => tracing::error!(
                             error = %::diagnostics::chain(&error),
                             "saving the theme"
-                        );
+                        ),
                     }
                 }
                 Effect::OpenSettings => shell.core.navigate(crate::core::Screen::Settings(

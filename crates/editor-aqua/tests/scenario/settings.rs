@@ -2,6 +2,33 @@ use artisan_api::EngineId;
 use test_support::scenario::{Key, Modifiers, NamedKey, Opening, Role, Scenario};
 
 #[test]
+fn the_account_menu_switches_between_light_and_dark() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("thread-a", "Greeting")
+        .open(Opening::Thread("thread-a"));
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::RadioButton, "Light");
+    editor.settle("Light theme to be selected", |view| {
+        view.part(Role::RadioButton, Some("Light"))
+            .is_some_and(|part| part.contains("[checked"))
+    });
+
+    for next in ["Dark", "Light"] {
+        editor.press(Key::Named(NamedKey::Escape), Modifiers::NONE);
+        editor.settle("settings to close", |view| {
+            view.find(Role::Dialog, "Settings").is_none()
+        });
+        editor.click(Role::Button, "Test");
+        editor.click(Role::MenuItem, "Theme");
+        editor.click(Role::MenuItem, "Settings");
+        let selected = format!("RadioButton \"{next}\" [checked");
+        editor.settle(&format!("{next} theme to be selected"), |view| {
+            view.render().contains(&selected)
+        });
+    }
+}
+
+#[test]
 fn settings_move_between_pages_and_close_back_to_the_thread() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
