@@ -20,7 +20,7 @@ runs:
         ACTION: ${{ inputs.action }}
         NAME: ${{ inputs.name }}
         TARGET: ${{ inputs.target }}
-        KEY: ${{ hashFiles('rust-toolchain.toml', 'flake.lock', '.cargo/config.toml') }}
+        KEY: ${{ hashFiles('rust-toolchain.toml', 'flake.lock', '.cargo/config.toml', 'src/mtimes.py', '.github/actions/target-cache/action.yml') }}
       run: |
         set -euo pipefail
         if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${SCCACHE_ENDPOINT:-}" ]]; then
