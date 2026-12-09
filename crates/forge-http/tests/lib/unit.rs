@@ -52,33 +52,6 @@ pub(crate) async fn paired(store: &Store, address: SocketAddr, name: &str) -> De
     editor
 }
 
-fn free_port_pair() -> SocketAddr {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    const BASE: u32 = 20_000;
-    const SPAN: u32 = 14_000;
-    let seed = std::process::id().wrapping_mul(2_654_435_761).wrapping_add(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos()),
-    );
-    for _ in 0..256 {
-        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let pair_index = (seed.wrapping_add(step.wrapping_mul(131))) % SPAN;
-        let port = u16::try_from(BASE + pair_index * 2)
-            .expect("invariant: 20_000 + pair_index * 2 fits in u16");
-        let Ok(primary) = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) else {
-            continue;
-        };
-        let Ok(addr) = primary.local_addr() else {
-            continue;
-        };
-        if std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port + 1)).is_ok() {
-            return addr;
-        }
-    }
-    panic!("invariant: could not find a free adjacent port pair for forge test");
-}
-
 pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
     let dir = tempfile::tempdir().unwrap();
     let mut last_error = None;
@@ -86,7 +59,7 @@ pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
     for _ in 0..16 {
         match start(ServeConfig {
             data_dir: dir.path().join("forge"),
-            listen: free_port_pair(),
+            listen: test_support::net::free_port_pair(),
         })
         .await
         {
