@@ -96,10 +96,10 @@ impl RowKind {
     #[must_use]
     pub const fn pad(self) -> Pad {
         let (x, y) = match self {
-            Self::Fixed(Row::MenuItem | Row::Key) => (Space::S12, Space::S8),
+            Self::Fixed(Row::MenuItem) => (Space::S12, Space::S8),
             Self::Fixed(Row::ListItem(Density::Regular | Density::Tall)) => (Space::S8, Space::S8),
             Self::Fixed(Row::ListItem(Density::Dense)) => (Space::S4, Space::S4),
-            Self::Fixed(Row::Heading) => (Space::S12, Space::S6),
+            Self::Fixed(Row::Heading | Row::Key) => (Space::S12, Space::S6),
             Self::Fixed(Row::ListHeading) => (Space::S8, Space::S6),
             Self::Form => (Space::S12, Space::S12),
         };
