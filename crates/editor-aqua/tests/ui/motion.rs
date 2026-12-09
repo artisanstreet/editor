@@ -1,5 +1,5 @@
 use aqua::{UiApp, prelude::DisplayItem};
-use aqua_core::{CornerRadii, Insets, Oklch, Rect};
+use aqua_core::{Rect, Srgba8};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::element::{Canvas, Container};
 use editor_aqua::ui::motion::{WorkingPulse, spinning};
@@ -76,13 +76,9 @@ fn spinner_scene(reduced_motion: bool) -> Vec<DisplayItem> {
             .width(24.0)
             .height(24.0)
             .on_paint(|bounds| {
-                vec![DisplayItem::Quad {
+                vec![DisplayItem::SrgbaRect {
                     bounds,
-                    corners: CornerRadii::uniform(0.0),
-                    fill: Oklch::WHITE,
-                    border_widths: Insets::uniform(0.0),
-                    border_color: Oklch::TRANSPARENT,
-                    dashed: false,
+                    fill: Srgba8::new(255, 255, 255, 255),
                 }]
             })
             .build();
@@ -106,9 +102,12 @@ fn spinner_scene(reduced_motion: bool) -> Vec<DisplayItem> {
 fn glyph_bounds(items: &[DisplayItem]) -> Rect {
     items
         .iter()
-        .find_map(|item| match item {
-            DisplayItem::Quad { bounds, .. } if bounds.w == 24.0 => Some(*bounds),
-            _ => None,
+        .find_map(|item| {
+            if let DisplayItem::SrgbaRect { bounds, .. } = item {
+                Some(*bounds)
+            } else {
+                None
+            }
         })
         .expect("the glyph paints a 24 px box")
 }
@@ -127,7 +126,7 @@ fn a_spinner_turns_about_its_own_centre_and_holds_still_under_reduced_motion() {
         .expect("the spin scope closes");
     let painted = turning
         .iter()
-        .position(|item| matches!(item, DisplayItem::Quad { bounds, .. } if bounds.w == 24.0))
+        .position(|item| matches!(item, DisplayItem::SrgbaRect { .. }))
         .expect("the glyph is painted");
     assert!(
         push < painted && painted < pop,
