@@ -854,9 +854,8 @@ fn wrap_prompt_scroll(
                     .build(),
             )
             .child(
-                crate::ui::badge::Badge::new(*theme, "Tab")
-                    .variant(crate::ui::badge::BadgeVariant::Keycap)
-                    .build(),
+                crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab")
+                    .aria_label("Tab"),
             );
     }
     wrapper
