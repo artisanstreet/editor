@@ -54,7 +54,7 @@ impl WorkingPulse {
     }
 }
 
-pub const SPIN_PERIOD: Duration = Duration::from_millis(1_000);
+const SPIN_PERIOD: Duration = Duration::from_millis(1_000);
 
 #[must_use]
 pub fn spinning(
