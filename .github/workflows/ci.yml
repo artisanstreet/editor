@@ -157,7 +157,7 @@ jobs:
       - name: Clippy for the shipped binaries without test features
         if: matrix.os == 'windows'
         run: $CARGO clippy --locked --target "$TARGET" -p ae -p forge -p editor-aqua --bins
-      - if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
@@ -236,7 +236,7 @@ jobs:
           name: junit-${{ github.job }}-${{ strategy.job-index }}
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
-      - if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
@@ -329,7 +329,7 @@ jobs:
         run: |
           nix develop .#${{ matrix.shell }} --command bash -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" cargo +$HAWK_TOOLCHAIN hawk check \
             --target $TARGET --target-dir target/hawk -D warnings"
-      - if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
@@ -391,7 +391,7 @@ jobs:
           path: ${{ runner.temp }}/aqua.tar.zst
           compression-level: 0
           retention-days: 1
-      - if: ${{ !cancelled() && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
@@ -532,9 +532,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+          key: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'src/mtimes.py') }}-${{ github.sha }}
           restore-keys: |
-            cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
+            cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'src/mtimes.py') }}-
       - &backdate-sources
         name: Backdate the sources the cached build saw
         shell: bash
@@ -546,11 +546,11 @@ jobs:
         run: cargo nextest run --locked --workspace --no-fail-fast
       - &save-actions-cache
         name: Record the sources of this build
-        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: $(command -v python3 || command -v python) src/mtimes.py record target
       - name: Save the build cache
-        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -560,7 +560,7 @@ jobs:
           key: ${{ steps.target-cache.outputs.cache-primary-key }}
       - &prune-target
         name: Keep only the newest build cache for this job
-        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -612,7 +612,7 @@ jobs:
       - *delegated-cgroup-tests
       - *save-actions-cache
       - name: Save the build cache
-        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -647,7 +647,7 @@ jobs:
         run: cargo build --locked -p ae -p forge -p editor-aqua --bins
       - *save-actions-cache
       - name: Save the build cache
-        if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
