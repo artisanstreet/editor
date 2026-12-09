@@ -63,7 +63,7 @@ async fn generation(data: &std::path::Path, registry: &forge_runs::runtime::Regi
     let server = forge_http::start_generation(
         forge_http::ServeConfig {
             data_dir: data.to_owned(),
-            listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            listen: test_support::net::free_port_pair(),
         },
         registry.clone(),
         std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
@@ -193,24 +193,14 @@ fn a_generation_that_cannot_be_reached_is_retried_ever_less_often() {
     );
 }
 
-#[test]
-fn an_idle_forge_sleeps_instead_of_polling() {
-    let name = "idle_wakeups_per_ten_minutes";
-    let budget = budget(name);
+fn idle_wakeups(listen: std::net::SocketAddr) -> u64 {
     let wakeups = Arc::new(AtomicU64::new(0));
-    let counter = Arc::clone(&wakeups);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_unpark(move || {
-            counter.fetch_add(1, Ordering::Relaxed);
-        })
-        .build()
-        .expect("the test runtime starts");
+    let runtime = counting_runtime(&wakeups);
     let directory = tempfile::tempdir().expect("a Forge data folder");
-    let woke = runtime.block_on(async {
+    runtime.block_on(async {
         let server = forge_http::start(forge_http::ServeConfig {
             data_dir: directory.path().to_owned(),
-            listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            listen,
         })
         .await
         .expect("Forge starts");
@@ -229,11 +219,35 @@ fn an_idle_forge_sleeps_instead_of_polling() {
         stop.send(()).expect("Forge is still serving");
         serving.await.expect("Forge stops cleanly");
         woke
-    });
+    })
+}
+
+#[test]
+fn an_idle_forge_sleeps_instead_of_polling() {
+    let name = "idle_wakeups_per_ten_minutes";
+    let budget = budget(name);
+    let woke = idle_wakeups(test_support::net::free_port_pair());
     summarize(name, woke, budget.limit);
     assert!(
         woke <= budget.limit,
         "an idle Forge woke {woke} times in ten minutes against a budget of {}: {}",
+        budget.limit,
+        budget.reason
+    );
+}
+
+#[test]
+fn a_forge_whose_browser_port_is_taken_retries_ever_less_often() {
+    let name = "browser_port_taken_wakeups_per_ten_minutes";
+    let budget = budget(name);
+    let listen = test_support::net::free_port_pair();
+    let _taken = std::net::TcpListener::bind(forge_browser::address_for(listen))
+        .expect("the test holds the browser port");
+    let woke = idle_wakeups(listen);
+    summarize(name, woke, budget.limit);
+    assert!(
+        woke <= budget.limit,
+        "a Forge whose browser port is taken woke {woke} times in ten minutes against a budget of {}: {}",
         budget.limit,
         budget.reason
     );
