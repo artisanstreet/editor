@@ -21,9 +21,9 @@ fn the_account_menu_switches_between_light_and_dark() {
         editor.click(Role::Button, "Test");
         editor.click(Role::MenuItem, "Theme");
         editor.click(Role::MenuItem, "Settings");
-        let selected = format!("RadioButton \"{next}\" [checked");
         editor.settle(&format!("{next} theme to be selected"), |view| {
-            view.render().contains(&selected)
+            view.part(Role::RadioButton, Some(next))
+                .is_some_and(|part| part.contains("[checked"))
         });
     }
 }
