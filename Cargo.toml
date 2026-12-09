@@ -159,8 +159,8 @@ rustls = { version = "=0.23.46", default-features = false, features = [
     "ring",
     "std",
 ] }
-serde = { version = "=1.0.229", default-features = false, features = ["derive", "std", "rc"] }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+serde = { version = "=1.0.230", default-features = false, features = ["derive", "std", "rc"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 sse-core = { version = "=0.2.3", default-features = false, features = ["std", "stream"] }
 rodio = { version = "=0.21.1", default-features = false, features = ["symphonia-all"] }
 crossbeam-channel = "=0.5.15"
