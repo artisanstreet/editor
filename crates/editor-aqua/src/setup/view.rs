@@ -298,7 +298,7 @@ fn spinner(theme: &ArtisanTheme, reduced_motion: bool) -> Element {
         ),
         IconSize::Lg,
     );
-    crate::ui::motion::WorkingPulse::default().wrap(arc, reduced_motion)
+    crate::ui::motion::spinning(arc, IconSize::Lg.px(), reduced_motion)
 }
 
 fn picture(svg: String, size: IconSize) -> Element {

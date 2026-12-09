@@ -54,6 +54,51 @@ impl WorkingPulse {
     }
 }
 
+pub const SPIN_PERIOD: Duration = Duration::from_millis(1_000);
+
+#[must_use]
+pub fn spinning(
+    child: aqua_ui::element::Element,
+    edge: f32,
+    reduced_motion: bool,
+) -> aqua_ui::element::Element {
+    use aqua_core::DisplayItem;
+    use aqua_core::scene::Spin;
+    use aqua_ui::{
+        element::{Canvas, Container, Element},
+        style::Style,
+    };
+    let turning = if reduced_motion {
+        child
+    } else {
+        let edge = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        let period_ms = u32::try_from(SPIN_PERIOD.as_millis())
+            .expect("invariant: the spin period fits in u32 milliseconds");
+        let before = Canvas::new()
+            .style(edge())
+            .on_paint(move |bounds| {
+                vec![DisplayItem::PushSpin(Spin {
+                    center: bounds.center(),
+                    period_ms,
+                })]
+            })
+            .build()
+            .exclude_from_hit_testing();
+        let after = Canvas::new()
+            .style(edge())
+            .on_paint(|_| vec![DisplayItem::PopSpin])
+            .build()
+            .exclude_from_hit_testing();
+        Element::fragment(vec![before, child, after])
+    };
+    Container::new()
+        .width(edge)
+        .height(edge)
+        .style(Style::new().flex_shrink(0.0))
+        .child(turning)
+        .build()
+}
+
 pub(crate) fn pulsing(
     child: aqua_ui::element::Element,
     pulse: aqua_core::scene::QuadPulse,
