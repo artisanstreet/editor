@@ -122,3 +122,30 @@ impl PortReservation {
         self.address
     }
 }
+
+pub fn free_port_pair() -> SocketAddr {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    const BELOW_EPHEMERAL_PORTS: u32 = 20_000;
+    const PAIRS: u32 = 6_000;
+    let seed = std::process::id().wrapping_mul(2_654_435_761).wrapping_add(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos()),
+    );
+    for _ in 0..256 {
+        let step = NEXT.fetch_add(1, Ordering::Relaxed);
+        let pair = seed.wrapping_add(step.wrapping_mul(131)) % PAIRS;
+        let port = u16::try_from(BELOW_EPHEMERAL_PORTS + pair * 2)
+            .expect("invariant: every pair starts below 32 000");
+        let Ok(primary) = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) else {
+            continue;
+        };
+        let address = primary
+            .local_addr()
+            .expect("read the probe listener's address");
+        if TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port + 1)).is_ok() {
+            return address;
+        }
+    }
+    panic!("invariant: 256 probes found no free adjacent loopback port pair below 32 000");
+}
