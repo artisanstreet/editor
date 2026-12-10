@@ -151,7 +151,7 @@ pub(crate) fn primary(
     theme: &ArtisanTheme,
     face: Primary,
     swap: super::swap::PrimarySwap,
-    now: std::time::Instant,
+    now: web_time::Instant,
     disabled: bool,
     dispatch: Dispatch,
 ) -> Element {

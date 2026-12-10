@@ -1,7 +1,6 @@
 use artisan_api::BlobHash;
 use web_time::Instant;
 
-
 const MAX_IMAGES: usize = 8;
 enum Input {
     Encoded,

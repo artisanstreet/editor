@@ -25,7 +25,7 @@ use editor_ui::{
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
+use web_time::Instant;
 
 const SHELL_MAX_WIDTH: f32 = 536.0;
 const SHELL_MIN_WIDTH: f32 = 320.0;

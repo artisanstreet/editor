@@ -93,9 +93,11 @@ impl RowFactory {
         use editor_ui::media_frame::MediaFrame;
         let attachment = placement.sent();
         let resources = &self.blob_images;
-        let edge = match attachment {
-            Some(_) => artisan_api::Edge::covering(width * 2.0, resources.scale),
-            None => artisan_api::Edge::covering(
+        let edge = match placement {
+            Placement::Attached { edge, .. } => {
+                artisan_api::Edge::covering(edge * 2.0, resources.scale)
+            }
+            Placement::Transcript { .. } | Placement::Message => artisan_api::Edge::covering(
                 editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,
                 resources.scale,
             ),

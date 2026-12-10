@@ -209,7 +209,7 @@ impl RowFactory {
     pub(super) fn bubble_arrival(
         &self,
         owner: &super::super::row_cache::RowOwner,
-        arrived: Option<std::time::Instant>,
+        arrived: Option<web_time::Instant>,
     ) -> Option<editor_ui::chat_bubble::MessageArrival> {
         owner
             .motion
