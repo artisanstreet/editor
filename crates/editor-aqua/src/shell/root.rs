@@ -414,7 +414,7 @@ impl SectionViews for RootViews {
     }
     fn pre_input(
         &mut self,
-        shell: &Shell,
+        shell: &mut Shell,
         ui: &mut UiApp,
         input: &InputEvent,
         now: aqua::Instant,

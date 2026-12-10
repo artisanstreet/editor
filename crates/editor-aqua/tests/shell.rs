@@ -54,6 +54,8 @@ mod stopwatch;
 mod wheel;
 #[path = "shell/workspace.rs"]
 mod workspace;
+#[path = "shell/zoom.rs"]
+mod zoom;
 
 fn wait_for_draft(
     session: &editor_aqua::composer::persistence::DraftHandle,

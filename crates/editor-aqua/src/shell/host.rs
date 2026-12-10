@@ -223,6 +223,27 @@ impl Shell {
         }
     }
 
+    pub(crate) fn zoom(&mut self, step: editor_ui::preferences::ZoomStep) -> bool {
+        let next = self.preferences.zoom.stepped(step);
+        if next == self.preferences.zoom {
+            return false;
+        }
+        match self
+            .core
+            .set_setting(artisan_api::ZOOM_KEY, next.percent().into())
+        {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(
+                    error = %::diagnostics::chain(&error),
+                    percent = next.percent(),
+                    "could not save the scaling"
+                );
+                false
+            }
+        }
+    }
+
     pub(crate) fn apply_preferences(
         &self,
         ctx: &mut AppCtx<'_>,

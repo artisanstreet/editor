@@ -374,11 +374,14 @@ fn largest_text() -> ArtisanTheme {
         outline_text: true,
         reduced_motion: None,
         high_contrast: None,
-        text_scale: Some(2.25),
+        zoom: editor_ui::preferences::Zoom::ACTUAL,
         streaming: editor_ui::preferences::StreamingMode::Smooth,
         lower_frame_rate: false,
         vsync: true,
-        system: editor_ui::preferences::SystemAccess::default(),
+        system: editor_ui::preferences::SystemAccess {
+            text_scale: 2.25,
+            ..editor_ui::preferences::SystemAccess::default()
+        },
     }
     .theme()
 }

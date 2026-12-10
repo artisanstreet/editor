@@ -74,7 +74,7 @@ pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{
     EditorCall, EditorReply, SETTINGS, SHOW_ALL_MODELS_KEY, SettingDecl, SettingKind, SettingOwner,
-    SettingSaved, SettingValueError, Switch, THREAD_RETENTION_DAYS_KEY, choice_values,
+    SettingSaved, SettingValueError, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values,
     setting_decl, switch_decl,
 };
 pub use source_index::{

@@ -69,6 +69,7 @@ pub(super) struct ScrollState {
     pub(super) overview_edges: crate::ui::scroll_edge::ScrollEdges,
     pub(super) transcript_viewport: Option<aqua_ui::collection_runtime::CollectionViewport>,
     pub(super) scroll_request: Option<crate::conversation::controller::ScrollAction>,
+    pub(super) zoom_wheel: crate::shell::zoom::ZoomWheel,
 }
 
 #[derive(Default)]

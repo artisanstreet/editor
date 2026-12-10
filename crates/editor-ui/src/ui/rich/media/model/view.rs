@@ -621,6 +621,7 @@ impl ModelBlock {
     ) -> Element {
         let element = drawing
             .with_key(format!("{id}-frame"))
+            .debug_selector(crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT)
             .focusable(true)
             .focus_visible_style(services.focus_ring.clone())
             .aria_label(self.display_name())

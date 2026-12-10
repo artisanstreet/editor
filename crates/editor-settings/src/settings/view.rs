@@ -100,9 +100,9 @@ pub enum ViewAction {
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
     SetHighContrast(Option<bool>),
-    TextSizeMenu(bool),
+    ZoomMenu(bool),
     ContrastMenu(bool),
-    SetTextScale(Option<u32>),
+    SetZoom(u32),
     StreamingMenu(bool),
     SetStreaming(&'static str),
     SetFrameRate(bool),
@@ -314,7 +314,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::FontMenu(open) => controller.reported_menus.report(Menu::Font, open),
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
-        ViewAction::TextSizeMenu(open) => controller.reported_menus.report(Menu::TextSize, open),
+        ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
         ViewAction::ContrastMenu(open) => controller.reported_menus.report(Menu::Contrast, open),
         ViewAction::SetFont(font) => controller.set_editor_setting(core, "font_set", font.into()),
         ViewAction::SetDarkMode(enabled) => {
@@ -346,12 +346,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 choice.map_or(serde_json::Value::Null, serde_json::Value::Bool),
             );
         }
-        ViewAction::SetTextScale(percent) => {
-            controller.set_editor_setting(
-                core,
-                "text_scale",
-                percent.map_or(serde_json::Value::Null, serde_json::Value::from),
-            );
+        ViewAction::SetZoom(percent) => {
+            controller.set_editor_setting(core, artisan_api::ZOOM_KEY, percent.into());
         }
         ViewAction::SetStreaming(mode) => {
             controller.set_editor_setting(core, "streaming_mode", mode.into());
@@ -2038,15 +2034,15 @@ fn appearance_rows(
             ui::row(theme, "Fonts", "", Some(ui::fixed(fonts))),
         ),
         (
-            "text size font scale zoom bigger accessibility",
+            "scaling zoom scale size text bigger smaller accessibility",
             ui::row(
                 theme,
-                "Text size",
+                "Scaling",
                 "",
-                Some(ui::fixed(text_size(
+                Some(ui::fixed(zoom_select(
                     controller,
                     theme,
-                    preferences.text_percent,
+                    preferences.zoom_percent,
                     emit,
                 ))),
             ),
@@ -2095,58 +2091,48 @@ fn contrast_switch(
     }
 }
 
-fn text_size_entries() -> Vec<SelectEntry<Option<u32>>> {
-    let sizes = artisan_api::choice_values("text_scale");
-    sizes
-        .iter()
-        .map(|size| match size {
-            None => SelectEntry::item(None, "Match system"),
-            Some(80) => SelectEntry::item(Some(80), "Smallest"),
-            Some(90) => SelectEntry::item(Some(90), "Small"),
-            Some(100) => SelectEntry::item(Some(100), "Balanced"),
-            Some(125) => SelectEntry::item(Some(125), "Bigger"),
-            Some(150) => SelectEntry::item(Some(150), "Biggest"),
-            Some(percent) => SelectEntry::item(Some(*percent), format!("{percent}%")),
-        })
+fn zoom_entries() -> Vec<SelectEntry<u32>> {
+    editor_ui::preferences::Zoom::offered()
+        .map(|zoom| SelectEntry::item(zoom.percent(), format!("{}%", zoom.percent())))
         .collect()
 }
 
-pub fn text_size_menu(
+pub fn zoom_menu(
     controller: &SettingsController,
     core: &Core,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> SelectMenu<Option<u32>> {
-    let chosen = core.settings().preferences().text_percent;
+) -> SelectMenu<u32> {
+    let chosen = core.settings().preferences().zoom_percent;
     let change = Rc::clone(&emit);
     SelectMenu::new(
         *theme,
         Some(chosen),
-        text_size_entries(),
-        Rc::clone(&controller.text_size_select),
+        zoom_entries(),
+        Rc::clone(&controller.zoom_select),
         ui::CONTROL_WIDTH,
     )
-    .on_change(move |percent| change(ViewAction::SetTextScale(percent)))
-    .on_open_change(move |open| emit(ViewAction::TextSizeMenu(open)))
+    .on_change(move |percent| change(ViewAction::SetZoom(percent)))
+    .on_open_change(move |open| emit(ViewAction::ZoomMenu(open)))
 }
 
-fn text_size(
+fn zoom_select(
     controller: &SettingsController,
     theme: &ArtisanTheme,
-    chosen: Option<u32>,
+    chosen: u32,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let change = Rc::clone(&emit);
     Select::new(
-        "settings-text-size",
+        "settings-zoom",
         *theme,
         Some(chosen),
-        text_size_entries(),
-        Rc::clone(&controller.text_size_select),
+        zoom_entries(),
+        Rc::clone(&controller.zoom_select),
     )
-    .label("Text size")
-    .on_change(move |percent| change(ViewAction::SetTextScale(percent)))
-    .on_open_change(move |open| emit(ViewAction::TextSizeMenu(open)))
+    .label("Scaling")
+    .on_change(move |percent| change(ViewAction::SetZoom(percent)))
+    .on_open_change(move |open| emit(ViewAction::ZoomMenu(open)))
     .build()
 }
 
@@ -2221,7 +2207,7 @@ type ShownPreferences = (
     [bool; 6],
     [Option<bool>; 2],
     editor_core::ThemePreference,
-    Option<u32>,
+    u32,
     editor_core::Fonts,
     editor_core::Streaming,
     editor_core::Browser,
@@ -2239,7 +2225,7 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
         ],
         [preferences.reduced_motion, preferences.high_contrast],
         preferences.theme,
-        preferences.text_percent,
+        preferences.zoom_percent,
         preferences.fonts,
         preferences.streaming,
         preferences.browser.clone(),

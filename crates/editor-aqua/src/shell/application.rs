@@ -69,7 +69,7 @@ pub trait SectionViews {
     }
     fn pre_input(
         &mut self,
-        _shell: &Shell,
+        _shell: &mut Shell,
         _ui: &mut UiApp,
         _input: &InputEvent,
         _now: Instant,
@@ -166,7 +166,7 @@ pub struct ShellApplication<V> {
     pub mounted: bool,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub text_size_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub contrast_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -256,7 +256,7 @@ impl<V: SectionViews> ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.streaming_popup,
-            &mut self.text_size_popup,
+            &mut self.zoom_popup,
             &mut self.contrast_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
@@ -341,7 +341,7 @@ impl<V: SectionViews> ShellApplication<V> {
             mounted: false,
             font_popup: None,
             streaming_popup: None,
-            text_size_popup: None,
+            zoom_popup: None,
             contrast_popup: None,
             retention_popup: None,
             version_popup: None,
@@ -713,7 +713,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let Some(workspace) = self.shell.entry.workspace() else {
             close_popup(self.ui.ui_mut(), &mut self.font_popup);
             close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
-            close_popup(self.ui.ui_mut(), &mut self.text_size_popup);
+            close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
             close_popup(self.ui.ui_mut(), &mut self.contrast_popup);
             close_popup(self.ui.ui_mut(), &mut self.retention_popup);
             close_popup(self.ui.ui_mut(), &mut self.version_popup);
@@ -725,8 +725,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let font_open = settings_open && workspace.settings.font_select.borrow().is_open();
         let streaming_open =
             settings_open && workspace.settings.streaming_select.borrow().is_open();
-        let text_size_open =
-            settings_open && workspace.settings.text_size_select.borrow().is_open();
+        let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
         let contrast_open = settings_open && workspace.settings.contrast_select.borrow().is_open();
         let retention_open =
             settings_open && workspace.settings.retention_select.borrow().is_open();
@@ -749,8 +748,8 @@ impl<V: SectionViews> ShellApplication<V> {
             )
             .into_parts()
         });
-        let text_size = text_size_open.then(|| {
-            crate::settings::view::text_size_menu(
+        let zoom = zoom_open.then(|| {
+            crate::settings::view::zoom_menu(
                 &workspace.settings,
                 &self.shell.core,
                 &theme,
@@ -788,7 +787,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 "settings-streaming-mode",
                 streaming,
             ),
-            (&mut self.text_size_popup, "settings-text-size", text_size),
+            (&mut self.zoom_popup, "settings-zoom", zoom),
             (
                 &mut self.contrast_popup,
                 "settings-text-rendering",
@@ -1331,7 +1330,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.streaming_popup,
-            &mut self.text_size_popup,
+            &mut self.zoom_popup,
             &mut self.contrast_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
@@ -1378,7 +1377,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             let pre = {
                 let _tm = Tm::new("input.pre");
                 self.views
-                    .pre_input(&self.shell, self.ui.ui_mut(), event, ctx.now())
+                    .pre_input(&mut self.shell, self.ui.ui_mut(), event, ctx.now())
             };
             if let Some(consumed) = pre {
                 glided = matches!(event, InputEvent::Scroll { .. });
