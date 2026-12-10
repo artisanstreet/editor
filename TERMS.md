@@ -1,9 +1,12 @@
-# Terms for forks and official services
+# Notice for forks and researchers
 
 The source code in this repository is licensed under [BSD-3-Clause](LICENSE.md).
 That licence governs what you may do with the code. It grants no right to use
-the services Artisan Street operates. These terms govern those services and
-apply in addition to the licence and the [trademark policy](TRADEMARKS.md).
+the services Artisan Street operates. Those are governed by the
+[Terms of Service](https://artisan.st/terms) and the
+[Privacy Policy](https://artisan.st/privacy). This notice sets out what applies
+to forks and researchers, in addition to the licence and the
+[trademark policy](TRADEMARKS.md).
 
 ## Definitions
 
@@ -39,26 +42,13 @@ Builds, for any purpose, and publish what you learn, subject to the
 [security policy](SECURITY.md) for vulnerabilities.
 
 You must not attack, disrupt or harm any Artisan Street product, Official
-Service, user or user data, or attempt to. This includes:
-
-1. exploiting a vulnerability beyond what is needed to demonstrate it, or
-   against any account or data that is not your own;
-2. denial-of-service, load or stress testing, flooding, scraping or automated
-   abuse of the Official Services;
-3. accessing, modifying, deleting or exfiltrating data that is not yours,
-   impersonating other users or Artisan Street, or escalating privileges;
-4. tampering with the update, release or signing path, or distributing
-   modified builds presented as Official Builds;
-5. social engineering, phishing or physical attacks against Artisan Street,
-   its staff or its users.
-
-Good-faith security research that follows the [security policy](SECURITY.md)
-and stays within these limits is authorised, and Artisan Street will not
-pursue legal action against it.
+Service, user or user data, or attempt to. The
+[Terms of Service](https://artisan.st/terms) list what that includes and
+authorise good-faith security research that follows the
+[security policy](SECURITY.md).
 
 ## General
 
-Artisan Street may update these terms at any time; the version in this
-repository is the current one. A breach of these terms ends any authorisation
-you hold to use the Official Services. Nothing in these terms limits the rights
-the licence grants you in the code itself.
+Artisan Street may update this notice at any time; the version in this
+repository is the current one. Nothing in it limits the rights the licence
+grants you in the code itself.

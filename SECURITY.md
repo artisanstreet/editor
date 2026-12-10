@@ -21,7 +21,8 @@ private until a fix is released or 90 days have passed, whichever comes first.
 ## Safe harbor
 
 You may inspect, decompile and reverse engineer anything we publish. Research
-that follows this policy and the limits in [TERMS.md](TERMS.md) is authorised:
+that follows this policy and the limits in the
+[Terms of Service](https://artisan.st/terms) is authorised:
 test only against your own accounts and data, never degrade or disrupt our
 services, and stop and report as soon as you have shown a problem.
 
