@@ -298,7 +298,7 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
 }
 
 #[test]
-fn an_engine_whose_model_discovery_failed_says_so_and_offers_its_settings() {
+fn an_engine_whose_model_discovery_failed_says_it_is_retrying_and_offers_its_settings() {
     let theme = ArtisanTheme::resolved();
     for discovery in [
         r#"{"state":"unavailable","error":"codex exited with status 1"}"#,
@@ -310,8 +310,8 @@ fn an_engine_whose_model_discovery_failed_says_so_and_offers_its_settings() {
         });
         let said = mounted.said();
         assert!(
-            said.iter()
-                .any(|text| text == "Codex is not ready: model discovery failed."),
+            said.iter().any(|text| text
+                == "Codex is not ready: model discovery failed, retrying automatically."),
             "{discovery}: {said:?}"
         );
         assert!(

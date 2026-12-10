@@ -30,7 +30,7 @@ impl Engines {
         self.refresh_usage(engine, true).await;
     }
 
-    pub async fn keep_usage_fresh(&self) {
+    async fn keep_usage_fresh(&self) {
         let mut changes = self.subscribe();
         loop {
             let reading: Vec<EngineId> = EngineId::ALL
@@ -54,6 +54,37 @@ impl Engines {
             for engine in reading {
                 if self.inner.usage.due_at(engine) <= now {
                     self.refresh_usage(engine, false).await;
+                }
+            }
+        }
+    }
+
+    pub async fn keep_fresh(&self) {
+        tokio::join!(self.keep_usage_fresh(), self.keep_models_discovered());
+    }
+
+    async fn keep_models_discovered(&self) {
+        let mut changes = self.subscribe();
+        loop {
+            let next = EngineId::ALL
+                .into_iter()
+                .filter_map(|engine| self.discovery_retry_at(engine))
+                .min();
+            tokio::select! {
+                () = until(next) => {}
+                change = changes.recv() => match change {
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        unreachable!("invariant: engine statuses outlive the discovery retrier that holds the engines")
+                    }
+                },
+            }
+            let now = tokio::time::Instant::now();
+            for engine in EngineId::ALL {
+                if self.claim_due_discovery_retry(engine, now)
+                    && let Err(error) = self.refresh_models(engine).await
+                {
+                    tracing::info!(%engine, error = diagnostics::chain(&error), "retried model discovery failed");
                 }
             }
         }
