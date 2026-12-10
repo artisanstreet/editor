@@ -11,7 +11,9 @@ use aqua_text::overflow::OverflowMode;
 use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
-use artisan_api::{EngineId, InspectorTerminal, ItemId, Status, TextContent, ThreadId};
+use artisan_api::{
+    EngineId, InspectorTerminal, ItemId, Status, TextContent, ThreadGoal, ThreadGoalState, ThreadId,
+};
 use editor_assets::AssetId;
 use std::rc::Rc;
 
@@ -23,6 +25,7 @@ const BACKGROUND_HEADING: &str = "In the background";
 pub const AGENTS_KEY: &str = "artisan-overview-agents";
 pub const AGENTS_EDGE_TOP: &str = "artisan-overview-agents-edge-top";
 pub const AGENTS_EDGE_BOTTOM: &str = "artisan-overview-agents-edge-bottom";
+pub const GOAL_KEY: &str = "artisan-overview-goal";
 const OUTER_WIDTH: f32 = WIDTH + 2.0 * Inset::Frame.px();
 
 #[must_use]
@@ -96,6 +99,7 @@ pub struct Overview {
     pub machine: Option<String>,
     pub branch: Option<String>,
     pub context: Option<ContextReading>,
+    pub goal: Option<ThreadGoal>,
     pub agents: Vec<Subagent>,
     pub shells: Vec<BackgroundShell>,
 }
@@ -117,6 +121,7 @@ impl Overview {
             machine: host.map(|host| host.name.clone()),
             branch: project.and_then(|project| host?.repository(project)?.branch.clone()),
             context,
+            goal: inspector.summary().goal.clone(),
             agents: inspector
                 .summary()
                 .agents
@@ -162,7 +167,7 @@ pub fn card(
     panel: &OverviewPanel<'_>,
 ) -> Option<Element> {
     let listed = !overview.agents.is_empty() || !overview.shells.is_empty();
-    if !overview.has_facts() && !listed {
+    if !overview.has_facts() && overview.goal.is_none() && !listed {
         return None;
     }
     let facts = [
@@ -186,8 +191,11 @@ pub fn card(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    let rule =
-        (!facts.is_empty() && listed).then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
+    let goal_rule = (!facts.is_empty() && overview.goal.is_some())
+        .then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
+    let goal = overview.goal.as_ref().map(|goal| goal_row(theme, goal));
+    let rule = ((!facts.is_empty() || goal.is_some()) && listed)
+        .then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
     let agents = listed.then(|| {
         let heading = (!overview.shells.is_empty()).then(|| {
             RowItem::new(
@@ -233,6 +241,8 @@ pub fn card(
     let fixed = Container::column()
         .style(Style::new().flex_shrink(0.0))
         .children(facts)
+        .children(goal_rule)
+        .children(goal)
         .children(rule)
         .build();
     let content = Container::column()
@@ -355,6 +365,58 @@ fn context(theme: &ArtisanTheme, reading: &ContextReading) -> Element {
             ],
         )
     })
+    .build()
+}
+
+fn goal_title(state: ThreadGoalState) -> &'static str {
+    match state {
+        ThreadGoalState::Active => "Goal",
+        ThreadGoalState::Paused => "Goal · Paused",
+        ThreadGoalState::Blocked => "Goal · Blocked",
+        ThreadGoalState::UsageLimited => "Goal · Usage limited",
+        ThreadGoalState::BudgetLimited => "Goal · Budget limited",
+    }
+}
+
+fn goal_row(theme: &ArtisanTheme, goal: &ThreadGoal) -> Element {
+    let title = goal_title(goal.state);
+    let summary = goal
+        .summary
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let full = match &goal.objective {
+        TextContent::Inline(text) if !text.trim().is_empty() => text.trim().to_owned(),
+        TextContent::Inline(_) | TextContent::Stored(_) => summary.clone(),
+    };
+    let icon_color = match goal.state {
+        ThreadGoalState::Paused => theme.colors.text_muted,
+        ThreadGoalState::Active
+        | ThreadGoalState::Blocked
+        | ThreadGoalState::UsageLimited
+        | ThreadGoalState::BudgetLimited => theme.colors.banner_warning.text,
+    };
+    let theme = *theme;
+    RowItem::new(
+        GOAL_KEY,
+        theme,
+        Row::Key,
+        SURFACE,
+        format!("{title}: {summary}"),
+    )
+    .leading(IconSize::Md.glyph(
+        AssetId::TABLER_TARGET_ARROW,
+        icon_color.to_reference_paint(),
+    ))
+    .body(
+        Container::row()
+            .style(body())
+            .child(label(&theme, &summary, theme.colors.text, Span::Fill))
+            .build(),
+    )
+    .hint(move || hint_card(&theme, title, &[Phrase::Muted(full.clone())]))
     .build()
 }
 
