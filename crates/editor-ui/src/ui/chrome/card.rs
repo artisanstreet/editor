@@ -5,30 +5,6 @@ use aqua_core::{BackgroundPaint, BackgroundStop, DisplayItem, GradientColorSpace
 use aqua_ui::element::Element;
 use std::sync::Arc;
 
-const RIM_LIGHT: f32 = 0.04;
-const RIM_SHADE: f32 = 0.25;
-const HIGHLIGHT: f32 = 0.12;
-
-#[derive(Debug)]
-pub struct Edge {
-    pub rim_top: Oklch,
-    pub rim_bottom: Oklch,
-    pub highlight_top: Oklch,
-    pub highlight_bottom: Oklch,
-}
-
-impl Edge {
-    #[must_use]
-    pub fn of(surface: Oklch, ink: Oklch) -> Self {
-        Self {
-            rim_top: surface.animate_to(ink, RIM_LIGHT),
-            rim_bottom: surface.animate_to(Oklch::new(0.0, 0.0, 0.0), RIM_SHADE),
-            highlight_top: surface.animate_to(ink, HIGHLIGHT),
-            highlight_bottom: surface,
-        }
-    }
-}
-
 const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
 
 #[derive(Debug)]
