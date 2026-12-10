@@ -97,25 +97,35 @@ pub struct PortReservation {
 #[cfg(unix)]
 impl PortReservation {
     pub fn loopback() -> Self {
+        probed_ports(RESERVED_PORTS)
+            .find_map(Self::at)
+            .expect("invariant: 256 probes found no free loopback port to reserve below 20 000")
+    }
+
+    fn at(port: u16) -> Option<Self> {
         use socket2::{Domain, Socket, Type};
         let socket =
             Socket::new(Domain::IPV4, Type::STREAM, None).expect("open a port reservation socket");
         socket
             .set_reuse_address(true)
             .expect("let the reserved port's owner bind beside the reservation");
-        socket
-            .bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into())
-            .expect("reserve a port on every address");
-        let port = socket
-            .local_addr()
-            .expect("read the reserved address")
-            .as_socket()
-            .expect("invariant: an IPv4 reservation has a socket address")
-            .port();
-        Self {
-            _socket: socket,
-            address: SocketAddr::from(([127, 0, 0, 1], port)),
+        let address = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        match socket.bind(&SocketAddr::from(([0, 0, 0, 0], port)).into()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => return None,
+            Err(error) => panic!("reserve port {port} on every address: {error}"),
         }
+        match TcpListener::bind(address) {
+            Ok(owner) => drop(owner),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => return None,
+            Err(error) => {
+                panic!("check that {address} can take the reserved port's owner: {error}")
+            }
+        }
+        Some(Self {
+            _socket: socket,
+            address,
+        })
     }
 
     pub const fn address(&self) -> SocketAddr {
@@ -123,20 +133,43 @@ impl PortReservation {
     }
 }
 
-pub fn free_port_pair() -> SocketAddr {
+#[derive(Clone, Copy)]
+struct PortRange {
+    first: u16,
+    slots: u16,
+    width: u16,
+}
+
+#[cfg(unix)]
+const RESERVED_PORTS: PortRange = PortRange {
+    first: 10_000,
+    slots: 10_000,
+    width: 1,
+};
+
+const PORT_PAIRS: PortRange = PortRange {
+    first: 20_000,
+    slots: 6_000,
+    width: 2,
+};
+
+fn probed_ports(range: PortRange) -> impl Iterator<Item = u16> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    const BELOW_EPHEMERAL_PORTS: u32 = 20_000;
-    const PAIRS: u32 = 6_000;
     let seed = std::process::id().wrapping_mul(2_654_435_761).wrapping_add(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.subsec_nanos()),
     );
-    for _ in 0..256 {
+    (0..256).map(move |_| {
         let step = NEXT.fetch_add(1, Ordering::Relaxed);
-        let pair = seed.wrapping_add(step.wrapping_mul(131)) % PAIRS;
-        let port = u16::try_from(BELOW_EPHEMERAL_PORTS + pair * 2)
-            .expect("invariant: every pair starts below 32 000");
+        let slot = seed.wrapping_add(step.wrapping_mul(131)) % u32::from(range.slots);
+        u16::try_from(u32::from(range.first) + slot * u32::from(range.width))
+            .expect("invariant: every probed port range ends below 32 000")
+    })
+}
+
+pub fn free_port_pair() -> SocketAddr {
+    for port in probed_ports(PORT_PAIRS) {
         let Ok(primary) = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) else {
             continue;
         };
