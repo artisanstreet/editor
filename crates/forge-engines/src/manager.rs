@@ -71,7 +71,23 @@ struct ModelCache {
     generation: u64,
     reads: u64,
     listing: Option<CachedListing>,
-    error: Option<Arc<catalog::ListModelsError>>,
+    failure: Option<DiscoveryFailure>,
+}
+
+#[derive(Debug)]
+struct DiscoveryFailure {
+    error: Arc<catalog::ListModelsError>,
+    attempts: u32,
+    retry_at: tokio::time::Instant,
+}
+
+const FIRST_DISCOVERY_RETRY: Duration = Duration::from_secs(15);
+const LONGEST_DISCOVERY_RETRY: Duration = Duration::from_mins(5);
+
+fn discovery_retry_delay(attempts: u32) -> Duration {
+    FIRST_DISCOVERY_RETRY
+        .saturating_mul(1 << attempts.saturating_sub(1).min(8))
+        .min(LONGEST_DISCOVERY_RETRY)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -582,7 +598,7 @@ impl Engines {
         {
             let mut cache = lock(&self.slot(engine).models);
             cache.generation = cache.generation.wrapping_add(1);
-            cache.error = None;
+            cache.failure = None;
         }
         let result = async {
             let current = layout
@@ -702,7 +718,7 @@ impl Engines {
             .with_context(observed_account, || {
                 let cache = lock(&slot.models);
                 (cache.generation == observed.0 && cache.reads != observed.1).then(|| {
-                    cache.error.as_ref().map_or_else(
+                    cache.failure.as_ref().map_or_else(
                         || {
                             Ok(cache
                                 .listing
@@ -710,10 +726,10 @@ impl Engines {
                                 .map(|listing| Arc::clone(&listing.models))
                                 .unwrap_or_default())
                         },
-                        |error| {
+                        |failure| {
                             Err(RefreshModelsError {
                                 engine,
-                                source: Arc::clone(error),
+                                source: Arc::clone(&failure.error),
                             })
                         },
                     )
@@ -756,11 +772,33 @@ impl Engines {
         )
     }
 
+    fn discovery_retry_at(&self, engine: EngineId) -> Option<tokio::time::Instant> {
+        let retry_at = lock(&self.slot(engine).models)
+            .failure
+            .as_ref()
+            .map(|failure| failure.retry_at)?;
+        self.binary(engine).is_some().then_some(retry_at)
+    }
+
+    fn claim_due_discovery_retry(&self, engine: EngineId, now: tokio::time::Instant) -> bool {
+        if self.binary(engine).is_none() {
+            return false;
+        }
+        let mut cache = lock(&self.slot(engine).models);
+        match cache.failure.as_mut() {
+            Some(failure) if failure.retry_at <= now => {
+                failure.retry_at = now + discovery_retry_delay(failure.attempts);
+                true
+            }
+            Some(_) | None => false,
+        }
+    }
+
     fn invalidate_models(&self, engine: EngineId) {
         let mut cache = lock(&self.slot(engine).models);
         cache.generation = cache.generation.wrapping_add(1);
         cache.listing = None;
-        cache.error = None;
+        cache.failure = None;
         cache.discovery = artisan_api::DiscoveryState::Unknown;
     }
 
@@ -814,7 +852,7 @@ fn commit_model_refresh(
             let discovery = artisan_api::DiscoveryState::Fresh {
                 observed_at: artisan_api::now(),
             };
-            cache.error = None;
+            cache.failure = None;
             cache.discovery = discovery.clone();
             cache.listing = Some(listing);
             let discovery_only = (!(listing_changed || commands_changed)).then_some(discovery);
@@ -827,7 +865,15 @@ fn commit_model_refresh(
             let error = Arc::new(error);
             let discovery = cache.discovery.failed(&diagnostics::chain(&*error));
             cache.discovery = discovery.clone();
-            cache.error = Some(Arc::clone(&error));
+            let attempts = cache
+                .failure
+                .as_ref()
+                .map_or(1, |failure| failure.attempts.saturating_add(1));
+            cache.failure = Some(DiscoveryFailure {
+                error: Arc::clone(&error),
+                attempts,
+                retry_at: tokio::time::Instant::now() + discovery_retry_delay(attempts),
+            });
             Some(ModelRefreshOutcome {
                 result: Err(RefreshModelsError {
                     engine,

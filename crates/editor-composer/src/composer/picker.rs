@@ -128,7 +128,7 @@ pub enum Gate {
     SigningIn,
     Checking,
     DiscoveringModels,
-    DiscoveryFailed,
+    DiscoveryRetrying,
     NoModels,
 }
 
@@ -150,7 +150,7 @@ impl Gate {
             Self::SigningIn => "signing in",
             Self::Checking => "checking sign-in",
             Self::DiscoveringModels => "discovering models",
-            Self::DiscoveryFailed => "model discovery failed",
+            Self::DiscoveryRetrying => "model discovery failed, retrying automatically",
             Self::NoModels => "no models",
         }
     }
@@ -160,7 +160,7 @@ impl Gate {
         match self {
             Self::NotInstalled | Self::InstallFailed => Some(GateAction::Install),
             Self::SignIn => Some(GateAction::SignIn),
-            Self::DiscoveryFailed | Self::NoModels => Some(GateAction::OpenSettings),
+            Self::DiscoveryRetrying | Self::NoModels => Some(GateAction::OpenSettings),
             Self::Installing | Self::SigningIn | Self::Checking | Self::DiscoveringModels => None,
         }
     }
@@ -191,7 +191,7 @@ pub(crate) fn gate(status: &artisan_api::EngineStatus) -> Option<Gate> {
                 Some(Gate::DiscoveringModels)
             }
             DiscoveryState::Unavailable { .. } | DiscoveryState::Stale { .. } => {
-                Some(Gate::DiscoveryFailed)
+                Some(Gate::DiscoveryRetrying)
             }
             DiscoveryState::Fresh { .. } => Some(Gate::NoModels),
         },

@@ -514,8 +514,8 @@ fn refresh_engines(hub: &Hub, shutdown: &CancellationToken, tasks: &TaskTracker)
                     async move { engines.refresh(engine).await; }
                 }).await;
                 match &generation {
-                    None => engines.keep_usage_fresh().await,
-                    Some(generation) => generation::while_active(generation, || engines.keep_usage_fresh()).await,
+                    None => engines.keep_fresh().await,
+                    Some(generation) => generation::while_active(generation, || engines.keep_fresh()).await,
                 }
             } => {},
         }

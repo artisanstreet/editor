@@ -206,10 +206,12 @@ impl DiscoveryState {
                 last_success_at,
                 error,
             } => format!(
-                "Showing models discovered {} seconds ago. Refresh failed: {error}",
+                "Showing models discovered {} seconds ago. Refresh failed: {error}. Retrying automatically.",
                 age(*last_success_at)
             ),
-            Self::Unavailable { error } => format!("Model discovery failed: {error}"),
+            Self::Unavailable { error } => {
+                format!("Model discovery failed: {error}. Retrying automatically.")
+            }
         }
     }
 }
