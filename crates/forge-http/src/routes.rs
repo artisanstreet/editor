@@ -34,6 +34,7 @@ pub(crate) struct App {
     pub icons: Arc<crate::repository::Icons>,
     pub pair_limiter: Arc<PairLimiter>,
     pub browsers: forge_browser::Broker,
+    pub updates: Arc<crate::update::Updates>,
 }
 
 #[derive(Clone)]
@@ -190,6 +191,7 @@ pub(crate) fn router(app: App) -> Router {
         )
         .route("/prompt/resolve", post(crate::extensions::resolve_prompt))
         .route("/fs/list", get(list_dir))
+        .route(artisan_api::UPDATE_PATH, post(crate::update::start))
         .layer(middleware::from_fn_with_state(app.clone(), authorize));
     Router::new()
         .route(
@@ -654,6 +656,7 @@ route_errors! {
     ListVersions(forge_engines::ListVersionsError) => list_versions,
     PairBrowser(forge_browser::PairCodeError) => internal,
     RemoveBrowser(forge_browser::RemoveBrowserError) => remove_browser_failure,
+    StartUpdate(crate::update::StartUpdateError) => crate::update::StartUpdateError::wire,
 }
 
 fn remove_browser_failure(error: &forge_browser::RemoveBrowserError) -> artisan_api::Failure {
