@@ -20,10 +20,12 @@ let
         findutils
         gnused
         gnugrep
-        procps
-        util-linux
       ]
-      ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.systemd ];
+      ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+        pkgs.procps
+        pkgs.util-linux
+        pkgs.systemd
+      ];
     text = ''
       : "''${ARTISAN_DEV_PROFILE:=${profile}}"
       ARTISAN_DEV_BLAZE=${if blazePackage == null then "" else "${blazePackage}/bin/blaze"}
