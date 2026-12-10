@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::theme::{ArtisanTheme, Oklch, RadiusStep, RadiusTokens, SpacingTokens};
+use super::theme::{ArtisanTheme, Oklch};
 use aqua_core::{
     BackgroundPaint, BackgroundStop, DisplayItem, GradientColorSpace, Insets, Point, Rect,
     Transform2D,
@@ -12,79 +12,6 @@ use aqua_ui::{
     element::{Canvas, Container, Element, Text},
     style::{HslaShadowLayer, Length, Style},
 };
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BadgeVariant {
-    #[default]
-    Pill,
-    Keycap,
-}
-
-pub(crate) struct Badge {
-    theme: ArtisanTheme,
-    label: String,
-    variant: BadgeVariant,
-}
-
-impl Badge {
-    #[expect(
-        clippy::large_types_passed_by_value,
-        reason = "the badge stores this theme copy and paints from it when built"
-    )]
-    pub(crate) fn new(theme: ArtisanTheme, label: impl Into<String>) -> Self {
-        Self {
-            theme,
-            label: label.into(),
-            variant: BadgeVariant::Pill,
-        }
-    }
-
-    #[must_use]
-    pub(crate) const fn variant(mut self, variant: BadgeVariant) -> Self {
-        self.variant = variant;
-        self
-    }
-
-    pub(crate) fn build(self) -> Element {
-        match self.variant {
-            BadgeVariant::Pill => pill(&self.theme, self.label),
-            BadgeVariant::Keycap => keycap(&self.theme, self.label),
-        }
-    }
-}
-
-fn pill(t: &ArtisanTheme, label: String) -> Element {
-    let text = Text::new(label)
-        .text_style(TextStyle {
-            families: vec![FontFamily::Named(t.typography.sans.family.to_owned())],
-            size_px: t.typography.label_text,
-            line_height_px: SpacingTokens::steps(4.0),
-            weight: FontWeight::MEDIUM,
-            ..TextStyle::default()
-        })
-        .hsl_color(t.colors.text.to_reference_text_color())
-        .build();
-    Container::new()
-        .height(t.density.badge_height)
-        .radius(RadiusTokens::value(RadiusStep::X4l))
-        .border((1.0, t.colors.line.to_paint()))
-        .fill(t.colors.surface.to_paint())
-        .clip(true)
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER)
-                .flex_shrink(0.0)
-                .padding_insets(Insets {
-                    left: SpacingTokens::steps(2.0),
-                    right: SpacingTokens::steps(2.0),
-                    top: SpacingTokens::steps(0.5),
-                    bottom: SpacingTokens::steps(0.5),
-                }),
-        )
-        .child(text)
-        .build()
-}
 
 #[derive(Clone, Copy)]
 struct Key(f32);
@@ -122,16 +49,24 @@ impl Key {
     }
 }
 
-const BASE: f32 = 27.0;
-const CONTRAST: f32 = 0.55;
-const INK: f32 = 95.0;
+const CONTRAST: f32 = 0.18;
 const CAST: f32 = 0.3;
-const INNER_DARK: f32 = 0.47;
-const INNER_LIGHT: f32 = 0.05;
-const RIM: f32 = 0.1;
+const INNER_DARK: f32 = 0.18;
+const INNER_LIGHT: f32 = 0.02;
+const RIM: f32 = 0.03;
 
-fn shade(offset: f32) -> Oklch {
-    gray(offset.mul_add(CONTRAST, BASE))
+#[derive(Clone, Copy)]
+struct Base(f32);
+
+impl Base {
+    fn under(theme: &ArtisanTheme) -> Self {
+        let field = crate::ui::chrome::card::Surfaces::of(theme).inner;
+        Self(theme.colors.background.animate_to(field, 0.5).to_srgb().g * 100.0)
+    }
+
+    fn shade(self, offset: f32) -> Oklch {
+        gray(offset.mul_add(CONTRAST, self.0))
+    }
 }
 
 fn gray(percent: f32) -> Oklch {
@@ -201,7 +136,7 @@ fn facet(bounds: Rect, commands: Vec<PathCommand>, background: BackgroundPaint) 
     }
 }
 
-fn skirts(key: Key) -> Element {
+fn skirts(key: Key, base: Base) -> Element {
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_paint(move |bounds| {
@@ -220,7 +155,7 @@ fn skirts(key: Key) -> Element {
                         to(face_right, face_bottom),
                         PathCommand::Close,
                     ],
-                    BackgroundPaint::Solid(shade(-36.0).to_reference_paint()),
+                    BackgroundPaint::Solid(base.shade(-24.0).to_reference_paint()),
                 ),
                 facet(
                     bounds,
@@ -233,7 +168,7 @@ fn skirts(key: Key) -> Element {
                         to(face_right, face_bottom),
                         PathCommand::Close,
                     ],
-                    gradient(90.0, shade(-18.0), shade(-37.0)),
+                    gradient(90.0, base.shade(-18.0), base.shade(-37.0)),
                 ),
             ]
         })
@@ -241,11 +176,32 @@ fn skirts(key: Key) -> Element {
         .exclude_from_hit_testing()
 }
 
-fn keycap(theme: &ArtisanTheme, label: String) -> Element {
-    let black = Oklch::new(0.0, 0.0, 0.0);
-    let white = Oklch::new(1.0, 0.0, 0.0);
+#[must_use]
+pub(crate) fn keycap(
+    theme: &ArtisanTheme,
+    icon: editor_assets::AssetId,
+    label: impl Into<String>,
+) -> Element {
     let key = Key::of(theme);
-    let legend = Text::new(label)
+    let legend = Container::row()
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .gap((0.18 * key.0).round()),
+        )
+        .child(crate::ui::asset::source_asset_glyph(
+            icon,
+            key.legend().round(),
+            theme.colors.text_muted.to_reference_paint(),
+        ))
+        .child(word(theme, label.into()))
+        .build();
+    key_with(theme, legend)
+}
+
+fn word(theme: &ArtisanTheme, label: String) -> Element {
+    let key = Key::of(theme);
+    Text::new(label)
         .text_style(TextStyle {
             families: vec![FontFamily::Named(theme.typography.sans.family.to_owned())],
             size_px: key.legend().round(),
@@ -253,9 +209,16 @@ fn keycap(theme: &ArtisanTheme, label: String) -> Element {
             weight: FontWeight::MEDIUM,
             ..TextStyle::default()
         })
-        .hsl_color(gray(INK).to_reference_text_color())
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
         .wrap(false)
-        .build();
+        .build()
+}
+
+fn key_with(theme: &ArtisanTheme, legend: Element) -> Element {
+    let black = Oklch::new(0.0, 0.0, 0.0);
+    let white = Oklch::new(1.0, 0.0, 0.0);
+    let key = Key::of(theme);
+    let base = Base::under(theme);
     let face = Container::new()
         .height(key.face_height())
         .style(
@@ -265,7 +228,7 @@ fn keycap(theme: &ArtisanTheme, label: String) -> Element {
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER)
                 .padding_insets(Insets::hv(key.face_height() * 0.25, 0.0))
-                .background_paint(gradient(135.0, shade(-3.0), shade(1.0)))
+                .background_paint(gradient(135.0, base.shade(-3.0), base.shade(1.0)))
                 .hsla_shadows(vec![
                     shadow(
                         0.0,
@@ -298,7 +261,7 @@ fn keycap(theme: &ArtisanTheme, label: String) -> Element {
     let body = Container::new()
         .height(key.0)
         .radius(key.body_radius())
-        .fill(shade(0.0).to_paint())
+        .fill(base.shade(0.0).to_paint())
         .clip(true)
         .style(Style::new().padding_insets(Insets {
             left: key.left(),
@@ -306,7 +269,7 @@ fn keycap(theme: &ArtisanTheme, label: String) -> Element {
             top: key.back(),
             bottom: key.front(),
         }))
-        .child(skirts(key))
+        .child(skirts(key, base))
         .child(face)
         .build();
     Container::new()
