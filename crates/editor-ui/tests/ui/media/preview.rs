@@ -288,6 +288,8 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
             | DisplayItem::Shape { .. }
             | DisplayItem::PushQuadPulse(_)
             | DisplayItem::PopQuadPulse
+            | DisplayItem::PushSpin(_)
+            | DisplayItem::PopSpin
             | DisplayItem::SvgMask { .. }
             | DisplayItem::TransformedSvg { .. }
             | DisplayItem::HslaShadow { .. }

@@ -473,8 +473,9 @@ fn continue_key(
         .width(glyph)
         .height(glyph)
         .child(icon(arrow, 1.0 - swap, "artisan-sign-in-arrow"))
-        .child(crate::ui::motion::WorkingPulse::default().wrap(
+        .child(crate::ui::motion::spinning(
             icon(spinner, swap, "artisan-sign-in-spinner"),
+            glyph,
             reduced || swap <= 0.0,
         ))
         .build();

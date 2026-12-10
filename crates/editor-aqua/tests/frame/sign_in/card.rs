@@ -24,7 +24,7 @@ fn waiting(reduced: bool) -> (SignIn, Instant) {
     (sign_in, settled)
 }
 
-fn pulses(sign_in: &SignIn, now: Instant) -> bool {
+fn spins(sign_in: &SignIn, now: Instant) -> bool {
     let mut app: UiApp = ShellResources::new(1.0).expect("sign-in resources").ui;
     let element = card::card(
         &ArtisanTheme::resolved(),
@@ -45,20 +45,20 @@ fn pulses(sign_in: &SignIn, now: Instant) -> bool {
     app.tree_mut()
         .emit_scene()
         .iter()
-        .any(|(_, item)| matches!(item, aqua_core::DisplayItem::PushQuadPulse(_)))
+        .any(|(_, item)| matches!(item, aqua_core::DisplayItem::PushSpin(_)))
 }
 
 #[test]
-fn waiting_for_a_link_breathes_on_the_gpu_without_rebuilding_the_card() {
+fn waiting_for_a_link_spins_without_rebuilding_the_card() {
     let (mut sign_in, settled) = waiting(false);
     assert!(!sign_in.animating());
     assert!(!sign_in.tick(settled + Duration::from_millis(400)));
-    assert!(pulses(&sign_in, settled));
+    assert!(spins(&sign_in, settled));
 }
 
 #[test]
 fn waiting_for_a_link_holds_still_under_reduced_motion() {
     let (sign_in, settled) = waiting(true);
     assert!(!sign_in.animating());
-    assert!(!pulses(&sign_in, settled));
+    assert!(!spins(&sign_in, settled));
 }
