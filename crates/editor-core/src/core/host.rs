@@ -151,15 +151,31 @@ pub enum HostEvent {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Attention {
-    pub waiting: usize,
+    pub questions: usize,
     pub stopped: usize,
 }
 impl std::ops::Add for Attention {
     type Output = Self;
     fn add(self, rhs: Self) -> Self {
         Self {
-            waiting: self.waiting + rhs.waiting,
+            questions: self.questions + rhs.questions,
             stopped: self.stopped + rhs.stopped,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    Questions(usize),
+    Stopped(usize),
+}
+
+impl Attention {
+    pub fn badge(self) -> Option<Badge> {
+        match (self.questions, self.stopped) {
+            (0, 0) => None,
+            (0, stopped) => Some(Badge::Stopped(stopped)),
+            (questions, _) => Some(Badge::Questions(questions)),
         }
     }
 }
@@ -600,9 +616,10 @@ impl HostData {
     }
     fn thread_attention(&self, thread: &Thread) -> Attention {
         let settled = thread.settled_seq > 0 && thread.settled_seq >= thread.activity_seq;
-        if self.is_waiting(&thread.id) {
+        let questions = self.waiting.get(&thread.id).map_or(0, BTreeSet::len);
+        if questions > 0 {
             Attention {
-                waiting: 1,
+                questions,
                 stopped: 0,
             }
         } else if !self.is_working(&thread.id)
@@ -611,7 +628,7 @@ impl HostData {
             && !settled
         {
             Attention {
-                waiting: 0,
+                questions: 0,
                 stopped: 1,
             }
         } else {
