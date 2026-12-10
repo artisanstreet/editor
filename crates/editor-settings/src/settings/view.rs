@@ -440,6 +440,7 @@ pub fn build_with_account(
             theme,
             results,
             "settings-search-results".to_owned(),
+            Fit::Content,
         );
     }
     let forge_backed = matches!(
@@ -465,6 +466,7 @@ pub fn build_with_account(
                 ),
             ),
             format!("settings-screen-{page:?}"),
+            Fit::Content,
         );
     }
     if page == SettingsPage::GlobalPrompt && core.active_host().is_some() {
@@ -473,6 +475,7 @@ pub fn build_with_account(
             theme,
             prompt(controller, core, theme, emit),
             format!("settings-screen-{page:?}"),
+            Fit::Viewport,
         );
     }
     let emit_for_error = Rc::clone(&emit);
@@ -628,7 +631,14 @@ pub fn build_with_account(
         theme,
         content,
         format!("settings-screen-{page:?}"),
+        Fit::Content,
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    Content,
+    Viewport,
 }
 
 fn frame(
@@ -636,7 +646,12 @@ fn frame(
     theme: &ArtisanTheme,
     content: Element,
     key: String,
+    fit: Fit,
 ) -> Element {
+    let page_height = match fit {
+        Fit::Content => Style::new(),
+        Fit::Viewport => Style::new().min_height(Length::Pct(100.0)),
+    };
     let scroll = Scroll::new()
         .preserve_offset(true)
         .width(Length::Pct(100.0))
@@ -650,6 +665,7 @@ fn frame(
                         .justify(JustifyContent::CENTER)
                         .flex_shrink(0.0),
                 )
+                .style(page_height)
                 .child(ui::page_body().child(content).build())
                 .build(),
         )
@@ -1515,9 +1531,12 @@ fn prompt(
     let setting_failures = core
         .active_host()
         .and_then(|host| host_setting_failures(controller, host, theme, &emit));
-    let page = ui::column().children(setting_failures).children(
-        built_in.map(|row| ui::section(theme, "Built-in", None, ui::card(theme, vec![row]))),
-    );
+    let page = ui::column()
+        .style(Style::new().flex_grow(1.0))
+        .children(setting_failures)
+        .children(
+            built_in.map(|row| ui::section(theme, "Built-in", None, ui::card(theme, vec![row]))),
+        );
     let field = Scroll::new()
         .preserve_offset(true)
         .width(Length::Pct(100.0))
@@ -1584,11 +1603,12 @@ fn prompt(
         !form.loaded || !dirty || form.pending || form.newer,
         move || emit(ViewAction::SavePrompt),
     ));
-    let card = ui::card(
+    let card = ui::filled_card(
         theme,
-        vec![body, ui::row_of(theme, status, Some(actions.build()), true)],
+        body,
+        ui::row_of(theme, status, Some(actions.build()), true),
     );
-    page.child(ui::section(theme, "Global Prompt", None, card))
+    page.child(ui::filled_section(theme, "Global Prompt", card))
         .build()
 }
 
