@@ -3,13 +3,11 @@ use crate::EngineEvent;
 use artisan_api::Status;
 
 const JOBS: Heard = Heard {
-    in_turn: false,
-    replied: false,
+    turn_active: false,
     background: true,
 };
 const QUIET: Heard = Heard {
-    in_turn: false,
-    replied: false,
+    turn_active: false,
     background: false,
 };
 
@@ -32,7 +30,7 @@ fn a_parked_session_wakes_once_claude_starts_a_turn_or_replies() {
     );
     assert_eq!(
         Stay::Settling.after(Heard {
-            in_turn: true,
+            turn_active: true,
             ..QUIET
         }),
         Stay::Woken,
@@ -40,11 +38,11 @@ fn a_parked_session_wakes_once_claude_starts_a_turn_or_replies() {
     );
     assert_eq!(
         Stay::Working.after(Heard {
-            replied: true,
+            turn_active: true,
             ..JOBS
         }),
         Stay::Woken,
-        "a reply that arrived without turn frames needs a run too"
+        "a reply or turn while jobs remain still needs a run"
     );
     assert_eq!(
         Stay::Woken.after(QUIET),
