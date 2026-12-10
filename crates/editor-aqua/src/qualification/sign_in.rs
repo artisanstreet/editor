@@ -166,18 +166,14 @@ pub struct ForgeInvite {
 #[cfg(feature = "capture")]
 pub(crate) fn join_forge(
     files: &EditorFiles,
-    pairing: &PairingInput,
+    account: &str,
+    forges: &[ForgeInvite],
 ) -> Result<HostId, JoinForgeError> {
-    let host = HostId(MACHINE_ID.to_owned());
-    join_forges(
-        files,
-        "Capture",
-        &[ForgeInvite {
-            host: host.clone(),
-            name: "Forge".to_owned(),
-            pairing: pairing.clone(),
-        }],
-    )?;
+    let host = forges
+        .first()
+        .map(|forge| forge.host.clone())
+        .expect("invariant: a capture joins its main Forge first");
+    join_forges(files, account, forges)?;
     Ok(host)
 }
 

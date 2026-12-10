@@ -20,6 +20,7 @@ use std::{
 const STABLE_FRAMES: usize = 5;
 const STABLE_FOR: Duration = Duration::from_millis(400);
 const PUMP_INTERVAL: Duration = Duration::from_millis(8);
+const FILM_FRAME: Duration = Duration::from_nanos(16_666_667);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
@@ -65,6 +66,54 @@ pub enum SessionError {
     Unstable { names: Vec<String> },
     #[error("parse the capture script")]
     Script(#[source] ScriptError),
+    #[error("read the capture fixture's engines")]
+    Engines(#[source] crate::qualification::fixture::FixtureError),
+    #[error("a film is already rolling into {}", path.display())]
+    FilmRolling { path: PathBuf },
+    #[error("no film is rolling; start one with `film <dir>`")]
+    NoFilm,
+    #[error("create the film directory {}", path.display())]
+    FilmDirectory {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("encode the cursor track of {}", path.display())]
+    EncodeCursor {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("write the cursor track {}", path.display())]
+    WriteCursor {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug)]
+struct Film {
+    dir: PathBuf,
+    now: aqua_protocol::Instant,
+    cursor: Vec<CursorFrame>,
+    pressed: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct CursorFrame {
+    x: f32,
+    y: f32,
+    pressed: bool,
+    icon: String,
+}
+
+fn ease(progress: f32) -> f32 {
+    if progress < 0.5 {
+        4.0 * progress * progress * progress
+    } else {
+        1.0 - (-2.0f32).mul_add(progress, 2.0).powi(3) / 2.0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +150,8 @@ pub struct Session {
     pointer: Point,
     sequence: u64,
     records: Vec<CaptureRecord>,
+    engines: Vec<artisan_api::EngineStatus>,
+    film: Option<Film>,
 }
 
 fn pointer(at: Point, buttons: u8) -> PointerEvent {
@@ -131,6 +182,12 @@ impl Session {
         };
         "Artisan Editor".clone_into(&mut config.window.title);
         let mut aqua = Aqua::new(config).map_err(|message| SessionError::Start { message })?;
+        let engines = crate::qualification::fixture::ImmutableFixture::read(&options.fixture)
+            .map_err(SessionError::Engines)?
+            .fixture()
+            .stage
+            .engines
+            .clone();
         let (scenario, mut core) =
             Scenario::start(&options.fixture, options.latency).map_err(SessionError::Scenario)?;
         core.navigate(
@@ -184,12 +241,38 @@ impl Session {
             pointer: Point::new(0.0, 0.0),
             sequence: 0,
             records: Vec::new(),
+            engines,
+            film: None,
         })
     }
 
+    fn apply_engines(&mut self) {
+        let hosts: Vec<_> = self
+            .app
+            .shell
+            .core
+            .hosts()
+            .map(|(config, _)| config.id.clone())
+            .collect();
+        for id in hosts {
+            let Some(host) = self.app.shell.core.host_mut(&id) else {
+                continue;
+            };
+            for status in &self.engines {
+                if host.engines.get(&status.engine) != Some(status) {
+                    host.engines.insert(status.engine, status.clone());
+                }
+            }
+        }
+    }
+
     fn frame(&mut self) -> Result<(), SessionError> {
+        self.apply_engines();
         self.aqua.dispatch_wake(&mut self.app, self.id);
-        let now = self.aqua.clock();
+        let now = self
+            .film
+            .as_ref()
+            .map_or_else(|| self.aqua.clock(), |film| film.now);
         self.aqua.draw_ready(&mut self.app, now);
         self.surface
             .register_externals(&mut self.app, &self.observed, now);
@@ -297,6 +380,86 @@ impl Session {
         Ok(())
     }
 
+    fn roll(&mut self, dir: &Path) -> Result<(), SessionError> {
+        if let Some(film) = &self.film {
+            return Err(SessionError::FilmRolling {
+                path: film.dir.clone(),
+            });
+        }
+        let dir = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            self.options.out_dir.join(dir)
+        };
+        std::fs::create_dir_all(&dir).map_err(|source| SessionError::FilmDirectory {
+            path: dir.clone(),
+            source,
+        })?;
+        self.film = Some(Film {
+            dir,
+            now: self.aqua.clock(),
+            cursor: Vec::new(),
+            pressed: false,
+        });
+        Ok(())
+    }
+
+    fn film_frame(&mut self) -> Result<(), SessionError> {
+        if self.film.is_none() {
+            return Err(SessionError::NoFilm);
+        }
+        self.frame()?;
+        let pixels = self.surface.read().map_err(SessionError::Surface)?;
+        let at = self.pointer;
+        let icon = format!("{:?}", self.app.cursor_for(self.id).unwrap_or_default());
+        let film = self.film.as_mut().ok_or(SessionError::NoFilm)?;
+        pixels
+            .save(&film.dir.join(format!("{:05}.png", film.cursor.len())))
+            .map_err(SessionError::Save)?;
+        film.cursor.push(CursorFrame {
+            x: at.x,
+            y: at.y,
+            pressed: std::mem::take(&mut film.pressed),
+            icon,
+        });
+        film.now += FILM_FRAME;
+        Ok(())
+    }
+
+    fn glide(&mut self, to: Point, frames: u32) -> Result<(), SessionError> {
+        if self.film.is_none() {
+            return Err(SessionError::NoFilm);
+        }
+        let from = self.pointer;
+        for frame in 1..=frames {
+            let progress = ease(crate::measure::narrow(f64::from(frame) / f64::from(frames)));
+            let at = Point::new(
+                (to.x - from.x).mul_add(progress, from.x),
+                (to.y - from.y).mul_add(progress, from.y),
+            );
+            self.pointer = at;
+            self.dispatch(&[InputEvent::PointerMove(pointer(at, 0))])?;
+            self.film_frame()?;
+        }
+        Ok(())
+    }
+
+    fn cut(&mut self) -> Result<(), SessionError> {
+        let film = self.film.take().ok_or(SessionError::NoFilm)?;
+        let path = film.dir.join("cursor.json");
+        let bytes =
+            serde_json::to_vec(&film.cursor).map_err(|source| SessionError::EncodeCursor {
+                path: path.clone(),
+                source,
+            })?;
+        std::fs::write(&path, bytes).map_err(|source| SessionError::WriteCursor {
+            path: path.clone(),
+            source,
+        })?;
+        tracing::info!(path = %film.dir.display(), frames = film.cursor.len(), "cut the film");
+        Ok(())
+    }
+
     fn capture(&mut self, path: &Path) -> Result<(), SessionError> {
         self.frame()?;
         let first = self.surface.read().map_err(SessionError::Surface)?;
@@ -347,9 +510,18 @@ impl Session {
                 self.pointer = *at;
                 self.dispatch(&[InputEvent::PointerMove(pointer(*at, 0))])?;
             }
-            Step::Click(at, button) => self.click(*at, *button)?,
+            Step::Click(at, button) => {
+                self.click(*at, *button)?;
+                if let Some(film) = self.film.as_mut() {
+                    film.pressed = true;
+                }
+            }
             Step::Scroll(at, pixels) => {
                 self.pointer = *at;
+                let clock = self.aqua.clock();
+                if let Some(film) = self.film.as_mut() {
+                    film.now = film.now.max(clock);
+                }
                 self.dispatch(&[
                     InputEvent::PointerMove(pointer(*at, 0)),
                     InputEvent::Scroll {
@@ -365,6 +537,14 @@ impl Session {
             Step::Key(keystroke) => self.key(keystroke)?,
             Step::Settle(timeout) => self.settle(*timeout)?,
             Step::Capture(path) => self.capture(path)?,
+            Step::Film(dir) => self.roll(dir)?,
+            Step::Hold(frames) => {
+                for _ in 0..*frames {
+                    self.film_frame()?;
+                }
+            }
+            Step::Glide(to, frames) => self.glide(*to, *frames)?,
+            Step::Cut => self.cut()?,
             Step::StopForge => self.scenario.shutdown(),
             Step::Quit => return Ok(false),
         }

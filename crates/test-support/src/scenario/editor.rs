@@ -292,6 +292,7 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
             runs: Vec::new(),
             items: seed.items,
             settings: side_queries_off(),
+            stage: editor_aqua::qualification::fixture::Stage::default(),
         };
         runtime
             .block_on(fixture.seed(forge.store()))

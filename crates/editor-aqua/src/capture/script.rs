@@ -17,6 +17,8 @@ pub enum StepError {
     Unknown,
     #[error("not a key: {text}")]
     Key { text: String },
+    #[error("expected a whole number of frames from 1 to {MAX_FRAMES}: {word}")]
+    Frames { word: String },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -50,13 +52,18 @@ pub enum Step {
     Key(Keystroke),
     Settle(Duration),
     Capture(PathBuf),
+    Film(PathBuf),
+    Hold(u32),
+    Glide(Point, u32),
+    Cut,
     StopForge,
     Quit,
 }
 
 const DEFAULT_SETTLE: Duration = Duration::from_secs(20);
+const MAX_FRAMES: u32 = 36_000;
 
-pub(crate) fn parse(text: &str) -> Result<Vec<Step>, ScriptError> {
+pub fn parse(text: &str) -> Result<Vec<Step>, ScriptError> {
     text.lines()
         .enumerate()
         .filter(|(_, line)| {
@@ -71,6 +78,15 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, ScriptError> {
             })
         })
         .collect()
+}
+
+fn frames(word: &str) -> Result<u32, StepError> {
+    word.parse::<u32>()
+        .ok()
+        .filter(|count| (1..=MAX_FRAMES).contains(count))
+        .ok_or_else(|| StepError::Frames {
+            word: word.to_owned(),
+        })
 }
 
 fn arguments<T>(expected: &'static str) -> Result<T, StepError> {
@@ -111,6 +127,19 @@ fn parse_step(line: &str) -> Result<Step, StepError> {
             _ => return arguments("an optional <timeout milliseconds>"),
         },
         "capture" if !rest.trim().is_empty() => Step::Capture(PathBuf::from(rest.trim())),
+        "film" if !rest.trim().is_empty() => Step::Film(PathBuf::from(rest.trim())),
+        "hold" => match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [count] => Step::Hold(frames(count)?),
+            _ => return arguments("<frames>"),
+        },
+        "glide" => match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [x, y, count] => Step::Glide(
+                Point::new(finite_number(x)?, finite_number(y)?),
+                frames(count)?,
+            ),
+            _ => return arguments("<x> <y> <frames>"),
+        },
+        "cut" => Step::Cut,
         "stop-forge" => Step::StopForge,
         "quit" => Step::Quit,
         _ => return Err(StepError::Unknown),

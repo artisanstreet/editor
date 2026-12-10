@@ -1138,6 +1138,47 @@ pub struct Fixture {
     pub items: Vec<FixtureItem>,
     #[serde(default)]
     pub settings: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub stage: Stage,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stage {
+    #[serde(default)]
+    pub(crate) account: Option<String>,
+    #[serde(default)]
+    pub(crate) machine: Option<String>,
+    #[serde(default)]
+    pub(crate) engines: Vec<artisan_api::EngineStatus>,
+    #[serde(default)]
+    pub(crate) machines: Vec<FixtureMachine>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FixtureMachine {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) projects: Vec<CreateProject>,
+    pub(crate) threads: Vec<CreateThread>,
+    #[serde(default)]
+    pub(crate) items: Vec<FixtureItem>,
+}
+
+impl FixtureMachine {
+    #[must_use]
+    pub(crate) fn fixture(&self) -> Fixture {
+        Fixture {
+            version: 1,
+            projects: self.projects.clone(),
+            threads: self.threads.clone(),
+            runs: Vec::new(),
+            items: self.items.clone(),
+            settings: BTreeMap::new(),
+            stage: Stage::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
