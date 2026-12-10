@@ -92,12 +92,12 @@ pub(crate) fn view(
         .child(sidebar.threads_edges.band(
             "sidebar-threads-edge-top",
             crate::ui::scroll_edge::Edge::Top,
-            theme.colors.frame,
+            theme.colors.background,
         ))
         .child(sidebar.threads_edges.band(
             "sidebar-threads-edge-bottom",
             crate::ui::scroll_edge::Edge::Bottom,
-            theme.colors.frame,
+            theme.colors.background,
         ))
         .build();
     let mut column = aqua::ui::Container::column()
