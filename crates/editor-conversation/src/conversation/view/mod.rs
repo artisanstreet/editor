@@ -11,6 +11,7 @@ pub mod row_sources;
 pub mod source_actions;
 pub mod status;
 pub mod transcript;
+mod unread;
 pub(crate) mod work;
 
 use crate::conversation::adapter::{Action, RowModel};
@@ -110,6 +111,7 @@ fn load_row(row: &Row, theme: &ArtisanTheme, dispatch: Dispatch) -> Option<Eleme
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Image(_)
+        | Row::Unread
         | Row::Status(_)
         | Row::AgentResult(_)
         | Row::AgentStatus(..) => return None,
@@ -164,6 +166,7 @@ fn row_frame_with_body_observer(
         | Row::Compaction(_)
         | Row::Image(_)
         | Row::Gap
+        | Row::Unread
         | Row::Status(_)
         | Row::AgentResult(_)
         | Row::AgentStatus(..) => false,

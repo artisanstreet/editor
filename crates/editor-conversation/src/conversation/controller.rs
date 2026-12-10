@@ -180,6 +180,7 @@ pub struct Conversation {
     pub row_heights: HashMap<RowKey, f32>,
     pub load_error: Option<LoadFailure>,
     pub landing: Option<Landing>,
+    unread_after: Option<Seq>,
     landed_at: Option<Instant>,
     away: bool,
     scroll_frame: Option<Instant>,
@@ -203,6 +204,14 @@ impl std::fmt::Debug for Conversation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Conversation").finish_non_exhaustive()
     }
+}
+
+fn unread_after(core: &Core, host: &HostId, thread: &ThreadId) -> Option<Seq> {
+    core.host(host)?
+        .threads
+        .get(thread)
+        .filter(|summary| summary.is_unread())
+        .map(|summary| summary.read_seq)
 }
 
 fn next_rows_epoch() -> u64 {
@@ -266,6 +275,7 @@ impl Conversation {
             row_heights: HashMap::new(),
             load_error: None,
             landing: None,
+            unread_after: None,
             landed_at: None,
             away: false,
             scroll_frame: None,
@@ -301,6 +311,7 @@ impl Conversation {
                 {
                     let switched_back = self.pending.take().is_some();
                     if std::mem::take(&mut self.away) | switched_back {
+                        self.unread_after = unread_after(core, &host, &thread);
                         self.land_at_latest(core, Vec::new());
                     }
                 } else if !self.pending.as_ref().is_some_and(|pending| {
@@ -361,6 +372,7 @@ impl Conversation {
         mut view: ThreadView,
         landing: Option<Landing>,
     ) {
+        self.unread_after = unread_after(core, &host, &thread);
         let Some(host_data) = core.host_mut_if_instance(&host, instance) else {
             return;
         };
@@ -763,6 +775,10 @@ impl Conversation {
             let fold_time = fold_started.elapsed();
             let expand_started = Instant::now();
             let expanded = fold::expanded(view, folded.rows, &folded.runs);
+            let expanded = match self.unread_after.filter(|_| self.agent.is_none()) {
+                Some(after) => fold::mark_unread(expanded, view, &folded.turns, after),
+                None => expanded,
+            };
             let expand_time = expand_started.elapsed();
             let project_started = Instant::now();
             self.body_versions.clear();
@@ -1375,6 +1391,7 @@ impl Conversation {
                     | Row::Compaction(_)
                     | Row::Image(_)
                     | Row::Gap
+                    | Row::Unread
                     | Row::Status(_)
                     | Row::AgentResult(_)
                     | Row::AgentStatus(..) => None,
