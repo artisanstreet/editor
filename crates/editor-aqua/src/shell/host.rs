@@ -1,4 +1,6 @@
-use crate::core::{Core, CoreEvent, EditorFiles, HostEvent, HostId, Screen};
+use crate::core::{
+    Core, CoreEvent, EditorFiles, HostEvent, HostId, Screen, SettingsPage, SettingsSection,
+};
 use crate::settings::about::BuildInfo;
 use crate::shell::entry::Entry;
 use crate::shell::refresh::{Cause, Invalidation};
@@ -263,7 +265,7 @@ impl Shell {
         entry_effects.append(&mut settings_platform_effects);
         let mut settings_platform_effects = entry_effects;
         let watched = entry_watched_thread(&self.entry);
-        let thread_on_screen = matches!(self.core.screen(), Screen::Thread { .. });
+        let threads_shown = ThreadsShown::on(self.core.screen());
         let entry = &mut self.entry;
         let live = &mut self.live;
         let clock = self.core.clock().clone();
@@ -271,7 +273,7 @@ impl Shell {
         let mut exhausted = true;
         let mut live_events = super::live_batch::LiveBatch::default();
         let mut apply_event = |core: &mut Core, event: CoreEvent| {
-            match event_cause(&event, watched.as_ref(), thread_on_screen) {
+            match event_cause(&event, watched.as_ref(), threads_shown) {
                 Some(Cause::LiveText) => causes.note(Cause::LiveText, live.arrive(now)),
                 Some(cause) => causes.note(cause, true),
                 None => false,
@@ -455,12 +457,43 @@ fn entry_watched_thread(entry: &Entry) -> Option<(HostId, ThreadId)> {
         .and_then(|workspace| workspace.conversation.open.clone())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadsShown {
+    Transcript,
+    Listed,
+    Covered,
+}
+
+impl ThreadsShown {
+    #[must_use]
+    pub fn on(screen: &Screen) -> Self {
+        match screen {
+            Screen::Thread { .. } => Self::Transcript,
+            Screen::Settings(
+                SettingsPage::Threads | SettingsPage::Section(SettingsSection::Archive),
+            ) => Self::Listed,
+            Screen::Settings(_) => Self::Covered,
+            Screen::Home | Screen::NewThread { .. } | Screen::Marketplace | Screen::Usage => {
+                Self::Listed
+            }
+        }
+    }
+}
+
 pub fn event_cause(
     event: &CoreEvent,
     watched: Option<&(HostId, ThreadId)>,
-    thread_on_screen: bool,
+    threads_shown: ThreadsShown,
 ) -> Option<Cause> {
     match event {
+        CoreEvent::Host {
+            event:
+                HostEvent::Live { .. }
+                | HostEvent::Item(_)
+                | HostEvent::ThreadChanged { .. }
+                | HostEvent::ThreadSummaryChanged { .. },
+            ..
+        } if threads_shown == ThreadsShown::Covered => None,
         CoreEvent::Host {
             host,
             event: HostEvent::Live { thread_id, .. },
@@ -480,9 +513,10 @@ pub fn event_cause(
             host,
             event:
                 HostEvent::ThreadChanged { thread_id } | HostEvent::ThreadSummaryChanged { thread_id },
-        } => match (thread_on_screen, is_watched(watched, host, thread_id)) {
-            (true, false) => Some(Cause::ListedThreads),
-            (false, _) | (true, true) => Some(Cause::OpenThread),
+        } => match (threads_shown, is_watched(watched, host, thread_id)) {
+            (ThreadsShown::Transcript, false) => Some(Cause::ListedThreads),
+            (ThreadsShown::Listed | ThreadsShown::Covered, _)
+            | (ThreadsShown::Transcript, true) => Some(Cause::OpenThread),
         },
         CoreEvent::ScreenChanged
         | CoreEvent::HostsChanged
