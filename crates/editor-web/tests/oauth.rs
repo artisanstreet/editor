@@ -361,3 +361,51 @@ async fn start_preview(
         tokio::spawn(serve(app, preview)),
     )
 }
+
+#[tokio::test]
+async fn using_a_saved_session_keeps_the_browser_signed_in_for_another_month() {
+    let core = listener().await;
+    let core_origin = format!("http://{}", core.local_addr().unwrap());
+    let upstream = Router::new().route(
+        "/v1/me",
+        get(|headers: HeaderMap| async move { signed_in(&headers) }),
+    );
+    let _core = tokio::spawn(serve(upstream, core));
+    let data = tempfile::tempdir().unwrap();
+    let sessions = data.path().join("web-sessions.json");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let hour = 60 * 60;
+    std::fs::write(
+        &sessions,
+        json!({
+            "nearly-idle": {"account": "acct_test", "token": UPSTREAM_SESSION, "expires_at": now + hour},
+            "long-idle": {"account": "acct_test", "token": UPSTREAM_SESSION, "expires_at": now - hour},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (origin, _, _preview) = start_preview(&core_origin, "ws://127.0.0.1:9", &sessions).await;
+    let me = |key: &str| {
+        client()
+            .get(format!("{origin}/v1/me"))
+            .header(header::COOKIE, format!("artisan_editor_session={key}"))
+            .header("sec-fetch-site", "same-origin")
+            .send()
+    };
+
+    assert_eq!(me("nearly-idle").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        me("long-idle").await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(&sessions).unwrap()).unwrap();
+    let expires = saved["nearly-idle"]["expires_at"].as_u64().unwrap();
+    assert!(
+        expires >= now + 29 * 24 * hour,
+        "a session in use must be pushed a month out, got {} hours",
+        (expires - now) / hour
+    );
+}

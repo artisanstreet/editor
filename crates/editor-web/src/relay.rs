@@ -26,6 +26,8 @@ pub(crate) enum BridgeError {
     Origin,
     #[error("sign in to connect to Forge")]
     SignedOut,
+    #[error("read the Editor session")]
+    Session(#[source] crate::auth::AuthError),
     #[error("the requested Forge does not belong to this Editor session")]
     Route,
     #[error("the Editor has reached its Relay connection limit")]
@@ -41,7 +43,7 @@ impl IntoResponse for BridgeError {
         let status = match self {
             Self::Origin | Self::Route => StatusCode::FORBIDDEN,
             Self::SignedOut => StatusCode::UNAUTHORIZED,
-            Self::Capacity => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Capacity | Self::Session(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
             Self::Connect(_) => StatusCode::BAD_GATEWAY,
         };
@@ -74,6 +76,7 @@ pub(crate) async fn route(
         .0
         .login
         .session(&headers)
+        .map_err(BridgeError::Session)?
         .ok_or(BridgeError::SignedOut)?;
     if account != session.account || !valid_route(&account) || !valid_route(&machine) {
         return Err(BridgeError::Route);
