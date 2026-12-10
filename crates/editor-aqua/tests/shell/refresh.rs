@@ -30,13 +30,14 @@ fn rows_revealed_by_scrolling_refresh_only_the_transcript() {
 
 #[test]
 fn independent_sidebar_and_transcript_updates_refresh_both_sections() {
+    assert_eq!(refresh(&[Cause::SidebarTick]), Refresh::Sidebar);
     assert_eq!(
         refresh(&[Cause::SidebarMotion, Cause::SidebarTick]),
-        Refresh::Sidebar
+        Refresh::SidebarFrame
     );
     assert_eq!(
         refresh(&[Cause::SidebarMotion, Cause::AfterLayout]),
-        Refresh::Sections
+        Refresh::FrameSections
     );
     assert_eq!(
         Refresh::Sidebar.merge(Refresh::Transcript),

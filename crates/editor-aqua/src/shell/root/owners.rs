@@ -53,6 +53,7 @@ pub(super) struct MediaViews {
 #[derive(Default)]
 pub(super) struct SidebarViews {
     pub(super) sidebar: crate::frame::sidebar::Sidebar,
+    pub(super) search_motion: RefCell<crate::frame::search::SearchMotion>,
     pub(super) seam: Rc<RefCell<crate::frame::seam::motion::Motion>>,
     pub(super) avatar: crate::frame::avatar::Avatar,
     pub(super) account_popup: crate::frame::popup::Popup,

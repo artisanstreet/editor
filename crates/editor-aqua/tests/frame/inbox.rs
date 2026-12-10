@@ -4,6 +4,221 @@ use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::{TlsServer, empty_state};
 
 #[test]
+fn flipping_the_sidebar_commits_or_returns_to_the_current_face() {
+    use editor_aqua::sidebar::faces::{Face, Turn};
+    use std::time::Duration;
+
+    let now = web_time::Instant::now();
+    let rest = now + Duration::from_millis(400);
+    let working = Turn::default();
+    let partial = working.drag(-0.19).settle(0.0, now);
+    assert_eq!(partial.advance(rest, false).face(rest), Face::Working);
+    assert_eq!(
+        partial.advance(rest, false).placeholder(rest, Some(107)),
+        "Search threads"
+    );
+    let settled = working.drag(0.6).settle(1.0, now).advance(rest, false);
+    assert_eq!(settled.face(rest), Face::Settled);
+    assert_eq!(settled.placeholder(rest, None), "Search settled threads");
+    assert_eq!(
+        settled.placeholder(rest, Some(107)),
+        "Search 107 settled threads"
+    );
+    let midway = working.drag(0.5);
+    assert_eq!(midway.placeholder(rest, Some(107)), "Search 107 s threads");
+    let returned = settled.settle(-1.0, rest).advance(rest, true);
+    assert_eq!(returned.face(rest), Face::Working);
+}
+
+#[test]
+fn grabbing_a_thread_flips_only_when_dragged_almost_sideways() {
+    use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, Rect};
+    use editor_aqua::sidebar::faces::{Gesture, GestureStep};
+
+    let bounds = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 280.0,
+        h: 600.0,
+    };
+    let now = web_time::Instant::now();
+    let pointer = |x: f32, y: f32| PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(x, y),
+        buttons: 1,
+    };
+    let grab = |path: &[(f32, f32)]| {
+        let mut gesture = Gesture::Idle;
+        gesture.offer(
+            &InputEvent::PointerDown(pointer(100.0, 100.0), PointerButton::Primary),
+            bounds,
+            now,
+            true,
+        );
+        path.iter()
+            .map(|&(dx, dy)| {
+                gesture.offer(
+                    &InputEvent::PointerMove(pointer(100.0 + dx, 100.0 + dy)),
+                    bounds,
+                    now,
+                    true,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let flips = |step: &GestureStep| matches!(step, GestureStep::Track { .. });
+
+    let sideways = grab(&[(3.0, 1.0), (9.0, 2.0), (20.0, 3.0)]);
+    assert_eq!(
+        sideways[0],
+        GestureStep::Hold,
+        "a twitch moves neither the list nor the thread"
+    );
+    assert!(flips(&sideways[1]) && flips(&sideways[2]));
+
+    let toward_composer = grab(&[(3.0, 2.0), (8.0, 4.0), (40.0, 6.0)]);
+    assert_eq!(toward_composer[0], GestureStep::Hold);
+    assert_eq!(
+        toward_composer[1..],
+        [GestureStep::Pass, GestureStep::Pass],
+        "a grab angled slightly down picks up the thread, even when it then heads sideways"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture of projects and threads read back through both faces"
+)]
+fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() {
+    use artisan_api::{EngineConfig, EngineId, Project, ProjectId, Thread, ThreadId};
+    use editor_aqua::sidebar::{
+        faces::Face,
+        geometry::{Entry, ThreadLayout, entry_keys, face_entries},
+        list::lists,
+    };
+
+    let mut forge = live_forge();
+    let host = forge.host_mut();
+    for name in ["recent", "quiet"] {
+        let id = ProjectId(name.into());
+        host.projects.insert(
+            id.clone(),
+            Project {
+                id,
+                path: format!("/work/{name}"),
+                name: name.into(),
+                seq: 0,
+                created_at: 0,
+                removed: false,
+            },
+        );
+    }
+    for (title, project, activity_seq, settled_seq, activity_at, archived) in [
+        ("New work", "recent", 50, 0, 999_999_000, false),
+        ("Old unfinished work", "recent", 12, 11, 700_000_000, false),
+        (
+            "Older quiet project work",
+            "quiet",
+            28,
+            0,
+            800_000_000,
+            false,
+        ),
+        (
+            "Another working project",
+            "quiet",
+            40,
+            0,
+            999_999_000,
+            false,
+        ),
+        (
+            "Settled on the recent project",
+            "recent",
+            10,
+            10,
+            650_000_000,
+            false,
+        ),
+        (
+            "Settled on the quiet project",
+            "quiet",
+            30,
+            30,
+            999_999_000,
+            false,
+        ),
+        ("Archived outright", "quiet", 60, 60, 999_999_000, true),
+    ] {
+        let id = ThreadId(title.into());
+        host.threads.insert(
+            id.clone(),
+            Thread {
+                id,
+                project_id: ProjectId(project.into()),
+                title: Some(title.into()),
+                config: EngineConfig::new(EngineId::Claude),
+                activity_seq,
+                activity_at,
+                read_seq: activity_seq,
+                marked_unread: false,
+                settled_seq,
+                seq: activity_seq,
+                created_at: 0,
+                updated_at: activity_at,
+                archived,
+                parent_thread_id: None,
+                spawned_by: None,
+                parked_until: None,
+            },
+        );
+    }
+    let lists = lists(host, None, 1_000_000_000);
+    let shown = |face| {
+        let entries = face_entries(&lists.for_face(host, face));
+        let keys = entry_keys(&entries);
+        assert_eq!(
+            keys.len(),
+            keys.iter().collect::<std::collections::HashSet<_>>().len()
+        );
+        entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Project { label, .. } => Some(label),
+                Entry::Thread(row, ThreadLayout::Grouped) => Some(row.title),
+                Entry::Gap(_) | Entry::Spacer => None,
+                entry
+                @ (Entry::Thread(..) | Entry::Hit(_) | Entry::History | Entry::Heading(_)) => {
+                    panic!("unexpected ungrouped sidebar entry {entry:?}")
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(Face::Working),
+        ["recent", "New work", "quiet", "Another working project"]
+    );
+    assert_eq!(
+        shown(Face::Settled),
+        [
+            "recent",
+            "Settled on the recent project",
+            "quiet",
+            "Settled on the quiet project"
+        ]
+    );
+    let results = lists.searched("unfinished");
+    let results = face_entries(&results.for_face(host, Face::Working));
+    assert!(
+        results.iter().any(
+            |entry| matches!(entry, Entry::Thread(row, _) if row.title == "Old unfinished work")
+        )
+    );
+}
+
+#[test]
 fn open_history_fills_the_space_the_inbox_leaves_without_overflowing() {
     let open = history_height(&ArtisanTheme::resolved(), 800.0, 250.0, 900.0, 1.0);
     assert!(open > 0.0, "history gets the free space");
@@ -222,14 +437,14 @@ fn an_empty_inbox_moves_from_loading_to_a_new_thread_prompt() {
 
     sidebar.search.borrow_mut().set_text("zz");
     sidebar.sync(&forge.core, 0);
-    let (mut app, texts, actions) = rendered(&sidebar, &forge.core);
-    assert_eq!(texts, ["No threads match “zz”.", "Clear search"]);
-    test_support::editor::ui::click(&mut app, "sidebar-search-clear");
-    let clear = actions
-        .borrow_mut()
-        .pop()
-        .expect("Clear search emits an action");
-    dispatch(&mut sidebar, &mut forge.core, clear);
+    let (_app, texts, _) = rendered(&sidebar, &forge.core);
+    assert!(texts.is_empty(), "search feedback belongs above the list");
+    assert!(editor_aqua::frame::inbox::no_search_results(
+        &sidebar,
+        &forge.core,
+        true
+    ));
+    dispatch(&mut sidebar, &mut forge.core, ViewAction::ClearSearch);
     assert_eq!(sidebar.search.borrow().text(), "");
     let (_app, texts, _) = rendered(&sidebar, &forge.core);
     assert_eq!(texts, ["No threads yet.", "New thread"]);
@@ -375,18 +590,56 @@ fn message_search_says_older_messages_may_be_missing_while_forge_indexes() {
                     != editor_aqua::sidebar::controller::TextSearchStatus::Searching
             },
         );
-        rendered(&sidebar, &forge.core).1
+        (
+            rendered(&sidebar, &forge.core).1,
+            editor_aqua::frame::inbox::no_search_results(&sidebar, &forge.core, true),
+        )
     };
 
-    let texts = search(SearchCoverage::Indexing);
+    let (texts, no_results) = search(SearchCoverage::Indexing);
     assert!(texts.iter().any(|text| text == INDEXING), "{texts:?}");
-    assert!(
-        texts
-            .iter()
-            .any(|text| text == "No threads match “kestrel”."),
-        "{texts:?}"
-    );
+    assert!(no_results);
 
-    let texts = search(SearchCoverage::Complete);
+    let (texts, no_results) = search(SearchCoverage::Complete);
     assert!(!texts.iter().any(|text| text == INDEXING), "{texts:?}");
+    assert!(no_results);
+}
+
+#[test]
+fn sidebar_turn_panels_mount_at_every_turn_boundary() {
+    use aqua::style::Style;
+    use aqua_ui::element::Container;
+    use editor_aqua::frame::sidebar::OPEN_WIDTH;
+    use editor_aqua::sidebar::faces::{Face, Turn};
+    use std::time::Duration;
+
+    let now = web_time::Instant::now();
+    let later = now + Duration::from_secs(1);
+    let rest = Turn::Rest(Face::Working);
+    let settle = rest.settle(1.0, now);
+    let cases = [
+        (rest, now, 1),
+        (rest.drag(0.0), now, 1),
+        (rest.drag(1.0), now, 1),
+        (rest.drag(-1.0), now, 1),
+        (settle, now, 1),
+        (settle, later, 1),
+        (rest.drag(0.5), now, 2),
+        (rest.drag(-0.5), now, 2),
+    ];
+
+    for (turn, at, expected_visible) in cases {
+        let panels: Vec<_> = turn.panels(at, OPEN_WIDTH).into_iter().flatten().collect();
+        assert_eq!(panels.len(), expected_visible, "turn={turn:?}");
+        let children = panels.into_iter().map(|(_, transform, opacity)| {
+            Container::column()
+                .styles([Style::new().transform(transform).opacity(opacity)])
+                .build()
+        });
+        let _app = test_support::editor::ui::mounted(
+            OPEN_WIDTH,
+            600.0,
+            Container::column().children(children).build(),
+        );
+    }
 }

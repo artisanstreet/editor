@@ -81,6 +81,8 @@ pub struct Sidebar {
     pub search: std::rc::Rc<std::cell::RefCell<editor_ui::text::Editor>>,
     pub(crate) history_open: bool,
     pub history_fraction: f32,
+    pub thread_turn: super::faces::Turn,
+    thread_gesture: super::faces::Gesture,
     history_motion: Option<(web_time::Instant, f32)>,
     motion_live: bool,
     pub(crate) rail_motion: super::rail::RailMotion,
@@ -198,6 +200,8 @@ impl Sidebar {
             ))),
             history_open: false,
             history_fraction: 0.0,
+            thread_turn: super::faces::Turn::default(),
+            thread_gesture: super::faces::Gesture::Idle,
             history_motion: None,
             motion_live: false,
             rail_motion: super::rail::RailMotion::default(),
@@ -308,6 +312,8 @@ impl Sidebar {
             self.rename = None;
             self.error = None;
             self.thread_viewports = PaneViewports::default();
+            self.thread_turn = super::faces::Turn::default();
+            self.thread_gesture = super::faces::Gesture::Idle;
             self.text_search.cancel();
             self.text_results = TextResults::Idle;
             self.actions.renew();
@@ -619,19 +625,60 @@ impl Sidebar {
             (false, Some(_)) => PageLoad::Failed { scrolled },
             (false, None) => PageLoad::Ready,
         };
-        let history = match (self.lists.history.is_empty(), self.history_open) {
-            (true, _) => HistoryPane::Empty,
-            (false, true) => HistoryPane::Open,
-            (false, false) => HistoryPane::Closed,
+        let face = self.thread_turn.face(core.clock().now());
+        let history = if face == super::faces::Face::Settled || self.history_open {
+            HistoryPane::Open
+        } else if self.lists.has_working_history(host) {
+            HistoryPane::Closed
+        } else {
+            HistoryPane::Empty
         };
-        let direction = self.thread_viewports.direction(PageState {
+        let state = PageState {
             load,
             at_latest: page.at_latest(),
             has_older: page.has_older(),
             history,
-        });
-        if let Some(direction) = direction {
+        };
+        let shown = match face {
+            super::faces::Face::Working => ThreadPane::Inbox,
+            super::faces::Face::Settled => ThreadPane::Settled,
+        };
+        if let Some(direction) = self.thread_viewports.direction_on(shown, state) {
             self.slide_threads(core, direction);
+        }
+    }
+
+    pub(crate) fn settle_thread_face(&mut self, now: web_time::Instant, direction: f32) {
+        self.thread_turn = self.thread_turn.settle(direction, now);
+    }
+
+    pub fn offer_thread_turn(
+        &mut self,
+        core: &Core,
+        input: &aqua_core::InputEvent,
+        bounds: aqua_core::Rect,
+    ) -> super::faces::GestureHandling {
+        use super::faces::{GestureHandling, GestureStep, Turn};
+        let step = self.thread_gesture.offer(
+            input,
+            bounds,
+            core.clock().now(),
+            matches!(self.thread_turn, Turn::Rest(_)),
+        );
+        match step {
+            GestureStep::Pass => GestureHandling::Pass,
+            GestureStep::Hold => GestureHandling::Handled,
+            GestureStep::Settle(direction) => {
+                self.settle_thread_face(core.clock().now(), direction);
+                GestureHandling::Handled
+            }
+            GestureStep::Track {
+                progress,
+                interrupt,
+            } => {
+                self.thread_turn = self.thread_turn.drag(progress);
+                interrupt.map_or(GestureHandling::Handled, GestureHandling::CancelPress)
+            }
         }
     }
 
@@ -677,8 +724,12 @@ impl Sidebar {
     pub fn advance_motion(&mut self, now: web_time::Instant, reduced_motion: bool) -> bool {
         let history = self.history_motion.is_some();
         self.advance_history(now, reduced_motion);
-        let live =
-            history || self.rail_motion.animating(now) || self.settings_motion.animating(now);
+        self.thread_turn = self.thread_turn.advance(now, reduced_motion);
+        let turning = matches!(self.thread_turn, super::faces::Turn::Settle { .. });
+        let live = history
+            || turning
+            || self.rail_motion.animating(now)
+            || self.settings_motion.animating(now);
         std::mem::replace(&mut self.motion_live, live) || live
     }
 

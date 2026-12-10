@@ -119,8 +119,49 @@ impl RootViews {
         if cycled {
             return Some(true);
         }
+        if let Some(consumed) = self.offer_thread_turn(shell, ui, input) {
+            return Some(consumed);
+        }
         let _tm = crate::shell::application::Tm::new("pre.wheel");
         self.scroll.wheel.offer(ui, input, now).map(|_| true)
+    }
+
+    fn offer_thread_turn(
+        &mut self,
+        shell: &mut Shell,
+        ui: &mut UiApp,
+        input: &InputEvent,
+    ) -> Option<bool> {
+        use crate::sidebar::faces::GestureHandling;
+        if self.dialogs.settings.is_some()
+            || self.media_views.image_preview.is_some()
+            || self.sidebar_views.sidebar.menu().open()
+        {
+            return None;
+        }
+        let bounds = ui
+            .find_debug_selector("sidebar-threads-hover-surface")
+            .and_then(|node| ui.tree().visual_rect(node))?;
+        let workspace = shell.entry.workspace_mut()?;
+        match workspace
+            .sidebar
+            .offer_thread_turn(&shell.core, input, bounds)
+        {
+            GestureHandling::Pass => None,
+            GestureHandling::Handled => {
+                self.noted.note(Cause::SidebarAnimation, true);
+                Some(true)
+            }
+            GestureHandling::CancelPress(contact) => {
+                aqua_ui::input::route_input(
+                    ui.tree_mut(),
+                    &InputEvent::PointerCancel { contact },
+                    |_, _| true,
+                );
+                self.noted.note(Cause::SidebarAnimation, true);
+                Some(true)
+            }
+        }
     }
 
     #[expect(

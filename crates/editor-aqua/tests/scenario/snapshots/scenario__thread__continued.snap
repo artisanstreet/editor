@@ -6,13 +6,14 @@ Group "Artisan Editor"
   Button "Hide sidebar"
   TextInput "Search threads"
   Button "New thread"
-  List
-    ListItem
-      Group "Project"
-        Label "Project"
-    ListItem
-      Button "Parser" [selected]
-        Label "Parser"
+  Group "Working threads"
+    List
+      ListItem
+        Group "Project"
+          Label "Project"
+      ListItem
+        Button "Parser" [selected]
+          Label "Parser"
   Button "Test" [collapsed]
     Label "Test"
   Group "Project / Parser"
