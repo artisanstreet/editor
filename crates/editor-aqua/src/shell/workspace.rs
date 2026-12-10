@@ -18,11 +18,23 @@ pub struct NotificationEffects {
 #[derive(Debug)]
 pub enum SettingsPlatformEffect {
     OpenUrl(String),
+    #[cfg(target_arch = "wasm32")]
+    BrowserSignIn(String),
     ExportDiagnostics,
     CopyText(String),
 }
 
 impl SettingsPlatformEffect {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) const fn sign_in(url: String) -> Self {
+        Self::BrowserSignIn(url)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const fn sign_in(url: String) -> Self {
+        Self::OpenUrl(url)
+    }
+
     pub(crate) fn of(action: &crate::settings::view::ViewAction) -> Option<Self> {
         use crate::settings::view::ViewAction;
         match action {

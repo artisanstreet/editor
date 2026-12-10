@@ -23,3 +23,8 @@ mod launch;
 #[cfg(not(target_arch = "wasm32"))]
 pub use launch::{LaunchError, launch};
 pub use logging::RecordError;
+
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use web::start;

@@ -115,6 +115,15 @@ impl Shell {
         Self::from_core(core, images, failure, running_build())
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn browser(
+        core: Core,
+        images: ImageAssets,
+        failures: &[crate::core::OpenCoreError],
+    ) -> (Self, ShellUpdates) {
+        Self::built(core, images, failures)
+    }
+
     #[cfg(feature = "qualification")]
     pub(crate) fn for_qualification(core: Core, images: ImageAssets) -> (Self, ShellUpdates) {
         Self::from_core(core, images, None, crate::qualification::build())

@@ -76,3 +76,15 @@ fn open_url(url: &str) -> Result<(), OpenUrlError> {
             reason: format!("{refusal:?}"),
         })
 }
+
+#[cfg(target_arch = "wasm32")]
+fn navigate_to_sign_in(url: &str) -> Result<(), OpenUrlError> {
+    aqua::prelude::OpenTarget::url(url).map_err(OpenUrlError::Target)?;
+    web_sys::window()
+        .ok_or(OpenUrlError::NoWindow)?
+        .location()
+        .assign(url)
+        .map_err(|refusal| OpenUrlError::BrowserRefused {
+            reason: format!("{refusal:?}"),
+        })
+}
