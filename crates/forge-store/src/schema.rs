@@ -172,6 +172,7 @@ const MIGRATIONS: &[&[Step]] = &[
     &[sql!("migrations/v34.sql")],
     &[sql!("migrations/v35.sql")],
     &[sql!("migrations/v36.sql")],
+    &[sql!("migrations/v37.sql")],
 ];
 
 pub(crate) const fn version() -> usize {

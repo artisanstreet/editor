@@ -11,6 +11,7 @@ mod error;
 mod feed;
 pub mod hot;
 mod items;
+pub mod memories;
 mod pairing;
 mod progress;
 mod read;

@@ -1,0 +1,327 @@
+use crate::Store;
+use crate::error::AtStep as _;
+use crate::error::{StorageError, operation_error};
+use artisan_api::{ProjectId, Timestamp};
+use rusqlite::{Row, params};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_MEMORIES_PER_SCOPE: usize = 200;
+const MAX_NAME_BYTES: usize = 80;
+const MAX_DESCRIPTION_CHARS: usize = 200;
+const MAX_BODY_BYTES: usize = 8 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MemoryScope {
+    Global,
+    Project(ProjectId),
+}
+
+impl MemoryScope {
+    fn project(&self) -> Option<&str> {
+        match self {
+            Self::Global => None,
+            Self::Project(project) => Some(project.as_str()),
+        }
+    }
+
+    fn from_column(project: Option<String>) -> Self {
+        project.map_or(Self::Global, |project| {
+            Self::Project(ProjectId::from(project))
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryKind {
+    User,
+    Feedback,
+    Project,
+    Reference,
+}
+
+impl MemoryKind {
+    const ALL: [Self; 4] = [Self::User, Self::Feedback, Self::Project, Self::Reference];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Feedback => "feedback",
+            Self::Project => "project",
+            Self::Reference => "reference",
+        }
+    }
+
+    #[must_use]
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    fn from_column(text: &str) -> Self {
+        Self::parse(text).unwrap_or_else(|| {
+            unreachable!("invariant: the memories table only holds known kinds, found {text:?}")
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MemoryName(String);
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidMemory {
+    #[error(
+        "a memory name is 1 to {MAX_NAME_BYTES} lowercase letters, digits and hyphens, not {name:?}"
+    )]
+    Name { name: String },
+    #[error(
+        "a memory description is one line of at most {MAX_DESCRIPTION_CHARS} characters; this one has {chars}"
+    )]
+    Description { chars: usize },
+    #[error("a memory description can't be empty")]
+    EmptyDescription,
+    #[error("a memory body is at most {MAX_BODY_BYTES} bytes; this one has {bytes}")]
+    Body { bytes: usize },
+    #[error("a memory body can't be empty")]
+    EmptyBody,
+}
+
+impl MemoryName {
+    pub fn parse(text: &str) -> Result<Self, InvalidMemory> {
+        let name = text.trim();
+        let valid = (1..=MAX_NAME_BYTES).contains(&name.len())
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !name.starts_with('-')
+            && !name.ends_with('-');
+        if valid {
+            Ok(Self(name.to_owned()))
+        } else {
+            Err(InvalidMemory::Name {
+                name: text.to_owned(),
+            })
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for MemoryName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryEntry {
+    pub scope: MemoryScope,
+    pub name: MemoryName,
+    pub kind: MemoryKind,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Memory {
+    pub entry: MemoryEntry,
+    pub body: String,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewMemory(MemoryEntry, String);
+
+impl NewMemory {
+    pub fn new(
+        scope: MemoryScope,
+        name: &str,
+        kind: MemoryKind,
+        description: &str,
+        body: &str,
+    ) -> Result<Self, InvalidMemory> {
+        let name = MemoryName::parse(name)?;
+        let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+        let chars = description.chars().count();
+        if chars == 0 {
+            return Err(InvalidMemory::EmptyDescription);
+        }
+        if chars > MAX_DESCRIPTION_CHARS {
+            return Err(InvalidMemory::Description { chars });
+        }
+        let body = body.trim();
+        if body.is_empty() {
+            return Err(InvalidMemory::EmptyBody);
+        }
+        if body.len() > MAX_BODY_BYTES {
+            return Err(InvalidMemory::Body { bytes: body.len() });
+        }
+        Ok(Self(
+            MemoryEntry {
+                scope,
+                name,
+                kind,
+                description,
+            },
+            body.to_owned(),
+        ))
+    }
+
+    #[must_use]
+    pub const fn entry(&self) -> &MemoryEntry {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remembered {
+    Saved,
+    Replaced,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RememberFailure {
+    #[error("this scope already holds {limit} memories; forget one first")]
+    Full { limit: usize },
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+operation_error!(RememberError(RememberFailure), "remember {name}", name: MemoryName);
+operation_error!(ForgetError(StorageError), "forget {name}", name: MemoryName);
+operation_error!(MemoryIndexError(StorageError), "list the memories");
+operation_error!(ReadMemoryError(StorageError), "read memory {name}", name: MemoryName);
+
+fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
+    let name: String = row.get(1)?;
+    Ok(MemoryEntry {
+        scope: MemoryScope::from_column(row.get(0)?),
+        name: MemoryName(name),
+        kind: MemoryKind::from_column(&row.get::<_, String>(2)?),
+        description: row.get(3)?,
+    })
+}
+
+impl Store {
+    pub async fn remember(&self, memory: NewMemory) -> Result<Remembered, RememberError> {
+        let name = memory.0.name.clone();
+        self.write(move |tx| {
+            let NewMemory(entry, body) = memory;
+            let project = entry.scope.project().map(str::to_owned);
+            let replaced = tx
+                .prepare_cached(include_str!("sql/memories/forget.sql"))
+                .at("memories/forget.sql")?
+                .execute(params![project, entry.name.as_str()])
+                .at("memories/forget.sql")?
+                > 0;
+            if !replaced {
+                let held: usize = tx
+                    .prepare_cached(include_str!("sql/memories/count.sql"))
+                    .at("memories/count.sql")?
+                    .query_row(params![project], |row| row.get(0))
+                    .at("memories/count.sql")?;
+                if held >= MAX_MEMORIES_PER_SCOPE {
+                    return Err(RememberFailure::Full {
+                        limit: MAX_MEMORIES_PER_SCOPE,
+                    });
+                }
+            }
+            let now = tx.created_at();
+            tx.prepare_cached(include_str!("sql/memories/save.sql"))
+                .at("memories/save.sql")?
+                .execute(params![
+                    project,
+                    entry.name.as_str(),
+                    entry.kind.as_str(),
+                    entry.description,
+                    body,
+                    now,
+                ])
+                .at("memories/save.sql")?;
+            Ok(if replaced {
+                Remembered::Replaced
+            } else {
+                Remembered::Saved
+            })
+        })
+        .await
+        .map_err(|cause| RememberError {
+            name,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn forget(
+        &self,
+        scope: &MemoryScope,
+        name: &MemoryName,
+    ) -> Result<bool, ForgetError> {
+        let project = scope.project().map(str::to_owned);
+        let forgotten = name.clone();
+        self.write(move |tx| {
+            tx.prepare_cached(include_str!("sql/memories/forget.sql"))
+                .at("memories/forget.sql")?
+                .execute(params![project, forgotten.as_str()])
+                .at("memories/forget.sql")
+                .map(|removed| removed > 0)
+        })
+        .await
+        .map_err(|cause| ForgetError {
+            name: name.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn memory_index(
+        &self,
+        project: &ProjectId,
+    ) -> Result<Vec<MemoryEntry>, MemoryIndexError> {
+        let project = project.clone();
+        self.read(move |conn| {
+            conn.prepare_cached(include_str!("sql/memories/index.sql"))
+                .at("memories/index.sql")?
+                .query_map([project.as_str()], entry_from)
+                .at("memories/index.sql")?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .at("memories/index.sql")
+        })
+        .await
+        .map_err(|cause| MemoryIndexError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn read_memory(
+        &self,
+        project: &ProjectId,
+        name: &MemoryName,
+    ) -> Result<Vec<Memory>, ReadMemoryError> {
+        let (project, wanted) = (project.clone(), name.clone());
+        self.read(move |conn| {
+            conn.prepare_cached(include_str!("sql/memories/read.sql"))
+                .at("memories/read.sql")?
+                .query_map(params![project.as_str(), wanted.as_str()], |row| {
+                    Ok(Memory {
+                        entry: MemoryEntry {
+                            scope: MemoryScope::from_column(row.get(0)?),
+                            name: wanted.clone(),
+                            kind: MemoryKind::from_column(&row.get::<_, String>(1)?),
+                            description: row.get(2)?,
+                        },
+                        body: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .at("memories/read.sql")?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .at("memories/read.sql")
+        })
+        .await
+        .map_err(|cause| ReadMemoryError {
+            name: name.clone(),
+            cause: Box::new(cause),
+        })
+    }
+}
