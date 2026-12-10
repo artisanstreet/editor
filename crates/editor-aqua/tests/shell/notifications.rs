@@ -262,6 +262,73 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
     );
 }
 
+#[test]
+fn one_pending_question_tool_call_badges_as_one_question_whatever_else_is_unread() {
+    use artisan_api::{EngineConfig, EngineId, PendingItem, Project, ProjectId, Thread};
+    use editor_aqua::core::{Attention, Badge};
+    use test_support::editor::forge::{StubForge, empty_state};
+    use test_support::editor::shell::{Motion, ThreadShell};
+
+    let unread = |id: &str| Thread {
+        id: ThreadId(id.into()),
+        project_id: ProjectId::scratch(),
+        title: Some(id.into()),
+        config: EngineConfig::new(EngineId::Claude),
+        activity_seq: 2,
+        activity_at: 0,
+        read_seq: 1,
+        marked_unread: false,
+        settled_seq: 0,
+        seq: 2,
+        created_at: 0,
+        updated_at: 0,
+        archived: false,
+        parent_thread_id: None,
+        spawned_by: None,
+        parked_until: None,
+    };
+    let mut state = empty_state();
+    state.projects.push(Project {
+        id: ProjectId::scratch(),
+        path: "/scratch".into(),
+        name: "Scratch".into(),
+        seq: 1,
+        created_at: 0,
+        removed: false,
+    });
+    state
+        .threads
+        .extend(["asking", "finished", "failed"].map(unread));
+    state.waiting.push(PendingItem {
+        id: ItemId::new(),
+        thread_id: ThreadId("asking".into()),
+    });
+    state.head = 2;
+    let forge = editor_aqua::core::runtime::runtime()
+        .block_on(StubForge::serve(state, axum::Router::new()));
+    let ThreadShell { mut shell, .. } =
+        ThreadShell::open_stubbed(&forge, "asking-host", "asking", Motion::Reduced);
+    let workspace = shell
+        .entry
+        .workspace_mut()
+        .expect("a signed-in shell shows a workspace");
+    let effects = workspace.handle_event(&shell.core, &CoreEvent::HostsChanged, false);
+
+    assert_eq!(
+        effects.badge,
+        Some(Attention {
+            questions: 1,
+            stopped: 2,
+        }),
+        "the two finished threads are unread"
+    );
+    assert_eq!(
+        effects.badge.and_then(Attention::badge),
+        Some(Badge::Questions(1)),
+        "a question tool call is one pending question, not one per unread thread"
+    );
+}
+
 mod withdrawal {
     use artisan_api::{
         EngineConfig, EngineId, ProjectId, Run, RunId, RunOutcome, RunState, Thread, ThreadId,
