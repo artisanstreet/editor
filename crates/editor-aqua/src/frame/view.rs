@@ -25,12 +25,14 @@ pub(crate) const INK_X: f32 = CONTROL_INSET_X + CONTROL_INK_INSET;
 pub(crate) const FOOTER_LEFT: f32 = INK_X - AVATAR_INSET;
 const PANE_MARGIN: f32 = SHEET_PADDING;
 const PANE_PADDING: f32 = Radius::Shell.px() - Radius::Field.px();
-const PANE_GAP: f32 = TREE_GAP - PANE_PADDING;
+const PANE_GAP: f32 = TITLEBAR_HEIGHT - WORDMARK_INK_SINK;
 const PANE_CONTENT: f32 = PANE_MARGIN + PANE_PADDING;
 const WORDMARK_ASCENT: f32 = 0.74;
 const WORDMARK_CONTENT: f32 = 0.972;
 const WORDMARK_APEX: f32 = 0.729;
 pub(crate) const WORDMARK_INK_LEFT: f32 = 0.7;
+const WORDMARK_INK_SINK: f32 =
+    WORDMARK_SIZE * (f32::midpoint(LINE_HEIGHTS[2], WORDMARK_CONTENT) - WORDMARK_ASCENT);
 const WORDMARK_INK_RISE: f32 =
     WORDMARK_SIZE * (WORDMARK_APEX - (LINE_HEIGHTS[0] - WORDMARK_CONTENT) / 2.0 - WORDMARK_ASCENT);
 
@@ -205,7 +207,7 @@ fn tree_view(reveal: f32, search: Option<Element>, tree: Option<Element>) -> Ele
                     .children(tree)
                     .build(),
                 PANE_CONTENT,
-                TREE_GAP,
+                PANE_GAP + PANE_PADDING,
                 PANE_CONTENT,
                 Space::S16.px(),
             )

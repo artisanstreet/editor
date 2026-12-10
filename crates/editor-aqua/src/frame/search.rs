@@ -1,9 +1,9 @@
 use crate::frame::sidebar::{Command, Event};
 use crate::frame::sign_in::card::{field_key, key_lip};
-use crate::ui::carved::Carve;
 use crate::ui::chrome::card::POLAR_INK;
 use crate::ui::kit::{HitArea, IconSize, KeySize, Radius, Space, Spaced, Surface};
 use crate::ui::theme::{ArtisanTheme, Opacity};
+use aqua::ShadowLayer;
 use aqua_core::{
     CursorIcon, DisplayItem, InputEvent, Key as Pressed, NamedKey, Oklch, PointerButton, Role,
     Transform2D,
@@ -51,6 +51,27 @@ pub(crate) fn bar(theme: &ArtisanTheme, editor: Element, emit: Rc<dyn Fn(Event)>
     recessed(theme, content, new_thread_key(theme, emit))
 }
 
+fn cutout(theme: &ArtisanTheme) -> Vec<ShadowLayer> {
+    let (shade, rim, lip) = if theme.colors.mode.is_dark() {
+        (0.6, 0.5, 0.07)
+    } else {
+        (0.14, 0.08, 0.9)
+    };
+    let inner = |dy: f32, blur: f32, spread: f32, color: Oklch| ShadowLayer {
+        dx: 0.0,
+        dy,
+        blur,
+        spread,
+        inset: true,
+        color,
+    };
+    vec![
+        inner(1.5, 3.0, 0.0, Oklch::BLACK.with_alpha(shade)),
+        inner(0.0, 0.0, 1.0, Oklch::BLACK.with_alpha(rim)),
+        inner(-1.0, 0.0, 0.0, Oklch::WHITE.with_alpha(lip)),
+    ]
+}
+
 fn recessed(theme: &ArtisanTheme, content: Element, key: Element) -> Element {
     let padding = Surface::Field.padding_px();
     let well = Container::column()
@@ -63,7 +84,7 @@ fn recessed(theme: &ArtisanTheme, content: Element, key: Element) -> Element {
                 .justify(JustifyContent::CENTER)
                 .clip(true)
                 .background(theme.colors.frame.to_paint())
-                .shadows(Carve::of(theme).inset()),
+                .shadows(cutout(theme)),
         )
         .child(
             Container::column()
