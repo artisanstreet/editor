@@ -1819,8 +1819,7 @@ impl Workspace {
                 core.wake();
             }
             if core.workspace_screen().thread() == Some(&thread) {
-                self.conversation
-                    .jump(core, crate::conversation::viewport::Jump::Latest);
+                self.conversation.follow_sent(core);
             }
         }
         self.sync_question_pages(core);

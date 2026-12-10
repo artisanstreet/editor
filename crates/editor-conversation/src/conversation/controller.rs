@@ -408,7 +408,19 @@ impl Conversation {
         if self.landing.is_none() {
             self.landed_at = Some(self.clock.now());
         }
-        for effect in effects.into_iter().chain(jump) {
+        self.pin_to_end(core, effects.into_iter().chain(jump));
+    }
+
+    pub fn follow_sent(&mut self, core: &Core) {
+        let Some(view) = &mut self.view else {
+            return;
+        };
+        let effects = view.jump(Jump::Latest);
+        self.pin_to_end(core, effects);
+    }
+
+    fn pin_to_end(&mut self, core: &Core, effects: impl IntoIterator<Item = Effect>) {
+        for effect in effects {
             match effect {
                 Effect::ScrollToEnd => self.scroll.push(ScrollAction::Tail),
                 effect @ (Effect::Fetch(_) | Effect::ScrollTo(_)) => {
@@ -728,11 +740,12 @@ impl Conversation {
         if let (Some(view), Some(run)) = (&mut self.view, &run) {
             view.remember_run(run.clone());
         }
+        let shown_at = self.landing.is_none().then(|| self.clock.now());
         if let (Some(view), Some((host, thread)), Some(instance)) =
             (&mut self.view, &self.open, self.host_instance)
             && let Some(host) = core.host_if_instance(host, instance)
         {
-            view.sync_local(host.local_messages(thread));
+            view.sync_local(host.local_messages(thread), shown_at);
         }
         if let Some(view) = &mut self.view {
             view.prune_answers();
