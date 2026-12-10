@@ -41,10 +41,6 @@ pub enum CoordinationFailure {
     WorkInvalid,
     #[error("too much work metadata")]
     WorkMetadataTooLarge,
-    #[error("claim needs resources and a concise purpose")]
-    ClaimInvalid,
-    #[error("claim lifetime must be at most 24 hours")]
-    ClaimLifetime,
     #[error("recipient must be another existing thread")]
     RecipientInvalid,
     #[error("message needs 1..16384 bytes and prepared state")]
@@ -63,10 +59,6 @@ pub enum CoordinationFailure {
     NotFound { id: String },
     #[error(transparent)]
     Stale(Conflict),
-    #[error("only the claimant can release a claim")]
-    NotClaimant,
-    #[error("only the claimant can renew for 1..86400 seconds")]
-    RenewalInvalid,
     #[error("only the recipient can acknowledge, resolve, or decline a message")]
     NotRecipient,
     #[error("message is already settled")]
@@ -268,13 +260,6 @@ impl WorkState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ClaimState {
-    Active,
-    Released,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum MessageState {
     Prepared,
     Delivered,
@@ -315,12 +300,6 @@ pub enum Content {
         summary: String,
         evidence: Vec<String>,
     },
-    Claim {
-        resources: Vec<Resource>,
-        purpose: String,
-        state: ClaimState,
-        expires_at: Timestamp,
-    },
     Message {
         recipient: ThreadId,
         intent: Intent,
@@ -343,7 +322,6 @@ impl Content {
     const fn kind(&self) -> &'static str {
         match self {
             Self::Work { .. } => "work",
-            Self::Claim { .. } => "claim",
             Self::Message { .. } => "message",
             Self::Watch { .. } => "watch",
         }
@@ -360,16 +338,10 @@ pub struct Record {
     pub content: Content,
 }
 
-impl Record {
-    pub const fn active_claim(&self, time: Timestamp) -> bool {
-        matches!(self.content, Content::Claim { state: ClaimState::Active, expires_at, .. } if expires_at > time)
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Cursor {
-    pub updated_at: Timestamp,
-    pub id: String,
+    updated_at: Timestamp,
+    id: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -402,10 +374,6 @@ pub struct Change {
 
 #[derive(Clone, Debug)]
 pub enum Update {
-    ReleaseClaim,
-    RenewClaim {
-        seconds: u32,
-    },
     Acknowledge {
         state: MessageState,
         reply: Option<String>,
@@ -634,30 +602,6 @@ impl Store {
                         .collect::<Result<_>>()?;
                     validate_dependencies(tx, &caller, dependencies)?;
                 }
-                Content::Claim {
-                    resources,
-                    purpose,
-                    expires_at,
-                    state,
-                } => {
-                    require(
-                        !resources.is_empty()
-                            && resources.len() <= 64
-                            && !purpose.trim().is_empty()
-                            && purpose.len() <= 4096,
-                        CoordinationFailure::ClaimInvalid,
-                    )?;
-                    require(
-                        *state == ClaimState::Active
-                            && *expires_at > tx.now()
-                            && *expires_at <= tx.now() + 86_400_000,
-                        CoordinationFailure::ClaimLifetime,
-                    )?;
-                    *resources = resources
-                        .drain(..)
-                        .map(Resource::normalize)
-                        .collect::<Result<_>>()?;
-                }
                 Content::Message {
                     recipient,
                     text,
@@ -690,7 +634,7 @@ impl Store {
             }
             let id = match &content {
                 Content::Work { .. } => format!("work:{caller}"),
-                Content::Claim { .. } | Content::Message { .. } | Content::Watch { .. } => {
+                Content::Message { .. } | Content::Watch { .. } => {
                     id.unwrap_or_else(|| ItemId::new().to_string())
                 }
             };
@@ -757,24 +701,6 @@ impl Store {
                 }));
             }
             match (&mut record.content, update) {
-                (Content::Claim { state, .. }, Update::ReleaseClaim) => {
-                    require(record.owner == caller, CoordinationFailure::NotClaimant)?;
-                    *state = ClaimState::Released;
-                }
-                (
-                    Content::Claim {
-                        state: ClaimState::Active,
-                        expires_at,
-                        ..
-                    },
-                    Update::RenewClaim { seconds },
-                ) => {
-                    require(
-                        record.owner == caller && (1..=86_400).contains(&seconds),
-                        CoordinationFailure::RenewalInvalid,
-                    )?;
-                    *expires_at = tx.now() + i64::from(seconds) * 1000;
-                }
                 (
                     Content::Message {
                         recipient,

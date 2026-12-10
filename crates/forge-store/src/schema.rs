@@ -172,6 +172,7 @@ const MIGRATIONS: &[&[Step]] = &[
     &[sql!("migrations/v34.sql")],
     &[sql!("migrations/v35.sql")],
     &[sql!("migrations/v36.sql")],
+    &[sql!("migrations/v37.sql")],
 ];
 
 pub(crate) const fn version() -> usize {
@@ -690,3 +691,7 @@ mod work_spans_migration_tests;
 #[cfg(test)]
 #[path = "../tests/schema/outline_revision_migration.rs"]
 mod outline_revision_migration_tests;
+
+#[cfg(test)]
+#[path = "../tests/schema/claims_migration.rs"]
+mod claims_migration_tests;
