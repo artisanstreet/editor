@@ -18,6 +18,13 @@ We discuss the report with you in the private advisory, credit you in the
 published advisory unless you ask us not to, and ask that you keep the details
 private until a fix is released or 90 days have passed, whichever comes first.
 
+## Safe harbor
+
+You may inspect, decompile and reverse engineer anything we publish. Research
+that follows this policy and the limits in [TERMS.md](TERMS.md) is authorised:
+test only against your own accounts and data, never degrade or disrupt our
+services, and stop and report as soon as you have shown a problem.
+
 ## Supported versions
 
 Only the newest builds receive security fixes:
