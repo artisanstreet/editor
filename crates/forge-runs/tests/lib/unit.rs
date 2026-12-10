@@ -502,6 +502,11 @@ async fn a_message_whose_sender_hangs_up_mid_send_is_still_delivered() {
         })
     }))
     .await;
+    let writer =
+        rusqlite::Connection::open(fixture.dir.path().join("forge").join("forge.sqlite3")).unwrap();
+    writer
+        .execute_batch(include_str!("begin_immediate.sql"))
+        .unwrap();
     let mut sending = Box::pin(
         fixture
             .hub
@@ -512,6 +517,7 @@ async fn a_message_whose_sender_hangs_up_mid_send_is_still_delivered() {
         "the send is still being written when the Editor's connection drops"
     );
     drop(sending);
+    writer.execute_batch(include_str!("rollback.sql")).unwrap();
     test_support::wait::eventually(
         "the message to be saved",
         test_support::wait::LIVENESS,
