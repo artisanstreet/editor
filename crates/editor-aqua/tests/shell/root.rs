@@ -631,7 +631,7 @@ fn the_overview_shows_as_soon_as_the_chat_keeps_its_full_reading_column() {
     resources.ui.mount(|_| element).unwrap();
     resources.ui.layout().unwrap();
     let full_composer = keyed(&resources.ui, "composer").unwrap().w;
-    let transcript_inset = keyed(&resources.ui, "thread-under-sky").unwrap().w
+    let transcript_inset = keyed(&resources.ui, "thread-workspace").unwrap().w
         - keyed(
             &resources.ui,
             editor_aqua::conversation::view::TRANSCRIPT_FRAME,
@@ -646,7 +646,7 @@ fn the_overview_shows_as_soon_as_the_chat_keeps_its_full_reading_column() {
         let width_of = |key: &str| keyed(&resources.ui, key).unwrap().w;
         Measured {
             overview: keyed(&resources.ui, "artisan-thread-overview").is_some(),
-            thread: width_of("thread-under-sky"),
+            thread: width_of("thread-workspace"),
             transcript: width_of(editor_aqua::conversation::view::TRANSCRIPT_FRAME),
             composer: width_of("composer"),
         }

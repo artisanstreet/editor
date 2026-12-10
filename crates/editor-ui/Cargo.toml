@@ -92,9 +92,6 @@ tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
 
-[build-dependencies]
-aqua-shader-build.workspace = true
-
 [dev-dependencies]
 reqwest.workspace = true
 artisan-paths.workspace = true

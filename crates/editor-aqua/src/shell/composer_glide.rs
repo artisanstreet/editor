@@ -12,11 +12,6 @@ const MOVE: Transition = Transition {
     duration: Duration::from_millis(400),
     easing: CubicBezier::new(0.22, 1.0, 0.36, 1.0),
 };
-const DUSK: Transition = Transition {
-    duration: Duration::from_millis(900),
-    easing: CubicBezier::new(0.42, 0.0, 0.58, 1.0),
-};
-const SET: f32 = 72.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Centered {
@@ -36,7 +31,6 @@ enum Stage {
 pub struct ComposerGlide {
     stage: Stage,
     shift: Glide,
-    dusk: Glide,
 }
 
 impl Default for ComposerGlide {
@@ -44,7 +38,6 @@ impl Default for ComposerGlide {
         Self {
             stage: Stage::Away,
             shift: Glide::Resting(0.0),
-            dusk: Glide::Resting(0.0),
         }
     }
 }
@@ -56,12 +49,6 @@ pub(crate) enum Route<'a> {
         sent: Option<ThreadId>,
     },
     Elsewhere,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Synced {
-    pub(crate) moving: bool,
-    pub(crate) sky_gone: bool,
 }
 
 impl ComposerGlide {
@@ -122,13 +109,11 @@ impl ComposerGlide {
             Stage::Away | Stage::Docked(_) => {
                 self.stage = Stage::Centered(None);
                 self.shift = Glide::Resting(0.0);
-                self.dusk = Glide::Resting(0.0);
             }
             Stage::Launched { from, .. } => {
                 let back = self.shift(now) - from;
                 self.stage = Stage::Centered(None);
                 self.shift = Glide::Resting(back).retarget(0.0, now, MOVE, reduced_motion);
-                self.dusk = self.dusk.retarget(0.0, now, DUSK, reduced_motion);
             }
         }
     }
@@ -148,11 +133,9 @@ impl ComposerGlide {
             let start = from + self.shift(now);
             self.stage = Stage::Launched { from, thread };
             self.shift = Glide::Resting(start).retarget(0.0, now, MOVE, reduced_motion);
-            self.dusk = self.dusk.retarget(1.0, now, DUSK, reduced_motion);
         } else {
             self.stage = Stage::Launched { from: 0.0, thread };
             self.shift = Glide::Resting(0.0);
-            self.dusk = Glide::Resting(1.0);
         }
     }
 
@@ -181,33 +164,7 @@ impl ComposerGlide {
         Transform2D::translate(0.0, self.shift(now))
     }
 
-    #[must_use]
-    fn dusk(&self, now: Instant) -> f32 {
-        self.dusk.value(now, DUSK)
-    }
-
-    #[must_use]
-    pub(crate) fn sky_shown(&self, now: Instant) -> bool {
-        self.dusk(now) < 1.0
-    }
-
-    #[must_use]
-    pub(crate) fn sky_setting(&self, now: Instant) -> bool {
-        self.dusk.target() >= 1.0 && self.sky_shown(now)
-    }
-
-    #[must_use]
-    pub(crate) fn sky_opacity(&self, now: Instant) -> f32 {
-        1.0 - self.dusk(now)
-    }
-
-    #[must_use]
-    pub(crate) fn sky_transform(&self, now: Instant) -> Transform2D {
-        let dusk = self.dusk(now);
-        Transform2D::translate(0.0, SET * dusk * dusk)
-    }
-
-    pub(crate) fn sync(&mut self, ui: &mut aqua::UiApp, now: Instant) -> Synced {
+    pub(crate) fn sync(&mut self, ui: &mut aqua::UiApp, now: Instant) -> bool {
         let keyed = |ui: &aqua::UiApp, key: &str| {
             ui.tree()
                 .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
@@ -222,41 +179,16 @@ impl ComposerGlide {
             self.observe_centered(composer.y + composer.h, stage.y + stage.h);
         }
         let moving = self.shift.running();
-        if moving && let Some(dock) = keyed(ui, DOCK_KEY) {
-            Self::paint(ui, dock, None, Some(self.transform(now)));
-        }
-        let dusking = self.dusk.running();
-        if dusking && let Some(sky) = keyed(ui, crate::ui::sky::KEY) {
-            Self::paint(
-                ui,
-                sky,
-                Some(self.sky_opacity(now)),
-                Some(self.sky_transform(now)),
-            );
+        if moving
+            && let Some(dock) = keyed(ui, DOCK_KEY)
+            && let Some(record) = ui.tree().get(dock)
+        {
+            let mut paint = record.paint().clone();
+            paint.transform = Some(self.transform(now));
+            ui.tree_mut().set_paint(dock, paint);
         }
         self.shift = self.shift.settle(now);
-        self.dusk = self.dusk.settle(now);
-        Synced {
-            moving: moving || dusking,
-            sky_gone: dusking && !self.dusk.running() && !self.sky_shown(now),
-        }
-    }
-
-    fn paint(
-        ui: &mut aqua::UiApp,
-        node: aqua_core::NodeId,
-        opacity: Option<f32>,
-        transform: Option<Transform2D>,
-    ) {
-        let Some(record) = ui.tree().get(node) else {
-            return;
-        };
-        let mut paint = record.paint().clone();
-        if opacity.is_some() {
-            paint.opacity = opacity;
-        }
-        paint.transform = transform;
-        ui.tree_mut().set_paint(node, paint);
+        moving
     }
 }
 

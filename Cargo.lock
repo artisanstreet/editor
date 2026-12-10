@@ -2446,7 +2446,6 @@ dependencies = [
  "aqua-protocol",
  "aqua-reactive",
  "aqua-runtime",
- "aqua-shader-build",
  "aqua-text",
  "aqua-ui",
  "artisan-api",
