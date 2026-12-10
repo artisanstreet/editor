@@ -600,9 +600,9 @@ impl Core {
             })
     }
 
-    pub fn machine_uses_relay(&self, machine_id: &str) -> bool {
-        self.relay_configs
-            .contains_key(&HostId(machine_id.to_owned()))
+    pub fn machine_uses_hosted_relay(&self, machine_id: &str) -> bool {
+        self.host(&HostId(machine_id.to_owned()))
+            .is_some_and(|host| host.client.uses_hosted_relay())
     }
 
     fn is_paired(&self, id: &HostId) -> bool {

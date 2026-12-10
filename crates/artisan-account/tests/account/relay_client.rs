@@ -36,7 +36,15 @@ async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(frame, Inbound::Ready), "{frame:?}");
+    assert!(
+        matches!(
+            frame,
+            Inbound::Ready {
+                hop: RelayHop::Hosted
+            }
+        ),
+        "the hosted Relay omits the hop, so the Editor labels the connection ADR: {frame:?}"
+    );
     let error = socket.recv().await.unwrap_err();
     assert!(
         matches!(
@@ -119,6 +127,7 @@ async fn signing_out_during_subscribe_ends_it() {
             session: SessionToken::new("session".to_owned()),
         }),
         unary: Arc::new(tokio::sync::Mutex::new(None)),
+        hop: RelayHop::Hosted,
         cancel: CancellationToken::new(),
         exchange_deadline: EXCHANGE_DEADLINE,
     };
@@ -301,6 +310,7 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         socket: connect_socket(&url, CancellationToken::new())
             .await
             .unwrap(),
+        hop: RelayHop::Hosted,
         channel,
         noise: confirmed_pair(&channel.to_string()),
         pending: VecDeque::new(),
@@ -317,6 +327,7 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
             session: SessionToken::new("session".to_owned()),
         }),
         unary: Arc::new(tokio::sync::Mutex::new(Some(conn))),
+        hop: RelayHop::Hosted,
         cancel: CancellationToken::new(),
         exchange_deadline: Duration::from_millis(100),
     };
@@ -369,6 +380,7 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
             socket: connect_socket(&url, CancellationToken::new())
                 .await
                 .unwrap(),
+            hop: RelayHop::Hosted,
             channel: channel_id,
             noise: editor,
             pending: VecDeque::new(),

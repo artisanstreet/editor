@@ -130,6 +130,23 @@ pub fn client_config(
         pinned: forge_fingerprint.to_ascii_lowercase(),
         signatures: HandshakeSignatures(provider.signature_verification_algorithms),
     });
+    client_with(provider, verifier, identity, &ALPN)
+}
+
+pub fn relay_carrier_config(identity: &Identity) -> Result<rustls::ClientConfig, TlsConfigError> {
+    let provider = provider();
+    let verifier = Arc::new(NoiseAuthenticatedServer(HandshakeSignatures(
+        provider.signature_verification_algorithms,
+    )));
+    client_with(provider, verifier, identity, &[b"http/1.1"])
+}
+
+fn client_with(
+    provider: Arc<CryptoProvider>,
+    verifier: Arc<dyn ServerCertVerifier>,
+    identity: &Identity,
+    alpn: &[&[u8]],
+) -> Result<rustls::ClientConfig, TlsConfigError> {
     let (certificates, key) = identity.ders()?;
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -138,7 +155,7 @@ pub fn client_config(
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(certificates, key)
         .map_err(TlsConfigError::LoadIdentity)?;
-    config.alpn_protocols = ALPN.iter().map(|protocol| protocol.to_vec()).collect();
+    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
     Ok(config)
 }
 
@@ -229,6 +246,44 @@ impl ServerCertVerifier for PinnedServer {
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.signatures.schemes()
+    }
+}
+
+#[derive(Debug)]
+struct NoiseAuthenticatedServer(HandshakeSignatures);
+
+impl ServerCertVerifier for NoiseAuthenticatedServer {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.tls12(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.tls13(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.schemes()
     }
 }
 

@@ -360,7 +360,7 @@ fn turning_the_relay_off_disconnects_relayed_forges_until_it_is_turned_back_on()
         test_support::editor::forge::empty_state(),
         axum::Router::new(),
     );
-    assert!(stubbed.core.machine_uses_relay(&stubbed.host.0));
+    assert!(stubbed.core.host(&stubbed.host).is_some());
 
     stubbed.core.account_mut().set_relay_enabled(false);
     stubbed.settle("the relayed Forge to disconnect", |core, host| {

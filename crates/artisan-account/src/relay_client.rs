@@ -23,7 +23,8 @@ use crate::ids::is_valid_id;
 use crate::{
     AuthenticateFrame, ChannelCtx, ChannelId, CoreSessionClient, Frame, FrameError, FrameKind,
     HelloFrame, MachineKeyError, MachineKeypair, NoiseChannel, NoiseError, PROTOCOL_VERSION,
-    RelayErrorCode, ServerFrame, SessionToken, network::NetworkError, sign_relay_admission,
+    RelayErrorCode, RelayHop, ServerFrame, SessionToken, network::NetworkError,
+    sign_relay_admission,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -235,6 +236,7 @@ pub struct RelayDialContext {
 pub struct RelayClient {
     route: Arc<Route>,
     unary: Arc<tokio::sync::Mutex<Option<Conn>>>,
+    hop: RelayHop,
     cancel: CancellationToken,
     exchange_deadline: Duration,
 }
@@ -273,12 +275,19 @@ impl RelayClient {
             .open_with("unary", ticket, cnf_secret, &cancel)
             .await
             .map_err(ConnectRelayError::Open)?;
+        let hop = conn.hop;
         Ok(Self {
             route,
             unary: Arc::new(tokio::sync::Mutex::new(Some(conn))),
+            hop,
             cancel,
             exchange_deadline: EXCHANGE_DEADLINE,
         })
+    }
+
+    #[must_use]
+    pub const fn hop(&self) -> RelayHop {
+        self.hop
     }
 
     pub fn close_all(&self) {
@@ -547,7 +556,7 @@ impl Route {
         let channel = fresh_channel()?;
         let url = ws_url(&self.relay_base, &self.account, &self.machine)?;
         let mut socket = connect_socket(&url, parent.child_token()).await?;
-        admit(
+        let hop = admit(
             &mut socket,
             &self.account,
             &self.machine,
@@ -569,6 +578,7 @@ impl Route {
         };
         let mut conn = Conn {
             socket,
+            hop,
             channel,
             noise: NoiseChannel::initiator(&random()?, None, ctx).map_err(OpenFailure::Noise)?,
             pending: VecDeque::new(),
@@ -588,7 +598,7 @@ async fn admit(
     machine: &str,
     ticket: &str,
     cnf_secret: &[u8; 32],
-) -> Result<(), OpenFailure> {
+) -> Result<RelayHop, OpenFailure> {
     socket
         .send_json(&HelloFrame {
             v: PROTOCOL_VERSION,
@@ -606,7 +616,7 @@ async fn admit(
                     })
                     .map_err(OpenFailure::Socket)?;
             }
-            Inbound::Ready => return Ok(()),
+            Inbound::Ready { hop } => return Ok(hop),
             Inbound::Frame(frame) => {
                 return Err(OpenFailure::Admission {
                     channel: frame.channel,
@@ -619,6 +629,7 @@ async fn admit(
 #[derive(Debug)]
 struct Conn {
     socket: Socket,
+    hop: RelayHop,
     channel: ChannelId,
     noise: NoiseChannel,
     pending: VecDeque<Vec<u8>>,
@@ -744,7 +755,7 @@ impl Conn {
                 ..
             }) => Err(ExchangeError::StrayOpen { channel }),
             Inbound::Challenge { .. } => Err(ExchangeError::StrayControl { frame: "challenge" }),
-            Inbound::Ready => Err(ExchangeError::StrayControl { frame: "ready" }),
+            Inbound::Ready { .. } => Err(ExchangeError::StrayControl { frame: "ready" }),
         }
     }
 }
@@ -761,7 +772,7 @@ enum Outbound {
 #[derive(Debug)]
 enum Inbound {
     Challenge { nonce: String },
-    Ready,
+    Ready { hop: RelayHop },
     Frame(Frame),
 }
 
@@ -877,7 +888,7 @@ async fn run_pump(
                                 return Err(SocketError::Refused { code, message });
                             }
                             ServerFrame::Challenge { nonce } => Inbound::Challenge { nonce },
-                            ServerFrame::Ready { .. } => Inbound::Ready,
+                            ServerFrame::Ready { hop, .. } => Inbound::Ready { hop },
                         };
                         if frames.send(Ok(inbound)).is_err() {
                             return Ok(());
