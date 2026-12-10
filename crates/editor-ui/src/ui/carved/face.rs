@@ -432,7 +432,7 @@ impl Outline {
         })
     }
 
-    pub(crate) fn paths(
+    pub fn paths(
         self,
         bounds: Rect,
         mut trace: impl FnMut(f32) -> Option<Vec<PathCommand>>,
