@@ -857,14 +857,13 @@ fn thread_entries(
     let viewport_host = host_id.clone();
     let wheel_emit = emit;
     let fraction = sidebar.history_fraction;
-    let rail = Divider::guide(theme);
     Some(
         List::new()
             .items(items)
             .key(|(key, _, _, _)| key.clone())
             .row(move |(_, index, entry, lead)| {
                 let row = render(*index, entry, fraction);
-                thread_list_item(*lead, row, project_guide(entry, &rail))
+                thread_list_item(*lead, row)
             })
             .style(
                 Style::new()
@@ -912,33 +911,14 @@ fn thread_entries(
     )
 }
 
-fn project_guide(entry: &super::geometry::Entry, rail: &Style) -> Option<Style> {
-    use super::geometry::{Entry, ThreadLayout};
-
-    let Entry::Thread(_, layout @ ThreadLayout::Grouped) = entry else {
-        return None;
-    };
-    Some(
-        rail.clone()
-            .absolute_at(Some(layout.row().pad().x.px()), Some(0.0), None, Some(0.0)),
-    )
-}
-
-fn thread_list_item(lead: f32, row: Element, rail: Option<Style>) -> Element {
-    if lead <= 0.0 && rail.is_none() {
+fn thread_list_item(lead: f32, row: Element) -> Element {
+    if lead <= 0.0 {
         return row;
     }
     Container::column()
         .width(Length::Pct(100.0))
         .children((lead > 0.0).then(|| Container::new().height(lead).build().aria_hidden()))
         .child(row)
-        .children(rail.map(|style| {
-            Container::new()
-                .style(style.width(Length::Px(1.0)))
-                .build()
-                .exclude_from_hit_testing()
-                .aria_hidden()
-        }))
         .build()
 }
 
