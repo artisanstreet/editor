@@ -187,8 +187,8 @@ impl ComposerOwner {
                     .spaced(Space::S16)
                     .style(Style::new().align(AlignItems::CENTER))
                     .child(self.model(theme, &controller, host))
-                    .children(machine)
                     .children(project)
+                    .children(machine)
                     .build(),
             );
             let strip = if tab.is_some() {
