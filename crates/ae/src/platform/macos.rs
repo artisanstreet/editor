@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 const BUNDLE: &str = "Artisan Editor.app";
 const IDENTIFIER: &str = "com.artisanstreet.editor";
 const ICON_NAME: &str = "artisan-editor";
-const ICON: &[u8] = include_bytes!("../../../editor-assets/app/artisan-editor.ico");
+const ICON: &[u8] = include_bytes!("../../../editor-assets/app/macos/artisan-editor.icns");
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 #[derive(Debug, thiserror::Error)]
@@ -36,19 +36,11 @@ pub(crate) enum InstallBundleError {
         #[source]
         source: std::io::Error,
     },
-    #[error("write the Editor's icon source {}", path.display())]
-    IconSource {
+    #[error("write the Editor's icon {}", path.display())]
+    Icon {
         path: PathBuf,
         #[source]
         source: std::io::Error,
-    },
-    #[error("convert the Editor's icon for macOS")]
-    Icon(#[source] RunError),
-    #[error("remove the Editor's icon source {}", path.display())]
-    IconCleanup {
-        path: PathBuf,
-        #[source]
-        source: RemoveError,
     },
     #[error("register {} with Launch Services", bundle.display())]
     Register {
@@ -113,28 +105,9 @@ pub(crate) fn install_bundle() -> Result<(), InstallBundleError> {
         editor: editor.clone(),
         source,
     })?;
-    let source = resources.join(format!("{ICON_NAME}.ico"));
-    std::fs::write(&source, ICON).map_err(|error| InstallBundleError::IconSource {
-        path: source.clone(),
-        source: error,
-    })?;
     let icon = resources.join(format!("{ICON_NAME}.icns"));
-    sys::run(
-        "sips",
-        &[
-            "-s",
-            "format",
-            "icns",
-            &source.to_string_lossy(),
-            "--out",
-            &icon.to_string_lossy(),
-        ],
-    )
-    .map_err(InstallBundleError::Icon)?;
-    sys::remove(&source).map_err(|error| InstallBundleError::IconCleanup {
-        path: source.clone(),
-        source: error,
-    })?;
+    std::fs::write(&icon, ICON)
+        .map_err(|source| InstallBundleError::Icon { path: icon, source })?;
     sys::run(LSREGISTER, &["-f", &bundle.to_string_lossy()]).map_err(|source| {
         InstallBundleError::Register {
             bundle: bundle.clone(),
