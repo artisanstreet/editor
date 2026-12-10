@@ -1,13 +1,15 @@
 use crate::shell::layout::{self, TITLEBAR_HEIGHT};
 use crate::ui::kit::pane::split;
+#[cfg(not(target_os = "macos"))]
 use crate::ui::kit::{Caption, CaptionButton};
 use crate::ui::theme::ArtisanTheme;
 use aqua::prelude::{CaptionControl, CaptionRegion, DragRegions, ObservedWindowState};
+#[cfg(not(target_os = "macos"))]
+use aqua_ui::tree::ActivationSource;
 use aqua_ui::{
     AlignItems,
     element::{Canvas, Container, Element},
     style::{Length, Style},
-    tree::ActivationSource,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -50,7 +52,7 @@ impl Titlebar {
             .height(TITLEBAR_HEIGHT)
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
             .child(drag(DRAG))
-            .child(self.controls(theme, window))
+            .children(self.controls(theme, window))
             .build();
         self.measured(content, false, false, TITLEBAR_HEIGHT)
     }
@@ -99,7 +101,7 @@ impl Titlebar {
             .height(crate::frame::strip::bar_height(theme))
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
             .child(content)
-            .child(self.controls(theme, window));
+            .children(self.controls(theme, window));
         let has_meter = meter.is_some();
         if let Some(meter) = meter {
             root = root.child(
@@ -184,17 +186,34 @@ impl Titlebar {
             .build()
     }
 
-    fn controls(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Element {
-        let stroke = crate::measure::narrow(1.0 / window.scale_factor);
-        Container::row()
-            .height(Length::Pct(100.0))
-            .style(Style::new().flex_shrink(0.0))
-            .child(self.button(theme, CaptionControl::Minimize, window.maximized, stroke))
-            .child(self.button(theme, CaptionControl::Maximize, window.maximized, stroke))
-            .child(self.button(theme, CaptionControl::Close, window.maximized, stroke))
-            .build()
+    #[cfg(target_os = "macos")]
+    #[expect(
+        clippy::unused_self,
+        reason = "the other platforms draw their controls from the title bar's state"
+    )]
+    fn controls(&self, _theme: &ArtisanTheme, _window: &ObservedWindowState) -> Option<Element> {
+        None
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "macOS draws its own traffic lights, so its build has no controls to return"
+    )]
+    fn controls(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Option<Element> {
+        let stroke = crate::measure::narrow(1.0 / window.scale_factor);
+        Some(
+            Container::row()
+                .height(Length::Pct(100.0))
+                .style(Style::new().flex_shrink(0.0))
+                .child(self.button(theme, CaptionControl::Minimize, window.maximized, stroke))
+                .child(self.button(theme, CaptionControl::Maximize, window.maximized, stroke))
+                .child(self.button(theme, CaptionControl::Close, window.maximized, stroke))
+                .build(),
+        )
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn button(
         &self,
         theme: &ArtisanTheme,

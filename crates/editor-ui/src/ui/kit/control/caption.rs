@@ -1,5 +1,4 @@
 use super::focus_ring;
-use crate::ui::kit::hover::Hover;
 use crate::ui::kit::tokens::IconSize;
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{BackgroundPaint, Insets, Role};
@@ -12,6 +11,8 @@ use editor_assets::AssetId;
 pub const WIDTH: f32 = 46.0;
 const FRAME: f32 = 10.0;
 const PANE: f32 = 7.0;
+const CLOSE_RED: Oklch = Oklch::new(0.5361, 0.1912, 30.07);
+const CLOSE_INK: Oklch = Oklch::new(1.0, 0.0, 0.0);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Caption {
@@ -87,7 +88,7 @@ impl CaptionButton {
 
     fn ink(&self) -> Oklch {
         match (self.caption, self.lit) {
-            (Caption::Close, true) => self.theme.colors.red.contrast,
+            (Caption::Close, true) => CLOSE_INK,
             (_, true) => self.theme.colors.text,
             (_, false) => self.theme.colors.text_muted,
         }
@@ -97,7 +98,7 @@ impl CaptionButton {
         Style::new()
             .width(Length::Px(PANE))
             .height(Length::Px(PANE))
-            .hsla_border(insets, self.theme.colors.text.to_reference_paint(), false)
+            .hsla_border(insets, self.ink().to_reference_paint(), false)
     }
 
     fn glyph(&self) -> Element {
@@ -114,7 +115,7 @@ impl CaptionButton {
                 .height(FRAME)
                 .style(Style::new().hsla_border(
                     Insets::uniform(stroke),
-                    self.theme.colors.text.to_reference_paint(),
+                    self.ink().to_reference_paint(),
                     false,
                 ))
                 .build(),
@@ -152,20 +153,22 @@ impl CaptionButton {
         }
     }
 
-    fn hover(&self) -> Style {
-        match self.caption {
-            Caption::Close => Style::new().background_paint(BackgroundPaint::Solid(
-                self.theme.colors.red.solid.to_reference_paint(),
-            )),
-            Caption::Minimize | Caption::Maximize | Caption::Restore => {
-                Hover::Neutral.style(&self.theme)
-            }
-        }
+    fn fill(&self, pressed: bool) -> Style {
+        let dark = self.theme.colors.mode.is_dark();
+        let paint = match (self.caption, pressed, dark) {
+            (Caption::Close, false, _) => CLOSE_RED,
+            (Caption::Close, true, _) => CLOSE_RED.with_alpha(0.9),
+            (_, false, true) => self.theme.colors.text.with_alpha(0.06),
+            (_, true, true) | (_, false, false) => self.theme.colors.text.with_alpha(0.04),
+            (_, true, false) => self.theme.colors.text.with_alpha(0.025),
+        };
+        Style::new().background_paint(BackgroundPaint::Solid(paint.to_reference_paint()))
     }
 
     #[must_use]
     pub fn build(self) -> Element {
-        let hover = self.hover();
+        let hover = self.fill(false);
+        let pressed = self.fill(true);
         let mut button = Button::builder()
             .width(WIDTH)
             .height(Length::Pct(100.0))
@@ -187,6 +190,7 @@ impl CaptionButton {
             .tab_index(0)
             .keyboard_activation()
             .hover_style(hover)
+            .pressed_style(pressed)
             .focus_visible_style(focus_ring(&self.theme));
         match self.on_hover {
             Some(handler) => element.on_hover_change(handler),
