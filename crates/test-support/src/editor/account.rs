@@ -264,6 +264,7 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
         totp_enrolled: false,
         machines,
         latest_config_version: None,
+        country: None,
     };
     sessions().insert(
         account_id,
