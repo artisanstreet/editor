@@ -222,6 +222,7 @@ pub(crate) fn parse_usage(stdout: &[u8]) -> Result<Vec<UsageWindow>, serde_json:
                     used_percent: ((1.0 - bucket.remaining_fraction.unwrap_or(0.0)) * 100.0)
                         .clamp(0.0, 100.0),
                     resets_at: bucket.reset_time,
+                    forecast: None,
                 }
             })
         })

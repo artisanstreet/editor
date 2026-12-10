@@ -86,6 +86,7 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
                 scope: None,
                 used_percent: 40.0,
                 resets_at: None,
+                forecast: None,
             }]),
         }],
     };

@@ -102,6 +102,7 @@ fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
                 scope: None,
                 used_percent: 40.0,
                 resets_at: None,
+                forecast: None,
             }]),
         }],
     };

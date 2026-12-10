@@ -52,6 +52,7 @@ struct Inner {
     revision: AtomicU64,
     slots: [Slot; EngineId::ALL.len()],
     usage: crate::UsageCache,
+    forecaster: Option<Arc<crate::usage::Forecaster>>,
 }
 
 #[derive(Debug)]
@@ -238,6 +239,26 @@ fn loaded(layout: &Layout, engine: EngineId) -> (Event, Option<String>) {
     }
 }
 
+fn open_forecaster(layout: &Layout) -> Option<Arc<crate::usage::Forecaster>> {
+    let path = layout.usage_history();
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!(path = %parent.display(), %error, "creating the engines directory for usage history");
+        return None;
+    }
+    match crate::usage::Forecaster::open(&path) {
+        Ok(forecaster) => Some(Arc::new(forecaster)),
+        Err(error) => {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "usage forecasts are off"
+            );
+            None
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -272,6 +293,7 @@ impl Engines {
             .read_timeout(Duration::from_secs(60))
             .build()
             .expect("invariant: the engine catalog's HTTP client builds with the bundled TLS");
+        let forecaster = open_forecaster(&layout);
         Self {
             inner: Arc::new(Inner {
                 layout,
@@ -280,6 +302,7 @@ impl Engines {
                 revision: AtomicU64::new(1),
                 slots,
                 usage: crate::UsageCache::new(accounts::USAGE_TTL),
+                forecaster,
             }),
         }
     }

@@ -31,6 +31,32 @@ impl Engines {
     }
 
     pub async fn keep_usage_fresh(&self) {
+        let _backfills: Vec<tokio_util::task::AbortOnDropHandle<()>> = EngineId::ALL
+            .into_iter()
+            .filter(|engine| crate::usage::Forecaster::backfills(*engine))
+            .filter_map(|engine| {
+                let forecaster = self.inner.forecaster.clone()?;
+                let engines = self.clone();
+                Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+                    async move {
+                        let home = engines.home(engine);
+                        if let Err(error) = tokio::task::spawn_blocking(move || {
+                            forecaster.backfill(engine, &home);
+                        })
+                        .await
+                        {
+                            tracing::warn!(%engine, %error, "backfilling usage history");
+                        }
+                        let before = engines.inner.usage.cached(engine);
+                        engines.forecast_usage(engine).await;
+                        let after = engines.inner.usage.cached(engine);
+                        if after != before {
+                            engines.publish_usage(engine, after, true);
+                        }
+                    },
+                )))
+            })
+            .collect();
         let mut changes = self.subscribe();
         loop {
             let reading: Vec<EngineId> = EngineId::ALL
@@ -127,10 +153,36 @@ impl Engines {
         if after_sign_in != before_sign_in {
             self.publish_sign_in(engine, after_sign_in);
         }
+        self.forecast_usage(engine).await;
         let after_usage = self.inner.usage.cached(engine);
         let changed = after_usage != before_usage;
         self.publish_usage(engine, after_usage, changed);
         usage
+    }
+
+    async fn forecast_usage(&self, engine: EngineId) {
+        let (Some(forecaster), Some(limits)) = (
+            self.inner.forecaster.clone(),
+            self.inner.usage.cached(engine),
+        ) else {
+            return;
+        };
+        let home = self.home(engine);
+        let read_at = limits.read_at;
+        let forecasts = tokio::task::spawn_blocking(move || {
+            if crate::usage::Forecaster::backfills(engine) {
+                forecaster.try_backfill(engine, &home);
+            }
+            forecaster.forecast(engine, &limits, artisan_api::now())
+        })
+        .await;
+        match forecasts {
+            Ok(Ok(forecasts)) => self.inner.usage.set_forecasts(engine, read_at, forecasts),
+            Ok(Err(error)) => {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "forecasting usage");
+            }
+            Err(error) => tracing::warn!(%engine, %error, "forecasting usage"),
+        }
     }
 
     pub fn materialize(

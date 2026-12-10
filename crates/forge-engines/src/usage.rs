@@ -1,8 +1,12 @@
 mod antigravity;
+mod backfill;
+mod forecast;
+mod history;
 
 use crate::account::engine_command;
 use artisan_api::{
-    EngineId, SpendLine, Timestamp, UsageCadence, UsageLimits, UsageSpend, UsageWindow,
+    EngineId, SpendLine, Timestamp, UsageCadence, UsageForecast, UsageLimits, UsageSpend,
+    UsageWindow,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -150,8 +154,11 @@ impl UsageCache {
             }
             slot.reads.fetch_add(1, Ordering::Release);
             last.attempt = Some((Instant::now(), usage.is_none()));
-            if usage.is_some() {
-                last.good = usage;
+            if let Some(mut reading) = usage {
+                if let Some(previous) = &last.good {
+                    carry_forecasts(&previous.limits, &mut reading.limits);
+                }
+                last.good = Some(reading);
             }
         }
         slot.last()
@@ -180,12 +187,181 @@ impl UsageCache {
             .attempt = Some((Instant::now(), true));
     }
 
+    pub(crate) fn set_forecasts(
+        &self,
+        engine: EngineId,
+        read_at: Timestamp,
+        forecasts: Vec<Option<UsageForecast>>,
+    ) {
+        let slot = self
+            .slots
+            .get(&engine)
+            .expect("invariant: the usage cache has a slot for every engine");
+        let mut last = slot.last();
+        let Some(reading) = last
+            .good
+            .as_mut()
+            .filter(|good| good.limits.read_at == read_at)
+        else {
+            return;
+        };
+        for (window, forecast) in reading.limits.windows.iter_mut().zip(forecasts) {
+            window.forecast = forecast;
+        }
+    }
+
     pub(crate) fn invalidate(&self, engine: EngineId) {
         if let Some(slot) = self.slots.get(&engine) {
             let mut last = slot.last();
             slot.generation.fetch_add(1, Ordering::Release);
             *last = Last::default();
         }
+    }
+}
+
+fn carry_forecasts(previous: &UsageLimits, fresh: &mut UsageLimits) {
+    for window in &mut fresh.windows {
+        window.forecast = previous
+            .windows
+            .iter()
+            .find(|old| old.label == window.label)
+            .and_then(|old| old.forecast);
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Forecaster {
+    history: history::History,
+    scans: HashMap<EngineId, Mutex<Option<std::time::SystemTime>>>,
+}
+
+impl Forecaster {
+    pub(crate) fn open(path: &Path) -> Result<Self, history::OpenHistoryError> {
+        Ok(Self {
+            history: history::History::open(path)?,
+            scans: EngineId::ALL
+                .into_iter()
+                .map(|engine| (engine, Mutex::new(None)))
+                .collect(),
+        })
+    }
+
+    pub(crate) fn backfills(engine: EngineId) -> bool {
+        matches!(engine, EngineId::Claude | EngineId::Codex)
+    }
+
+    pub(crate) fn backfill(&self, engine: EngineId, home: &Path) {
+        let scan = self
+            .scans
+            .get(&engine)
+            .expect("invariant: the forecaster has a scan slot for every engine");
+        let last = scan.lock().unwrap_or_else(PoisonError::into_inner);
+        self.scan(engine, home, last);
+    }
+
+    pub(crate) fn try_backfill(&self, engine: EngineId, home: &Path) {
+        let scan = self
+            .scans
+            .get(&engine)
+            .expect("invariant: the forecaster has a scan slot for every engine");
+        match scan.try_lock() {
+            Ok(last) => self.scan(engine, home, last),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                self.scan(engine, home, poisoned.into_inner());
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+    }
+
+    fn scan(
+        &self,
+        engine: EngineId,
+        home: &Path,
+        mut last: std::sync::MutexGuard<'_, Option<std::time::SystemTime>>,
+    ) {
+        let started = std::time::SystemTime::now();
+        let changed_since = last.unwrap_or_else(|| {
+            started
+                - Duration::from_millis(
+                    u64::try_from(forecast::HISTORY_WEEKS * 168 * forecast::HOUR)
+                        .expect("invariant: the history horizon is positive"),
+                )
+        });
+        let mut unreadable = 0_usize;
+        let result = backfill::backfill(&self.history, engine, home, changed_since, &mut |error| {
+            unreadable += 1;
+            tracing::debug!(%engine, error = diagnostics::chain(&error), "skipped a log while backfilling usage");
+        });
+        match result {
+            Ok(done) => {
+                *last = Some(started);
+                if done.files > 0 {
+                    tracing::info!(%engine, files = done.files, turns = done.turns, unreadable, "backfilled usage history from engine logs");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "backfilling usage history");
+            }
+        }
+    }
+
+    pub(crate) fn forecast(
+        &self,
+        engine: EngineId,
+        limits: &UsageLimits,
+        now: Timestamp,
+    ) -> Result<Vec<Option<UsageForecast>>, history::HistoryError> {
+        let readings: Vec<history::KeyedReading> = limits
+            .windows
+            .iter()
+            .map(|window| history::KeyedReading {
+                key: history::WindowKey::of(window),
+                reading: forecast::Reading {
+                    at: limits.read_at,
+                    used_percent: window.used_percent,
+                    resets_at: window.resets_at,
+                },
+            })
+            .collect();
+        self.history.record_readings(engine, &readings)?;
+        self.history.prune(now)?;
+        let since = now - forecast::HISTORY_WEEKS * 168 * forecast::HOUR;
+        limits
+            .windows
+            .iter()
+            .map(|window| {
+                let (Some(resets_at), Some(span)) = (window.resets_at, span(window.cadence)) else {
+                    return Ok(None);
+                };
+                let readings =
+                    self.history
+                        .readings(engine, &history::WindowKey::of(window), since)?;
+                let scope = match engine {
+                    EngineId::Claude => window.scope.as_deref(),
+                    EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => None,
+                };
+                let activity = self.history.hourly_activity(engine, scope, since)?;
+                Ok(forecast::forecast(
+                    forecast::Window {
+                        used_percent: window.used_percent,
+                        resets_at,
+                        span,
+                    },
+                    &readings,
+                    &activity,
+                    now,
+                ))
+            })
+            .collect()
+    }
+}
+
+const fn span(cadence: UsageCadence) -> Option<i64> {
+    match cadence {
+        UsageCadence::Session => Some(5 * forecast::HOUR),
+        UsageCadence::Week => Some(168 * forecast::HOUR),
+        UsageCadence::Month => Some(720 * forecast::HOUR),
+        UsageCadence::Other => None,
     }
 }
 
@@ -266,6 +442,7 @@ fn parse_claude_usage(text: &str, now: Timestamp) -> Vec<UsageWindow> {
             scope,
             used_percent: percent.clamp(0.0, 100.0),
             resets_at: claude_reset(line, now),
+            forecast: None,
         });
     }
     windows
@@ -395,6 +572,7 @@ fn parse_codex_limits(result: &Value) -> Vec<UsageWindow> {
                 scope: name.map(str::to_owned),
                 used_percent: percent.clamp(0.0, 100.0),
                 resets_at: window["resetsAt"].as_i64().map(|seconds| seconds * 1_000),
+                forecast: None,
             });
         }
     }
@@ -582,6 +760,7 @@ fn parse_go_usage(body: &Value) -> Vec<UsageWindow> {
                 .as_str()
                 .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                 .map(|at| at.timestamp_millis()),
+            forecast: None,
         })
     })
     .collect()
