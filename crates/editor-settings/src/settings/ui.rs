@@ -125,7 +125,16 @@ pub(crate) fn column() -> Container {
 const PAGE_PAD_X: f32 = 36.0;
 const PAGE_WIDTH: f32 = 880.0 + 2.0 * PAGE_PAD_X;
 
-pub(crate) fn prompt_body(theme: &ArtisanTheme, above: Element, editor: Element) -> Element {
+pub const PROMPT_EDGE_TOP: &str = "global-prompt-edge-top";
+pub const PROMPT_EDGE_BOTTOM: &str = "global-prompt-edge-bottom";
+
+pub(crate) fn prompt_body(
+    theme: &ArtisanTheme,
+    above: Element,
+    editor: Element,
+    edges: &editor_ui::scroll_edge::ScrollEdges,
+) -> Element {
+    use editor_ui::scroll_edge::Edge;
     let carve = Carve::of(theme);
     Container::column()
         .width(Length::Pct(100.0))
@@ -148,6 +157,8 @@ pub(crate) fn prompt_body(theme: &ArtisanTheme, above: Element, editor: Element)
                 )
                 .clip(true)
                 .child(editor)
+                .child(edges.band(PROMPT_EDGE_TOP, Edge::Top, carve.well))
+                .child(edges.band(PROMPT_EDGE_BOTTOM, Edge::Bottom, carve.well))
                 .build(),
         )
         .build()

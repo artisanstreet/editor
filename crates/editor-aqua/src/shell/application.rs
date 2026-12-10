@@ -1227,7 +1227,10 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 workspace
                     .sidebar
                     .sync(&self.shell.core, self.shell.core.clock().timestamp());
-                refresh = causes.note(Cause::SidebarTick, true);
+                refresh |= causes.note(
+                    Cause::SidebarTick,
+                    !matches!(self.shell.core.screen(), crate::core::Screen::Settings(_)),
+                );
             }
             refresh |= causes.note(
                 Cause::LandingExpiry,
