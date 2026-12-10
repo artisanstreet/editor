@@ -6,6 +6,8 @@ mod action_failure;
 mod application;
 #[path = "shell/browser.rs"]
 mod browser;
+#[path = "shell/browser_history.rs"]
+mod browser_history;
 #[path = "shell/browser_paste.rs"]
 mod browser_paste;
 #[path = "shell/cache_banner.rs"]
