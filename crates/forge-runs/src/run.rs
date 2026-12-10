@@ -1480,7 +1480,7 @@ async fn apply(
                 *run = store.upsert_run(run.clone()).await?;
             }
             if let Some(title) = items.early_title.take()
-                && run.engine == EngineId::Codex
+                && forge_engines::capabilities(run.engine).early_title_on_session
             {
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);

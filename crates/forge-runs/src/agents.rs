@@ -129,16 +129,18 @@ fn resolve(
     };
     let catalog = model.as_deref().and_then(known);
     config.model = model;
-    let effort = if engine == EngineId::OpenCode {
-        if request.effort.is_some() {
-            warnings.push(
-                "OpenCode uses variant for reasoning; effort was ignored. Set variant instead."
-                    .to_owned(),
-            );
+    let effort = match forge_engines::capabilities(engine).reasoning {
+        forge_engines::ReasoningControl::Variant => {
+            if request.effort.is_some() {
+                warnings.push(format!(
+                    "{name} uses variant for reasoning; effort was ignored. Set variant instead."
+                ));
+            }
+            None
         }
-        None
-    } else {
-        request.effort.clone().or_else(|| parent.effort.clone())
+        forge_engines::ReasoningControl::Effort => {
+            request.effort.clone().or_else(|| parent.effort.clone())
+        }
     };
     config.effort = match (effort, catalog) {
         (Some(effort), Some(model))
@@ -895,7 +897,8 @@ impl Hub {
                 .and_then(|config| config.model.clone())
                 .or(model),
             effort: config.as_ref().and_then(|config| {
-                (config.engine != EngineId::OpenCode)
+                (forge_engines::capabilities(config.engine).reasoning
+                    == forge_engines::ReasoningControl::Effort)
                     .then(|| config.effort.clone())
                     .flatten()
             }),

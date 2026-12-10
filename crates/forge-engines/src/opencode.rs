@@ -22,6 +22,10 @@ mod form_tests;
 #[cfg(test)]
 #[path = "../tests/opencode/output.rs"]
 mod output_tests;
+mod resident;
+#[cfg(test)]
+#[path = "../tests/opencode/resident.rs"]
+mod resident_tests;
 mod side;
 #[cfg(test)]
 #[path = "../tests/opencode/unit.rs"]
@@ -48,6 +52,7 @@ use tokio::sync::mpsc;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const SETTLE_GRACE: Duration = Duration::from_secs(5);
 const SERVER_PREFIX: &str = "server-";
 const MAX_EVENT_BYTES: NonZeroUsize = NonZeroUsize::new(process::MAX_LINE_BYTES).unwrap();
 
@@ -284,19 +289,47 @@ impl Harness for OpenCodeHarness {
     }
 
     fn run(&self, turn: Turn, mut io: RunIo) -> BoxFuture<'static, Outcome> {
-        Box::pin(async move {
-            let (result, stderr) = run(&turn, &mut io).await;
-            match result {
-                Ok(outcome) => outcome,
-                Err(failure) => {
-                    {
-                        let error: &dyn std::error::Error = &failure;
-                        tracing::warn!(thread = %turn.thread_id, error, "OpenCode run failed");
-                    }
-                    Outcome::failed(format!("{}; {stderr}", diagnostics::chain(&failure)))
-                }
+        Box::pin(async move { run_outcome(&turn, &mut io, Opening::Prompt, SETTLE_GRACE).await })
+    }
+
+    fn resume(&self, turn: Turn, mut io: RunIo) -> BoxFuture<'static, Outcome> {
+        Box::pin(async move { run_outcome(&turn, &mut io, Opening::Woken, SETTLE_GRACE).await })
+    }
+
+    fn release(&self, thread: &ThreadId, lodging: crate::Lodging) {
+        resident::release(thread, lodging);
+    }
+
+    fn lodges(&self, thread: &ThreadId, lodging: crate::Lodging) -> bool {
+        resident::lodges(thread, lodging)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    Prompt,
+    Woken,
+}
+
+enum Driven {
+    Ended(Outcome),
+    Parked {
+        held: Box<resident::Held>,
+        lodging: crate::Lodging,
+    },
+}
+
+async fn run_outcome(turn: &Turn, io: &mut RunIo, opening: Opening, grace: Duration) -> Outcome {
+    let (result, stderr) = run(turn, io, opening, grace).await;
+    match result {
+        Ok(outcome) => outcome,
+        Err(failure) => {
+            {
+                let error: &dyn std::error::Error = &failure;
+                tracing::warn!(thread = %turn.thread_id, error, "OpenCode run failed");
             }
-        })
+            Outcome::failed(format!("{}; {stderr}", diagnostics::chain(&failure)))
+        }
     }
 }
 
@@ -356,24 +389,95 @@ async fn connect(server: &mut EngineProcess, password: String) -> Result<Api, Se
     Api::new(base, password)
 }
 
-async fn run(turn: &Turn, io: &mut RunIo) -> (Result<Outcome, RunError>, StderrWritten) {
-    let (mut server, password, _agents) = match prepare(turn).await {
-        Ok(prepared) => prepared,
-        Err(source) => return (Err(RunError::Server(source)), StderrWritten::default()),
-    };
-    let cancel = io.cancel.clone();
-    let result = async {
-        let api = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Ok(Outcome::Cancelled),
-            api = connect(&mut server, password) => api.map_err(RunError::Server)?,
-        };
-        drive(turn, io, &api, &mut server).await
+async fn adopt(turn: &Turn, io: &RunIo) -> Option<resident::Held> {
+    let mut held = resident::claim(&turn.thread_id).await?;
+    let same_session = turn
+        .session_id
+        .as_deref()
+        .is_none_or(|id| id == held.live.session);
+    if held.launched != resident::Launched::of(turn) || !same_session {
+        held.live
+            .server
+            .note("the thread's launch settings changed; the parked OpenCode session ends");
+        held.live.server.kill().await;
+        held.live.server.finish().await;
+        emit_all(io, std::mem::take(&mut held.heard)).await;
+        emit_all(io, held.live.decoder.finish()).await;
+        return None;
     }
-    .await;
-    server.kill().await;
-    server.finish().await;
-    (result, server.stderr())
+    emit_all(io, std::mem::take(&mut held.heard)).await;
+    Some(held)
+}
+
+async fn run(
+    turn: &Turn,
+    io: &mut RunIo,
+    opening: Opening,
+    grace: Duration,
+) -> (Result<Outcome, RunError>, StderrWritten) {
+    let adopted = adopt(turn, io).await;
+    if opening == Opening::Woken && adopted.is_none() {
+        return (
+            Ok(Outcome::failed(
+                "OpenCode's parked session ended before Artisan could pick up the turn it started",
+            )),
+            StderrWritten::default(),
+        );
+    }
+    let (live, fresh) = if let Some(held) = adopted {
+        (held.live, false)
+    } else {
+        let (mut server, password, agents) = match prepare(turn).await {
+            Ok(prepared) => prepared,
+            Err(source) => return (Err(RunError::Server(source)), StderrWritten::default()),
+        };
+        let cancel = io.cancel.clone();
+        let connected = async {
+            let api = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(None),
+                api = connect(&mut server, password) => api.map_err(RunError::Server)?,
+            };
+            let events = subscribe(&api).await.map_err(RunError::Subscribe)?;
+            let session = open_session(turn, &api).await?;
+            Ok(Some((api, events, session)))
+        }
+        .await;
+        match connected {
+            Ok(Some((api, events, session))) => {
+                let decoder = Decoder::new(Some(session.clone()));
+                (
+                    resident::Live {
+                        server,
+                        api,
+                        events,
+                        _agents: agents,
+                        session,
+                        decoder,
+                    },
+                    true,
+                )
+            }
+            Ok(None) => {
+                server.kill().await;
+                server.finish().await;
+                return (Ok(Outcome::Cancelled), server.stderr());
+            }
+            Err(error) => {
+                server.kill().await;
+                server.finish().await;
+                return (Err(error), server.stderr());
+            }
+        }
+    };
+    match drive(turn, io, opening, fresh, live).await {
+        Ok(Driven::Parked { held, lodging }) => {
+            resident::park(turn.thread_id.clone(), lodging, *held, grace, &io.residency);
+            (Ok(Outcome::Done), StderrWritten::default())
+        }
+        Ok(Driven::Ended(outcome)) => (Ok(outcome), StderrWritten::default()),
+        Err(failure) => (Err(failure.error), failure.stderr),
+    }
 }
 
 async fn spawn(
@@ -410,79 +514,154 @@ async fn ready(server: &mut EngineProcess) -> Result<String, ServerError> {
     Err(ServerError::ExitedEarly)
 }
 
+enum Exchanged {
+    Ended(Outcome),
+    Parked(crate::Lodging),
+}
+
+struct DriveFailure {
+    error: RunError,
+    stderr: StderrWritten,
+}
+
 async fn drive(
     turn: &Turn,
     io: &mut RunIo,
-    api: &Api,
-    server: &mut EngineProcess,
-) -> Result<Outcome, RunError> {
-    let mut events = subscribe(api).await.map_err(RunError::Subscribe)?;
-    let session = open_session(turn, api).await?;
+    opening: Opening,
+    fresh: bool,
+    mut live: resident::Live,
+) -> Result<Driven, Box<DriveFailure>> {
     io.emit(EngineEvent::Session {
-        id: session.clone(),
+        id: live.session.clone(),
     })
     .await;
     let cancel = io.cancel.clone();
-    let mut decoder = Decoder::new(Some(session.clone()));
-    tokio::select! {
+    let exchanged = tokio::select! {
         biased;
-        () = cancel.cancelled() => {
-            api.post(&format!("/api/session/{session}/interrupt"), None)
-                .await
-                .map_err(|source| RunError::Interrupt { session: session.clone(), source: Box::new(source) })?;
-            emit_all(io, decoder.cancel()).await;
-            Ok(Outcome::Cancelled)
+        () = cancel.cancelled() => interrupt(io, &mut live).await,
+        result = exchange(turn, io, opening, fresh, &mut live) => result,
+    };
+    match exchanged {
+        Ok(Exchanged::Parked(lodging)) => Ok(Driven::Parked {
+            lodging,
+            held: Box::new(resident::Held {
+                live,
+                launched: resident::Launched::of(turn),
+                heard: Vec::new(),
+            }),
+        }),
+        Ok(Exchanged::Ended(outcome)) => {
+            live.server.kill().await;
+            live.server.finish().await;
+            Ok(Driven::Ended(outcome))
         }
-        result = async {
-            if let Some(commands) = commands(api).await {
-                io.emit(EngineEvent::Commands(commands)).await;
-            }
-            if let Err(failure) = goal::refresh(api, &session, &mut decoder, io, false).await {
-                let error: &dyn std::error::Error = &failure;
-                tracing::debug!(session, error, "OpenCode goal unavailable");
-            }
-            send_input(api, &session, &turn.input, &mut decoder, io).await?;
-            loop {
-                if let Some(follow_up) = decoder.take_after_compaction() {
-                    let failed = |source| RunError::Input {
-                        session: session.clone(),
-                        item: follow_up.id.clone(),
-                        source: Box::new(source),
-                    };
-                    let message = send_prompt(api, &session, &follow_up)
-                        .await
-                        .map_err(failed)?;
-                    emit_all(io, decoder.prompt_sent(&message, None)).await;
-                }
-                if decoder.idle() {
-                    match io.inbox.try_recv() {
-                        Ok(input) => {
-                            handle_input(api, &session, &mut decoder, io, input).await?;
-                            continue;
-                        }
-                        Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => break,
-                    }
-                }
-                tokio::select! {
-                    biased;
-                    Some(input) = io.inbox.recv() => handle_input(api, &session, &mut decoder, io, input).await?,
-                    event = events.recv() => match event {
-                        Some(data) => emit_all(io, decoder.feed(&data).map_err(RunError::Decode)?).await,
-                        None => return Err(RunError::StreamClosed),
-                    },
-                    line = server.next_line() => match line {
-                        Ok(Some(line)) => tracing::debug!(target: "engine_stdout", bytes = line.len(), "OpenCode wrote to stdout"),
-                        Ok(None) => return Err(RunError::Exited),
-                        Err(source) => return Err(RunError::Stdout(source)),
-                    },
-                }
-            }
-            Ok(decoder
-                .error
-                .take()
-                .map_or(Outcome::Done, |failure| Outcome::failed(failure.into_message())))
-        } => result,
+        Err(error) => {
+            live.server.kill().await;
+            live.server.finish().await;
+            Err(Box::new(DriveFailure {
+                error,
+                stderr: live.server.stderr(),
+            }))
+        }
     }
+}
+
+async fn interrupt(io: &RunIo, live: &mut resident::Live) -> Result<Exchanged, RunError> {
+    let session = &live.session;
+    live.api
+        .post(&format!("/api/session/{session}/interrupt"), None)
+        .await
+        .map_err(|source| RunError::Interrupt {
+            session: session.clone(),
+            source: Box::new(source),
+        })?;
+    emit_all(io, live.decoder.cancel()).await;
+    Ok(Exchanged::Ended(Outcome::Cancelled))
+}
+
+async fn exchange(
+    turn: &Turn,
+    io: &mut RunIo,
+    opening: Opening,
+    fresh: bool,
+    held: &mut resident::Live,
+) -> Result<Exchanged, RunError> {
+    let resident::Live {
+        server,
+        api,
+        events,
+        session,
+        decoder,
+        ..
+    } = held;
+    let session = &*session;
+    if fresh {
+        if let Some(commands) = commands(api).await {
+            io.emit(EngineEvent::Commands(commands)).await;
+        }
+        if let Err(failure) = goal::refresh(api, session, decoder, io, false).await {
+            let error: &dyn std::error::Error = &failure;
+            tracing::debug!(session, error, "OpenCode goal unavailable");
+        }
+    }
+    if opening == Opening::Prompt {
+        send_input(api, session, &turn.input, decoder, io).await?;
+    }
+    loop {
+        if let Some(follow_up) = decoder.take_after_compaction() {
+            let failed = |source| RunError::Input {
+                session: session.clone(),
+                item: follow_up.id.clone(),
+                source: Box::new(source),
+            };
+            let message = send_prompt(api, session, &follow_up)
+                .await
+                .map_err(failed)?;
+            emit_all(io, decoder.prompt_sent(&message, None)).await;
+        }
+        if decoder.idle() || decoder.should_park() {
+            match io.inbox.try_recv() {
+                Ok(input) => {
+                    handle_input(api, session, decoder, io, input).await?;
+                    continue;
+                }
+                Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
+                    return Ok(settle(io, decoder).await);
+                }
+            }
+        }
+        tokio::select! {
+            biased;
+            Some(input) = io.inbox.recv() => handle_input(api, session, decoder, io, input).await?,
+            event = events.recv() => match event {
+                Some(data) => emit_all(io, decoder.feed(&data).map_err(RunError::Decode)?).await,
+                None => return Err(RunError::StreamClosed),
+            },
+            line = server.next_line() => match line {
+                Ok(Some(line)) => tracing::debug!(target: "engine_stdout", bytes = line.len(), "OpenCode wrote to stdout"),
+                Ok(None) => return Err(RunError::Exited),
+                Err(source) => return Err(RunError::Stdout(source)),
+            },
+        }
+    }
+}
+
+async fn settle(io: &RunIo, decoder: &mut Decoder) -> Exchanged {
+    if decoder.idle() {
+        return Exchanged::Ended(decoder.error.take().map_or(Outcome::Done, |failure| {
+            Outcome::failed(failure.into_message())
+        }));
+    }
+    if let Some(clear) = decoder.clear_background_wait() {
+        io.emit(clear).await;
+    }
+    let lodging = crate::Lodging::next();
+    io.emit(EngineEvent::Parked {
+        live: decoder.live_keys(),
+        lodging,
+    })
+    .await;
+    Exchanged::Parked(lodging)
 }
 
 async fn open_session(turn: &Turn, api: &Api) -> Result<String, RunError> {
@@ -540,7 +719,22 @@ async fn handle_input(
     input: Input,
 ) -> Result<(), RunError> {
     match input {
-        Input::Steer(input) | Input::InterruptSteer(input) => {
+        Input::Steer(input) => {
+            send_input(api, session, &input, decoder, io).await?;
+        }
+        Input::InterruptSteer(input) => {
+            if decoder.turn_open()
+                && let Err(source) = api
+                    .post(&format!("/api/session/{session}/interrupt"), None)
+                    .await
+            {
+                let error: &dyn std::error::Error = &source;
+                tracing::warn!(
+                    session,
+                    error,
+                    "couldn't interrupt OpenCode before steering"
+                );
+            }
             send_input(api, session, &input, decoder, io).await?;
         }
         Input::ClearGoal => {

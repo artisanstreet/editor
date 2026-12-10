@@ -254,11 +254,39 @@ impl Decoder {
         }
     }
 
-    fn has_background_work(&self) -> bool {
+    pub(super) fn has_background_work(&self) -> bool {
         !self.shells.is_empty() || !self.subagents.is_empty()
     }
 
-    pub(super) fn idle(&self) -> bool {
+    pub(super) const fn turn_open(&self) -> bool {
+        self.turn_open
+    }
+
+    pub(super) fn background_summary(&self) -> String {
+        format!(
+            "{} background shell(s), {} subagent(s)",
+            self.shells.len(),
+            self.subagents.len()
+        )
+    }
+
+    pub(super) fn live_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|(_, tool)| !tool.status.is_terminal())
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    pub(super) fn clear_background_wait(&mut self) -> Option<EngineEvent> {
+        std::mem::take(&mut self.waiting_on_background)
+            .then(|| EngineEvent::background_wait(artisan_api::EngineId::OpenCode, false))
+    }
+
+    fn turn_settled(&self) -> bool {
         !self.turn_open
             && self.root_compaction == RootCompaction::Idle
             && (self.after_compaction.is_empty() || self.error.is_some() || self.cancelled)
@@ -270,11 +298,23 @@ impl Decoder {
                     .as_ref()
                     .and_then(|root| self.goals.get(root))
                     .is_some_and(|goal| matches!(goal.status, GoalStatus::Active)))
-            && (!self.has_background_work() || self.error.is_some() || self.cancelled)
             && self
                 .admitted
                 .iter()
                 .all(|message| self.delivered.contains(message))
+    }
+
+    pub(super) fn idle(&self) -> bool {
+        self.turn_settled()
+            && (!self.has_background_work() || self.error.is_some() || self.cancelled)
+    }
+
+    pub(super) fn should_park(&self) -> bool {
+        self.turn_settled()
+            && !self.shells.is_empty()
+            && self.subagents.is_empty()
+            && self.error.is_none()
+            && !self.cancelled
     }
 
     pub(super) fn queue_after_compaction(&mut self, input: crate::UserInput) {
@@ -372,6 +412,10 @@ impl Decoder {
 
     pub(super) fn cancel(&mut self) -> Vec<EngineEvent> {
         self.cancelled = true;
+        self.finish()
+    }
+
+    pub(super) fn finish(&mut self) -> Vec<EngineEvent> {
         if std::mem::replace(&mut self.root_compaction, RootCompaction::Idle)
             == RootCompaction::Running
             && let Some(root) = &self.root
