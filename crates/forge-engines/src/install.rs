@@ -227,6 +227,10 @@ impl Layout {
         self.engine_dir(engine).join("home")
     }
 
+    pub(crate) fn usage_history(&self) -> PathBuf {
+        self.root.join("usage-history.sqlite3")
+    }
+
     pub(crate) fn current(&self, engine: EngineId) -> Result<Option<String>, ReadPointerError> {
         read_pointer(&self.engine_dir(engine).join("current"))
     }

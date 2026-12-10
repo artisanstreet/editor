@@ -2939,6 +2939,7 @@ dependencies = [
  "process-wrap",
  "pulldown-cmark",
  "reqwest",
+ "rusqlite",
  "rustix",
  "semver",
  "serde",

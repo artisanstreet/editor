@@ -43,6 +43,7 @@ fn a_used_up_plan_waits_for_its_last_exhausted_window() {
         scope: None,
         used_percent,
         resets_at: Some(resets_at),
+        forecast: None,
     };
     let limits = UsageLimits {
         windows: vec![

@@ -30,6 +30,7 @@ fn an_engine_with_only_spend_shows_its_longest_period_and_one_with_limits_keeps_
             scope: Some("Claude and GPT models".into()),
             used_percent: 40.0,
             resets_at: None,
+            forecast: None,
         }],
         spend: Some(Box::new(spend())),
         read_at: 0,
@@ -87,6 +88,7 @@ fn window(cadence: UsageCadence, scope: Option<&str>, used_percent: f64) -> Usag
         scope: scope.map(str::to_owned),
         used_percent,
         resets_at: None,
+        forecast: None,
     }
 }
 
