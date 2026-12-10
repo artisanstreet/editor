@@ -483,6 +483,19 @@ async fn reconcile_startup(hub: &Hub) -> Result<(), StartError> {
     hub.ensure_scratch_project()
         .await
         .map_err(|error| StartError::ScratchProject(Box::new(error)))?;
+    match hub.import_claude_memories().await {
+        Ok(forge_runs::Imported::AlreadyDone) => {}
+        Ok(forge_runs::Imported::Done {
+            saved,
+            known,
+            unreadable,
+        }) => {
+            tracing::info!(saved, known, unreadable, "imported Claude's memories");
+        }
+        Err(error) => {
+            tracing::warn!(error = %diagnostics::chain(&error), "couldn't import Claude's memories; trying again at the next start");
+        }
+    }
     Ok(())
 }
 

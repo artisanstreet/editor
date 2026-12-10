@@ -54,7 +54,7 @@ impl MemoryKind {
     }
 
     #[must_use]
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)
     }
 
@@ -181,6 +181,12 @@ pub enum Remembered {
     Replaced,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Existing {
+    Replace,
+    Keep,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RememberFailure {
     #[error("this scope already holds {limit} memories; forget one first")]
@@ -206,10 +212,35 @@ fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
 
 impl Store {
     pub async fn remember(&self, memory: NewMemory) -> Result<Remembered, RememberError> {
+        Ok(self
+            .save_memory(memory, Existing::Replace)
+            .await?
+            .expect("invariant: saving with Existing::Replace never keeps the old memory"))
+    }
+
+    pub async fn remember_unless_known(&self, memory: NewMemory) -> Result<bool, RememberError> {
+        Ok(self.save_memory(memory, Existing::Keep).await?.is_some())
+    }
+
+    async fn save_memory(
+        &self,
+        memory: NewMemory,
+        existing: Existing,
+    ) -> Result<Option<Remembered>, RememberError> {
         let name = memory.0.name.clone();
         self.write(move |tx| {
             let NewMemory(entry, body) = memory;
             let project = entry.scope.project().map(str::to_owned);
+            if existing == Existing::Keep {
+                let known: bool = tx
+                    .prepare_cached(include_str!("sql/memories/exists.sql"))
+                    .at("memories/exists.sql")?
+                    .query_row(params![project, entry.name.as_str()], |row| row.get(0))
+                    .at("memories/exists.sql")?;
+                if known {
+                    return Ok(None);
+                }
+            }
             let replaced = tx
                 .prepare_cached(include_str!("sql/memories/forget.sql"))
                 .at("memories/forget.sql")?
@@ -240,11 +271,11 @@ impl Store {
                     now,
                 ])
                 .at("memories/save.sql")?;
-            Ok(if replaced {
+            Ok(Some(if replaced {
                 Remembered::Replaced
             } else {
                 Remembered::Saved
-            })
+            }))
         })
         .await
         .map_err(|cause| RememberError {
