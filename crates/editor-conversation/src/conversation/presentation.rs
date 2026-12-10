@@ -334,23 +334,40 @@ impl ScopedCodeAction {
         core: &Core,
         owners: &MarkdownOwners,
     ) -> Option<CodeAction> {
+        match self.action {
+            CodeAction::Copy(_) => Some(self.action),
+            CodeAction::Reference(_) => self
+                .renders_current_body(conversation, core, owners)
+                .then_some(self.action),
+        }
+    }
+
+    fn renders_current_body(
+        &self,
+        conversation: &Conversation,
+        core: &Core,
+        owners: &MarkdownOwners,
+    ) -> bool {
         if !self.scope.current(conversation, core) {
-            return None;
+            return false;
         }
-        if let Some((owner, proof)) = self.stored {
-            let owner = owner.upgrade()?;
-            let item = conversation.view.as_ref()?.item(&self.key.item)?;
-            let valid = conversation
-                .rows
-                .iter()
-                .any(|(row, _)| proof.accepts_row(&owner.borrow(), &self.scope, row, item));
-            return valid.then_some(self.action);
+        if let Some((owner, proof)) = &self.stored {
+            let item = conversation
+                .view
+                .as_ref()
+                .and_then(|view| view.item(&self.key.item));
+            return owner.upgrade().zip(item).is_some_and(|(owner, item)| {
+                conversation
+                    .rows
+                    .iter()
+                    .any(|(row, _)| proof.accepts_row(&owner.borrow(), &self.scope, row, item))
+            });
         }
-        if owners.scope.as_ref() != Some(&self.scope) {
-            return None;
-        }
-        let body = owners.bodies.get(&self.key)?;
-        (body.id == self.id && body.revision == self.revision).then_some(self.action)
+        owners.scope.as_ref() == Some(&self.scope)
+            && owners
+                .bodies
+                .get(&self.key)
+                .is_some_and(|body| body.id == self.id && body.revision == self.revision)
     }
 }
 
