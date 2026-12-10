@@ -149,7 +149,9 @@ impl SessionError {
         match self {
             Self::State(error) => Some(error.fault()),
             Self::Refused(error) => Some(error.fault()),
-            Self::ProtocolChanged { .. } => Some(ForgeFault::Incompatible),
+            Self::ProtocolChanged { protocol } => Some(ForgeFault::Incompatible(
+                crate::core::client::Outdated::of(*protocol),
+            )),
             Self::Subscribe(error) => match &*error.failure {
                 artisan_account::relay_client::CallFailure::Refused(error) => {
                     Some(ForgeFault::of(&error.failure))

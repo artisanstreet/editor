@@ -16,6 +16,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 struct Session {
     profile: AccountProfile,
     clients: HashMap<String, ForgeClient>,
+    refused_dials: HashMap<String, u32>,
     sync: SyncReply,
 }
 
@@ -270,6 +271,7 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
         Session {
             profile: profile.clone(),
             clients: HashMap::new(),
+            refused_dials: HashMap::new(),
             sync: SyncReply::Answer,
         },
     );
@@ -306,6 +308,14 @@ pub(crate) fn add_machine(account_id: &str, entry: MachineEntry, client: ForgeCl
     session.profile.machines.push(entry);
 }
 
+pub fn refuse_relay_dials(account_id: &str, machine_id: &str, times: u32) {
+    sessions()
+        .get_mut(account_id)
+        .unwrap_or_else(|| panic!("invariant: account {account_id} was opened by the fixture"))
+        .refused_dials
+        .insert(machine_id.to_owned(), times);
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct StubRelay;
 
@@ -316,7 +326,18 @@ impl DialRelay for StubRelay {
         _core: CoreSessionClient,
         session: SessionToken,
     ) -> BoxFuture<'static, Result<ForgeClient, RelayClientError>> {
-        let client = sessions()
+        let mut sessions = sessions();
+        let known = sessions.get_mut(session.as_str());
+        if let Some(refused) =
+            known.and_then(|known| known.refused_dials.get_mut(request.machine_id()))
+            && *refused > 0
+        {
+            *refused -= 1;
+            return Box::pin(std::future::ready(Err(RelayClientError::Connect(
+                artisan_account::relay_client::ConnectRelayError::ForgeKeyLength { bytes: 0 },
+            ))));
+        }
+        let client = sessions
             .get(session.as_str())
             .and_then(|known| known.clients.get(request.machine_id()).cloned())
             .unwrap_or_else(|| {
@@ -353,6 +374,10 @@ where
     fn run(&self, args: Vec<String>) -> BoxFuture<'static, Result<String, AeError>> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         Box::pin(std::future::ready((self.0)(&args)))
+    }
+    fn detach(&self, args: Vec<String>) -> Result<(), AeError> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        (self.0)(&args).map(drop)
     }
 }
 

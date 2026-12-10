@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub trait RunAe: Send + Sync {
     fn run(&self, args: Vec<String>) -> BoxFuture<'static, Result<String, AeError>>;
+    fn detach(&self, args: Vec<String>) -> Result<(), AeError>;
 }
 
 #[derive(Clone)]
@@ -16,6 +17,9 @@ pub struct InstalledAe;
 impl RunAe for InstalledAe {
     fn run(&self, args: Vec<String>) -> BoxFuture<'static, Result<String, AeError>> {
         Box::pin(installed(args))
+    }
+    fn detach(&self, args: Vec<String>) -> Result<(), AeError> {
+        detach_installed(args)
     }
 }
 
@@ -51,6 +55,10 @@ impl Ae {
             .run(args.iter().map(|arg| (*arg).to_owned()).collect())
             .await
     }
+    pub(crate) fn detach(&self, args: &[&str]) -> Result<(), AeError> {
+        self.0
+            .detach(args.iter().map(|arg| (*arg).to_owned()).collect())
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -58,6 +66,41 @@ async fn installed(args: Vec<String>) -> Result<String, AeError> {
     Err(AeError::Browser {
         command: args.join(" "),
     })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn detach_installed(args: Vec<String>) -> Result<(), AeError> {
+    Err(AeError::Browser {
+        command: args.join(" "),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn detach_installed(args: Vec<String>) -> Result<(), AeError> {
+    let path = artisan_paths::App::Ae.binary().map_err(AeError::Locate)?;
+    let mut command = std::process::Command::new(&path);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    command
+        .spawn()
+        .map(drop)
+        .map_err(|source| AeError::Run { path, source })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

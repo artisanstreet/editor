@@ -25,6 +25,7 @@ use artisan_api::tls::Identity;
 use std::{
     collections::{HashMap, VecDeque},
     num::NonZeroUsize,
+    time::Duration,
 };
 
 #[derive(Clone, Debug)]
@@ -40,13 +41,28 @@ pub enum CoreEvent {
 }
 
 enum Dial {
-    Opening { _task: AbortOnDropHandle<()> },
-    Failed,
+    Opening {
+        failures: u32,
+        _task: AbortOnDropHandle<()>,
+    },
+    Waiting {
+        failures: u32,
+        _timer: AbortOnDropHandle<()>,
+    },
+    Refused,
 }
 struct Opened {
     id: HostId,
     generation: u64,
-    result: Result<(HostConfig, ForgeClient), DialError>,
+    outcome: DialOutcome,
+}
+enum DialOutcome {
+    Finished(Result<(HostConfig, ForgeClient), DialError>),
+    Due,
+}
+
+fn redial_delay(failures: u32) -> Duration {
+    Duration::from_secs(2 * 2_u64.saturating_pow(failures.min(5))).min(Duration::from_secs(60))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -81,12 +97,40 @@ pub enum DialError {
     },
 }
 
+impl DialError {
+    const fn retryable(&self) -> bool {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::NoIdentity { .. } | Self::Client { .. } => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Pair(_) => true,
+            Self::SignedOut { .. } => false,
+            Self::Relay { source, .. } => !matches!(**source, services::OpenRelayError::Off { .. }),
+            Self::Save { .. } => true,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("forget the pairing with {host}")]
 pub struct RemoveHostError {
     host: HostId,
     #[source]
     source: UpdateConfigError,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("forget the rejected pairing with {host} before pairing again")]
+pub struct PairAgainError {
+    host: HostId,
+    #[source]
+    source: Box<UpdateConfigError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairAgain {
+    Pairing,
+    NeedsInvitation,
 }
 
 pub(crate) enum Effect {
@@ -776,6 +820,33 @@ impl Core {
         self.events.push(CoreEvent::HostsChanged);
         Ok(())
     }
+    pub fn pair_again(&mut self, id: &HostId) -> Result<PairAgain, PairAgainError> {
+        let on_account = self
+            .account
+            .profile()
+            .is_some_and(|profile| access::live_machine(profile, &id.0).is_some());
+        if !on_account {
+            return Ok(PairAgain::NeedsInvitation);
+        }
+        if self.hosts_file.hosts.iter().any(|known| &known.id == id) {
+            self.hosts_file = self
+                .files
+                .update_hosts(|file| file.hosts.retain(|known| &known.id != id))
+                .map_err(|source| PairAgainError {
+                    host: id.clone(),
+                    source: Box::new(source),
+                })?;
+        }
+        self.relay_configs.remove(id);
+        self.mcp_sign_ins.end_host(id);
+        if let Some(host) = self.hosts.remove(id) {
+            host.close();
+        }
+        self.dials.remove(id);
+        self.dial(id);
+        self.events.push(CoreEvent::HostsChanged);
+        Ok(PairAgain::Pairing)
+    }
     pub fn mcp_sign_in(&self, host: &HostId, server: &str) -> Option<&McpSignIn> {
         let instance = self.host_any(host)?.instance();
         self.mcp_sign_ins.get(host, instance, server)
@@ -816,6 +887,27 @@ impl Core {
         }
     }
 
+    pub fn update_editor(&self) -> Result<(), crate::core::AeError> {
+        self.account.services().ae.detach(&["update", "--yes"])
+    }
+    pub fn reconnect_now(&mut self) {
+        self.hosts
+            .values()
+            .filter(|host| !host.is_live())
+            .for_each(HostData::retry_now);
+        let waiting: Vec<(HostId, u32)> = self
+            .dials
+            .iter()
+            .filter_map(|(id, dial)| match dial {
+                Dial::Waiting { failures, .. } => Some((id.clone(), *failures)),
+                Dial::Opening { .. } | Dial::Refused => None,
+            })
+            .collect();
+        for (id, failures) in waiting {
+            self.dials.remove(&id);
+            self.dial_after(&id, failures);
+        }
+    }
     pub fn connect_machine(&mut self, machine_id: &str) {
         let id = HostId(machine_id.to_owned());
         if let Some(host) = self.hosts.get(&id) {
@@ -826,6 +918,9 @@ impl Core {
         self.dial(&id);
     }
     fn dial(&mut self, id: &HostId) {
+        self.dial_after(id, 0);
+    }
+    fn dial_after(&mut self, id: &HostId, failures: u32) {
         if self.hosts.contains_key(id) || self.dials.contains_key(id) {
             return;
         }
@@ -856,7 +951,7 @@ impl Core {
                 .account
                 .pin_machine_key(&machine.id, &machine.public_key.x)
         {
-            self.dials.insert(id.clone(), Dial::Failed);
+            self.dials.insert(id.clone(), Dial::Refused);
             self.account.report(
                 "Refused to connect: this computer's key changed since you first connected.",
                 &error,
@@ -868,9 +963,7 @@ impl Core {
             self.dial_saved_direct(&config);
             return;
         }
-        let generation = self.dial_generations.entry(id.clone()).or_default();
-        *generation += 1;
-        let generation = *generation;
+        let generation = self.next_dial_generation(id);
         let id = id.clone();
         let task_id = id.clone();
         let sender = self.opened.sender();
@@ -903,13 +996,14 @@ impl Core {
                 .offer(Opened {
                     id: task_id,
                     generation,
-                    result,
+                    outcome: DialOutcome::Finished(result),
                 })
                 .await;
         });
         self.dials.insert(
             id,
             Dial::Opening {
+                failures,
                 _task: AbortOnDropHandle::new(task),
             },
         );
@@ -920,12 +1014,39 @@ impl Core {
         {
             return;
         }
-        let (config, client) = match opened.result {
+        let failures = match self.dials.get(&opened.id) {
+            Some(Dial::Opening { failures, .. } | Dial::Waiting { failures, .. }) => *failures,
+            Some(Dial::Refused) | None => 0,
+        };
+        let result = match opened.outcome {
+            DialOutcome::Due => {
+                if matches!(self.dials.get(&opened.id), Some(Dial::Waiting { .. })) {
+                    self.dials.remove(&opened.id);
+                    self.dial_after(&opened.id, failures);
+                }
+                return;
+            }
+            DialOutcome::Finished(result) => result,
+        };
+        let (config, client) = match result {
             Ok(opened) => opened,
             Err(error) => {
-                self.dials.insert(opened.id, Dial::Failed);
-                self.account
-                    .report("Couldn't connect to this Forge.", &error);
+                if failures == 0 {
+                    self.account
+                        .report("Couldn't connect to this Forge.", &error);
+                }
+                tracing::warn!(
+                    host = %opened.id,
+                    failures,
+                    error = %::diagnostics::chain(&error),
+                    "couldn't open the connection to Forge"
+                );
+                let dial = if error.retryable() {
+                    self.wait_to_redial(opened.id.clone(), opened.generation, failures)
+                } else {
+                    Dial::Refused
+                };
+                self.dials.insert(opened.id, dial);
                 return;
             }
         };
@@ -948,7 +1069,7 @@ impl Core {
                         error = %::diagnostics::chain(&error),
                         "couldn't save the pairing with this machine's Forge"
                     );
-                    self.dials.insert(opened.id, Dial::Failed);
+                    self.dials.insert(opened.id, Dial::Refused);
                     self.account.report(
                         "Couldn't save the pairing with this machine's Forge.",
                         &error,
@@ -983,7 +1104,7 @@ impl Core {
         match result {
             Ok(client) => self.attach_host(config, client),
             Err(error) => {
-                self.dials.insert(config.id.clone(), Dial::Failed);
+                self.dials.insert(config.id.clone(), Dial::Refused);
                 self.account
                     .report("Couldn't connect to this Forge.", &error);
             }
@@ -1032,6 +1153,31 @@ impl Core {
                 host = %refused.0.host,
                 "couldn't save the host's thread list: the snapshot writer has stopped"
             );
+        }
+    }
+    fn next_dial_generation(&mut self, id: &HostId) -> u64 {
+        let generation = self.dial_generations.entry(id.clone()).or_default();
+        *generation += 1;
+        *generation
+    }
+    fn wait_to_redial(&self, id: HostId, generation: u64, failures: u32) -> Dial {
+        let sender = self.opened.sender();
+        let delay = redial_delay(failures);
+        let timer = runtime().spawn(async move {
+            artisan_runtime::sleep(delay)
+                .await
+                .expect("invariant: Editor timers remain available");
+            sender
+                .offer(Opened {
+                    id,
+                    generation,
+                    outcome: DialOutcome::Due,
+                })
+                .await;
+        });
+        Dial::Waiting {
+            failures: failures.saturating_add(1),
+            _timer: AbortOnDropHandle::new(timer),
         }
     }
     fn paired_directly(&self, id: &HostId) -> bool {
@@ -1248,7 +1394,8 @@ impl Core {
                 Effect::Core(event) => receive(self, event),
                 Effect::Account(event) => {
                     if event == AccountEvent::Synced {
-                        self.dials.retain(|_, dial| !matches!(dial, Dial::Failed));
+                        self.dials
+                            .retain(|_, dial| matches!(dial, Dial::Opening { .. }));
                     }
                     self.reconcile();
                     receive(self, CoreEvent::Account(event));

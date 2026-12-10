@@ -13,20 +13,21 @@ pub(crate) const INTERFACE_LANGUAGE: &str = "en";
 pub(crate) const WINDOW_NAME: &str = "Artisan Editor";
 
 pub struct Shell {
-    pub titlebar: crate::shell::titlebar::Titlebar,
-    pub failures: crate::shell::action_failure::ActionFailureDialog,
+    pub(crate) titlebar: crate::shell::titlebar::Titlebar,
+    pub(crate) failures: crate::shell::action_failure::ActionFailureDialog,
     pub core: Core,
     pub entry: Entry,
     pub preferences: Preferences,
-    pub audio: editor_audio::Player,
-    pub audio_assets: crate::ui::media::audio::AudioAssets,
-    pub models: crate::ui::media::model::load::ModelAssets,
-    pub meshes_supported: std::rc::Rc<std::cell::Cell<Option<bool>>>,
-    pub meshes_changed: std::cell::Cell<bool>,
+    pub(crate) audio: editor_audio::Player,
+    pub(crate) audio_assets: crate::ui::media::audio::AudioAssets,
+    pub(crate) models: crate::ui::media::model::load::ModelAssets,
+    pub(crate) meshes_supported: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+    pub(crate) meshes_changed: std::cell::Cell<bool>,
     pub dialogs: crate::ui::dialogs::DialogRoutes,
-    pub live: crate::shell::live_throttle::LiveThrottle,
-    pub build: BuildInfo,
-    pub images: ImageAssets,
+    pub(crate) live: crate::shell::live_throttle::LiveThrottle,
+    pub(crate) build: BuildInfo,
+    images: ImageAssets,
+    window_active: bool,
 }
 
 impl std::fmt::Debug for Shell {
@@ -160,6 +161,7 @@ impl Shell {
                 live: crate::shell::live_throttle::LiveThrottle::default(),
                 build,
                 images,
+                window_active: false,
             },
             ShellUpdates {
                 notifications,
@@ -272,6 +274,10 @@ impl Shell {
             Cause::MediaAssets,
             self.audio_assets.drain() | self.models.drain() | self.meshes_changed.replace(false),
         );
+        if window_active && !self.window_active {
+            self.core.reconnect_now();
+        }
+        self.window_active = window_active;
         let mut preferences_changed = false;
         let (mut entry_effects, entry_changed) = self.entry.dispatch(&mut self.core);
         causes.note(Cause::EntryActions, entry_changed);

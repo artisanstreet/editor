@@ -1,15 +1,20 @@
-use crate::core::{ConnectionStatus, Core, Outage, Screen, SettingsPage};
+use crate::core::client::Outdated;
+use crate::core::host::ForgeUpdate;
+use crate::core::store::PairAgain;
+use crate::core::{
+    ConnectionStatus, Core, HostData, HostId, Outage, Problem, Screen, SettingsPage,
+};
 use crate::ui::chrome::glide::CubicBezier;
 use crate::ui::kit::hover::{Hover, live};
 use crate::ui::kit::surface::Surface;
-use crate::ui::kit::{HitArea, IconSize, Space, Spaced, TextRole};
+use crate::ui::kit::{Button, ButtonTone, HitArea, IconSize, Space, Spaced, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{LiveRegion, Role, Transform2D};
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use web_time::Instant;
@@ -43,6 +48,7 @@ pub const SCREEN: &str = "lost-screen";
 pub const WORDMARK: &str = "lost-wordmark";
 pub const GEAR: &str = "lost-settings";
 const READ_ONLY_NOTE: &str = "read-only-note";
+pub const FIX: &str = "lost-fix";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -237,6 +243,31 @@ pub struct LostScreen {
     phase: Option<Phase>,
     ever_live: bool,
     settings: Rc<Cell<bool>>,
+    fix: Rc<RefCell<Option<(HostId, Fix)>>>,
+    editor_update: EditorUpdate,
+    pairing: Option<Problem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    UpdateForge,
+    UpdateEditor,
+    PairAgain,
+}
+
+#[derive(Debug, Default)]
+pub enum EditorUpdate {
+    #[default]
+    Idle,
+    Started,
+    Failed(Problem),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Advice {
+    say: String,
+    why: String,
+    fix: Option<(Fix, String)>,
 }
 
 #[derive(Debug)]
@@ -269,10 +300,65 @@ impl LostScreen {
         self.phase.unwrap_or(Phase::Connected)
     }
 
-    pub fn dispatch(&self, core: &mut Core) {
+    pub fn dispatch(&mut self, core: &mut Core) {
         if self.settings.replace(false) {
             core.navigate(Screen::Settings(SettingsPage::General));
         }
+        let fix = self.fix.borrow_mut().take();
+        match fix {
+            Some((host, Fix::UpdateForge)) => {
+                if let Some(host) = core.host_mut(&host) {
+                    host.update_forge();
+                }
+            }
+            Some((_, Fix::UpdateEditor)) => self.update_editor(core),
+            Some((host, Fix::PairAgain)) => {
+                self.pairing = None;
+                match core.pair_again(&host) {
+                    Ok(PairAgain::Pairing) => {}
+                    Ok(PairAgain::NeedsInvitation) => {
+                        core.navigate(Screen::Settings(SettingsPage::Hosts));
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %host,
+                            error = %::diagnostics::chain(&error),
+                            "couldn't pair with Forge again"
+                        );
+                        self.pairing = Some(Problem::caused_by("Couldn't pair again.", &error));
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn update_editor(&mut self, core: &Core) {
+        self.editor_update = match core.update_editor() {
+            Ok(()) => EditorUpdate::Started,
+            Err(error) => {
+                tracing::warn!(
+                    error = %::diagnostics::chain(&error),
+                    "couldn't start updating the Editor"
+                );
+                EditorUpdate::Failed(Problem::caused_by("Couldn't start the update.", &error))
+            }
+        };
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn update_editor(&mut self, _core: &Core) {
+        let reloaded = web_sys::window()
+            .expect("invariant: the browser Editor runs in a window")
+            .location()
+            .reload();
+        self.editor_update = match reloaded {
+            Ok(()) => EditorUpdate::Started,
+            Err(error) => {
+                EditorUpdate::Failed(Problem::new(format!("Couldn't reload the page: {error:?}")))
+            }
+        };
     }
 
     #[must_use]
@@ -290,7 +376,12 @@ impl LostScreen {
         let phase = self.phase();
         let explained = phase.explained(cover.now, cover.reduced);
         let gear = phase.gear(cover.now, cover.reduced);
-        let (say, why) = words(core);
+        let stuck = stuck(core);
+        let advice = stuck.as_ref().map_or_else(
+            || plain(None),
+            |(host, outage)| advise(host, outage, &self.editor_update, self.pairing.as_ref()),
+        );
+        let Advice { say, why, fix } = advice;
         let message = Container::column()
             .style(
                 Style::new()
@@ -303,11 +394,25 @@ impl LostScreen {
                     )),
             )
             .child(line(cover.theme, &say, cover.theme.colors.text, Line::Say).aria_hidden())
-            .child(line(cover.theme, why, cover.theme.colors.text_muted, Line::Why).aria_hidden())
+            .child(line(cover.theme, &why, cover.theme.colors.text_muted, Line::Why).aria_hidden())
             .build()
             .role(Role::Text)
             .aria_label(format!("{say} {why}"))
             .aria_live(LiveRegion::Polite);
+        let fix = fix.zip(stuck).map(|((fix, label), (host, _))| {
+            let pressed = Rc::clone(&self.fix);
+            let host = host.id.clone();
+            Button::text(FIX, *cover.theme, ButtonTone::Primary, label)
+                .on_activate(move |_| *pressed.borrow_mut() = Some((host.clone(), fix)))
+                .build()
+                .debug_selector(FIX)
+        });
+        let message = Container::column()
+            .style(Style::new().align(AlignItems::CENTER))
+            .spaced(Space::S16)
+            .child(message)
+            .children(fix)
+            .build();
         let mut layer = Container::new()
             .style(
                 Style::new()
@@ -383,12 +488,84 @@ const RECONNECT: &str = "We'll reconnect as soon as it's back online.";
 const READ_ONLY: &str =
     "We'll reconnect as soon as it's back online. Until then this thread is read-only.";
 
-fn words(core: &Core) -> (String, &'static str) {
-    let outage = core
-        .active_host()
-        .and_then(crate::core::HostData::outage)
-        .or_else(|| core.hosts().find_map(|(_, host)| host.outage()));
-    explain(outage)
+fn stuck(core: &Core) -> Option<(&HostData, Outage)> {
+    fn outage(host: &HostData) -> Option<(&HostData, Outage)> {
+        host.outage().map(|outage| (host, outage))
+    }
+    core.active_host()
+        .and_then(outage)
+        .or_else(|| core.hosts().find_map(|(_, host)| outage(host)))
+}
+
+fn plain(outage: Option<&Outage>) -> Advice {
+    let (say, why) = explain(outage.cloned());
+    Advice {
+        say,
+        why: why.to_owned(),
+        fix: None,
+    }
+}
+
+#[must_use]
+fn advise(
+    host: &HostData,
+    outage: &Outage,
+    editor: &EditorUpdate,
+    pairing: Option<&Problem>,
+) -> Advice {
+    let name = &host.name;
+    let advice = |say: String, why: &str, fix: Option<(Fix, String)>| Advice {
+        say,
+        why: why.to_owned(),
+        fix,
+    };
+    match outage {
+        Outage::Unauthorized => advice(
+            format!("{name} doesn't recognise this Editor."),
+            pairing.map_or("Pair it again to reconnect.", |_| "Couldn't pair again."),
+            Some((Fix::PairAgain, "Pair again".to_owned())),
+        ),
+        Outage::Incompatible(Outdated::Editor) => match editor {
+            EditorUpdate::Idle => advice(
+                "This Editor is outdated.".to_owned(),
+                "Update it to reconnect.",
+                Some((Fix::UpdateEditor, "Update the Editor".to_owned())),
+            ),
+            EditorUpdate::Started => advice(
+                "The Editor is updating.".to_owned(),
+                "It opens again when the update is done.",
+                None,
+            ),
+            EditorUpdate::Failed(_) => advice(
+                "This Editor is outdated.".to_owned(),
+                "Couldn't start the update.",
+                Some((Fix::UpdateEditor, "Update the Editor".to_owned())),
+            ),
+        },
+        Outage::Incompatible(outdated @ (Outdated::Forge | Outdated::Unclear)) => {
+            let outdated = match outdated {
+                Outdated::Unclear => format!("{name} and the Editor are on different versions."),
+                Outdated::Forge | Outdated::Editor => format!("{name} is outdated."),
+            };
+            let ask = || Some((Fix::UpdateForge, format!("Ask {name} to update")));
+            match host.forge_update() {
+                ForgeUpdate::Idle => advice(outdated, "Update it to reconnect.", ask()),
+                ForgeUpdate::Asking(_) => advice(outdated, "Asking it to update.", None),
+                ForgeUpdate::Updating => advice(format!("{name} is updating."), RECONNECT, None),
+                ForgeUpdate::Unsupported => advice(
+                    outdated,
+                    "Run `ae update` on that computer to reconnect.",
+                    None,
+                ),
+                ForgeUpdate::Failed(_) => advice(outdated, "Couldn't ask it to update.", ask()),
+            }
+        }
+        Outage::WslHung { .. }
+        | Outage::WslStopped { .. }
+        | Outage::ForgeStopped { .. }
+        | Outage::ForgeStalled
+        | Outage::MachineOffline { .. } => plain(Some(outage)),
+    }
 }
 
 #[must_use]
@@ -408,7 +585,7 @@ fn explain(outage: Option<Outage>) -> (String, &'static str) {
             "Forge didn't recognise this Editor.".to_owned(),
             "Pair it again under Settings, Forges.",
         ),
-        Some(Outage::Incompatible) => (
+        Some(Outage::Incompatible(_)) => (
             "Forge and the Editor are on different versions.".to_owned(),
             "Update both to the same version to reconnect.",
         ),
@@ -488,10 +665,7 @@ pub(crate) fn shrink(workspace: Workspace, viewport: crate::shell::layout::Size)
 }
 
 #[must_use]
-pub(crate) fn read_only_note(
-    theme: &ArtisanTheme,
-    host: &crate::core::HostData,
-) -> Option<Element> {
+pub(crate) fn read_only_note(theme: &ArtisanTheme, host: &HostData) -> Option<Element> {
     let (say, _) = explain(Some(host.outage()?));
     Some(
         Surface::Inset

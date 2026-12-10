@@ -932,7 +932,7 @@ const fn unavailable(outage: &editor_core::Outage) -> &'static str {
         editor_core::Outage::Unauthorized => {
             "Forge didn't recognise this Editor. Pair it again under Forges to use this page."
         }
-        editor_core::Outage::Incompatible => {
+        editor_core::Outage::Incompatible(_) => {
             "Forge and the Editor are on different versions. Update both to use this page."
         }
         editor_core::Outage::WslHung { .. }
