@@ -21,7 +21,11 @@ enum FrameSize {
     Attachment,
     SentAttachment { width: f32 },
     Transcript { aspect: f32, width: f32 },
+    Message { aspect: f32 },
 }
+
+const MESSAGE_WIDTH: f32 = 240.0;
+const MESSAGE_HEIGHTS: (f32, f32) = (140.0, 320.0);
 
 type Activate = dyn Fn(ActionEvent);
 pub struct MediaFrame {
@@ -149,6 +153,23 @@ impl MediaFrame {
         }
     }
 
+    #[expect(
+        clippy::large_types_passed_by_value,
+        reason = "the media frame stores this theme copy and paints from it when built"
+    )]
+    pub fn message_image(theme: ArtisanTheme, aspect: f32, content: Element) -> Self {
+        Self {
+            size: FrameSize::Message {
+                aspect: if aspect.is_finite() && aspect > 0.0 {
+                    aspect
+                } else {
+                    1.0
+                },
+            },
+            ..Self::new(theme, 1.0, MESSAGE_WIDTH, content)
+        }
+    }
+
     pub fn image_content(image: ImageHandle) -> Element {
         let background = Container::new()
             .style(
@@ -254,8 +275,8 @@ impl MediaFrame {
             .exclude_from_hit_testing()
     }
 
-    pub fn build(self) -> Element {
-        let (width, height, surface, outlined) = match self.size {
+    const fn dimensions(&self) -> (f32, f32, Surface, bool) {
+        match self.size {
             FrameSize::Aspect { aspect, width } => (width, width / aspect, FRAME, false),
             FrameSize::Attachment => (72.0, 72.0, THUMB, true),
             FrameSize::SentAttachment { width } => (width, width, THUMB, true),
@@ -263,12 +284,31 @@ impl MediaFrame {
                 let width = width.min(576.0);
                 (width, (width / aspect).min(480.0), FRAME, false)
             }
-        };
+            FrameSize::Message { aspect } => (
+                MESSAGE_WIDTH,
+                (MESSAGE_WIDTH / aspect).clamp(MESSAGE_HEIGHTS.0, MESSAGE_HEIGHTS.1),
+                FRAME,
+                false,
+            ),
+        }
+    }
+
+    pub fn build(self) -> Element {
+        let (width, height, surface, outlined) = self.dimensions();
         let mut style = Style::new()
             .width(Length::Px(width))
-            .height(Length::Px(height))
-            .radius(Length::Px(surface.radius_px()))
-            .shadows(surface.elevation().shadows(&self.theme));
+            .height(Length::Px(height));
+        style = match self.size {
+            FrameSize::Message { .. } => style
+                .flex_shrink(0.0)
+                .clip_path(super::chat_bubble::message_clip(width, height)),
+            FrameSize::Aspect { .. }
+            | FrameSize::Attachment
+            | FrameSize::SentAttachment { .. }
+            | FrameSize::Transcript { .. } => style
+                .radius(Length::Px(surface.radius_px()))
+                .shadows(surface.elevation().shadows(&self.theme)),
+        };
         if outlined {
             style = style
                 .flex_shrink(0.0)
@@ -278,7 +318,9 @@ impl MediaFrame {
                 ));
         }
         let mut children = vec![self.content];
-        if matches!(self.size, FrameSize::SentAttachment { .. }) {
+        if matches!(self.size, FrameSize::Message { .. }) {
+            children.push(super::chat_bubble::message_rim(&self.theme));
+        } else if matches!(self.size, FrameSize::SentAttachment { .. }) {
             let rim = if self.error {
                 self.theme.colors.destructive
             } else {

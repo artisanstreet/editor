@@ -699,6 +699,14 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
         id == &user_id && *seq == 2 && matches!(action, editor_aqua::conversation::view::factory::BlobAction::Load { hash, retry: false } if hash.0 == "user-image")
     }));
     assert!(
+        empty_app
+            .tree_mut()
+            .emit_scene()
+            .iter()
+            .any(|(_, item)| matches!(item, aqua_core::DisplayItem::PushPathClip { .. })),
+        "an image sent on its own is cut into the message bubble"
+    );
+    assert!(
         markdown
             .borrow()
             .accepts_projected(&scope, &proof, user_text)

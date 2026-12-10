@@ -646,7 +646,12 @@ impl RowFactory {
             if width.is_nan() || width <= 0.0 {
                 return Err(RealizeRowError::Unmeasured);
             }
-            let image = self.blob_frame(row_owner, item, blob, None, width);
+            let image = self.blob_frame(
+                row_owner,
+                item,
+                blob,
+                super::blobs::Placement::Transcript { width },
+            );
             Some(
                 aqua_ui::element::Container::column()
                     .spaced(Space::S6)
