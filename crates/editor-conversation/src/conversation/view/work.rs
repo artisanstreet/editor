@@ -88,7 +88,7 @@ pub(crate) fn header(
         return None;
     }
     let summary = summary?;
-    let controlled = !summary.live() && run.is_some() && has_work;
+    let controlled = (summary.phase.answered() || !summary.live()) && run.is_some() && has_work;
     let mut near = Container::row()
         .spaced(Space::S4)
         .style(

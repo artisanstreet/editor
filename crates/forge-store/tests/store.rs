@@ -2119,6 +2119,7 @@ async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks
                 due_at: now() + 60_000,
             }),
             note: None,
+            background_work: false,
         })
         .await
         .unwrap();

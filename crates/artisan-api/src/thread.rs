@@ -46,6 +46,8 @@ pub struct Thread {
     pub spawned_by: Option<crate::ItemId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_until: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_work: bool,
 }
 
 impl Thread {

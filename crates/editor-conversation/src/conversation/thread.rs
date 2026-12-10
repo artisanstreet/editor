@@ -109,6 +109,7 @@ pub struct ThreadView {
     pub(crate) work_open: Shared<HashMap<RunId, bool>>,
     pub runs: Shared<HashMap<RunId, Run>>,
     streamed_while_loading: Shared<HashSet<ItemId>>,
+    pub(crate) background_work: bool,
 }
 
 impl ThreadView {
@@ -128,6 +129,7 @@ impl ThreadView {
             work_open: Shared::default(),
             runs: Shared::default(),
             streamed_while_loading: Shared::default(),
+            background_work: false,
         };
         let effects = view.handle(&Input::Open);
         (view, effects)
@@ -261,6 +263,10 @@ impl ThreadView {
             + self.answers.capacity() * size_of::<(ItemId, ItemAnswer)>()
             + self.work_open.capacity() * size_of::<(RunId, bool)>()
             + self.runs.capacity() * size_of::<(RunId, Run)>()
+    }
+
+    pub(crate) fn set_background_work(&mut self, running: bool) {
+        self.background_work = running;
     }
 
     pub(crate) fn remember_run(&mut self, run: Run) {

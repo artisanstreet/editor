@@ -55,6 +55,7 @@ fn settlement(run: &RunId, outcome: RunOutcome) -> Box<Settlement> {
             due_at: 60,
         }),
         note: None,
+        background_work: false,
     })
 }
 

@@ -156,6 +156,7 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     };
     let run = Run {
         config: None,
@@ -325,6 +326,7 @@ mod withdrawal {
             parent_thread_id: None,
             spawned_by: None,
             parked_until: None,
+            background_work: false,
         }
     }
 

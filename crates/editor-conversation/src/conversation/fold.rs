@@ -2,8 +2,8 @@ use super::activity;
 use super::phase::{self, Phase};
 use super::thread::ThreadView;
 use artisan_api::{
-    Item, ItemId, ItemKind, LiveTarget, NoticeKind, Phase as TextPhase, Run, RunId, RunOutcome,
-    Seq, Status, Timestamp,
+    Item, ItemId, ItemKind, LiveTarget, NoticeKind, Phase as TextPhase, Run, RunId, Seq, Status,
+    Timestamp,
 };
 use editor_ui::text::slice::slice;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1063,7 +1063,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
         }
     } else if view.window().gap.is_some() {
         rows.push(Row::Gap);
-    } else if let Some(run) = latest.filter(|run| run.status().is_live()) {
+    } else if let Some(run) = latest.filter(|run| still_running(view, run)) {
         rows.push(Row::Status(run.id.clone()));
     }
     if scope.is_none() {
@@ -1208,7 +1208,7 @@ fn head_every_run(
             }));
         }
     }
-    if let Some(run) = latest.filter(|run| run.status().is_live()) {
+    if let Some(run) = latest.filter(|run| still_running(view, run)) {
         let id = turns.of(&run.id);
         if !first_work.contains_key(&id) && !inserted.contains(&id) {
             let status = headed_rows
@@ -1560,14 +1560,20 @@ fn summaries(
                         run.ended_at(),
                     )
                 });
+            let phase =
+                if matches!(phase, Phase::Settled(_)) && parked_with_work(view, run_id, latest) {
+                    Phase::Background
+                } else {
+                    phase
+                };
             let live = !matches!(phase, Phase::Unknown | Phase::Settled(_));
-            let open = if live {
+            let open = if live && !phase.answered() {
                 true
             } else {
                 view.work_open
                     .get(run_id)
                     .copied()
-                    .unwrap_or_else(|| phase != Phase::Settled(RunOutcome::Done))
+                    .unwrap_or_else(|| !phase.answered())
             };
             (
                 run_id.clone(),
@@ -1613,16 +1619,14 @@ fn summaries(
             &summaries[&members[members.len() - 1]],
         );
         let live = last.live();
-        let any_done = members
-            .iter()
-            .any(|run| summaries[run].phase == Phase::Settled(RunOutcome::Done));
+        let any_done = members.iter().any(|run| summaries[run].phase.answered());
         let open = if live && !any_done {
             true
         } else {
             view.work_open
                 .get(&root)
                 .copied()
-                .unwrap_or_else(|| !any_done && last.phase != Phase::Settled(RunOutcome::Done))
+                .unwrap_or_else(|| !any_done && !last.phase.answered())
         };
         let started_at = latest
             .filter(|run| run.id == root)
@@ -1645,6 +1649,14 @@ fn summaries(
         }
     }
     summaries
+}
+
+fn parked_with_work(view: &ThreadView, run: &RunId, latest: Option<&Run>) -> bool {
+    view.background_work && latest.is_some_and(|latest| latest.id == *run)
+}
+
+fn still_running(view: &ThreadView, run: &Run) -> bool {
+    run.status().is_live() || view.background_work
 }
 
 const PAD_TOP: f32 = 40.0;

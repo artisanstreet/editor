@@ -733,6 +733,7 @@ impl Conversation {
             && let Some(host) = core.host_if_instance(host, instance)
         {
             view.sync_local(host.local_messages(thread));
+            view.set_background_work(host.has_background_work(thread));
         }
         if let Some(view) = &mut self.view {
             view.prune_answers();

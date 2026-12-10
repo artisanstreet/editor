@@ -545,9 +545,17 @@ impl HostData {
     }
 
     pub fn is_working(&self, thread: &ThreadId) -> bool {
+        self.has_live_run(thread) || self.has_background_work(thread)
+    }
+    pub fn has_live_run(&self, thread: &ThreadId) -> bool {
         self.runs
             .get(thread)
             .is_some_and(|run| run.status().is_live())
+    }
+    pub fn has_background_work(&self, thread: &ThreadId) -> bool {
+        self.threads
+            .get(thread)
+            .is_some_and(|thread| thread.background_work)
     }
     pub fn can_continue(&self, thread: &ThreadId) -> bool {
         self.runs

@@ -189,6 +189,7 @@ fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     }
 }
 
