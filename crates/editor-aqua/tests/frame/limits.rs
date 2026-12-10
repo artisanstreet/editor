@@ -2,6 +2,36 @@ use artisan_api::{EngineId, UsageCadence, UsageLimits, UsageWindow};
 use editor_aqua::frame::limits::{Limit, Outlook, essentials, explanation, outlook};
 use editor_aqua::ui::hint_card::Phrase;
 
+#[test]
+fn account_quota_uses_one_relevant_subscription_window_per_engine() {
+    use editor_aqua::ui::chrome::limits::{Gauge, quick_view};
+    let claude = usage(vec![
+        window(UsageCadence::Session, None, 40.0),
+        window(UsageCadence::Week, Some("Fable"), 80.0),
+        window(UsageCadence::Week, None, 30.0),
+    ]);
+    let antigravity = usage(vec![
+        window(UsageCadence::Session, Some("Claude and GPT models"), 50.0),
+        window(UsageCadence::Week, Some("Gemini Models"), 23.0),
+    ]);
+    let opencode = usage(vec![window(UsageCadence::Month, None, 40.0)]);
+    let quotas = quick_view([
+        (EngineId::Antigravity, &antigravity),
+        (EngineId::OpenCode, &opencode),
+        (EngineId::Claude, &claude),
+    ]);
+    let shown = quotas
+        .iter()
+        .flat_map(|quota| match &quota.gauge {
+            Gauge::Meters(meters) => meters
+                .iter()
+                .map(|meter| (meter.label.as_str(), meter.used_percent)),
+            Gauge::Spend { .. } => panic!("account quick view included spend"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(shown, [("Weekly", 30.0), ("Gemini", 23.0)]);
+}
+
 fn window(cadence: UsageCadence, scope: Option<&str>, used_percent: f64) -> UsageWindow {
     UsageWindow {
         label: String::new(),
