@@ -161,7 +161,7 @@ pub(crate) fn record_schema() -> Value {
             "updated_at",
             "content",
         ],
-        json!({"id":{"type":"string"},"owner":{"type":"string"},"project":{"type":"string"},"revision":{"type":"integer","minimum":1},"updated_at":{"type":"integer"},"content":object(&["kind"], json!({"kind":{"enum":["work","claim","message","watch"]}}))}),
+        json!({"id":{"type":"string"},"owner":{"type":"string"},"project":{"type":"string"},"revision":{"type":"integer","minimum":1},"updated_at":{"type":"integer"},"content":object(&["kind"], json!({"kind":{"enum":["work","message","watch"]}}))}),
     )
 }
 
@@ -213,7 +213,7 @@ fn ranked_worker_schema() -> Value {
     let mut properties = worker_properties();
     properties["relevance"] = object(
         &["score", "reasons"],
-        json!({"score":{"type":"integer","minimum":1},"reasons":{"type":"array","minItems":1,"items":object(&["kind"], json!({"kind":{"enum":["overlapping_claim","work_dependency","overlapping_declared_scope","same_project"]}}))}}),
+        json!({"score":{"type":"integer","minimum":1},"reasons":{"type":"array","minItems":1,"items":object(&["kind"], json!({"kind":{"enum":["work_dependency","overlapping_declared_scope","same_project"]}}))}}),
     );
     let mut required = WORKER_FIELDS.to_vec();
     required.push("relevance");
@@ -268,13 +268,12 @@ fn get_output() -> Value {
 
 fn files_output() -> Value {
     object(
-        &["scope", "activity", "next_cursor", "coverage", "follow_up"],
+        &["scope", "activity", "next_cursor", "coverage"],
         json!({
             "scope":object(&["project","host"], json!({"project":nullable("string"),"host":{"const":"current_forge"}})),
             "activity":{"type":"array","items":object(&["thread","title","item","operation","path","created_at","currently_running"], json!({"thread":{"type":"string"},"title":nullable("string"),"item":{"type":"string"},"operation":{"type":"string"},"path":{"type":"string"},"created_at":{"type":"integer"},"currently_running":{"type":"boolean"}}))},
             "next_cursor":nullable("string"),
             "coverage":{"type":"string"},
-            "follow_up":{"type":"string"},
         }),
     )
 }
@@ -339,7 +338,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_relevant_agents",
-            "Find peer workers relevant to your task, ranked by overlapping advisory claims, declared scope, dependencies, then project activity. Use first for unexpected changes or before overlapping edits. Defaults to your project and infers resources from your published work and active claims; paths/resources can be explicit. Every result explains its relevance.",
+            "Find peer workers relevant to your task, ranked by dependencies, overlapping declared scope, then project activity. Use first for unexpected changes or before overlapping edits. Defaults to your project and infers resources from your published work; paths/resources can be explicit. Every result explains its relevance.",
             relevant_properties,
             &[],
             relevant_output,
@@ -347,7 +346,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_relevant_threads",
-            "Find conversations relevant to your work, ranked by advisory claims, declared resources, dependencies, and project activity. Use to find who is changing related files even when their conversation title is unrelated. Returns reasons, current execution state, and coordination targets.",
+            "Find conversations relevant to your work, ranked by dependencies, declared resources, and project activity. Use to find who is changing related files even when their conversation title is unrelated. Returns reasons, current execution state, and coordination targets.",
             relevant_properties,
             &[],
             relevant_output,
@@ -403,7 +402,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "find_threads_touching_files",
-            "Find reported file activity and current work involving these paths. Use for unexpected changes, overlapping edits, or build failures from concurrent work. Historical touches are evidence, not ownership; advisory claims appear separately.",
+            "Find reported file activity and current work involving these paths. Use for unexpected changes, overlapping edits, or build failures from concurrent work. Historical touches are evidence, not ownership.",
             || json!({"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"project":{"type":"string"},"scope":{"type":"string","enum":["project","host"]},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string","description":"Opaque next_cursor from a previous page."},"match_mode":{"type":"string","enum":["exact","contains"],"default":"exact"}}),
             &["paths"],
             files_output,
@@ -448,7 +447,7 @@ struct List {
 
 fn relevant_properties() -> Value {
     let mut properties = list_properties();
-    properties["paths"] = json!({"type":"array","items":{"type":"string"},"maxItems":64,"description":"Paths inside worktree; otherwise use the caller's published work and active claims."});
+    properties["paths"] = json!({"type":"array","items":{"type":"string"},"maxItems":64,"description":"Paths inside worktree; otherwise use the caller's published work."});
     properties["resources"] = crate::coordination::resource_schema();
     properties
 }
@@ -480,8 +479,7 @@ async fn relevant(hub: &Hub, caller: &ThreadId, name: &str, args: Value) -> Resu
         project.clone(),
     )
     .await?;
-    let now = hub.store().now();
-    let mut matches = rank_records(records, &resources, &dependencies, caller, now);
+    let mut matches = rank_records(records, &resources, &dependencies, caller);
     let mut query = discovery::Query {
         project: project.clone(),
         parent: list.parent.map(ThreadId::from),
@@ -547,7 +545,7 @@ async fn relevant(hub: &Hub, caller: &ThreadId, name: &str, args: Value) -> Resu
         None
     };
     Ok(
-        json!({"observed_at":hub.store().now(),"scope":{"host":"current_forge","project":project,"resources":resources},"ranking":"overlapping_claim, work_dependency, overlapping_declared_scope, same_project; then newest activity","workers":ranked.into_iter().map(|entry|{ let mut result=worker(hub,&entry.4); result["relevance"]=json!({"score":entry.0,"reasons":entry.3}); result }).collect::<Vec<_>>(),"next_cursor":next_cursor}),
+        json!({"observed_at":hub.store().now(),"scope":{"host":"current_forge","project":project,"resources":resources},"ranking":"work_dependency, overlapping_declared_scope, same_project; then newest activity","workers":ranked.into_iter().map(|entry|{ let mut result=worker(hub,&entry.4); result["relevance"]=json!({"score":entry.0,"reasons":entry.3}); result }).collect::<Vec<_>>(),"next_cursor":next_cursor}),
     )
 }
 
@@ -873,7 +871,7 @@ async fn find_files(
         .map_err(forge("list the file activity"))?;
     let activity=page.activity.into_iter().map(|touch|json!({"thread":touch.thread,"title":touch.title,"item":touch.item,"operation":touch.operation,"path":touch.path,"created_at":touch.created_at,"currently_running":hub.is_live(&touch.thread)})).collect::<Vec<_>>();
     Ok(Some(
-        json!({"scope":{"project":project,"host":"current_forge"},"activity":activity,"next_cursor":page.next_cursor,"coverage":"indexed tool-reported paths; historical activity is not ownership","follow_up":"list_resource_claims"}),
+        json!({"scope":{"project":project,"host":"current_forge"},"activity":activity,"next_cursor":page.next_cursor,"coverage":"indexed tool-reported paths; historical activity is not ownership"}),
     ))
 }
 
@@ -882,23 +880,10 @@ fn rank_records(
     resources: &[Resource],
     dependencies: &[ThreadId],
     caller: &ThreadId,
-    now: artisan_api::Timestamp,
 ) -> BTreeMap<ThreadId, (u32, Vec<Value>)> {
     let mut matches: BTreeMap<ThreadId, (u32, Vec<Value>)> = BTreeMap::new();
     for record in records {
         let reason = match &record.content {
-            Content::Claim {
-                resources: other, ..
-            } if record.active_claim(now)
-                && other
-                    .iter()
-                    .any(|a| resources.iter().any(|b| a.overlaps(b))) =>
-            {
-                Some((
-                    100,
-                    json!({"kind":"overlapping_claim","record":record.id,"resources":other}),
-                ))
-            }
             Content::Work {
                 dependencies: depends,
                 ..
@@ -916,10 +901,7 @@ fn rank_records(
                     json!({"kind":"overlapping_declared_scope","record":record.id}),
                 ))
             }
-            Content::Work { .. }
-            | Content::Claim { .. }
-            | Content::Message { .. }
-            | Content::Watch { .. } => None,
+            Content::Work { .. } | Content::Message { .. } | Content::Watch { .. } => None,
         };
         if let Some((score, reason)) = reason {
             let entry = matches.entry(record.owner).or_default();
@@ -982,16 +964,6 @@ async fn relevant_context(
     )
     .await
     .map_err(AwarenessError::Records)?;
-    for record in &records {
-        if record.owner == *caller
-            && record.active_claim(hub.store().now())
-            && let Content::Claim {
-                resources: claimed, ..
-            } = &record.content
-        {
-            resources.extend(claimed.clone());
-        }
-    }
     if resources.len() > 256 {
         return Err(AwarenessError::TooManyResources {
             count: resources.len(),

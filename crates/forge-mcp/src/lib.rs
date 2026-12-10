@@ -21,12 +21,10 @@ use serde_json::Value;
 
 const INSTRUCTIONS: &str = "Artisan is this workspace's collaboration interface. \
 Before overlapping edits or investigating unexplained changes, use list_relevant_agents or \
-list_relevant_threads; they rank advisory claims, declared scope, dependencies, and project activity. \
-Publish your objective and exact worktree with publish_work, then claim_resources to declare \
-your intended edit or shared-resource scope. Claims are advisory: overlaps invite coordination \
-and never block filesystem writes. Negotiate boundaries with send_coordination_message; delivery \
-is not agreement, so acknowledge requests and state the actual agreement. Release claims after \
-handoff. Publish completion with evidence; watch_work delivers dependency results even after \
+list_relevant_threads; they rank dependencies, declared scope, and project activity. \
+Publish your objective, exact worktree and intended scope with publish_work. Negotiate \
+boundaries with send_coordination_message; delivery is not agreement, so acknowledge requests \
+and state the actual agreement. Publish completion with evidence; watch_work delivers dependency results even after \
 this turn ends. Use search_threads and read_thread for past decisions. Discovery defaults to \
 the caller's project on this Forge; scope=host explicitly broadens it. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
