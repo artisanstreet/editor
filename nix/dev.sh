@@ -78,7 +78,6 @@ case "${ARTISAN_DEV_PROFILE:-debug}" in
 esac
 
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 
 output_root="$root/target/dev"
 if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then
