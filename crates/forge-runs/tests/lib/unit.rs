@@ -1353,7 +1353,11 @@ async fn a_prompt_edited_outside_artisan_is_reported_and_left_alone() {
         .await
         .unwrap();
     assert_eq!(saved.version, 1, "the first save is version 1");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Be brief.");
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .ends_with("\n\nBe brief.")
+    );
     let claude = |prompt: &artisan_api::GlobalPrompt| {
         prompt
             .engines
@@ -1428,7 +1432,57 @@ async fn a_prompt_edited_outside_artisan_is_reported_and_left_alone() {
         claude(&restored).status,
         artisan_api::PromptEngineStatus::Synced
     );
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "My own rules.");
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .ends_with("\n\nMy own rules.")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn engines_read_artisans_system_prompt_before_the_users_until_it_is_turned_off() {
+    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let file = hub
+        .engines()
+        .home(EngineId::Claude)
+        .join(".claude/CLAUDE.md");
+    let claude = |prompt: &artisan_api::GlobalPrompt| {
+        prompt
+            .engines
+            .iter()
+            .find(|state| state.engine == EngineId::Claude)
+            .unwrap()
+            .status
+    };
+
+    let saved = hub
+        .extensions()
+        .save_global_prompt(artisan_api::SavePrompt {
+            base_version: 0,
+            text: "Be brief.".to_owned(),
+        })
+        .await
+        .unwrap();
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.starts_with("# Memory") && written.ends_with("\n\nBe brief."),
+        "{written:?}"
+    );
+    assert_eq!(saved.text, "Be brief.", "the user's prompt stays their own");
+    assert_eq!(
+        claude(&hub.extensions().global_prompt().await.unwrap()),
+        artisan_api::PromptEngineStatus::Synced,
+        "Artisan's own addition isn't reported as an edit outside Artisan"
+    );
+
+    hub.store()
+        .set_setting("artisan_system_prompt".into(), serde_json::json!(false))
+        .await
+        .unwrap();
+    let off = hub.extensions().reconcile_global_prompt().await.unwrap();
+    assert_eq!(claude(&off), artisan_api::PromptEngineStatus::Synced);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Be brief.");
 }
 
 #[tokio::test(flavor = "multi_thread")]
