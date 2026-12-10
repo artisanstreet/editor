@@ -2,8 +2,9 @@ use std::{
     num::NonZeroUsize,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 use aqua::images::ImageHandle;
 use aqua_core::{InputEvent, Key, NamedKey, PointerButton, Size};

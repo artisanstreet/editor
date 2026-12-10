@@ -5,7 +5,8 @@ use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::chrome::menu::{self, Effect, Menu};
 use artisan_api::{ProjectId, ThreadId};
 use std::collections::VecDeque;
-use std::{cell::RefCell, rc::Rc, time::Duration, time::Instant};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+use web_time::Instant;
 
 pub const OPEN_WIDTH: f32 = 336.0;
 const COLLAPSE_BELOW: f32 = 960.0;

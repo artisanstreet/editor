@@ -1,5 +1,5 @@
 pub use crate::ui::kit::hover::{Highlight, REST_SCALE};
-use std::time::Instant;
+use web_time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Spot {

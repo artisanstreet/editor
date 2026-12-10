@@ -1,3 +1,4 @@
+use web_time::Instant;
 pub mod card;
 pub mod dither;
 pub mod model;
@@ -6,7 +7,7 @@ pub mod pattern;
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use aqua::images::{ImageAssets, ImageHandle};
 use model::{EmailProblem, Feedback, Link, Page, Provider};
-use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc, time::Duration, time::Instant};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
 
 pub(crate) const EMAIL_PAGE: &str = "artisan-sign-in-page-email";
 pub(crate) const CODE_PAGE: &str = "artisan-sign-in-page-code";

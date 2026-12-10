@@ -4,7 +4,7 @@ use crate::conversation::fold::RowKey;
 use aqua_ui::collection::BatchedCollectionRow;
 use aqua_ui::collection_runtime::CollectionError;
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 impl RowFactory {
     pub fn viewport_callback(

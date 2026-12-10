@@ -27,7 +27,7 @@ impl ComposerOwner {
         viewport: aqua_core::Size,
         kept_scroll: f32,
         assets: &aqua::images::ImageAssets,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> Result<Element, aqua::images::ImageAssetError> {
         use super::super::model_list::ListLayout;
         let controller = self.controller.borrow();
@@ -154,7 +154,7 @@ impl ComposerOwner {
         attachments: Option<Element>,
         mention_overlay: Option<Element>,
         thread_error: Option<Element>,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> Element {
         let suggestion = {
             let composer = self.controller.borrow();
@@ -275,7 +275,7 @@ impl ComposerOwner {
     ) -> Element {
         let controller = self.controller.borrow();
         let (face, disabled) = controller.primary(host);
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let mut swap = self.primary_swap.get();
         swap.observe(face, now, self.reduced_motion);
         self.primary_swap.set(swap);

@@ -6,8 +6,9 @@ use crate::signin::{
 };
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct SessionToken(artisan_api::Secret);
+pub struct SessionToken(#[cfg(not(target_arch = "wasm32"))] artisan_api::Secret);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SessionToken {
     #[must_use]
     pub fn new(token: String) -> Self {
@@ -17,6 +18,14 @@ impl SessionToken {
     #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.expose()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SessionToken {
+    #[must_use]
+    pub const fn browser_cookie() -> Self {
+        Self()
     }
 }
 
@@ -254,7 +263,6 @@ pub struct CoreSessionClient {
 impl CoreSessionClient {
     pub fn new(base_url: &str) -> Result<Self, NetworkError> {
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(NetworkError::Client)?;
         Ok(Self {
@@ -294,11 +302,31 @@ impl CoreSessionClient {
         request: reqwest::RequestBuilder,
         action: &'static str,
     ) -> Result<reqwest::Response, NetworkError> {
+        let request = request.timeout(std::time::Duration::from_secs(30));
         let response = request
             .send()
             .await
             .map_err(|source| NetworkError::Transport { action, source })?;
         Self::check(response, action).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn authorize(
+        request: reqwest::RequestBuilder,
+        session: Option<&SessionToken>,
+    ) -> reqwest::RequestBuilder {
+        match session {
+            Some(session) => request.bearer_auth(session.as_str()),
+            None => request,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn authorize(
+        request: reqwest::RequestBuilder,
+        _session: Option<&SessionToken>,
+    ) -> reqwest::RequestBuilder {
+        request.fetch_credentials_include()
     }
 
     async fn read<R: for<'de> Deserialize<'de>>(
@@ -318,10 +346,7 @@ impl CoreSessionClient {
         session: Option<&SessionToken>,
         action: &'static str,
     ) -> Result<R, NetworkError> {
-        let mut request = self.http.post(self.url(path)).json(body);
-        if let Some(session) = session {
-            request = request.bearer_auth(session.as_str());
-        }
+        let request = Self::authorize(self.http.post(self.url(path)).json(body), session);
         Self::read(Self::send(request, action).await?, action).await
     }
 
@@ -331,10 +356,7 @@ impl CoreSessionClient {
         session: Option<&SessionToken>,
         action: &'static str,
     ) -> Result<R, NetworkError> {
-        let mut request = self.http.get(self.url(path));
-        if let Some(session) = session {
-            request = request.bearer_auth(session.as_str());
-        }
+        let request = Self::authorize(self.http.get(self.url(path)), session);
         Self::read(Self::send(request, action).await?, action).await
     }
 
@@ -390,7 +412,11 @@ impl CoreSessionClient {
                     totp_code: totp_code.map(str::to_owned),
                     recovery_code: recovery_code.map(str::to_owned),
                 });
-        Self::opened_session(Self::send(request, action).await?, action).await
+        Self::opened_session(
+            Self::send(Self::authorize(request, None), action).await?,
+            action,
+        )
+        .await
     }
 
     pub async fn desktop_redeem(
@@ -406,9 +432,14 @@ impl CoreSessionClient {
                     code: code.to_owned(),
                     verifier: verifier.to_owned(),
                 });
-        Self::opened_session(Self::send(request, action).await?, action).await
+        Self::opened_session(
+            Self::send(Self::authorize(request, None), action).await?,
+            action,
+        )
+        .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn opened_session(
         response: reqwest::Response,
         action: &'static str,
@@ -428,6 +459,15 @@ impl CoreSessionClient {
             .ok_or(NetworkError::NoSession { action })?;
         let finalized: MagicFinalizeResponse = Self::read(response, action).await?;
         Ok((finalized, SessionToken::new(token)))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn opened_session(
+        response: reqwest::Response,
+        action: &'static str,
+    ) -> Result<(MagicFinalizeResponse, SessionToken), NetworkError> {
+        let finalized = Self::read(response, action).await?;
+        Ok((finalized, SessionToken::browser_cookie()))
     }
 
     pub async fn relay_quota(&self, session: &SessionToken) -> Result<RelayQuota, NetworkError> {

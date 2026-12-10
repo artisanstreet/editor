@@ -18,6 +18,7 @@ use enrollment::{AeBinding, BindForgeError};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 
+#[cfg(not(target_arch = "wasm32"))]
 const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
 pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
@@ -42,7 +43,7 @@ impl AccountLink {
         format!("{AUTH_ORIGIN}{path}")
     }
 }
-use tokio_util::task::AbortOnDropHandle;
+use crate::core::runtime::AbortOnDropHandle;
 
 pub type AccountMachine = artisan_account::network::MachineEntry;
 
@@ -241,6 +242,8 @@ pub struct Account {
     delivery: Delivery<Message>,
     sign_in: Option<AbortOnDropHandle<()>>,
     sync: Option<AbortOnDropHandle<()>>,
+    #[cfg(target_arch = "wasm32")]
+    browser_session_pending: bool,
     forge: Option<AbortOnDropHandle<()>>,
     request: Option<AbortOnDropHandle<()>>,
     sign_generation: u64,
@@ -250,6 +253,7 @@ pub struct Account {
     events: crate::core::store::Effects,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn core_url_override() -> Option<String> {
     match std::env::var(CORE_URL_OVERRIDE) {
         Ok(url) => Some(url),
@@ -258,6 +262,41 @@ fn core_url_override() -> Option<String> {
             tracing::warn!(%error, "read {CORE_URL_OVERRIDE}; using the saved or default Core URL");
             None
         }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn location_part(
+    part: &str,
+    read: impl FnOnce(&web_sys::Location) -> Result<String, web_sys::wasm_bindgen::JsValue>,
+) -> Option<String> {
+    let location = web_sys::window()?.location();
+    match read(&location) {
+        Ok(value) => Some(value),
+        Err(refusal) => {
+            tracing::warn!(
+                part,
+                ?refusal,
+                "the browser refused to read the page location"
+            );
+            None
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn loopback_origin() -> Option<String> {
+    (location_part("hostname", web_sys::Location::hostname)? == "127.0.0.1")
+        .then(|| location_part("origin", web_sys::Location::origin))
+        .flatten()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn redirect_problem() -> Option<String> {
+    match location_part("search", web_sys::Location::search)?.as_str() {
+        "?oauth=cancelled" => Some("Sign-in was cancelled. You can try again.".to_owned()),
+        "?oauth=failed" => Some("Couldn't finish sign-in. Try again.".to_owned()),
+        _ => None,
     }
 }
 
@@ -274,17 +313,28 @@ impl Account {
                 Ok(stored) => (stored, None),
                 Err(error) => (AccountFile::default(), Some(error)),
             };
-        let base_url = services
+        #[cfg(not(target_arch = "wasm32"))]
+        let configured = services
             .core_url
             .clone()
             .or(stored.base_url)
-            .or_else(core_url_override)
+            .or_else(core_url_override);
+        #[cfg(target_arch = "wasm32")]
+        let configured = services
+            .core_url
+            .clone()
+            .or_else(loopback_origin)
+            .or(stored.base_url);
+        let base_url = configured
             .filter(|url| !url.trim().is_empty())
             .unwrap_or_else(|| "https://api.artisan.st".to_owned());
         let http = CoreSessionClient::new(&base_url).expect(
             "invariant: a rustls client with fixed settings and bundled roots always builds",
         );
+        #[cfg(not(target_arch = "wasm32"))]
         let session = stored.session_token.map(SessionToken::new);
+        #[cfg(target_arch = "wasm32")]
+        let session = Some(SessionToken::browser_cookie());
         let phase = match (unreadable, &session, stored.profile) {
             (Some(error), _, _) => {
                 tracing::warn!(
@@ -300,9 +350,16 @@ impl Account {
                 profile,
                 verified: false,
             },
+            #[cfg(not(target_arch = "wasm32"))]
             (None, Some(_), None) => AccountPhase::Restoring,
+            #[cfg(target_arch = "wasm32")]
+            (None, Some(_), None) => AccountPhase::SignedOut,
             (None, None, _) => AccountPhase::SignedOut,
         };
+        #[cfg(target_arch = "wasm32")]
+        let phase = redirect_problem().map_or(phase, |message| AccountPhase::Error { message });
+        #[cfg(target_arch = "wasm32")]
+        let browser_session_pending = !matches!(phase, AccountPhase::Error { .. });
         let mut this = Self {
             files,
             services,
@@ -324,6 +381,8 @@ impl Account {
             ),
             sign_in: None,
             sync: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_session_pending,
             forge: None,
             request: None,
             sign_generation: 0,
@@ -344,6 +403,11 @@ impl Account {
 
     pub fn phase(&self) -> &AccountPhase {
         &self.phase
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser_session_pending(&self) -> bool {
+        self.browser_session_pending
     }
     pub fn profile(&self) -> Option<&AccountProfile> {
         match &self.phase {
@@ -443,7 +507,10 @@ impl Account {
             &self.files.dir.join("account.json"),
             &AccountFile {
                 base_url: Some(self.base_url.clone()),
+                #[cfg(not(target_arch = "wasm32"))]
                 session_token: self.session.as_ref().map(|token| token.as_str().to_owned()),
+                #[cfg(target_arch = "wasm32")]
+                session_token: None,
                 profile: self.profile().cloned(),
                 relay_enabled: self.relay_enabled,
                 machine_keys: self.machine_keys.clone(),
@@ -479,6 +546,10 @@ impl Account {
         self.relay_quota = None;
         self.sign_in = None;
         self.sync = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.browser_session_pending = false;
+        }
         self.forge = None;
         self.request = None;
         self.sign_generation += 1;
@@ -538,7 +609,9 @@ impl Account {
                 return;
             }
             loop {
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                artisan_runtime::sleep(Duration::from_secs(3))
+                    .await
+                    .expect("invariant: Editor timers remain available");
                 let result = http.magic_status(&id, &secret).await.map(|status| {
                     match status.status.as_str() {
                         "pending" => SignInStatus::Waiting,
@@ -572,6 +645,7 @@ impl Account {
         })));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
         let started = Handoff::generate()
             .map_err(StartBrowserSignInError::Handoff)
@@ -623,6 +697,24 @@ impl Account {
             sender.offer(message).await;
         })));
         Some(url)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn sign_in_with(&mut self, provider: Provider, auth_origin: &str) -> Option<String> {
+        let provider = match provider {
+            Provider::Google => "google",
+            Provider::GitHub => "github",
+        };
+        if let Some(origin) = loopback_origin() {
+            return Some(format!("{origin}/oauth/start/{provider}"));
+        }
+        let path = location_part("pathname", web_sys::Location::pathname)?;
+        let mut destination = url::Url::parse(auth_origin)
+            .expect("invariant: the Editor's sign-in origin is a valid URL");
+        destination
+            .query_pairs_mut()
+            .append_pair("return_to", &path);
+        Some(destination.into())
     }
 
     pub fn finish_sign_in(&mut self, factor: Option<SecondFactor>) {
@@ -701,7 +793,9 @@ impl Account {
                 if !retry || acknowledged.await.is_err() {
                     return;
                 }
-                tokio::time::sleep(delay).await;
+                artisan_runtime::sleep(delay)
+                    .await
+                    .expect("invariant: Editor timers remain available");
                 delay = (delay * 2).min(Duration::from_secs(60));
             }
         })));
@@ -745,6 +839,9 @@ impl Account {
                 .await;
         })));
     }
+    #[cfg(target_arch = "wasm32")]
+    pub fn refresh_local_forge(&mut self) {}
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_local_forge(&mut self) {
         self.forge_generation += 1;
         let generation = self.forge_generation;
@@ -902,6 +999,10 @@ impl Account {
             Message::Synced(generation, result, quota, applied)
                 if generation == self.sync_generation =>
             {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.browser_session_pending = false;
+                }
                 if let Some(quota) = quota {
                     self.relay_quota = Some(quota);
                 }

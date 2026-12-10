@@ -1,12 +1,13 @@
 use super::{BlobImage, HostCompletion, HostData, HostEvent, HostMessage};
+use crate::core::runtime::AbortOnDropHandle;
 use aqua::images::ImageHandle;
 use artisan_api::{BlobHash, Edge, ProjectId};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio_util::task::AbortOnDropHandle;
+use web_time::Instant;
 
 const ICON_EDGE: Edge = Edge::SMALLEST;
 

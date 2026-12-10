@@ -38,7 +38,7 @@ impl LiveText {
 #[derive(Clone, Debug, Default, Hash)]
 pub struct ItemUi {
     pub expanded: Option<bool>,
-    pub arrived: Option<std::time::Instant>,
+    pub arrived: Option<web_time::Instant>,
     pub chain_open: Option<bool>,
 }
 
@@ -71,7 +71,7 @@ pub(crate) enum ItemAnswer {
     Sending {
         request: AnswerRequest,
         asked: Option<Seq>,
-        _task: Arc<tokio_util::task::AbortOnDropHandle<()>>,
+        _task: Arc<editor_core::runtime::AbortOnDropHandle<()>>,
     },
     Answered {
         at: Seq,
@@ -87,7 +87,7 @@ impl ItemAnswer {
 }
 
 impl ItemUi {
-    pub(crate) fn fresh(&self, now: std::time::Instant) -> bool {
+    pub(crate) fn fresh(&self, now: web_time::Instant) -> bool {
         self.arrived
             .is_some_and(|arrived| now.saturating_duration_since(arrived) < FRESH_FOR)
     }
@@ -384,7 +384,7 @@ impl ThreadView {
     pub fn apply_item(
         &mut self,
         item: impl Into<Arc<Item>>,
-        watched_at: Option<std::time::Instant>,
+        watched_at: Option<web_time::Instant>,
     ) -> bool {
         let item = item.into();
         if item.thread_id != self.thread {

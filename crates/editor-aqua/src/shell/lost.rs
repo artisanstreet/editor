@@ -11,7 +11,8 @@ use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 pub const GRACE: Duration = Duration::from_millis(1500);
 pub const LEAVE: Duration = Duration::from_millis(260);

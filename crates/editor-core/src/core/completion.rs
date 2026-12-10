@@ -1,6 +1,5 @@
+use crate::core::runtime::{AbortOnDropHandle, TaskFuture};
 use crate::core::{Core, HostId, HostInstance, runtime::runtime};
-use std::future::Future;
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletionKey {
@@ -39,7 +38,7 @@ impl CompletionSlot {
         task: impl FnOnce(CompletionKey) -> F,
     ) -> CompletionKey
     where
-        F: Future<Output = ()> + Send + 'static,
+        F: TaskFuture<()>,
     {
         self.generation = self.generation.wrapping_add(1);
         let key = CompletionKey {

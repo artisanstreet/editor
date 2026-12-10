@@ -9,11 +9,14 @@ use artisan_api::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+#[cfg(not(target_arch = "wasm32"))]
 use futures::{SinkExt as _, StreamExt as _};
 use serde::Deserialize;
 use tokio::sync::mpsc;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::{self, Message as Ws};
 use tokio_util::sync::CancellationToken;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::ids::is_valid_id;
@@ -22,6 +25,17 @@ use crate::{
     HelloFrame, MachineKeyError, MachineKeypair, NoiseChannel, NoiseError, PROTOCOL_VERSION,
     RelayErrorCode, ServerFrame, SessionToken, network::NetworkError, sign_relay_admission,
 };
+
+#[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+use artisan_runtime::timeout as with_deadline;
+#[cfg(target_arch = "wasm32")]
+use browser::{SocketCause, connect_socket};
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::time::timeout as with_deadline;
+#[cfg(not(target_arch = "wasm32"))]
+type SocketCause = tungstenite::Error;
 
 const OPEN_DEADLINE: Duration = Duration::from_secs(30);
 const EXCHANGE_DEADLINE: Duration = Duration::from_secs(30);
@@ -68,7 +82,7 @@ pub enum OpenFailure {
     Connect {
         url: String,
         #[source]
-        source: tungstenite::Error,
+        source: SocketCause,
     },
     #[error("talk to the Relay")]
     Socket(#[source] SocketError),
@@ -203,9 +217,9 @@ pub enum SocketError {
         message: String,
     },
     #[error("send to the Relay")]
-    Send(#[source] tungstenite::Error),
+    Send(#[source] SocketCause),
     #[error("read from the Relay")]
-    Read(#[source] tungstenite::Error),
+    Read(#[source] SocketCause),
     #[error("the Relay closed the connection")]
     PeerClosed,
 }
@@ -371,7 +385,7 @@ impl RelayClient {
                 .await
                 .map_err(CallFailure::Open)?,
         };
-        let response = tokio::time::timeout(self.exchange_deadline, conn.call(request))
+        let response = with_deadline(self.exchange_deadline, conn.call(request))
             .await
             .map_err(|_elapsed| CallFailure::TimedOut)?
             .map_err(CallFailure::Exchange)?;
@@ -418,12 +432,12 @@ impl RelayEventStream {
             let read = self.cancel.run_until_cancelled(self.conn.next_plaintext());
             let read = match self.liveness {
                 Liveness::Heartbeating => {
-                    tokio::time::timeout(silence, read)
-                        .await
-                        .map_err(|_elapsed| EventStreamError::Silent {
+                    with_deadline(silence, read).await.map_err(|_elapsed| {
+                        EventStreamError::Silent {
                             stream: self.stream_id.clone(),
                             silent_for: silence,
-                        })?
+                        }
+                    })?
                 }
                 Liveness::Unproven | Liveness::Ended => read.await,
             };
@@ -517,7 +531,7 @@ impl Route {
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
     ) -> Result<Conn, OpenChannelError> {
-        tokio::time::timeout(OPEN_DEADLINE, self.open_channel(ticket, cnf_secret, parent))
+        with_deadline(OPEN_DEADLINE, self.open_channel(ticket, cnf_secret, parent))
             .await
             .map_err(|_elapsed| OpenFailure::TimedOut)
             .flatten()
@@ -735,6 +749,7 @@ impl Conn {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type WsConnection =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -755,7 +770,15 @@ struct Socket {
     out: mpsc::UnboundedSender<Outbound>,
     frames: mpsc::UnboundedReceiver<Result<Inbound, SocketError>>,
     token: CancellationToken,
+    #[cfg(not(target_arch = "wasm32"))]
     _pump: AbortOnDropHandle<()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Socket {
+    fn drop(&mut self) {
+        self.token.cancel();
+    }
 }
 
 impl Socket {
@@ -777,6 +800,7 @@ impl Socket {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn tls_connector() -> tokio_tungstenite::Connector {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -789,6 +813,7 @@ pub fn tls_connector() -> tokio_tungstenite::Connector {
     tokio_tungstenite::Connector::Rustls(Arc::new(config))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, OpenFailure> {
     let (ws, _response) =
         tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(tls_connector()))
@@ -819,6 +844,7 @@ async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, O
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn run_pump(
     ws: WsConnection,
     mut outgoing: mpsc::UnboundedReceiver<Outbound>,

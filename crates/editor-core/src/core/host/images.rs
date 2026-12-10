@@ -1,4 +1,5 @@
 use super::{HostCompletion, HostData, HostMessage};
+use crate::core::runtime::AbortOnDropHandle;
 use aqua::images::{ImageAssets, ImageHandle, ImageStatus, WeakImageHandle};
 use artisan_api::{BlobHash, Edge, ImageSize};
 use std::{
@@ -7,7 +8,6 @@ use std::{
     rc::{Rc, Weak},
     sync::{Arc, Weak as ArcWeak},
 };
-use tokio_util::task::AbortOnDropHandle;
 
 const DECODE_FAILURE: &str = "Image is invalid or exceeds preview limits (32 MiB source, 64 MiB decoded, 8192px edges, 120 animation frames)";
 

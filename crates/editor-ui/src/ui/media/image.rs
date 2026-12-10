@@ -2,7 +2,7 @@ use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync:
 
 use aqua::images::{ImageAssets, ImageHandle, ImageStatus};
 use artisan_api::ImageSize;
-use tokio::task::AbortHandle;
+use editor_core::runtime::AbortHandle;
 
 use super::{
     resource_cache::{Load, LoadTicket, ResourceLoader},

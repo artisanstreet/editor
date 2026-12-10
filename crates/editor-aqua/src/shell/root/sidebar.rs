@@ -158,7 +158,7 @@ impl RootViews {
         &self,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) {
         if self.sidebar_views.sidebar.animating() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
@@ -198,7 +198,7 @@ impl RootViews {
         workspace: &crate::shell::workspace::Workspace,
         theme: &crate::ui::theme::ArtisanTheme,
         tree: Option<Element>,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> (Option<Element>, Option<Element>, Element) {
         let search = tree.is_some().then(|| self.search_bar(workspace, theme));
         let ((search, tree), (bar, results)) = if self.sidebar_views.sidebar.searching() {
@@ -241,7 +241,7 @@ impl RootViews {
         search: Option<Element>,
         tree: Option<Element>,
         account: Option<&crate::ui::chrome::account::Account>,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> crate::frame::view::Sidebar {
         crate::frame::view::Sidebar {
             width: self.sidebar_views.sidebar.width(now),

@@ -11,7 +11,7 @@ impl RootViews {
         shell: &Shell,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> bool {
         let working = match shell.core.screen() {
             Screen::Thread { host, thread } => shell.core.host(host).is_some_and(|host| {

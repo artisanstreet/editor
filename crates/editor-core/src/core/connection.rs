@@ -2,6 +2,7 @@ use crate::core::client::{CallError, ForgeClient, ForgeFault, ResponseError};
 use crate::core::delivery::MappedSender;
 use crate::core::host::HostMessage;
 use crate::core::hosts::HostId;
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::runtime::runtime;
 use artisan_api::{Envelope, Event, Seq, ThreadId};
 use futures::StreamExt as _;
@@ -11,7 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
-use tokio_util::task::AbortOnDropHandle;
 
 const FRAME_LIMIT: NonZeroUsize = NonZeroUsize::new(4 * 1024 * 1024).unwrap();
 const EVENT_BUDGET: usize = 16 * 1024 * 1024;
@@ -303,7 +303,7 @@ pub async fn run(
             return;
         }
         tokio::select! {
-            () = tokio::time::sleep(backoff(attempt.get())) => {},
+            Ok(()) = artisan_runtime::sleep(backoff(attempt.get())) => {},
             () = retry.notified() => {},
             _ = observed.changed() => {},
         }
@@ -341,7 +341,7 @@ struct Cursor {
     since: Option<Seq>,
     engines_revision: Option<u64>,
     browsers_revision: Option<u64>,
-    live_since: Option<tokio::time::Instant>,
+    live_since: Option<crate::core::runtime::TimerInstant>,
 }
 
 impl Cursor {
@@ -380,7 +380,7 @@ async fn open_events(
     if let Some(revision) = cursor.browsers_revision {
         query.push(("browsers_since", revision.to_string()));
     }
-    tokio::time::timeout(deadlines.open, async {
+    artisan_runtime::timeout(deadlines.open, async {
         let response = client
             .raw()
             .get(client.events_url(head))
@@ -436,7 +436,7 @@ async fn session(
     {
         return Ok(End::Dropped);
     }
-    cursor.live_since = Some(tokio::time::Instant::now());
+    cursor.live_since = Some(crate::core::runtime::TimerInstant::now());
     let silence = Silence::new(deadlines.unannounced_silence);
     let mut stream = SseStream::with_decoder(SseDecoder::with_limit(FRAME_LIMIT));
     stream.attach(with_heartbeat(response.bytes_stream(), silence.clone()));
@@ -513,6 +513,7 @@ impl std::fmt::Display for Transport {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn with_heartbeat<B: Send + 'static>(
     bytes: impl futures::Stream<Item = reqwest::Result<B>> + Send + 'static,
     silence: Silence,
@@ -530,6 +531,26 @@ fn with_heartbeat<B: Send + 'static>(
         }
     })
     .boxed()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn with_heartbeat<B: 'static>(
+    bytes: impl futures::Stream<Item = reqwest::Result<B>> + 'static,
+    silence: Silence,
+) -> futures::stream::LocalBoxStream<'static, Result<B, Transport>> {
+    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| {
+        let cutoff = silence.cutoff();
+        async move {
+            let mut bytes = bytes?;
+            match artisan_runtime::timeout(cutoff, bytes.next()).await {
+                Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
+                Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
+                Ok(None) => None,
+                Err(_elapsed) => Some((Err(Transport::Silent), None)),
+            }
+        }
+    })
+    .boxed_local()
 }
 
 enum Admitted {
@@ -624,7 +645,7 @@ async fn relay_session(
     {
         return Ok(End::Dropped);
     }
-    cursor.live_since = Some(tokio::time::Instant::now());
+    cursor.live_since = Some(crate::core::runtime::TimerInstant::now());
     let silence = Silence::new(deadlines.unannounced_silence);
     loop {
         let next = tokio::select! {

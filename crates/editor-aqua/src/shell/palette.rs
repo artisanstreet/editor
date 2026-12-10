@@ -1,12 +1,12 @@
 use crate::core::{ForgeClient, HostId, HostInstance, Screen, SettingsPage, SettingsSection};
 use artisan_api::{Project, ProjectId, Thread, ThreadId, ThreadsQuery, Timestamp};
+use editor_core::runtime::AbortOnDropHandle;
 use futures::StreamExt as _;
 use std::{
     collections::{BTreeMap, HashMap},
     num::NonZeroUsize,
     time::Duration,
 };
-use tokio_util::task::AbortOnDropHandle;
 
 const SHOWN: usize = 12;
 const THREAD_FLOOR: usize = 6;

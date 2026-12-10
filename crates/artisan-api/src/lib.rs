@@ -17,7 +17,7 @@ mod secret;
 mod settings;
 mod source_index;
 mod thread;
-#[cfg(feature = "tls")]
+#[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
 pub mod tls;
 mod tunnel;
 
@@ -97,8 +97,8 @@ pub type Timestamp = i64;
 
 #[must_use]
 pub fn now() -> Timestamp {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         })

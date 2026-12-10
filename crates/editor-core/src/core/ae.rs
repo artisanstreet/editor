@@ -1,6 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::runtime::AbortOnDropHandle;
 use futures::future::BoxFuture;
 use std::sync::Arc;
-use tokio_util::task::AbortOnDropHandle;
 
 pub trait RunAe: Send + Sync {
     fn run(&self, args: Vec<String>) -> BoxFuture<'static, Result<String, AeError>>;
@@ -20,6 +21,9 @@ impl RunAe for InstalledAe {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AeError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("local Forge command `ae {command}` is unavailable in the browser")]
+    Browser { command: String },
     #[error("locate the installed `ae`")]
     Locate(#[source] artisan_paths::RootError),
     #[error("run {path} (install Artisan with `ae install`)")]
@@ -49,6 +53,14 @@ impl Ae {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+async fn installed(args: Vec<String>) -> Result<String, AeError> {
+    Err(AeError::Browser {
+        command: args.join(" "),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 async fn installed(args: Vec<String>) -> Result<String, AeError> {
     let path = artisan_paths::App::Ae.binary().map_err(AeError::Locate)?;
     let command_line = args.join(" ");
@@ -77,6 +89,7 @@ async fn installed(args: Vec<String>) -> Result<String, AeError> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 fn failure_detail(stderr: &str) -> &str {
     let lines = || {

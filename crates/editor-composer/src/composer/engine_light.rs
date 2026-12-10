@@ -6,7 +6,8 @@ use aqua_ui::{
 use artisan_api::EngineId;
 use editor_ui::chrome::glide::{CubicBezier, Glide, Transition};
 use editor_ui::theme::{ArtisanTheme, ThemeMode};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const LIGHT_WIDTH: f32 = 32.0;
 const LIGHT_HEIGHT: f32 = 24.0;

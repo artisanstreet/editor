@@ -2,8 +2,9 @@ use super::{HostCompletion, HostData, HostEvent, HostMessage};
 use crate::core::ConnectionStatus;
 use crate::core::client::ForgeFault;
 use crate::core::hosts::{self, HostKind};
-use std::time::{Duration, Instant};
-use tokio_util::task::AbortOnDropHandle;
+use crate::core::runtime::AbortOnDropHandle;
+use std::time::Duration;
+use web_time::Instant;
 
 const HUNG_BEFORE_RESTART: Duration = Duration::from_secs(60);
 const BETWEEN_RECOVERIES: Duration = Duration::from_secs(30);

@@ -17,13 +17,13 @@ pub struct TooltipContent {
 
 #[derive(Debug, Default)]
 pub struct PickerTooltip {
-    pending: Option<(TooltipContent, std::time::Instant)>,
+    pending: Option<(TooltipContent, web_time::Instant)>,
     visible: bool,
     revision: u64,
 }
 
 impl PickerTooltip {
-    pub fn begin(&mut self, content: TooltipContent, now: std::time::Instant) {
+    pub fn begin(&mut self, content: TooltipContent, now: web_time::Instant) {
         self.pending = Some((content, now + std::time::Duration::from_millis(500)));
         self.visible = false;
         self.revision = self.revision.wrapping_add(1);
@@ -46,14 +46,14 @@ impl PickerTooltip {
         }
     }
 
-    pub fn deadline(&self) -> Option<std::time::Instant> {
+    pub fn deadline(&self) -> Option<web_time::Instant> {
         self.pending
             .as_ref()
             .filter(|_| !self.visible)
             .map(|(_, deadline)| *deadline)
     }
 
-    pub fn show_due(&mut self, now: std::time::Instant) -> bool {
+    pub fn show_due(&mut self, now: web_time::Instant) -> bool {
         if !self.visible
             && self
                 .pending

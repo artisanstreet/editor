@@ -47,6 +47,9 @@ pub struct ShellUpdates {
 }
 
 fn running_build() -> BuildInfo {
+    #[cfg(target_arch = "wasm32")]
+    static LICENCES: &[artisan_payload::licences::Licence] =
+        artisan_payload::licences!("licences.rs");
     BuildInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         commit: env!("EDITOR_COMMIT").to_owned(),
@@ -57,6 +60,9 @@ fn running_build() -> BuildInfo {
         }
         .to_owned(),
         target: env!("EDITOR_TARGET").to_owned(),
+        #[cfg(target_arch = "wasm32")]
+        executable: None,
+        #[cfg(not(target_arch = "wasm32"))]
         executable: match std::env::current_exe() {
             Ok(executable) => Some(executable),
             Err(error) => {
@@ -64,15 +70,20 @@ fn running_build() -> BuildInfo {
                 None
             }
         },
+        #[cfg(target_arch = "wasm32")]
+        licences: LICENCES,
+        #[cfg(not(target_arch = "wasm32"))]
         licences: crate::setup::LICENCES,
     }
 }
 
 impl Shell {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(files: EditorFiles, images: ImageAssets) -> (Self, ShellUpdates) {
         Self::opening(files, crate::core::StartupPrefetch::empty(), images, None)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn opening(
         files: EditorFiles,
         prefetch: crate::core::StartupPrefetch,
@@ -85,6 +96,14 @@ impl Shell {
         if let Some(screen) = link {
             core.navigate(screen);
         }
+        Self::built(core, images, &failures)
+    }
+
+    fn built(
+        core: Core,
+        images: ImageAssets,
+        failures: &[crate::core::OpenCoreError],
+    ) -> (Self, ShellUpdates) {
         let failure = (!failures.is_empty()).then(|| {
             let causes: Vec<String> = failures
                 .iter()
@@ -96,6 +115,15 @@ impl Shell {
             )
         });
         Self::from_core(core, images, failure, running_build())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn browser(
+        core: Core,
+        images: ImageAssets,
+        failures: &[crate::core::OpenCoreError],
+    ) -> (Self, ShellUpdates) {
+        Self::built(core, images, failures)
     }
 
     #[cfg(feature = "qualification")]

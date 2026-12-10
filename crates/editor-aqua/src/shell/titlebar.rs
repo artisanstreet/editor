@@ -1,10 +1,10 @@
 use crate::shell::layout::{self, TITLEBAR_HEIGHT};
 use crate::ui::kit::pane::split;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 use crate::ui::kit::{Caption, CaptionButton};
 use crate::ui::theme::ArtisanTheme;
 use aqua::prelude::{CaptionControl, CaptionRegion, DragRegions, ObservedWindowState};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 use aqua_ui::tree::ActivationSource;
 use aqua_ui::{
     AlignItems,
@@ -186,7 +186,7 @@ impl Titlebar {
             .build()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     #[expect(
         clippy::unused_self,
         reason = "the other platforms draw their controls from the title bar's state"
@@ -195,10 +195,10 @@ impl Titlebar {
         None
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
     #[expect(
         clippy::unnecessary_wraps,
-        reason = "macOS draws its own traffic lights, so its build has no controls to return"
+        reason = "macOS and the browser draw no window controls of their own, so their builds have none to return"
     )]
     fn controls(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Option<Element> {
         let stroke = crate::measure::narrow(1.0 / window.scale_factor);
@@ -213,7 +213,7 @@ impl Titlebar {
         )
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
     fn button(
         &self,
         theme: &ArtisanTheme,

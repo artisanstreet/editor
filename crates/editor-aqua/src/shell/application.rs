@@ -8,6 +8,11 @@ use aqua::prelude::{
 use aqua::{AppCtx, Application, ExternalFrame, UiApp};
 use aqua_ui::element::Element;
 
+#[cfg(target_arch = "wasm32")]
+mod browser_input;
+#[cfg(target_arch = "wasm32")]
+mod browser_paste;
+
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
     #[error("the account workspace is gone")]
@@ -156,6 +161,13 @@ pub enum NotificationStart {
     Started,
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        private_interfaces,
+        reason = "the browser hooks are reachable only through the wasm entry point"
+    )
+)]
 pub struct ShellApplication<V> {
     pub shell: Shell,
     pub views: V,
@@ -176,6 +188,12 @@ pub struct ShellApplication<V> {
     pub fit_launch: bool,
     #[cfg(feature = "capture")]
     pub render_tap: Option<std::rc::Rc<std::cell::RefCell<Vec<aqua_protocol::RenderCommand>>>>,
+    #[cfg(target_arch = "wasm32")]
+    pub startup_canvas: Option<web_sys::HtmlCanvasElement>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_input: Option<browser_input::BrowserInput>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_paste: Option<browser_paste::BrowserPaste>,
 }
 
 impl<V> std::fmt::Debug for ShellApplication<V> {
@@ -301,11 +319,13 @@ impl<V: SectionViews> ShellApplication<V> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(files: crate::core::EditorFiles, resources: ShellResources, views: V) -> Self {
         let (shell, initial) = Shell::new(files, resources.images.clone());
         Self::from_shell(shell, initial, resources, views)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn opening(
         files: crate::core::EditorFiles,
         prefetch: crate::core::StartupPrefetch,
@@ -315,6 +335,33 @@ impl<V: SectionViews> ShellApplication<V> {
     ) -> Self {
         let (shell, initial) = Shell::opening(files, prefetch, resources.images.clone(), link);
         Self::from_shell(shell, initial, resources, views)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn browser(
+        core: crate::core::Core,
+        failures: &[crate::core::OpenCoreError],
+        resources: ShellResources,
+        views: V,
+        canvas: web_sys::HtmlCanvasElement,
+    ) -> Self {
+        use wasm_bindgen::JsCast as _;
+        let (shell, initial) = Shell::browser(core, resources.images.clone(), failures);
+        let mut app = Self::from_shell(shell, initial, resources, views);
+        match browser_input::BrowserInput::install(canvas.clone()) {
+            Ok(input) => app.browser_input = Some(input),
+            Err(error) => web_sys::console::warn_1(&error),
+        }
+        let mut targets = vec![canvas.unchecked_ref()];
+        if let Some(input) = &app.browser_input {
+            targets.push(input.clipboard_target());
+        }
+        match browser_paste::BrowserPaste::install(&targets) {
+            Ok(paste) => app.browser_paste = Some(paste),
+            Err(error) => web_sys::console::warn_1(&error),
+        }
+        app.startup_canvas = Some(canvas);
+        app
     }
 
     #[cfg(feature = "qualification")]
@@ -351,6 +398,12 @@ impl<V: SectionViews> ShellApplication<V> {
             fit_launch: false,
             #[cfg(feature = "capture")]
             render_tap: None,
+            #[cfg(target_arch = "wasm32")]
+            startup_canvas: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_input: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_paste: None,
         }
     }
 
@@ -391,6 +444,13 @@ impl<V: SectionViews> ShellApplication<V> {
             match effect {
                 crate::shell::workspace::SettingsPlatformEffect::OpenUrl(url) => {
                     if let Err(error) = crate::shell::open_url(&url) {
+                        self.shell.failures.link(url, &error);
+                        failed = true;
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                crate::shell::workspace::SettingsPlatformEffect::BrowserSignIn(url) => {
+                    if let Err(error) = crate::shell::navigate_to_sign_in(&url) {
                         self.shell.failures.link(url, &error);
                         failed = true;
                     }
@@ -975,6 +1035,25 @@ impl<V: SectionViews> ShellApplication<V> {
         {
             self.rebuild(ctx, id, FrameReason::INPUT, &causes);
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(paste) = &self.browser_paste {
+            paste.sync(self.ui.ui());
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(input) = &self.browser_input {
+            input.sync(self.ui.ui());
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn drain_browser_input(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
+        if let Some(input) = self.browser_input.as_mut() {
+            for (target, event) in input.drain() {
+                if self.ui.ui().tree().focused() == Some(target) {
+                    self.on_input(ctx, id, &event);
+                }
+            }
+        }
     }
 }
 
@@ -1041,6 +1120,14 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.shell.preferences.system =
             editor_ui::preferences::SystemAccess::from_os(ctx.system_preferences());
         self.shell.bind(ctx, id);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(input) = &self.browser_input {
+            input.bind(ctx, id);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(paste) = &self.browser_paste {
+            paste.bind(ctx, id);
+        }
         if let Some(updates) = self.initial.take() {
             self.update(ctx, id, updates);
         }
@@ -1059,6 +1146,16 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let changed = self.views.wake(&mut self.shell, self.ui.ui_mut(), ctx, id);
         if self.views.glide_active() {
             ctx.request_frame(id, FrameReason::ANIMATION);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.drain_browser_input(ctx, id);
+        #[cfg(target_arch = "wasm32")]
+        if self
+            .browser_paste
+            .as_mut()
+            .is_some_and(|paste| paste.deliver(self.ui.ui_mut()))
+        {
+            ctx.request_frame(id, FrameReason::INPUT);
         }
         self.drain(ctx, id, changed);
     }
@@ -1113,6 +1210,14 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         }
         crate::core::diagnostics::open_timing::presented();
         self.ui.on_frame_completed(ctx, id, sequence);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(canvas) = self.startup_canvas.as_ref() {
+            if crate::web::finish_startup(canvas, &self.shell.core, self.ui.ui()) {
+                self.startup_canvas = None;
+            } else {
+                update_browser_startup_stage(canvas, &self.shell.core);
+            }
+        }
         self.shell.bind(ctx, id);
         let views_changed =
             self.views
@@ -1330,6 +1435,21 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn on_input(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, event: &InputEvent) {
         let _tm = Tm::new("input");
+        #[cfg(target_arch = "wasm32")]
+        if let Some(paste) = &self.browser_paste
+            && let InputEvent::KeyDown(key) = event
+            && [
+                aqua_core::EditingConventions::Pc,
+                aqua_core::EditingConventions::Mac,
+            ]
+            .into_iter()
+            .any(|conventions| conventions.clipboard_command(key).is_some())
+        {
+            paste.sync(self.ui.ui());
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.drain_browser_input(ctx, id);
         for popup in [
             &mut self.font_popup,
             &mut self.streaming_popup,
@@ -1489,6 +1609,30 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn reactive_runtime_for(&self, id: AquaWindowId) -> Option<&aqua_reactive::Runtime> {
         self.ui.reactive_runtime_for(id)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn update_browser_startup_stage(canvas: &web_sys::HtmlCanvasElement, core: &crate::core::Core) {
+    use crate::core::{ConnectionStatus, EntryGate};
+
+    let stage = if core.account().browser_session_pending()
+        || matches!(core.entry_gate(), EntryGate::Restoring)
+    {
+        "session"
+    } else {
+        match core.active_host().map(|host| &host.status) {
+            Some(ConnectionStatus::Connecting) => "computer",
+            Some(ConnectionStatus::Reconnecting { .. }) => "reconnecting",
+            None if core.opening_forge() => "computer",
+            Some(ConnectionStatus::Live | ConnectionStatus::Offline { .. }) | None => "workspace",
+        }
+    };
+    let attribute = "data-startup-stage";
+    if canvas.get_attribute(attribute).as_deref() != Some(stage)
+        && let Err(error) = canvas.set_attribute(attribute, stage)
+    {
+        web_sys::console::error_1(&error);
     }
 }
 

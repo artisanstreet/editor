@@ -178,7 +178,7 @@ impl ModelAssets {
                     .await;
                     match loaded {
                         Err(error) => Err(error.to_string()),
-                        Ok(bytes) => tokio::task::spawn_blocking(move || {
+                        Ok(bytes) => editor_core::runtime::spawn_blocking(move || {
                             let _permit = bytes.permit;
                             parse(&bytes.bytes, format, up)
                                 .map(|model| Arc::new(LoadedModel::from_model(model, renderer)))

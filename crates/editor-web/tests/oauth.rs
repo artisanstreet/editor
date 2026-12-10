@@ -1,0 +1,363 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "fixture HTTP and headers fail the test if missing"
+)]
+
+use axum::{
+    Json, Router,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures::{SinkExt as _, StreamExt as _};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
+use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest as _};
+
+const UPSTREAM_SESSION: &str = "test-core-session";
+
+async fn serve(router: Router, listener: tokio::net::TcpListener) {
+    axum::serve(listener, router).await.unwrap();
+}
+
+async fn listener() -> tokio::net::TcpListener {
+    tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap()
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+fn value(response: &reqwest::Response, name: header::HeaderName) -> &str {
+    response.headers().get(name).unwrap().to_str().unwrap()
+}
+
+fn cookie(response: &reqwest::Response, name: &str) -> String {
+    let set = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .find(|value| value.starts_with(name))
+        .unwrap();
+    assert!(
+        set.contains("HttpOnly"),
+        "OAuth credentials must be inaccessible to scripts"
+    );
+    assert!(
+        set.contains("SameSite=Lax"),
+        "the pending cookie must survive the top-level OAuth return"
+    );
+    set.split(';').next().unwrap().to_owned()
+}
+
+fn signed_in(headers: &HeaderMap) -> Response {
+    if headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        != Some("Bearer test-core-session")
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(json!({"account_id": "acct_test"})).into_response()
+}
+
+async fn echo_relay(listener: tokio::net::TcpListener) {
+    let (connection, _) = listener.accept().await.unwrap();
+    let mut socket = tokio_tungstenite::accept_async(connection).await.unwrap();
+    for _ in 0..2 {
+        let frame = socket.next().await.unwrap().unwrap();
+        socket.send(frame).await.unwrap();
+    }
+}
+
+async fn check_relay(origin: &str, cookie: &str) {
+    let base = origin.replacen("http://", "ws://", 1);
+    let routed = |account: &str, machine: &str, from: &str, session: Option<&str>| {
+        let mut request = format!("{base}/v1/route/{account}/{machine}")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert(header::ORIGIN, from.parse().unwrap());
+        if let Some(session) = session {
+            request
+                .headers_mut()
+                .insert(header::COOKIE, session.parse().unwrap());
+        }
+        request
+    };
+    let request = |account: &str, from: &str, session: Option<&str>| {
+        routed(account, "mch_test", from, session)
+    };
+    for (attempt, status) in [
+        (request("acct_test", origin, None), StatusCode::UNAUTHORIZED),
+        (
+            request("acct_other", origin, Some(cookie)),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            request("acct_test", "https://elsewhere.invalid", Some(cookie)),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let error = tokio_tungstenite::connect_async(attempt).await.unwrap_err();
+        let tungstenite::Error::Http(response) = error else {
+            panic!("the bridge must reject this upgrade at the HTTP boundary");
+        };
+        assert_eq!(
+            response.status(),
+            status,
+            "the bridge must enforce the browser session and origin"
+        );
+    }
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(request("acct_test", origin, Some(cookie)))
+            .await
+            .unwrap();
+    for frame in [
+        Message::Text("hello".into()),
+        Message::Binary(vec![0, 128, 255].into()),
+    ] {
+        socket.send(frame.clone()).await.unwrap();
+        let echo = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap();
+        assert_eq!(
+            echo.unwrap().unwrap(),
+            frame,
+            "Relay frames must cross the bridge unchanged"
+        );
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one OAuth session is followed from provider selection through logout"
+)]
+async fn oauth_callback_consumes_browser_state_and_keeps_core_credentials_server_side() {
+    let core = listener().await;
+    let core_origin = format!("http://{}", core.local_addr().unwrap());
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let redeems = Arc::clone(&got);
+    let upstream = Router::new()
+        .route(
+            "/v1/auth/desktop/redeem",
+            post(move |Json(body): Json<Value>| {
+                let redeems = Arc::clone(&redeems);
+                async move {
+                    redeems.lock().unwrap().push(body);
+                    (
+                        [(
+                            header::SET_COOKIE,
+                            format!("ast_session={UPSTREAM_SESSION}; HttpOnly"),
+                        )],
+                        Json(json!({
+                            "account_id": "acct_test",
+                            "session_id": "sess_test",
+                            "expires_at": "2030-01-01T00:00:00Z",
+                            "totp_verified": false
+                        })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/me",
+            get(|headers: HeaderMap| async move { signed_in(&headers) }),
+        )
+        .route(
+            "/v1/sessions/current/revoke",
+            post(|headers: HeaderMap| async move { signed_in(&headers) }),
+        );
+    let _core = tokio::spawn(serve(upstream, core));
+    let upstream_socket = listener().await;
+    let relay_origin = format!("ws://{}", upstream_socket.local_addr().unwrap());
+    let _relay = tokio::spawn(echo_relay(upstream_socket));
+    let data = tempfile::tempdir().unwrap();
+    let sessions = data.path().join("web-sessions.json");
+    let (origin, port, _preview) = start_preview(&core_origin, &relay_origin, &sessions).await;
+    let http = client();
+
+    let blocked = http
+        .get(format!("{origin}/oauth/start/github"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    let start = http
+        .get(format!("{origin}/oauth/start/github"))
+        .header("sec-fetch-site", "same-origin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start.status(), StatusCode::SEE_OTHER);
+    let pending = cookie(&start, "artisan_editor_pending");
+    let authorization = reqwest::Url::parse(value(&start, header::LOCATION)).unwrap();
+    let fields: std::collections::HashMap<_, _> =
+        authorization.query_pairs().into_owned().collect();
+    assert_eq!(authorization.path(), "/auth/desktop");
+    assert_eq!(fields["provider"], "github");
+    assert_eq!(fields["port"], port.to_string());
+
+    let callback = format!(
+        "{origin}/callback?code=approved-code&state={}",
+        fields["state"]
+    );
+    let missing_cookie = http.get(&callback).send().await.unwrap();
+    assert_eq!(missing_cookie.status(), StatusCode::BAD_REQUEST);
+    let mismatched = http
+        .get(format!("{origin}/callback?code=approved-code&state=other"))
+        .header(header::COOKIE, &pending)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mismatched.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        got.lock().unwrap().is_empty(),
+        "the invalid callback must not reach Core"
+    );
+
+    let complete = http
+        .get(&callback)
+        .header(header::COOKIE, &pending)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(complete.status(), StatusCode::SEE_OTHER);
+    assert_eq!(value(&complete, header::LOCATION), "/");
+    let session = cookie(&complete, "artisan_editor_session");
+    assert!(
+        !session.contains(UPSTREAM_SESSION),
+        "the browser must not receive a Core bearer token"
+    );
+    {
+        let redeems = got.lock().unwrap();
+        let [request] = redeems.as_slice() else {
+            panic!("Core must receive exactly one redemption");
+        };
+        assert_eq!(request["code"], "approved-code");
+        let verifier = request["verifier"].as_str().unwrap();
+        assert_eq!(
+            URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
+            fields["challenge"]
+        );
+    }
+    let replay = http
+        .get(&callback)
+        .header(header::COOKIE, pending)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+
+    let me = format!("{origin}/v1/me");
+    let blocked = http
+        .get(&me)
+        .header(header::COOKIE, &session)
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    let account = http
+        .get(&me)
+        .header(header::COOKIE, &session)
+        .header("sec-fetch-site", "same-origin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(account.status(), StatusCode::OK);
+    check_relay(&origin, &session).await;
+
+    let (origin, _, _restarted) = start_preview(&core_origin, &relay_origin, &sessions).await;
+    let me = format!("{origin}/v1/me");
+    let restored = http
+        .get(&me)
+        .header(header::COOKIE, &session)
+        .header("sec-fetch-site", "same-origin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.status(),
+        StatusCode::OK,
+        "a restarted Editor server keeps the browser signed in"
+    );
+
+    let logout = format!("{origin}/v1/sessions/current/revoke");
+    let cross_origin = http
+        .post(&logout)
+        .header(header::COOKIE, &session)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::ORIGIN, "http://elsewhere.invalid")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN);
+
+    let revoked = http
+        .post(&logout)
+        .header(header::COOKIE, &session)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::ORIGIN, &origin)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::OK);
+    let expired = http
+        .get(me)
+        .header(header::COOKIE, &session)
+        .header("sec-fetch-site", "same-origin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+
+    let (origin, _, _after_sign_out) = start_preview(&core_origin, &relay_origin, &sessions).await;
+    let forgotten = http
+        .get(format!("{origin}/v1/me"))
+        .header(header::COOKIE, session)
+        .header("sec-fetch-site", "same-origin")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        forgotten.status(),
+        StatusCode::UNAUTHORIZED,
+        "signing out survives a restart"
+    );
+}
+
+async fn start_preview(
+    core_origin: &str,
+    relay_origin: &str,
+    sessions: &std::path::Path,
+) -> (String, u16, tokio::task::JoinHandle<()>) {
+    let preview = listener().await;
+    let port = preview.local_addr().unwrap().port();
+    let app = editor_web::router(
+        port,
+        PathBuf::new(),
+        core_origin.to_owned(),
+        "https://artisan.st/auth".into(),
+        relay_origin.to_owned(),
+        sessions.to_owned(),
+    )
+    .unwrap();
+    (
+        format!("http://127.0.0.1:{port}"),
+        port,
+        tokio::spawn(serve(app, preview)),
+    )
+}

@@ -1,6 +1,7 @@
 use super::stored::{RangeCollector, StoredOwner, StoredSource};
 use aqua_text::document::{SelectionSource, SelectionSourceId};
 use artisan_api::{ContentRange, SourceIndexFormat, SourceLeafDescriptor};
+use editor_core::runtime::AbortHandle;
 use editor_core::{delivery::Delivery, runtime};
 use std::{
     collections::{HashMap, VecDeque},
@@ -10,10 +11,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
-    task::AbortHandle,
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const MAX_ENTRIES: usize = 128;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
