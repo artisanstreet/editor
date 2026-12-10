@@ -2,6 +2,7 @@ mod awareness;
 mod coordination;
 mod forge;
 mod format;
+mod memory;
 mod names;
 pub mod server;
 mod tools;
@@ -31,7 +32,9 @@ this turn ends. Use search_threads and read_thread for past decisions. Discovery
 the caller's project on this Forge; scope=host explicitly broadens it. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
 asked for. navigate_user is false unless navigation was requested. User questions and approvals \
-can only be answered by the user. Legacy tool names remain callable for existing sessions.";
+can only be answered by the user. Memory is shared by every harness: call recall at the start \
+of a task, remember facts that matter in future conversations, forget wrong ones. \
+Legacy tool names remain callable for existing sessions.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArtisanError {
@@ -152,7 +155,10 @@ impl ArtisanMcp {
                 structured_content: None,
             });
         }
-        let text = tools::call(&self.hub, caller, canonical, arguments).await?;
+        let text = match memory::call(&self.hub, caller, canonical, arguments.clone()).await? {
+            Some(text) => text,
+            None => tools::call(&self.hub, caller, canonical, arguments).await?,
+        };
         Ok(ToolResult {
             content: vec![Content::Text(text)],
             structured_content: None,
@@ -181,6 +187,7 @@ impl ToolSet for ArtisanMcp {
         tools.retain(|tool| !core.iter().any(|new| new.name == tool.name));
         core.into_iter()
             .chain(coordination::tools())
+            .chain(memory::tools())
             .chain(tools)
             .collect()
     }

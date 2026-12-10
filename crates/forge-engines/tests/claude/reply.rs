@@ -3,8 +3,6 @@ use crate::EngineEvent;
 use artisan_api::{ItemKind, Phase};
 use serde_json::{Value, json};
 
-const MEMORY_FILE: &str = "/home/u/.claude/projects/-home-u-app/memory/plan.md";
-
 fn says(id: &str, text: &str, then: &[Value], stop_reason: &str) -> String {
     let mut content = vec![json!({"type": "text", "text": text})];
     content.extend(then.iter().cloned());
@@ -96,7 +94,12 @@ fn an_answer_stays_when_only_memory_keeping_follows_it() {
         says(
             "m2",
             "Here is the full answer.",
-            &[writes("t2", MEMORY_FILE)],
+            &[json!({
+                "type": "tool_use",
+                "id": "t2",
+                "name": "mcp__artisan__remember",
+                "input": {"name": "plan", "kind": "project", "description": "d", "body": "b"},
+            })],
             "tool_use",
         ),
         replies("m3", "Saved for next time."),

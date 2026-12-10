@@ -1103,7 +1103,7 @@ impl ClaudeDecoder {
                         continue;
                     };
                     self.tool_use(tool_id, name, &block["input"], parent.clone(), out);
-                    if parent.is_none() && !is_bookkeeping(name, &block["input"]) {
+                    if parent.is_none() && !is_bookkeeping(name) {
                         self.work_began(&id, out);
                     }
                 }
@@ -1707,20 +1707,15 @@ fn assistant_text(key: String, parent: Option<String>, text: String, phase: Phas
     }
 }
 
-fn is_bookkeeping(name: &str, input: &Value) -> bool {
-    let in_memory = |field: &str| {
-        str_at(input, field).is_some_and(|text| {
-            text.replace('\\', "/")
-                .split_once("/.claude/")
-                .is_some_and(|(_, inside)| inside.contains("/memory"))
-        })
-    };
-    match name {
-        "TodoWrite" | "ScheduleWakeup" => true,
-        "Read" | "Write" | "Edit" | "MultiEdit" => in_memory("file_path"),
-        "Bash" | "PowerShell" => in_memory("command"),
-        _ => false,
-    }
+fn is_bookkeeping(name: &str) -> bool {
+    matches!(
+        name,
+        "TodoWrite"
+            | "ScheduleWakeup"
+            | "mcp__artisan__remember"
+            | "mcp__artisan__forget"
+            | "mcp__artisan__recall"
+    )
 }
 
 fn approval_request(kind: &ToolKind, name: &str, reason: Option<&str>) -> ApprovalRequest {
