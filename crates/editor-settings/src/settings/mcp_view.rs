@@ -118,7 +118,7 @@ fn controls(
             ViewAction::McpSignIn(name.into()),
         )],
         None => match status {
-            Some(McpAuthStatus::NeedsSignIn) => vec![make(
+            Some(McpAuthStatus::NeedsSignIn) if !cfg!(target_arch = "wasm32") => vec![make(
                 "sign-in",
                 "Sign in",
                 ButtonTone::Primary,
@@ -132,7 +132,7 @@ fn controls(
                 false,
                 ViewAction::McpSignOut(name.into()),
             )],
-            Some(McpAuthStatus::NeedsToken) | None => Vec::new(),
+            Some(McpAuthStatus::NeedsSignIn | McpAuthStatus::NeedsToken) | None => Vec::new(),
         },
     }
 }
@@ -229,6 +229,18 @@ fn form(
     ui::form_block(theme, rows)
 }
 
+fn native_sign_in<'a>(
+    core: &'a Core,
+    host: &editor_core::HostId,
+    server: &str,
+) -> Option<&'a McpSignIn> {
+    if cfg!(target_arch = "wasm32") {
+        None
+    } else {
+        core.mcp_sign_in(host, server)
+    }
+}
+
 fn sign_in_failure(
     theme: &ArtisanTheme,
     server: &str,
@@ -298,7 +310,7 @@ pub(crate) fn section(
             Ok(auth) => auth.get(&server.name).copied(),
             Err(_shown_above) => None,
         };
-        let sign_in = core.mcp_sign_in(&host.id, &server.name);
+        let sign_in = native_sign_in(core, &host.id, &server.name);
         let failure = sign_in_failure(theme, &server.name, sign_in);
         let mark = glyph(
             if server.url.is_some() {
