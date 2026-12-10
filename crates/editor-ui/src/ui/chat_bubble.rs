@@ -5,7 +5,7 @@ use aqua_core::{
 };
 use aqua_ui::{
     element::{Canvas, Container, Element},
-    style::{Length, Style},
+    style::{ClipPath, Length, Style},
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
@@ -276,6 +276,41 @@ fn message_face(
             });
             std::iter::once(path)
                 .chain(outline.paths(bounds, |inset| message_path(bounds, position, inset, false)))
+                .map(|path| DisplayItem::VectorPath {
+                    transformed_window_logical_bounds: bounds,
+                    path,
+                })
+                .collect()
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
+#[must_use]
+pub(crate) fn message_clip(width: f32, height: f32) -> ClipPath {
+    let bounds = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: width,
+        h: height,
+    };
+    ClipPath {
+        size: aqua_core::Size::new(width, height),
+        commands: message_path(bounds, SegmentPosition::Single, 0.0, true)
+            .expect("invariant: a message image is wider and taller than the bubble's corners")
+            .into(),
+    }
+}
+
+pub(crate) fn message_rim(theme: &ArtisanTheme) -> Element {
+    let outline = segment_outline(theme, SegmentPosition::Single);
+    Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_paint(move |bounds| {
+            outline
+                .paths(bounds, |inset| {
+                    message_path(bounds, SegmentPosition::Single, inset, false)
+                })
                 .map(|path| DisplayItem::VectorPath {
                     transformed_window_logical_bounds: bounds,
                     path,
