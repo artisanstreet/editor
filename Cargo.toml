@@ -13,6 +13,7 @@ members = [
     "crates/editor-aqua",
     "crates/editor-core",
     "crates/editor-ui",
+    "crates/editor-web",
     "crates/editor-sources",
     "crates/editor-composer",
     "crates/editor-conversation",
