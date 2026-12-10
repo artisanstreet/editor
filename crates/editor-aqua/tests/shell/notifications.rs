@@ -287,6 +287,7 @@ fn one_pending_question_tool_call_badges_as_one_question_whatever_else_is_unread
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     };
     let mut state = empty_state();
     state.projects.push(Project {
