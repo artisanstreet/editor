@@ -76,6 +76,13 @@ pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
         .at("state/max_seq.sql")
 }
 
+pub(crate) fn settled_threads(conn: &Connection) -> Result<u32> {
+    conn.query_row(include_str!("sql/state/settled_threads.sql"), [], |row| {
+        row.get(0)
+    })
+    .at("state/settled_threads.sql")
+}
+
 pub(crate) fn project(conn: &Connection, id: &ProjectId) -> Result<Option<Project>> {
     one(
         conn,

@@ -944,6 +944,7 @@ impl HostData {
             | Event::EngineSignIn { .. }
             | Event::EditorCall { .. }
             | Event::Browsers { .. }
+            | Event::SettledThreads { .. }
             | Event::Reset => false,
         };
         if !relevant {
@@ -1730,7 +1731,7 @@ impl HostData {
                 self.learn_browsers(browsers);
                 events.push(HostEvent::Changed);
             }
-            Event::Reset => {}
+            Event::SettledThreads { .. } | Event::Reset => {}
         }
     }
     fn apply_engine_install(

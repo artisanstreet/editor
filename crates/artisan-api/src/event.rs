@@ -102,6 +102,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<u64>,
     },
+    SettledThreads {
+        count: u32,
+    },
     Reset,
 }
 
@@ -150,6 +153,7 @@ impl Event {
             | Self::EngineSignIn { .. }
             | Self::EditorCall { .. }
             | Self::Browsers { .. }
+            | Self::SettledThreads { .. }
             | Self::Reset => None,
         }
     }
@@ -175,6 +179,7 @@ impl Event {
             | Self::Suggestion { .. }
             | Self::EditorCall { .. }
             | Self::Browsers { .. }
+            | Self::SettledThreads { .. }
             | Self::Reset => None,
         }
     }
@@ -200,6 +205,7 @@ impl Event {
             | Self::EngineDiscovery { .. }
             | Self::EngineSignIn { .. }
             | Self::EditorCall { .. }
+            | Self::SettledThreads { .. }
             | Self::Reset => None,
         }
     }
