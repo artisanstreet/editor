@@ -7,6 +7,7 @@ mod event;
 mod extensions;
 mod failure;
 mod ids;
+mod image;
 mod item;
 mod model;
 mod reassembly;
@@ -48,6 +49,7 @@ pub use failure::{
     SettingFailure, ThreadFailure,
 };
 pub use ids::{BlobHash, DeviceId, ItemId, ProjectId, RunId, Seq, ThreadId};
+pub use image::{Edge, ImageSize};
 pub use item::{
     AgentAction, Approval, ApprovalRequest, Decision, ErrorKind, FileChange, FileOp, Item,
     ItemKind, MessageDirection, ModelSwitch, NamedModel, NoticeKind, Output, Phase, PlanStep,

@@ -248,7 +248,7 @@ pub(super) enum HostCompletion {
     SendSettled(SendAttempt, SendSettlement),
     SettingReleased(String, StageId),
     DecodedImage(
-        artisan_api::BlobHash,
+        images::BlobRequest,
         u64,
         Result<Arc<aqua::images::ImageHandle>, String>,
     ),
@@ -258,7 +258,7 @@ pub(super) enum HostCompletion {
         Result<Option<artisan_api::BlobHash>, crate::core::client::CallError>,
     ),
     Image(
-        artisan_api::BlobHash,
+        images::BlobRequest,
         u64,
         Result<Vec<u8>, crate::core::client::CallError>,
     ),

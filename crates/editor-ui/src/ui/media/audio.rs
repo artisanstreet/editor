@@ -85,9 +85,13 @@ impl AudioAssets {
                         let scope = provider.scope().to_owned();
                         MediaFetcher::new(scope, move |request| provider.fetch(request))
                     });
-                    let bytes =
-                        source::load_image_bytes(&source, fetcher.as_ref(), &media_http::client())
-                            .await;
+                    let bytes = source::load_image_bytes(
+                        &source,
+                        fetcher.as_ref(),
+                        &media_http::client(),
+                        artisan_api::ImageSize::Original,
+                    )
+                    .await;
                     let retained = bytes
                         .as_ref()
                         .map_or(0, |loaded| unshared_bytes(&source, &loaded.bytes));

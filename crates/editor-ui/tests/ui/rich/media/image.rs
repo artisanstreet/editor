@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use test_support::wait::{LIVENESS, wait_until};
 
+const INLINE: ImageSize = ImageSize::Fit(artisan_api::Edge::fit(512));
+
 #[test]
 fn retry_refetches_the_failed_file_and_releases_the_cached_image() {
     let mut encoded = std::io::Cursor::new(Vec::new());
@@ -26,7 +28,7 @@ fn retry_refetches_the_failed_file_and_releases_the_cached_image() {
     let block: ImageBlock = serde_json::from_str(r#"{"src":"image.png"}"#).unwrap();
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = ImageState::new(&block, fetcher.clone(), loader.clone());
+    let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
     wait_until("the missing image to fail", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -37,7 +39,7 @@ fn retry_refetches_the_failed_file_and_releases_the_cached_image() {
     wait_until("the retried image to load", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
-        matches!(state.loaded[0], Loaded::Ready(_))
+        matches!(state.loaded[0], Loaded::Ready(..))
     });
     assert!(!state.retry(0));
     drop(state);
@@ -67,17 +69,22 @@ fn a_new_item_revision_fetches_fresh_image_pixels() {
     let block: ImageBlock = serde_json::from_str(r#"{"src":"image.png"}"#).unwrap();
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::default();
-    let mut first = ImageState::new(&block, fetcher.clone().owned_by(&[42], 1), loader.clone());
+    let mut first = ImageState::new(
+        &block,
+        fetcher.clone().owned_by(&[42], 1),
+        loader.clone(),
+        INLINE,
+    );
     wait_until("the first revision's pixels", LIVENESS, || {
         loader.drain(&assets);
         first.refresh();
-        matches!(&first.loaded[0], Loaded::Ready(image) if matches!(image.status(), ImageStatus::Ready { width: 2, .. }))
+        matches!(&first.loaded[0], Loaded::Ready(image, _) if matches!(image.status(), ImageStatus::Ready { width: 2, .. }))
     });
-    let mut second = ImageState::new(&block, fetcher.owned_by(&[42], 2), loader.clone());
+    let mut second = ImageState::new(&block, fetcher.owned_by(&[42], 2), loader.clone(), INLINE);
     wait_until("the second revision's pixels", LIVENESS, || {
         loader.drain(&assets);
         second.refresh();
-        matches!(&second.loaded[0], Loaded::Ready(image) if matches!(image.status(), ImageStatus::Ready { width: 3, .. }))
+        matches!(&second.loaded[0], Loaded::Ready(image, _) if matches!(image.status(), ImageStatus::Ready { width: 3, .. }))
     });
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
@@ -100,7 +107,7 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
     let block: ImageBlock = serde_json::from_str(r#"{"src":"chart.png","alt":"Chart"}"#).unwrap();
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = ImageState::new(&block, fetcher, loader.clone());
+    let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
     wait_until("the fetch to fail", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -152,11 +159,11 @@ fn the_copy_path_menu_opens_from_the_keyboard_and_assistive_tech() {
     let block: ImageBlock = serde_json::from_str(r#"{"src":"chart.png","alt":"Chart"}"#).unwrap();
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = ImageState::new(&block, fetcher, loader.clone());
+    let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
     wait_until("the image to load", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
-        matches!(state.loaded[0], Loaded::Ready(_))
+        matches!(state.loaded[0], Loaded::Ready(..))
     });
     let actions = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&actions);
@@ -232,18 +239,23 @@ fn evicted_gallery_images_stay_ready_without_refetching() {
         serde_json::from_value(serde_json::json!({ "images": images })).unwrap();
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = ImageState::new(&block, fetcher.clone(), loader.clone());
+    let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
     wait_until("all 12 gallery images to load", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
         state
             .loaded
             .iter()
-            .all(|slot| matches!(slot, Loaded::Ready(_)))
+            .all(|slot| matches!(slot, Loaded::Ready(..)))
     });
     let fetched_before_refresh = calls.load(Ordering::SeqCst);
     for index in 0..4 {
-        let key = cache_key(&fetcher, &state.sources[index], &format!("image-{index}"));
+        let key = cache_key(
+            &fetcher,
+            &state.sources[index],
+            &format!("image-{index}"),
+            INLINE,
+        );
         fetcher.resources().forget::<ImageLoader>(&key);
     }
     assert!(!state.refresh());
@@ -251,7 +263,7 @@ fn evicted_gallery_images_stay_ready_without_refetching() {
         state
             .loaded
             .iter()
-            .all(|slot| matches!(slot, Loaded::Ready(_)))
+            .all(|slot| matches!(slot, Loaded::Ready(..)))
     );
     assert_eq!(calls.load(Ordering::SeqCst), fetched_before_refresh);
 }

@@ -7,6 +7,7 @@ use std::{
 use aqua::images::{ImageHandle, ImageStatus};
 use aqua_core::{InputEvent, Key, NamedKey, PointerButton};
 use aqua_ui::input::{CaptureRequest, FocusRequest, InputKind, InputResponse, RoutedInput};
+use artisan_api::ImageSize;
 
 use super::{ImageCompare, Mode};
 use crate::ui::kit::{
@@ -35,6 +36,16 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
+    fn of(error: ImageError) -> Self {
+        match error {
+            ImageError::NeedsConsent => Self::NeedsConsent,
+            ImageError::Load(MediaLoadError::Invalid) => Self::Invalid,
+            ImageError::Load(MediaLoadError::Fetch(error)) => Self::Fetch(error),
+            ImageError::Load(MediaLoadError::TooLarge) => Self::TooLarge,
+            ImageError::Decode => Self::Undecodable,
+        }
+    }
+
     const fn retryable(&self) -> bool {
         matches!(self, Self::Fetch(_) | Self::Undecodable)
     }
@@ -55,7 +66,7 @@ impl Failure {
 
 enum ImageState {
     Loading,
-    Decoding(ImageHandle),
+    Decoding(ImageHandle, ImageSize),
     Failed(Failure),
 }
 
@@ -90,6 +101,7 @@ pub(crate) struct CompareState {
     after: MediaSource,
     fetcher: MediaFetcher,
     loader: Images,
+    size: ImageSize,
     images: [ImageState; 2],
     observed: [Option<ImageStatus>; 2],
     waiters: [u64; 2],
@@ -97,7 +109,12 @@ pub(crate) struct CompareState {
 }
 
 impl CompareState {
-    pub(crate) fn new(model: &ImageCompare, fetcher: MediaFetcher, loader: Images) -> Self {
+    pub(crate) fn new(
+        model: &ImageCompare,
+        fetcher: MediaFetcher,
+        loader: Images,
+        size: ImageSize,
+    ) -> Self {
         let mut state = Self {
             mode: model.mode,
             split: 0.5,
@@ -107,6 +124,7 @@ impl CompareState {
             after: model.after.src.clone(),
             fetcher,
             loader,
+            size,
             images: [ImageState::Loading, ImageState::Loading],
             observed: [None, None],
             waiters: [
@@ -148,7 +166,7 @@ impl CompareState {
         match &self.images[Self::index(side)] {
             ImageState::Loading => None,
             ImageState::Failed(failure) => Some(failure.clone()),
-            ImageState::Decoding(image) => match image.status() {
+            ImageState::Decoding(image, _) => match image.status() {
                 ImageStatus::Ready { .. } | ImageStatus::Pending => None,
                 ImageStatus::Failed(_) | ImageStatus::Cancelled => Some(Failure::Undecodable),
             },
@@ -159,7 +177,12 @@ impl CompareState {
         if !self.failure(side).as_ref().is_some_and(Failure::retryable) {
             return false;
         }
-        let key = cache_key(&self.fetcher, self.source(side), Self::part(side));
+        let key = cache_key(
+            &self.fetcher,
+            self.source(side),
+            Self::part(side),
+            self.size,
+        );
         self.fetcher.resources().forget::<ImageLoader>(&key);
         let index = Self::index(side);
         self.images[index] = ImageState::Loading;
@@ -168,13 +191,21 @@ impl CompareState {
         true
     }
 
+    pub(crate) fn resize(&mut self, size: ImageSize) -> bool {
+        if self.size.covers(size) {
+            return false;
+        }
+        self.size = size;
+        self.refresh()
+    }
+
     pub(crate) fn refresh(&mut self) -> bool {
         self.wake.drain();
         let mut changed = false;
         for side in [Side::Before, Side::After] {
             let index = Self::index(side);
             match &self.images[index] {
-                ImageState::Decoding(image) => {
+                ImageState::Decoding(image, asked) if asked.covers(self.size) => {
                     let status = Some(image.status());
                     if self.observed[index] != status {
                         self.observed[index] = status;
@@ -185,7 +216,9 @@ impl CompareState {
                 ImageState::Failed(
                     Failure::Invalid | Failure::Fetch(_) | Failure::Undecodable | Failure::TooLarge,
                 ) => continue,
-                ImageState::Loading | ImageState::Failed(Failure::NeedsConsent) => {}
+                ImageState::Decoding(..)
+                | ImageState::Loading
+                | ImageState::Failed(Failure::NeedsConsent) => {}
             }
             let source = match side {
                 Side::Before => &self.before,
@@ -193,32 +226,35 @@ impl CompareState {
             };
             let wake = crate::ui::media::wake_on(&self.wake);
             let part = Self::part(side);
-            let result =
-                self.loader
-                    .request(&self.fetcher, source, part, self.waiters[index], wake);
-            let next = match result {
-                None => ImageState::Loading,
-                Some(Ok(image)) => ImageState::Decoding(image),
-                Some(Err(ImageError::NeedsConsent)) => ImageState::Failed(Failure::NeedsConsent),
-                Some(Err(ImageError::Load(MediaLoadError::Invalid))) => {
-                    ImageState::Failed(Failure::Invalid)
+            let result = self.loader.request(
+                &self.fetcher,
+                source,
+                part,
+                self.size,
+                self.waiters[index],
+                wake,
+            );
+            let next = match (result, &self.images[index]) {
+                (None, ImageState::Decoding(shown, asked)) => {
+                    ImageState::Decoding(shown.clone(), *asked)
                 }
-                Some(Err(ImageError::Load(MediaLoadError::Fetch(error)))) => {
-                    ImageState::Failed(Failure::Fetch(error))
+                (Some(Err(_)), ImageState::Decoding(shown, _)) => {
+                    ImageState::Decoding(shown.clone(), self.size)
                 }
-                Some(Err(ImageError::Decode)) => ImageState::Failed(Failure::Undecodable),
-                Some(Err(ImageError::Load(MediaLoadError::TooLarge))) => {
-                    ImageState::Failed(Failure::TooLarge)
+                (None, ImageState::Loading | ImageState::Failed(_)) => ImageState::Loading,
+                (Some(Ok(image)), _) => ImageState::Decoding(image, self.size),
+                (Some(Err(error)), ImageState::Loading | ImageState::Failed(_)) => {
+                    ImageState::Failed(Failure::of(error))
                 }
             };
             let same = match (&self.images[index], &next) {
                 (ImageState::Loading, ImageState::Loading) => true,
                 (ImageState::Failed(a), ImageState::Failed(b)) => a == b,
-                (ImageState::Decoding(a), ImageState::Decoding(b)) => a.id() == b.id(),
+                (ImageState::Decoding(a, _), ImageState::Decoding(b, _)) => a.id() == b.id(),
                 _ => false,
             };
             let status = match &next {
-                ImageState::Decoding(image) => Some(image.status()),
+                ImageState::Decoding(image, _) => Some(image.status()),
                 ImageState::Loading | ImageState::Failed(_) => None,
             };
             if !same || self.observed[index] != status {
@@ -519,7 +555,7 @@ fn frame_size(images: &[ImageState; 2], hint: super::super::SizeHint) -> (f32, f
     let widest = images
         .iter()
         .filter_map(|image| match image {
-            ImageState::Decoding(image) => match image.status() {
+            ImageState::Decoding(image, _) => match image.status() {
                 ImageStatus::Ready { width, height } if width > 0 && height > 0 => Some((
                     (width as f32 / height as f32).clamp(0.05, 20.0),
                     width as f32,
@@ -613,7 +649,7 @@ fn image_layer(
     let status = match image {
         ImageState::Loading => None,
         ImageState::Failed(error) => Some(error.clone()),
-        ImageState::Decoding(image) => match image.status() {
+        ImageState::Decoding(image, _) => match image.status() {
             ImageStatus::Ready { .. } => {
                 return Media::new(image.clone())
                     .width(width)

@@ -152,29 +152,36 @@ impl RootViews {
         if !current {
             return false;
         }
+        let now = shell.core.clock().now();
+        let Some(host) = shell.core.host_mut_if_instance(&scope.host, scope.instance) else {
+            return false;
+        };
         match action {
-            BlobAction::Load { hash, retry } => {
-                let Some(host) = shell.core.host_mut_if_instance(&scope.host, scope.instance)
-                else {
-                    return false;
-                };
-                let before = host.image(&hash);
-                host.load_image(hash.clone(), retry);
+            BlobAction::Load { hash, edge, retry } => {
+                let before = host.image(&hash, edge);
+                host.load_image(hash.clone(), edge, retry);
                 before.as_ref().map(std::mem::discriminant)
-                    != host.image(&hash).as_ref().map(std::mem::discriminant)
+                    != host.image(&hash, edge).as_ref().map(std::mem::discriminant)
             }
             BlobAction::Open {
-                image, opener_key, ..
+                hash,
+                image,
+                opener_key,
             } => {
+                drop(self.media_views.image_preview.take());
+                host.load_original(hash.clone());
+                let images = host.blob_images();
                 self.media_views.preview_generation =
                     self.media_views.preview_generation.wrapping_add(1);
-                let view = crate::ui::media::preview::Preview::from_ready(
+                let view = crate::ui::media::preview::Preview::from_blob(
                     self.media_views.preview_generation,
                     scope.host.clone(),
                     scope.instance,
+                    hash,
+                    images,
                     image,
                     opener_key,
-                    shell.core.clock().now(),
+                    now,
                 );
                 self.menus.dispose(ui);
                 self.media_views.image_preview = Some(ImagePreview {
