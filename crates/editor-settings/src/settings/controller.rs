@@ -263,6 +263,11 @@ impl SettingsController {
                 return;
             }
         };
+        if !self.prompt.pending
+            && let Some(host) = host.as_ref().and_then(|id| core.host_mut(id))
+        {
+            host.load_prompt(false);
+        }
         if page.parent() != SettingsPage::Engine(EngineId::Codex) {
             self.engines.api_key = None;
         }
@@ -310,14 +315,14 @@ impl SettingsController {
                 None => self.prompt_editor.borrow_mut().set_text(""),
             }
         }
-        if let Some(host) = host.as_ref().and_then(|id| core.host_mut(id)) {
-            if let Some(prompt) = host.global_prompt.as_ref() {
-                let current_text = self.prompt_editor.borrow().text().to_owned();
-                if let Some(text) = self.prompt.load(prompt, &current_text, false) {
-                    self.prompt_editor.borrow_mut().set_text(&text);
-                }
-            } else if !self.prompt.pending {
-                host.load_prompt(false);
+        if let Some(prompt) = host
+            .as_ref()
+            .and_then(|id| core.host(id))
+            .and_then(|host| host.global_prompt.as_ref())
+        {
+            let current_text = self.prompt_editor.borrow().text().to_owned();
+            if let Some(text) = self.prompt.load(prompt, &current_text, false) {
+                self.prompt_editor.borrow_mut().set_text(&text);
             }
         }
         self.reported_prompt_dirty = self.prompt_editor.borrow().text() != self.prompt.saved;
