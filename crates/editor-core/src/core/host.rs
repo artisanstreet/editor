@@ -1,6 +1,7 @@
 mod browsers;
 mod database_rollback;
 mod expected;
+mod forge_update;
 mod images;
 mod overlay;
 mod pages;
@@ -19,6 +20,7 @@ mod snapshot;
 pub mod stopping;
 mod wsl;
 pub use database_rollback::RollbackNotice;
+pub use forge_update::ForgeUpdate;
 pub use overlay::{EditReport, EditThreadError, PostGate, ThreadEdit};
 pub use pages::{LoadThreadError, ThreadPage, ThreadPageDirection, ThreadUnavailable};
 pub use sending::{HandBack, LocalSend, NewThread, SendAttempt, SendReceipt, SendSettlement};
@@ -275,6 +277,7 @@ pub(super) enum HostCompletion {
     ),
     WslStarted(String, Result<(), crate::core::hosts::RecoverWslError>),
     RollbackDismissed(Result<(), crate::core::client::CallError>),
+    ForgeUpdate(Result<(), crate::core::client::CallError>),
     ThreadPage {
         archived: bool,
         direction: ThreadPageDirection,
@@ -382,6 +385,7 @@ pub struct HostData {
     pub forge_version: Option<String>,
     cached_snapshot: bool,
     rollback_notice: RollbackNotice,
+    forge_update: ForgeUpdate,
     pub projects: BTreeMap<ProjectId, Project>,
     pub threads: HashMap<ThreadId, Thread>,
     pub runs: HashMap<ThreadId, Run>,
@@ -498,6 +502,7 @@ impl HostData {
             forge_version: None,
             cached_snapshot: false,
             rollback_notice: RollbackNotice::Hidden,
+            forge_update: ForgeUpdate::Idle,
             projects: BTreeMap::new(),
             threads: HashMap::new(),
             runs: HashMap::new(),
@@ -1187,6 +1192,7 @@ impl HostData {
                         self.engine_commands_reads.clear();
                     }
                     self.summary_connection_changed();
+                    self.forge_update_connection_changed();
                     self.wsl_connection_changed();
                     events.push(HostEvent::Changed);
                 }
@@ -1340,6 +1346,10 @@ impl HostData {
             }
             HostCompletion::RollbackDismissed(result) => {
                 self.finish_rollback_dismissal(result);
+                events.push(HostEvent::Changed);
+            }
+            HostCompletion::ForgeUpdate(result) => {
+                self.finish_forge_update(result);
                 events.push(HostEvent::Changed);
             }
             HostCompletion::ThreadPage {

@@ -78,6 +78,12 @@ impl RunAe for UnenrolledAe {
         };
         Box::pin(std::future::ready(answer))
     }
+    fn detach(&self, args: Vec<String>) -> Result<(), AeError> {
+        Err(AeError::Failed {
+            command: args.join(" "),
+            detail: "the signed-in fixture has no `ae`".to_owned(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

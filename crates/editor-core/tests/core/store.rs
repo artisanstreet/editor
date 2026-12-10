@@ -409,3 +409,34 @@ fn a_relayed_forge_whose_key_changed_is_refused_instead_of_reconnected() {
         "the Editor dialed a Forge whose key no longer matches the one it pinned"
     );
 }
+
+#[test]
+fn a_relayed_forge_that_failed_to_open_is_dialled_again_without_a_click() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    let account = stubbed
+        .core
+        .account()
+        .profile()
+        .expect("invariant: a component-test Core is signed in")
+        .account_id
+        .clone();
+    stubbed.core.account_mut().set_relay_enabled(false);
+    stubbed.settle("the relayed Forge to disconnect", |core, host| {
+        core.host(host).is_none()
+    });
+    test_support::editor::account::refuse_relay_dials(&account, &stubbed.host.0, 1);
+    stubbed.core.account_mut().set_relay_enabled(true);
+    stubbed.settle("the refused dial to be reported", |core, _| {
+        core.account().last_error().is_some_and(|problem| {
+            problem
+                .headline()
+                .contains("Couldn't connect to this Forge")
+        })
+    });
+    stubbed.settle("the Forge to be dialled again", |core, host| {
+        core.host(host).is_some()
+    });
+}

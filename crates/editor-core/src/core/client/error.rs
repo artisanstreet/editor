@@ -175,12 +175,6 @@ pub enum ExportContentError {
 pub enum RelayClientError {
     #[error("connect to the Relay")]
     Connect(#[source] artisan_account::relay_client::ConnectRelayError),
-    #[error("read the Forge's protocol through the Relay")]
-    State(#[source] artisan_account::relay_client::RelayCallError),
-    #[error("decode the Forge's initial state through the Relay")]
-    DecodeState(#[source] serde_json::Error),
-    #[error("the Forge behind the Relay speaks protocol {protocol:?}; update Forge or the Editor")]
-    Incompatible { protocol: Option<u64> },
     #[error("the Relay dial task stopped")]
     Task(#[source] tokio::task::JoinError),
 }
@@ -218,12 +212,30 @@ impl CallError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outdated {
+    Forge,
+    Editor,
+    Unclear,
+}
+
+impl Outdated {
+    #[must_use]
+    pub(crate) fn of(protocol: u32) -> Self {
+        match protocol.cmp(&artisan_api::PROTOCOL_VERSION) {
+            std::cmp::Ordering::Less => Self::Forge,
+            std::cmp::Ordering::Greater => Self::Editor,
+            std::cmp::Ordering::Equal => Self::Unclear,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForgeFault {
     Unrecognised,
     Unreachable,
     Unresponsive,
     Unauthorized,
-    Incompatible,
+    Incompatible(Outdated),
     Unreadable,
     TooLarge,
     Failed,
@@ -253,7 +265,7 @@ impl ForgeFault {
         match code {
             ErrorCode::NotFound => Self::Unrecognised,
             ErrorCode::Unauthorized => Self::Unauthorized,
-            ErrorCode::VersionMismatch => Self::Incompatible,
+            ErrorCode::VersionMismatch => Self::Incompatible(Outdated::Unclear),
             ErrorCode::BadRequest
             | ErrorCode::Conflict
             | ErrorCode::EngineUnavailable
@@ -268,7 +280,11 @@ impl ForgeFault {
             Self::Unreachable => "Forge couldn't be reached.",
             Self::Unresponsive => "Forge is running but didn't answer in time.",
             Self::Unauthorized => "Forge didn't accept this Editor's credential.",
-            Self::Incompatible => "Forge and this Editor speak different versions.",
+            Self::Incompatible(Outdated::Forge) => "Forge is older than this Editor.",
+            Self::Incompatible(Outdated::Editor) => "This Editor is older than Forge.",
+            Self::Incompatible(Outdated::Unclear) => {
+                "Forge and this Editor speak different versions."
+            }
             Self::Unreadable => "Forge's answer couldn't be read.",
             Self::TooLarge => "It's too large to bring over from Forge.",
             Self::Failed => "Forge ran into a problem.",
@@ -282,7 +298,9 @@ impl CallFailure {
         use artisan_account::relay_client::CallFailure as Relay;
         match self {
             Self::Answer(error) => error.fault(),
-            Self::Incompatible { .. } => ForgeFault::Incompatible,
+            Self::Incompatible { protocol, .. } => {
+                ForgeFault::Incompatible(Outdated::of(*protocol))
+            }
             Self::Relay(error) => match &*error.failure {
                 Relay::Refused(error) => ForgeFault::of(&error.failure),
                 Relay::Closed | Relay::Open(_) | Relay::Exchange(_) | Relay::TimedOut => {
@@ -354,6 +372,11 @@ impl ResponseError {
                 ForgeFault::Unauthorized
             }
             Self::Refused { error, .. } => ForgeFault::of(&error.failure),
+            Self::Unexplained { status, .. } | Self::Unreadable { status, .. }
+                if status.as_u16() == 404 =>
+            {
+                ForgeFault::Unrecognised
+            }
             Self::Unexplained { .. } | Self::Unreadable { .. } => ForgeFault::Failed,
         }
     }

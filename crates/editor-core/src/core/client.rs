@@ -12,7 +12,7 @@ use artisan_api::{
 };
 pub use error::{
     CallError, CallFailure, CopyContentError, ExportContentError, ForgeFault, NewClientError,
-    RangeError, ReadBodyError, RelayClientError, ResponseError,
+    Outdated, RangeError, ReadBodyError, RelayClientError, ResponseError,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -27,7 +27,6 @@ pub enum SettingAck {
 #[derive(Debug)]
 enum InitialState {
     Empty,
-    Ready(Box<State>),
     Pending(tokio::sync::oneshot::Receiver<Result<State, CallError>>),
 }
 
@@ -334,7 +333,6 @@ impl ForgeClient {
             InitialState::Empty,
         );
         match initial {
-            InitialState::Ready(state) => Ok(*state),
             InitialState::Pending(rx) => match rx.await {
                 Ok(result) => result,
                 Err(_dropped) => self.fetch_state().await,
@@ -951,6 +949,11 @@ impl ForgeClient {
             .await
     }
 
+    pub(crate) async fn update_forge(&self) -> Result<(), CallError> {
+        self.call_empty(self.request(reqwest::Method::POST, artisan_api::UPDATE_PATH))
+            .await
+    }
+
     pub async fn cancel(&self, thread: &ThreadId) -> Result<(), CallError> {
         self.call_empty(self.request(reqwest::Method::POST, &format!("/threads/{thread}/cancel")))
             .await
@@ -1229,10 +1232,6 @@ impl ForgeClient {
         request: crate::core::services::RelayDialRequest,
         ctx: &artisan_account::relay_client::RelayDialContext,
     ) -> Result<Self, RelayClientError> {
-        #[derive(serde::Deserialize)]
-        struct Probe {
-            protocol: Option<u64>,
-        }
         let relay = artisan_account::relay_client::RelayClient::connect(
             &ctx.relay_base_url,
             &request.account_id,
@@ -1245,21 +1244,10 @@ impl ForgeClient {
         )
         .await
         .map_err(RelayClientError::Connect)?;
-        let bytes = relay
-            .raw_bytes("GET", "/state?compact=true", None, BodyLimit::ANSWER.0)
-            .await
-            .map_err(RelayClientError::State)?;
-        let probe: Probe = serde_json::from_slice(&bytes).map_err(RelayClientError::DecodeState)?;
-        if probe.protocol != Some(u64::from(artisan_api::PROTOCOL_VERSION)) {
-            return Err(RelayClientError::Incompatible {
-                protocol: probe.protocol,
-            });
-        }
-        let state: State = serde_json::from_slice(&bytes).map_err(RelayClientError::DecodeState)?;
         Ok(Self {
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(relay)),
-            initial_state: Arc::new(std::sync::Mutex::new(InitialState::Ready(Box::new(state)))),
+            initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
     }
 }
