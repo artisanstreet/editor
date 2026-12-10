@@ -1,5 +1,6 @@
 use editor_ui::motion::MotionCurve;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerGoalState {

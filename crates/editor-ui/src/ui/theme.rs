@@ -826,6 +826,7 @@ impl FontSet {
     const fn sans(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans",
+            Self::System if cfg!(target_arch = "wasm32") => "Spline Sans",
             Self::System if cfg!(target_os = "windows") => "Segoe UI",
             Self::System => ".SystemUIFont",
         }
@@ -834,6 +835,7 @@ impl FontSet {
     const fn mono(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans Mono",
+            Self::System if cfg!(target_arch = "wasm32") => "Spline Sans Mono",
             Self::System if cfg!(target_os = "windows") => "Cascadia Mono",
             Self::System if cfg!(target_os = "macos") => "Menlo",
             Self::System => "DejaVu Sans Mono",

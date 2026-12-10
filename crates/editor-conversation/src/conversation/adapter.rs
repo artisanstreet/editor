@@ -7,7 +7,7 @@ use artisan_api::{Answer, Item, ItemId, LiveTarget, RunId, Seq};
 use editor_core::Core;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 #[derive(Debug, Clone)]
 pub enum Action {

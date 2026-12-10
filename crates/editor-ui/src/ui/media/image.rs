@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync::Arc};
 
 use aqua::images::{ImageAssets, ImageHandle, ImageStatus};
-use tokio::task::AbortHandle;
+use editor_core::runtime::AbortHandle;
 
 use super::{
     resource_cache::{Load, LoadTicket, ResourceLoader},

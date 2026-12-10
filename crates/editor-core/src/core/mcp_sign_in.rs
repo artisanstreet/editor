@@ -1,4 +1,5 @@
 use crate::core::client::CallError;
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{
     ForgeClient,
     delivery::{AdmissionOrder, Delivery},
@@ -6,18 +7,26 @@ use crate::core::{
     hosts::HostId,
     runtime::runtime,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use artisan_account::browser;
 use artisan_api::{McpSignInFinish, McpSignInStart};
 use std::{collections::HashMap, num::NonZeroUsize, time::Duration};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::AsyncWriteExt as _;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::{TcpListener, TcpStream};
-use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+use tokio_util::sync::CancellationToken;
 
+#[cfg(not(target_arch = "wasm32"))]
 const PREFERRED_PORT: u16 = 33418;
+#[cfg(not(target_arch = "wasm32"))]
 const WAITS: Duration = Duration::from_mins(10);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartMcpSignInError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("Signing in to {server} on {host} requires the desktop Editor.")]
+    BrowserCallbackUnavailable { host: HostId, server: String },
     #[error("{host} is no longer connected, so {server} cannot sign in")]
     Disconnected { host: HostId, server: String },
     #[error("The sign-in for {server} is still starting; try again in a moment.")]
@@ -41,6 +50,7 @@ pub enum StartMcpSignInError {
     Cancelled { host: HostId, server: String },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn bind() -> Result<(TcpListener, String), std::io::Error> {
     let listener = match TcpListener::bind(("127.0.0.1", PREFERRED_PORT)).await {
         Ok(listener) => listener,
@@ -63,6 +73,7 @@ pub enum CallbackError {
     Accept(#[source] std::io::Error),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn wait_for_code(
     listener: TcpListener,
     state: String,
@@ -236,6 +247,7 @@ impl Page {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn respond(mut stream: TcpStream, page: Page) {
     let html = page.html();
     let response = format!(
@@ -336,6 +348,7 @@ pub(crate) struct McpSignIns {
     events: crate::core::store::Effects,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn begin(
     client: &ForgeClient,
     key: &(HostId, String),
@@ -374,6 +387,7 @@ async fn fail(
     sender.offer(Message::Cleanup { key, id }).await;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn sign_in(
     task_key: (HostId, String),
     id: u64,
@@ -471,6 +485,26 @@ async fn sign_in(
     };
     sender.offer(message).await;
     sender.offer(Message::Cleanup { key: task_key, id }).await;
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn sign_in(
+    key: (HostId, String),
+    id: u64,
+    _client: ForgeClient,
+    _open: bool,
+    _cancel: CancellationToken,
+    answer: Answer,
+    sender: crate::core::delivery::DeliverySender<Message>,
+) {
+    let error = StartMcpSignInError::BrowserCallbackUnavailable {
+        host: key.0.clone(),
+        server: key.1.clone(),
+    };
+    let problem =
+        crate::core::Problem::caused_by("Couldn't start signing in to this MCP server.", &error);
+    reply(answer, &key, Err(error));
+    fail(&sender, key, id, problem).await;
 }
 
 impl McpSignIns {

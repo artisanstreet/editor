@@ -9,7 +9,7 @@ impl RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> bool {
         let _tm = crate::shell::application::Tm::new("v.navigation");
         let frame = self.navigation_views.navigation.sync(ui, now);

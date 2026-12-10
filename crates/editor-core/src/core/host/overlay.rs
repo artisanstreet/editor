@@ -1,10 +1,10 @@
 use super::{HostCompletion, HostData, HostEvent, HostMessage};
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{client::CallError, hosts::HostId};
 use artisan_api::{Permissions, Seq, Thread, ThreadId, UpdateThread};
 use futures::future::BoxFuture;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::AbortOnDropHandle;
 
 const CONFIRMED: usize = 128;
 const READING: usize = 128;
@@ -269,7 +269,7 @@ impl EditRequest {
                     read_seq: Some(seq),
                     ..UpdateThread::default()
                 };
-                let asked = std::time::Instant::now();
+                let asked = web_time::Instant::now();
                 let mut attempt = 1;
                 loop {
                     match client.update_thread(id, &update).await {
@@ -293,7 +293,7 @@ impl EditRequest {
                                 "read acknowledgement will retry"
                             );
                             tokio::select! {
-                                () = tokio::time::sleep(READ_RETRY) => attempt += 1,
+                                Ok(()) = artisan_runtime::sleep(READ_RETRY) => attempt += 1,
                                 () = superseded.cancelled() => return Err(error),
                             }
                         }

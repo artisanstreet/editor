@@ -2,6 +2,7 @@ use artisan_api::{ApiError, ErrorCode, Failure};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NewClientError {
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("set up TLS for Forge at {address}")]
     Tls {
         address: String,
@@ -127,6 +128,9 @@ pub enum CopyContentError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportContentError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("the browser cannot export directly to {path}")]
+    BrowserPath { path: std::path::PathBuf },
     #[error("export destination {path} has no parent directory")]
     NoParent { path: std::path::PathBuf },
     #[error("create a temporary file beside {path}")]
@@ -287,7 +291,7 @@ impl CallFailure {
                 Relay::TooLarge { .. } => ForgeFault::TooLarge,
                 Relay::Decode(_) | Relay::Bytes(_) => ForgeFault::Unreadable,
             },
-            Self::Reach(error) if error.is_timeout() && !error.is_connect() => {
+            Self::Reach(error) if error.is_timeout() && !connecting(error) => {
                 ForgeFault::Unresponsive
             }
             Self::Reach(_) | Self::Task(_) => ForgeFault::Unreachable,
@@ -353,4 +357,14 @@ impl ResponseError {
             Self::Unexplained { .. } | Self::Unreadable { .. } => ForgeFault::Failed,
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn connecting(error: &reqwest::Error) -> bool {
+    error.is_connect()
+}
+
+#[cfg(target_arch = "wasm32")]
+const fn connecting(_error: &reqwest::Error) -> bool {
+    false
 }

@@ -21,6 +21,7 @@ pub struct Wsl(Arc<dyn ControlWsl>);
 #[derive(Debug, Clone, Copy)]
 pub struct InstalledWsl;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ControlWsl for InstalledWsl {
     fn probe(&self, target: Option<String>) -> BoxFuture<'static, Result<WslProbe, WslStateError>> {
         Box::pin(hosts::probe_wsl(target))
@@ -36,9 +37,33 @@ impl ControlWsl for InstalledWsl {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl WslAwake for tokio::process::Child {
     fn is_awake(&mut self) -> bool {
         matches!(self.try_wait(), Ok(None))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ControlWsl for InstalledWsl {
+    fn probe(
+        &self,
+        _target: Option<String>,
+    ) -> BoxFuture<'static, Result<WslProbe, WslStateError>> {
+        Box::pin(std::future::ready(Ok(WslProbe::new(Vec::new(), None))))
+    }
+    fn start_forge(&self, distro: String) -> BoxFuture<'static, Result<(), StartWslForgeError>> {
+        Box::pin(std::future::ready(Err(hosts::browser_start_wsl_forge(
+            distro,
+        ))))
+    }
+    fn restart_forge(&self, distro: String) -> BoxFuture<'static, Result<(), RecoverWslError>> {
+        Box::pin(std::future::ready(Err(RecoverWslError::Start(
+            hosts::browser_start_wsl_forge(distro),
+        ))))
+    }
+    fn keep_awake(&self, distro: &str) -> Result<Box<dyn WslAwake>, KeepWslAwakeError> {
+        Err(hosts::browser_keep_wsl_awake(distro))
     }
 }
 

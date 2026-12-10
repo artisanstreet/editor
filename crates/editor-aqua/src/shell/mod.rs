@@ -40,7 +40,13 @@ pub enum OpenUrlError {
     #[cfg(windows)]
     #[error("Windows could not open the URL")]
     Execute(#[source] aqua::prelude::OpenError),
-    #[cfg(not(windows))]
+    #[cfg(target_arch = "wasm32")]
+    #[error("the Editor has no browser window")]
+    NoWindow,
+    #[cfg(target_arch = "wasm32")]
+    #[error("the browser refused to open the URL: {reason}")]
+    BrowserRefused { reason: String },
+    #[cfg(not(any(windows, target_arch = "wasm32")))]
     #[error("the Aqua native URL service runs on Windows only")]
     Unsupported,
 }
@@ -53,8 +59,20 @@ fn open_url(url: &str) -> Result<(), OpenUrlError> {
         .map_err(OpenUrlError::Execute)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 fn open_url(url: &str) -> Result<(), OpenUrlError> {
     aqua::prelude::OpenTarget::url(url).map_err(OpenUrlError::Target)?;
     Err(OpenUrlError::Unsupported)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn open_url(url: &str) -> Result<(), OpenUrlError> {
+    aqua::prelude::OpenTarget::url(url).map_err(OpenUrlError::Target)?;
+    web_sys::window()
+        .ok_or(OpenUrlError::NoWindow)?
+        .open_with_url_and_target_and_features(url, "_blank", "noopener,noreferrer")
+        .map(drop)
+        .map_err(|refusal| OpenUrlError::BrowserRefused {
+            reason: format!("{refusal:?}"),
+        })
 }

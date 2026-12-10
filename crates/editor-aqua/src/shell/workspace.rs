@@ -607,7 +607,7 @@ impl Workspace {
         &mut self,
         ui: &mut aqua::UiApp,
         theme: &crate::ui::theme::ArtisanTheme,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> bool {
         use crate::composer::view::PopupKind;
         let Some(owner) = &self.composer else {
@@ -745,7 +745,7 @@ impl Workspace {
         &mut self,
         ctx: &mut aqua::AppCtx<'_>,
         window: aqua::prelude::AquaWindowId,
-        deadline: std::time::Instant,
+        deadline: web_time::Instant,
     ) {
         let delay = deadline.saturating_duration_since(self.clock.now());
         let at = ctx.now() + delay;
@@ -1613,7 +1613,7 @@ impl Workspace {
         theme: &crate::ui::theme::ArtisanTheme,
         viewport: aqua_core::Size,
         reduced_motion: bool,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> aqua_ui::element::Element {
         let navigation = crate::sidebar::view::build(
             &self.settings_sidebar,

@@ -301,11 +301,13 @@ impl<V: SectionViews> ShellApplication<V> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(files: crate::core::EditorFiles, resources: ShellResources, views: V) -> Self {
         let (shell, initial) = Shell::new(files, resources.images.clone());
         Self::from_shell(shell, initial, resources, views)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn opening(
         files: crate::core::EditorFiles,
         prefetch: crate::core::StartupPrefetch,

@@ -13,6 +13,7 @@ doctest = false
 test-support = ["editor-ui/test-support"]
 
 [dependencies]
+web-time = "1"
 aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-text = { workspace = true }
@@ -20,7 +21,6 @@ aqua-ui = { workspace = true }
 artisan-api = { workspace = true, features = ["tls"] }
 editor-assets.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
 editor-core.workspace = true
 editor-ui.workspace = true
 

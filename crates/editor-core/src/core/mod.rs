@@ -41,9 +41,9 @@ pub use host::{
     ThreadPage, ThreadPageDirection, ThreadSummary, ThreadUnavailable, WslMachine, WslRecovery,
     WslStatus,
 };
-pub use hosts::{
-    DataDirError, EditorFiles, EditorSettings, HostConfig, HostId, HostKind, IdentityError,
-};
+#[cfg(not(target_arch = "wasm32"))]
+pub use hosts::IdentityError;
+pub use hosts::{DataDirError, EditorFiles, EditorSettings, HostConfig, HostId, HostKind};
 pub use mcp_sign_in::{McpSignIn, McpSignInPhase};
 pub use problem::Problem;
 pub use range_window::{CollectionWindow, ContentWindow, RangePage, RangeState, RangeWindow};

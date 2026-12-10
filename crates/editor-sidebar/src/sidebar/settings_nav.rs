@@ -4,7 +4,8 @@
     reason = "the Settings rail follows the carved prototype's geometry, which has no kit tokens"
 )]
 
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{rc::Rc, sync::Arc};
+use web_time::Instant;
 
 use aqua_core::{DisplayItem, Role, Transform2D};
 use aqua_ui::{

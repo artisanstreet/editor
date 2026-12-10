@@ -75,7 +75,7 @@ impl ComposerOwner {
                     let mut tooltip = self.tooltip.borrow_mut();
                     if hovered {
                         if let Some(content) = content {
-                            tooltip.begin(content, std::time::Instant::now());
+                            tooltip.begin(content, web_time::Instant::now());
                         } else {
                             tooltip.clear();
                         }
@@ -376,7 +376,7 @@ impl ComposerOwner {
             ComposerAction::CloseNote => {
                 composer
                     .strip
-                    .close_note(std::time::Instant::now(), self.reduced_motion);
+                    .close_note(web_time::Instant::now(), self.reduced_motion);
             }
             ComposerAction::OpenQuestionSource(source) => {
                 effects.push(ComposerEffect::OpenQuestionSource(source));

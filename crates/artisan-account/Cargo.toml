@@ -12,14 +12,11 @@ doctest = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-reqwest = { workspace = true, features = ["json"] }
-tokio = { workspace = true, features = ["macros", "sync", "time", "net", "io-util"] }
-tokio-tungstenite.workspace = true
-rustls.workspace = true
-webpki-roots = "=1.0.12"
+tokio = { workspace = true, features = ["macros", "sync"] }
 tokio-util = { workspace = true, features = ["rt"] }
 futures.workspace = true
 artisan-api.workspace = true
+artisan-runtime.workspace = true
 ed25519-dalek.workspace = true
 base64.workspace = true
 sha2.workspace = true
@@ -29,8 +26,24 @@ tracing.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 zstd.workspace = true
-snow = "=0.10.3"
 x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { workspace = true, features = ["json"] }
+rustls.workspace = true
+snow = "=0.10.3"
+tokio = { workspace = true, features = ["time", "net", "io-util"] }
+tokio-tungstenite.workspace = true
+webpki-roots = "=1.0.12"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+reqwest = { workspace = true, features = ["json"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
+getrandom_03 = { package = "getrandom", version = "0.3.4", features = ["wasm_js"] }
+snow = { version = "=0.10.3", default-features = false, features = ["default-resolver-crypto"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Event", "MessageEvent", "WebSocket"] }
 
 [dev-dependencies]
 axum.workspace = true

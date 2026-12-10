@@ -1,6 +1,9 @@
 mod error;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::runtime::runtime;
+#[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use artisan_api::{
     Answer, ApiError, BlobHash, BlobRef, CreateProject, CreateThread, DirListing, EngineId,
@@ -14,7 +17,6 @@ pub use error::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingAck {
@@ -38,6 +40,7 @@ pub struct ForgeClient {
 
 #[derive(Clone)]
 enum Transport {
+    #[cfg(not(target_arch = "wasm32"))]
     Direct(String),
     Relay(Arc<artisan_account::relay_client::RelayClient>),
 }
@@ -45,6 +48,7 @@ enum Transport {
 impl std::fmt::Debug for Transport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Direct(base) => f.debug_tuple("Direct").field(base).finish(),
             Self::Relay(_) => f.write_str("Relay"),
         }
@@ -101,6 +105,7 @@ impl BodyLimit {
 const REFUSAL_BYTES: usize = 64 * 1024;
 
 impl ForgeClient {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(
         address: &str,
         fingerprint: &str,
@@ -139,6 +144,7 @@ impl ForgeClient {
     pub(crate) const fn relay(&self) -> Option<&Arc<artisan_account::relay_client::RelayClient>> {
         match &self.transport {
             Transport::Relay(relay) => Some(relay),
+            #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(_) => None,
         }
     }
@@ -146,6 +152,7 @@ impl ForgeClient {
     pub(crate) async fn accepts_connections(&self) -> bool {
         const PROBE: std::time::Duration = std::time::Duration::from_secs(3);
         match &self.transport {
+            #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(base) => {
                 let address = base
                     .strip_prefix("https://")
@@ -167,6 +174,7 @@ impl ForgeClient {
 
     fn url(&self, path: &str) -> String {
         let origin = match &self.transport {
+            #[cfg(not(target_arch = "wasm32"))]
             Transport::Direct(base) => base.as_str(),
             Transport::Relay(_) => RELAY_ORIGIN,
         };
@@ -231,8 +239,8 @@ impl ForgeClient {
             path,
             builder,
         } = request;
-        let task =
-            runtime().spawn(async move {
+        let perform =
+            async move {
                 let permit =
                     match admission {
                         Some(admission) => Some(admission.acquire_owned().await.expect(
@@ -241,6 +249,7 @@ impl ForgeClient {
                         None => None,
                     };
                 let bytes = match transport {
+                    #[cfg(not(target_arch = "wasm32"))]
                     Transport::Direct(_) => direct_bytes(builder, limit.0).await?,
                     Transport::Relay(relay) => {
                         let (method, path, body) = relay_parts(builder)?;
@@ -250,23 +259,34 @@ impl ForgeClient {
                             .map_err(CallFailure::Relay)?
                     }
                 };
-                runtime()
-                    .spawn_blocking(move || {
-                        let _permit = permit;
-                        decode(bytes)
-                    })
-                    .await
-                    .map_err(CallFailure::Task)?
-            });
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    runtime()
+                        .spawn_blocking(move || {
+                            let _permit = permit;
+                            decode(bytes)
+                        })
+                        .await
+                        .map_err(CallFailure::Task)?
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _permit = permit;
+                    decode(bytes)
+                }
+            };
         let failed = |failure| CallError {
             method: method.clone(),
             path: path.clone(),
             failure: Box::new(failure),
         };
-        AbortOnDropHandle::new(task)
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = AbortOnDropHandle::new(runtime().spawn(perform))
             .await
-            .map_err(|error| failed(CallFailure::Task(error)))?
-            .map_err(failed)
+            .map_err(|error| failed(CallFailure::Task(error)))?;
+        #[cfg(target_arch = "wasm32")]
+        let result = perform.await;
+        result.map_err(failed)
     }
 
     pub(crate) fn prefetch_state(&self) {
@@ -818,6 +838,7 @@ impl ForgeClient {
         Ok(text)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn export_content(
         &self,
         source: &artisan_api::ContentRef,
@@ -883,6 +904,15 @@ impl ForgeClient {
             })
             .await
             .map_err(task(&path))?
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub async fn export_content(
+        &self,
+        _source: &artisan_api::ContentRef,
+        path: std::path::PathBuf,
+    ) -> Result<(), ExportContentError> {
+        Err(ExportContentError::BrowserPath { path })
     }
 
     pub async fn item(&self, id: &ItemId) -> Result<Item, CallError> {
@@ -1099,6 +1129,7 @@ impl ForgeClient {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn direct_bytes(
     builder: reqwest::RequestBuilder,
     limit: usize,
@@ -1166,12 +1197,17 @@ impl ForgeClient {
         request: crate::core::services::RelayDialRequest,
         ctx: &artisan_account::relay_client::RelayDialContext,
     ) -> Result<Self, RelayClientError> {
-        let ctx = ctx.clone();
-        AbortOnDropHandle::new(
-            runtime().spawn(async move { Self::via_relay_inner(request, &ctx).await }),
-        )
-        .await
-        .map_err(RelayClientError::Task)?
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ctx = ctx.clone();
+            AbortOnDropHandle::new(
+                runtime().spawn(async move { Self::via_relay_inner(request, &ctx).await }),
+            )
+            .await
+            .map_err(RelayClientError::Task)?
+        }
+        #[cfg(target_arch = "wasm32")]
+        Self::via_relay_inner(request, ctx).await
     }
 
     async fn via_relay_inner(

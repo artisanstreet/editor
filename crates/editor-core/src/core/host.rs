@@ -25,6 +25,7 @@ pub use sending::{HandBack, LocalSend, NewThread, SendAttempt, SendReceipt, Send
 pub use snapshot::ThreadSnapshot;
 pub use wsl::{Outage, WslMachine, WslRecovery, WslStatus};
 
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{
     ForgeClient,
     connection::{self, ConnectionStatus, Update},
@@ -44,7 +45,6 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::{Notify, watch};
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HostInstance(u64);
@@ -79,7 +79,7 @@ impl ScopedSourceProvider {
         offset: Option<u64>,
         limit: u32,
     ) -> Option<
-        futures::future::BoxFuture<
+        crate::core::runtime::BoxFuture<
             'static,
             Result<artisan_api::SourceIndexRange, crate::core::client::RangeError>,
         >,
@@ -98,7 +98,7 @@ impl ScopedSourceProvider {
         offset: u64,
         limit: u32,
     ) -> Option<
-        futures::future::BoxFuture<
+        crate::core::runtime::BoxFuture<
             'static,
             Result<artisan_api::ContentRange, crate::core::client::RangeError>,
         >,
@@ -187,7 +187,7 @@ struct ObservedSummary {
 
 struct RepositoryEntry {
     value: Option<artisan_api::ProjectRepository>,
-    checked: std::time::Instant,
+    checked: web_time::Instant,
     failed: bool,
 }
 
@@ -402,7 +402,7 @@ pub struct HostData {
     wsl_awake: Option<Box<dyn crate::core::wsl::WslAwake>>,
     wsl_control: crate::core::wsl::Wsl,
     wsl_generation: u64,
-    wsl_attempted: Option<std::time::Instant>,
+    wsl_attempted: Option<web_time::Instant>,
     remote: bool,
     last_fault: Option<crate::core::client::ForgeFault>,
     live: HashMap<ThreadId, HashMap<LiveTarget, LiveSnapshot>>,

@@ -1110,7 +1110,7 @@ pub fn build(
     viewport: Size,
     visible: bool,
     reduced_motion: bool,
-    now: std::time::Instant,
+    now: web_time::Instant,
     visuals: ThreadVisualFactory,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {

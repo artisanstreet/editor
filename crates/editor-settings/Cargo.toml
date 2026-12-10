@@ -13,6 +13,7 @@ doctest = false
 test-support = ["editor-ui/test-support"]
 
 [dependencies]
+web-time = "1"
 diagnostics.workspace = true
 aqua = { workspace = true }
 aqua-core = { workspace = true }
@@ -22,7 +23,6 @@ artisan-payload.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-tokio-util.workspace = true
 editor-core.workspace = true
 editor-ui.workspace = true
 

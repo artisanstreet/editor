@@ -371,7 +371,7 @@ impl MarkdownOwners {
         &mut self,
         host: &editor_core::HostData,
         own: &ThreadId,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) {
         self.mentions.borrow_mut().sync(host, own, now);
         let vocabulary = Arc::clone(self.mentions.borrow().vocabulary());
@@ -395,7 +395,7 @@ impl MarkdownOwners {
     }
 
     #[cfg(test)]
-    fn recheck_at(&self) -> Option<std::time::Instant> {
+    fn recheck_at(&self) -> Option<web_time::Instant> {
         self.mentions.borrow().recheck_at()
     }
 

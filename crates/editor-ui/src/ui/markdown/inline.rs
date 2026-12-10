@@ -368,6 +368,12 @@ fn is_openable_link_destination(destination: &str) -> bool {
         || file_link_path(destination).is_some()
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) fn file_link_path(_destination: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn file_link_path(destination: &str) -> Option<std::path::PathBuf> {
     let path = if destination.to_ascii_lowercase().starts_with("file:") {
         let url = url::Url::parse(destination).ok()?;

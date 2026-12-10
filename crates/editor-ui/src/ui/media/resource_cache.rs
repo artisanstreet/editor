@@ -1,3 +1,4 @@
+use editor_core::runtime::AbortHandle;
 use std::{
     any::{Any, TypeId},
     collections::VecDeque,
@@ -8,7 +9,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use tokio::task::AbortHandle;
 
 const MAX_ENTRIES: usize = 32;
 const MAX_BYTES: usize = 64 * 1024 * 1024;

@@ -1,6 +1,7 @@
 use super::fold::{Row, RowKey, Slot, TextSection};
 use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 pub(crate) fn immediate(row: &Row) -> bool {
     matches!(

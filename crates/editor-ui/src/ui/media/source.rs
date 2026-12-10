@@ -1,7 +1,5 @@
 use std::collections::HashSet;
-use std::future::Future;
 use std::hash::{Hash, Hasher};
-use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use super::resource_cache::ResourceCache;
@@ -73,7 +71,7 @@ impl From<editor_core::client::CallError> for MediaLoadError {
     }
 }
 
-pub type MediaFetch = Pin<Box<dyn Future<Output = Result<Arc<[u8]>, MediaLoadError>> + Send>>;
+pub type MediaFetch = editor_core::runtime::BoxFuture<'static, Result<Arc<[u8]>, MediaLoadError>>;
 
 static MEDIA_WORK: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));

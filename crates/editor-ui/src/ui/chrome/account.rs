@@ -13,7 +13,8 @@ use aqua_text::{FontFamily, FontWeight, TextStyle};
 use aqua_ui::element::{Element, Media};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{rc::Rc, sync::Arc};
+use web_time::Instant;
 
 pub const TRIGGER: &str = "artisan-account-trigger";
 pub const TRIGGER_HEIGHT: f32 = 40.0;

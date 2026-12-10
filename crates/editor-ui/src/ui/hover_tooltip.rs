@@ -67,7 +67,7 @@ pub enum TooltipError {
 
 pub struct TooltipHost {
     popup: super::popover::AnimatedPickerHost,
-    started: std::time::Instant,
+    started: web_time::Instant,
     owner: NodeId,
     placement: TooltipPlacement,
     plan: TooltipPlan,
@@ -110,7 +110,7 @@ impl TooltipHost {
         }
         Ok(Self {
             popup,
-            started: std::time::Instant::now(),
+            started: web_time::Instant::now(),
             owner,
             placement: requested,
             plan,

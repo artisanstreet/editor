@@ -1,5 +1,6 @@
 use crate::frame::scramble::{self, Cell, Rows};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const REST: [&str; 3] = ["AR", "TIS", "AN"];
 const SWAP: [&str; 3] = ["TO", "GG", "LE"];

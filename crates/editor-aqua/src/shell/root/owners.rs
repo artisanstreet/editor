@@ -38,7 +38,7 @@ pub(super) struct TranscriptViews {
     pub(super) row_settled: Rc<RefCell<HashMap<crate::conversation::fold::RowKey, u64>>>,
     pub(super) row_style: Option<(crate::ui::theme::ArtisanTheme, bool, bool, u32)>,
     pub(super) row_style_epoch: u64,
-    pub(super) motion_epoch: Option<std::time::Instant>,
+    pub(super) motion_epoch: Option<web_time::Instant>,
     pub(super) conversation_actions: Rc<RefCell<VecDeque<ConversationAction>>>,
 }
 

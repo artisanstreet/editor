@@ -4,6 +4,7 @@ use super::shared::Shared;
 use super::thread::{self, AnswerRequest, ItemAnswer, ThreadView};
 use super::viewport::{Effect, Fetch, Input, Jump};
 use artisan_api::{Answer, Item, ItemId, ItemKind, ItemsPage, RunId, Seq, ThreadId, Timestamp};
+use editor_core::runtime::AbortOnDropHandle;
 use editor_core::{
     Core, CoreEvent, HostEvent, HostId, HostInstance, Problem, Screen, client::CallError,
     delivery::Delivery, runtime::runtime,
@@ -13,8 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
-use tokio_util::task::AbortOnDropHandle;
+use web_time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Origin {

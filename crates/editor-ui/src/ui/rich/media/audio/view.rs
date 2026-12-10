@@ -21,6 +21,7 @@ use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::{AccessibilityRequest, ActivationSource};
 use editor_assets::AssetId;
 use editor_audio::{PlaybackState, Player, Snapshot};
+use editor_core::runtime::AbortOnDropHandle;
 use editor_core::runtime::runtime;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -33,7 +34,6 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
-use tokio_util::task::AbortOnDropHandle;
 
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
 struct Row {
@@ -122,7 +122,9 @@ impl AudioState {
         row.timer = live.then(|| {
             AbortOnDropHandle::new(runtime().spawn(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    editor_core::runtime::sleep(Duration::from_millis(200))
+                        .await
+                        .expect("invariant: Editor timers remain available");
                     match sender.send(()) {
                         Ok(()) | Err(aqua::mailbox::SendError::Full(())) => {}
                         Err(aqua::mailbox::SendError::Closed(())) => break,

@@ -18,7 +18,7 @@ pub(super) struct ContentPass {
     pub(super) width: f32,
     pub(super) reduced_motion: bool,
     pub(super) swift: bool,
-    pub(super) now: std::time::Instant,
+    pub(super) now: web_time::Instant,
     pub(super) transcript_only: bool,
 }
 

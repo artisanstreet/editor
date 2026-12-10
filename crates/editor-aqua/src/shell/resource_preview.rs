@@ -153,7 +153,7 @@ struct Origin {
 enum PreviewState {
     Loading {
         origin: Origin,
-        _request: tokio_util::task::AbortOnDropHandle<()>,
+        _request: editor_core::runtime::AbortOnDropHandle<()>,
     },
     Settled {
         origin: Option<Origin>,
@@ -221,7 +221,7 @@ impl ResourcePreview {
         };
         let fetch_path = path.to_owned();
         let sender = delivery.sender();
-        let request = tokio_util::task::AbortOnDropHandle::new(
+        let request = editor_core::runtime::AbortOnDropHandle::new(
             crate::core::runtime::runtime().spawn(async move {
                 let result = match client.resource(&thread, &fetch_path, false, None).await {
                     Ok(bytes) => String::from_utf8(bytes)

@@ -1,4 +1,6 @@
 use artisan_api::BlobHash;
+use web_time::Instant;
+
 enum Input {
     Encoded,
     Uploaded(BlobHash),
@@ -55,7 +57,6 @@ use std::{
     num::NonZeroUsize,
     path::PathBuf,
     sync::{Arc, OnceLock},
-    time::Instant,
 };
 
 #[derive(Debug)]
@@ -89,7 +90,7 @@ pub enum ReadImageError {
 #[derive(Debug, thiserror::Error)]
 pub enum UploadImageError {
     #[error("the image conversion task stopped")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[source] editor_core::runtime::JoinError),
     #[error("convert the image")]
     Encode(#[source] super::encode::EncodeError),
     #[error("upload the image to Forge")]
@@ -155,7 +156,7 @@ pub struct Attachment {
     added: Instant,
     source: Option<(u64, usize)>,
     origin: Option<Arc<Source>>,
-    task: Option<tokio::task::AbortHandle>,
+    task: Option<editor_core::runtime::AbortHandle>,
 }
 
 #[derive(Clone, Debug)]
@@ -202,7 +203,7 @@ pub(crate) async fn upload_image(
     bytes: Arc<[u8]>,
     client: ForgeClient,
 ) -> Result<BlobHash, UploadImageError> {
-    let webp = tokio::task::spawn_blocking(move || super::encode::to_webp(&bytes))
+    let webp = editor_core::runtime::spawn_blocking(move || super::encode::to_webp(&bytes))
         .await
         .map_err(UploadImageError::Task)?
         .map_err(UploadImageError::Encode)?;
@@ -236,7 +237,7 @@ impl Drop for Attachment {
 #[derive(Debug, thiserror::Error)]
 enum LoadAttachmentError {
     #[error("the image read task stopped")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[source] editor_core::runtime::JoinError),
     #[error(transparent)]
     Read(ReadImageError),
 }
@@ -246,7 +247,7 @@ enum ConvertAttachmentError {
     #[error("the image conversion queue closed")]
     Queue(#[source] tokio::sync::AcquireError),
     #[error("the image conversion task stopped")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[source] editor_core::runtime::JoinError),
     #[error(transparent)]
     Encode(super::encode::EncodeError),
 }
@@ -338,7 +339,7 @@ impl Attachments {
         });
         let sender = self.delivery.sender();
         let task = runtime().spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+            let result = editor_core::runtime::spawn_blocking(move || {
                 source.read().map(|bytes| {
                     let placeholder = match super::encode::placeholder(&bytes) {
                         Ok(placeholder) => Some(placeholder),
@@ -540,7 +541,7 @@ impl Attachments {
                             .acquire_owned()
                             .await;
                             let result = match permit {
-                                Ok(permit) => tokio::task::spawn_blocking(move || {
+                                Ok(permit) => editor_core::runtime::spawn_blocking(move || {
                                     let _permit = permit;
                                     super::encode::to_webp(&bytes)
                                 })

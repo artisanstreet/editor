@@ -2,12 +2,9 @@ use crate::core::{delivery::Delivery, media_http, runtime};
 use crate::ui::media::source::{self, MediaBytes, MediaLoadError, MediaSource};
 use aqua::images::{ImageAssets, ImageHandle, ImageStatus, ImageSubscription};
 use aqua::mailbox::Mailbox;
-use std::{
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
-use tokio_util::task::AbortOnDropHandle;
+use editor_core::runtime::AbortOnDropHandle;
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use web_time::Instant;
 
 struct Fetched {
     url: String,

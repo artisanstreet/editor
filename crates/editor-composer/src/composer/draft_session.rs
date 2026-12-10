@@ -129,7 +129,7 @@ pub enum AdoptImageError {
     #[error("read the image")]
     Read(#[source] ReadImageError),
     #[error("the image reading task stopped")]
-    ReadTask(#[source] tokio::task::JoinError),
+    ReadTask(#[source] editor_core::runtime::JoinError),
     #[error(transparent)]
     Upload(#[from] UploadImageError),
 }
@@ -138,7 +138,10 @@ impl AdoptImageError {
     fn permanent(&self) -> bool {
         match self {
             Self::Closed => false,
+            #[cfg(not(target_arch = "wasm32"))]
             Self::ReadTask(error) | Self::Upload(UploadImageError::Task(error)) => error.is_panic(),
+            #[cfg(target_arch = "wasm32")]
+            Self::ReadTask(_) | Self::Upload(UploadImageError::Task(_)) => false,
             Self::Read(_) | Self::Upload(UploadImageError::Encode(_)) => true,
             Self::Upload(UploadImageError::Put(error)) => matches!(
                 error.refused(),

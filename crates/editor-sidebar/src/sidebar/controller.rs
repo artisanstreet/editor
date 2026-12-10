@@ -81,7 +81,7 @@ pub struct Sidebar {
     pub search: std::rc::Rc<std::cell::RefCell<editor_ui::text::Editor>>,
     pub(crate) history_open: bool,
     pub history_fraction: f32,
-    history_motion: Option<(std::time::Instant, f32)>,
+    history_motion: Option<(web_time::Instant, f32)>,
     motion_live: bool,
     pub(crate) rail_motion: super::rail::RailMotion,
     pub(crate) settings_motion: super::settings_nav::NavMotion,
@@ -102,7 +102,7 @@ pub struct Sidebar {
     picker_instance: Option<HostInstance>,
     picker_generation: u64,
     browse_generation: u64,
-    browse_task: Option<tokio::task::JoinHandle<()>>,
+    browse_task: Option<editor_core::runtime::JoinHandle<()>>,
     text_search: CompletionSlot,
     actions: CompletionScope,
     text_results: TextResults,
@@ -657,7 +657,7 @@ impl Sidebar {
         self.history_open || self.history_motion.is_some()
     }
 
-    fn advance_history(&mut self, now: std::time::Instant, reduced_motion: bool) -> bool {
+    fn advance_history(&mut self, now: web_time::Instant, reduced_motion: bool) -> bool {
         let Some((started, from)) = self.history_motion else {
             return false;
         };
@@ -674,7 +674,7 @@ impl Sidebar {
         !finished
     }
 
-    pub fn advance_motion(&mut self, now: std::time::Instant, reduced_motion: bool) -> bool {
+    pub fn advance_motion(&mut self, now: web_time::Instant, reduced_motion: bool) -> bool {
         let history = self.history_motion.is_some();
         self.advance_history(now, reduced_motion);
         let live =

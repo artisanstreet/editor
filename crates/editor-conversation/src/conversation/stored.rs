@@ -14,7 +14,7 @@ use editor_ui::markdown::stored::{
     StoredUpdate,
 };
 use editor_ui::markdown::visual::BodyContext;
-use std::time::Instant;
+use web_time::Instant;
 
 pub const ROW_WINDOW: usize = 16 * PAGE_LEAVES;
 const WINDOW_EDGE: usize = 4 * PAGE_LEAVES;
@@ -210,6 +210,7 @@ impl std::fmt::Debug for StoredConversation {
 impl StoredConversation {
     #[cfg(test)]
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_timers(timers: tokio::runtime::Handle) -> Self {
         Self {
             recheck: super::mentions::MentionRecheck::on(timers),

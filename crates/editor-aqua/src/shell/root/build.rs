@@ -506,7 +506,7 @@ impl RootViews {
         dismissed: &Rc<std::cell::Cell<bool>>,
         viewport: layout::Size,
         reduced: bool,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> Option<(Element, f32)> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {
