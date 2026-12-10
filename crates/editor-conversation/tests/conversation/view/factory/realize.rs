@@ -2,15 +2,18 @@ use crate::conversation::controller::Conversation;
 use crate::conversation::view::factory::realize::harness::{Transcript, deliver};
 use crate::conversation::view::{COLUMN_MAX, GUTTER};
 use artisan_api::{
-    BlobHash, Collection, EngineId, ErrorKind, Event, Item, ItemKind, Question, QuestionAnswer,
-    Run, RunId, RunState, Status, TextContent, ThreadId, Usage,
+    Approval, ApprovalRequest, BlobHash, Collection, Decision, EngineId, ErrorKind, Event, Item,
+    ItemKind, Question, QuestionAnswer, Run, RunId, RunState, Status, TextContent, ThreadId, Usage,
 };
 use editor_core::{Core, CoreEvent, HostEvent, Screen};
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::empty_state;
-use test_support::items::item;
+use test_support::items::{item, read_tool};
 
 const VIEWPORT: f32 = 900.0;
+const COMMAND: &str = "cargo test --package editor-conversation --lib -- conversation::view::factory::realize::tests --exact --nocapture --test-threads=1";
+const CWD: &str = "in /home/sander/projects/artisanstreet/editor/crates/editor-conversation/src/conversation/view/factory/a-directory-name-without-any-spaces-that-keeps-going";
+const REASON: &str = "The command runs the conversation tests against the shared target directory, which needs write access outside the sandbox the engine was started with today.";
 const LIMIT: &str = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 6th, 2026 2:18 AM.";
 
 struct Shown {
@@ -101,6 +104,28 @@ fn a_long_run_error_wraps_inside_the_column() {
     error.run_id = Some(RunId("bounded-run".into()));
     let shown = show(error);
     assert_wraps_inside_the_column(&shown, LIMIT);
+}
+
+#[test]
+fn a_long_approval_request_wraps_inside_the_column() {
+    let mut asked = item("asked", "bounded-thread", 2, read_tool("src/main.rs"));
+    asked.status = Status::AwaitingUser;
+    asked.run_id = Some(RunId("bounded-run".into()));
+    if let ItemKind::Tool { approval, .. } = &mut asked.kind {
+        *approval = Some(Approval {
+            request: ApprovalRequest::Command {
+                command: TextContent::Inline(COMMAND.into()),
+                cwd: Some(CWD.trim_start_matches("in ").into()),
+            },
+            reason: Some(TextContent::Inline(REASON.into())),
+            options: vec![Decision::AllowOnce, Decision::DenyOnce],
+            decision: None,
+        });
+    }
+    let shown = show(asked);
+    for text in [COMMAND, CWD, REASON] {
+        assert_wraps_inside_the_column(&shown, text);
+    }
 }
 
 #[test]
