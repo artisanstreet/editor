@@ -203,6 +203,7 @@ catalog! {
     (ARTISAN_RAIL_PEN_NIB, "artisan.rail-pen-nib", Some("0 0 24 24"), true, "svg/artisan/rail-pen-nib.svg"),
     (ARTISAN_RAIL_PEN_PAGE, "artisan.rail-pen-page", Some("0 0 24 24"), true, "svg/artisan/rail-pen-page.svg"),
     (ARTISAN_STARBURST, "artisan.starburst", Some("0 0 40 40"), true, "svg/artisan/starburst.svg"),
+    (ARTISAN_TAB_KEY, "artisan.tab-key", Some("0 0 24 24"), true, "svg/artisan/tab-key.svg"),
     (ARTISAN_WORDMARK_STACKED, "artisan.wordmark-stacked", Some("0 0 136.675 225.15"), true, "svg/artisan/wordmark-stacked.svg"),
     (BRANDS_KIMI, "brands.kimi", Some("0 0 24 25"), false, "svg/brands/kimi.svg"),
     (BRANDS_OPENCODE, "brands.opencode", Some("128 96 256 320"), false, "svg/brands/opencode.svg"),
