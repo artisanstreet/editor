@@ -1,6 +1,7 @@
 mod agents;
 mod approvals;
 mod beneath;
+mod claude_memories;
 mod coordination;
 mod disk;
 pub mod error;
@@ -28,6 +29,7 @@ pub use agents::{
     MessageAgentError, SendAsAgentError, SpawnAgent, SpawnAgentError, StartThreadError,
 };
 pub use approvals::ApprovalError;
+pub use claude_memories::{ImportClaudeMemoriesError, Imported};
 pub use coordination::DeliverMessageError;
 pub use error::{ErrorClass, Refused};
 pub use extensions::{
