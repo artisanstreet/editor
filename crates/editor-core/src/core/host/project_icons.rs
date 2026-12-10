@@ -1,12 +1,14 @@
 use super::{BlobImage, HostCompletion, HostData, HostEvent, HostMessage};
 use aqua::images::ImageHandle;
-use artisan_api::{BlobHash, ProjectId};
+use artisan_api::{BlobHash, Edge, ProjectId};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio_util::task::AbortOnDropHandle;
+
+const ICON_EDGE: Edge = Edge::SMALLEST;
 
 struct Entry {
     hash: Option<BlobHash>,
@@ -56,7 +58,7 @@ impl ProjectIcons {
 impl HostData {
     pub fn project_icon(&self, project: &ProjectId) -> Option<Arc<ImageHandle>> {
         let hash = self.project_icons.entries.get(project)?.hash.as_ref()?;
-        match self.image(hash)? {
+        match self.image(hash, ICON_EDGE)? {
             BlobImage::Ready(image) => Some(image),
             BlobImage::Loading | BlobImage::Failed(_) => None,
         }
@@ -71,10 +73,9 @@ impl HostData {
     pub fn project_icons_failed(&self) -> bool {
         self.project_icons.entries.values().any(|entry| {
             entry.failed
-                || entry
-                    .hash
-                    .as_ref()
-                    .is_some_and(|hash| matches!(self.image(hash), Some(BlobImage::Failed(_))))
+                || entry.hash.as_ref().is_some_and(|hash| {
+                    matches!(self.image(hash, ICON_EDGE), Some(BlobImage::Failed(_)))
+                })
         })
     }
     pub fn load_project_icon(&mut self, project: &ProjectId) {
@@ -88,7 +89,7 @@ impl HostData {
             .get(project)
             .and_then(|entry| entry.hash.clone());
         if let Some(hash) = hash {
-            self.load_image(hash, false);
+            self.load_image(hash, ICON_EDGE, false);
         }
         if let Some(entry) = self.project_icons.entries.get(project) {
             let fresh = entry.fresh(now);
@@ -131,8 +132,8 @@ impl HostData {
             failed_images.extend(entry.hash.clone());
         });
         for hash in failed_images {
-            if matches!(self.image(&hash), Some(BlobImage::Failed(_))) {
-                self.load_image(hash, true);
+            if matches!(self.image(&hash, ICON_EDGE), Some(BlobImage::Failed(_))) {
+                self.load_image(hash, ICON_EDGE, true);
             }
         }
         self.pending_events.push(HostEvent::Changed);
@@ -180,7 +181,7 @@ impl HostData {
             }
         }
         if let Some(hash) = hash {
-            self.load_image(hash, false);
+            self.load_image(hash, ICON_EDGE, false);
         }
         changed
     }

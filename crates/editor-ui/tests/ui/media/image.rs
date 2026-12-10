@@ -34,14 +34,28 @@ fn retained_loader_publishes_after_consumer_drops_and_releases_cache_lease() {
     });
     assert!(
         consumer
-            .request(&fetcher, &source, "image", 1, Arc::clone(&wake))
+            .request(
+                &fetcher,
+                &source,
+                "image",
+                ImageSize::Original,
+                1,
+                Arc::clone(&wake)
+            )
             .is_none()
     );
     drop(consumer);
     let image =
         test_support::wait::wait_for("the image to decode", test_support::wait::LIVENESS, || {
             loader.drain(&assets);
-            loader.request(&fetcher, &source, "image", 2, Arc::clone(&wake))
+            loader.request(
+                &fetcher,
+                &source,
+                "image",
+                ImageSize::Original,
+                2,
+                Arc::clone(&wake),
+            )
         })
         .unwrap();
     assert!(matches!(
@@ -83,6 +97,7 @@ fn a_drained_loader_wakes_once_per_image_and_stays_quiet_when_rebound() {
                     &fetcher,
                     &MediaSource::from(test_support::editor::forge::png_data_url(shade)),
                     "image",
+                    ImageSize::Original,
                     waiter,
                     Arc::clone(&wake)
                 )
@@ -111,12 +126,26 @@ fn same_source_shares_pending_work_and_stops_when_the_last_owner_goes() {
     let wake: aqua::mailbox::Wake = Arc::new(|| {});
     assert!(
         loader
-            .request(&first, &source, "before", 1, Arc::clone(&wake))
+            .request(
+                &first,
+                &source,
+                "before",
+                ImageSize::Original,
+                1,
+                Arc::clone(&wake)
+            )
             .is_none()
     );
     assert!(
         loader
-            .request(&second, &source, "after", 2, Arc::clone(&wake))
+            .request(
+                &second,
+                &source,
+                "after",
+                ImageSize::Original,
+                2,
+                Arc::clone(&wake)
+            )
             .is_none()
     );
     assert_eq!(loader.state.borrow().jobs.len(), 1);
@@ -132,7 +161,7 @@ fn same_source_shares_pending_work_and_stops_when_the_last_owner_goes() {
 fn discarded_generation_cannot_replace_new_cached_result() {
     let fetcher = fetcher().owned_by(&[1], 1);
     let source = image_source();
-    let key = Owned::new(fetcher.asset_owner("image", true), source.parsed().clone());
+    let key = cache_key(&fetcher, &source, "image", ImageSize::Original);
     let wake: aqua::mailbox::Wake = Arc::new(|| {});
     let Load::Start(old) =
         fetcher
@@ -167,11 +196,18 @@ fn dropping_last_loader_cancels_its_pending_entry() {
     let loader = Images::new();
     assert!(
         loader
-            .request(&fetcher, &source, "image", 1, Arc::clone(&wake))
+            .request(
+                &fetcher,
+                &source,
+                "image",
+                ImageSize::Original,
+                1,
+                Arc::clone(&wake)
+            )
             .is_none()
     );
     drop(loader);
-    let key = Owned::new(fetcher.asset_owner("image", true), source.parsed().clone());
+    let key = cache_key(&fetcher, &source, "image", ImageSize::Original);
     assert!(matches!(
         fetcher
             .resources()
@@ -188,17 +224,31 @@ fn stale_job_cleanup_does_not_cancel_replacement_generation() {
     let old = Images::new();
     let replacement = Images::new();
     assert!(
-        old.request(&fetcher, &source, "image", 1, Arc::clone(&wake))
-            .is_none()
+        old.request(
+            &fetcher,
+            &source,
+            "image",
+            ImageSize::Original,
+            1,
+            Arc::clone(&wake)
+        )
+        .is_none()
     );
     fetcher.retain_resources(&[]);
     assert!(
         replacement
-            .request(&fetcher, &source, "image", 2, Arc::clone(&wake))
+            .request(
+                &fetcher,
+                &source,
+                "image",
+                ImageSize::Original,
+                2,
+                Arc::clone(&wake)
+            )
             .is_none()
     );
     old.clear();
-    let key = Owned::new(fetcher.asset_owner("image", true), source.parsed().clone());
+    let key = cache_key(&fetcher, &source, "image", ImageSize::Original);
     assert!(matches!(
         fetcher
             .resources()
@@ -214,8 +264,8 @@ fn url_cache_entries_are_scoped_to_item_revision() {
     let first = base.clone().owned_by(&[42], 1);
     let second = base.clone().owned_by(&[42], 2);
     let source: MediaSource = "https://example.invalid/image.png".to_owned().into();
-    let first_key = cache_key(&first, &source, "image");
-    let second_key = cache_key(&second, &source, "image");
+    let first_key = cache_key(&first, &source, "image", ImageSize::Original);
+    let second_key = cache_key(&second, &source, "image", ImageSize::Original);
     let wake: aqua::mailbox::Wake = Arc::new(|| {});
     let Load::Start(first_ticket) =
         base.resources()
@@ -252,7 +302,14 @@ fn a_remote_image_loads_only_after_its_message_allows_remote_images() {
     let source = MediaSource::from("http://127.0.0.1:9/pixel.png".to_owned());
     let wake: aqua::mailbox::Wake = Arc::new(|| {});
     assert!(matches!(
-        loader.request(&message, &source, "image", 1, Arc::clone(&wake)),
+        loader.request(
+            &message,
+            &source,
+            "image",
+            ImageSize::Original,
+            1,
+            Arc::clone(&wake)
+        ),
         Some(Err(ImageError::NeedsConsent))
     ));
     assert!(
@@ -262,12 +319,19 @@ fn a_remote_image_loads_only_after_its_message_allows_remote_images() {
     message.allow_remote();
     assert!(
         loader
-            .request(&message, &source, "image", 1, Arc::clone(&wake))
+            .request(
+                &message,
+                &source,
+                "image",
+                ImageSize::Original,
+                1,
+                Arc::clone(&wake)
+            )
             .is_none()
     );
     assert_eq!(loader.state.borrow().jobs.len(), 1);
     assert!(matches!(
-        loader.request(&other, &source, "image", 2, wake),
+        loader.request(&other, &source, "image", ImageSize::Original, 2, wake),
         Some(Err(ImageError::NeedsConsent))
     ));
     loader.clear();

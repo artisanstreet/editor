@@ -42,13 +42,15 @@ fn blob(hash: &str) -> BlobRef {
 fn settle_image(forge: &mut StubbedHost, hash: &BlobHash, done: fn(&BlobImage) -> bool) {
     forge.settle("the image settles", |core, host| {
         core.host(host)
-            .and_then(|data| data.image(hash))
+            .and_then(|data| data.image(hash, artisan_api::Edge::SMALLEST))
             .is_some_and(|image| done(&image))
     });
 }
 
 fn decode(forge: &mut StubbedHost, hash: &BlobHash, shade: u8) {
-    forge.host_mut().load_image(hash.clone(), false);
+    forge
+        .host_mut()
+        .load_image(hash.clone(), artisan_api::Edge::SMALLEST, false);
     forge
         .take("GET", &format!("/blobs/{hash}"))
         .respond_bytes("image/png", png(shade));
@@ -104,7 +106,10 @@ fn retrying_project_icons_reloads_an_icon_whose_image_failed() {
     );
     data.retry_project_icons();
     assert!(
-        matches!(data.image(&icon), Some(BlobImage::Loading)),
+        matches!(
+            data.image(&icon, artisan_api::Edge::SMALLEST),
+            Some(BlobImage::Loading)
+        ),
         "Retry downloads the failed icon image again"
     );
     assert!(!data.project_icons_failed());

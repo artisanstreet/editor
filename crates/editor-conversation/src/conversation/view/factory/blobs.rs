@@ -66,7 +66,14 @@ impl RowFactory {
         use editor_core::host::BlobImage;
         use editor_ui::media_frame::MediaFrame;
         let resources = &self.blob_images;
-        let state = resources.images.lookup(hash);
+        let edge = match attachment {
+            Some(_) => artisan_api::Edge::covering(width * 2.0, resources.scale),
+            None => artisan_api::Edge::covering(
+                editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,
+                resources.scale,
+            ),
+        };
+        let state = resources.images.lookup(hash, edge);
         if !matches!(&state, Some(BlobImage::Ready(_))) {
             self.unsettled.set(true);
         }
@@ -107,6 +114,7 @@ impl RowFactory {
                                 seq,
                                 BlobAction::Load {
                                     hash: retry_hash.clone(),
+                                    edge,
                                     retry: true,
                                 },
                             );
@@ -191,6 +199,7 @@ impl RowFactory {
                     seq,
                     BlobAction::Load {
                         hash: visible_hash.clone(),
+                        edge,
                         retry: false,
                     },
                 );
