@@ -757,7 +757,7 @@ impl Conversation {
             (&mut self.view, &self.open, self.host_instance)
             && let Some(host) = core.host_if_instance(host, instance)
         {
-            view.sync_local(host.local_messages(thread), shown_at);
+            view.sync_local(host.acknowledged_messages(thread), shown_at);
             view.set_background_work(host.has_background_work(thread));
         }
         if let Some(view) = &mut self.view {

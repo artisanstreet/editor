@@ -3,15 +3,15 @@ use std::time::Duration;
 use web_time::Instant;
 
 use super::picker::ModelRow;
-use editor_ui::kit::{Row, Space, TextRole};
+use editor_ui::kit::{Space, TextRole};
 use editor_ui::theme::ArtisanTheme;
 
-pub(crate) const ROW_GAP: Space = Space::S2;
-pub(crate) const SECTION_SPACER: f32 = Space::S6.px();
-pub(crate) const PADDING: Space = Space::S6;
-const GAP: f32 = ROW_GAP.px();
-const PADDING_TOP: f32 = PADDING.px();
-const PADDING_BOTTOM: f32 = PADDING.px();
+pub(crate) const ROW_GAP_PX: f32 = 1.0;
+pub(crate) const SECTION_SPACER: f32 = 4.0;
+pub(crate) const PADDING_TOP: f32 = 4.0;
+pub(crate) const PADDING_BOTTOM: f32 = 18.0;
+pub(crate) const PADDING_X: f32 = 8.0;
+const GAP: f32 = ROW_GAP_PX;
 const JUMP_DURATION: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +24,7 @@ pub struct ListLayout {
 
 #[must_use]
 pub(crate) fn group_row_height(theme: &ArtisanTheme) -> f32 {
-    Row::Heading.height(theme)
+    TextRole::Caption.line_px(theme) + 10.0
 }
 
 pub(crate) const GATE_PADDING: Space = Space::S12;
@@ -41,7 +41,7 @@ pub(crate) fn gate_row_height(theme: &ArtisanTheme) -> f32 {
 }
 
 pub(crate) fn model_row_height(theme: &ArtisanTheme) -> f32 {
-    Row::MenuItem.height(theme)
+    TextRole::Label.line_px(theme) + 16.0
 }
 
 fn row_height(theme: &ArtisanTheme, row: &ModelRow) -> f32 {

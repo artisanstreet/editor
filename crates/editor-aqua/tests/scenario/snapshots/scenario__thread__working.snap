@@ -38,4 +38,6 @@ Group "Artisan Editor"
     Label "No model"
   ScrollView
     TextInput "Message" [focused]
-  Button "Stop"
+  Group "Composer actions"
+    Button "Voice input" [disabled]
+    Button "Stop"

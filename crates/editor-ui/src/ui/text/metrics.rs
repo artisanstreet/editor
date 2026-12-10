@@ -17,7 +17,6 @@ pub(crate) struct EditorMetrics {
     pub caret: aqua_core::Oklch,
     pub placeholder: aqua_core::Oklch,
     pub background: aqua_core::Oklch,
-    pub border: aqua_core::Oklch,
     pub focus_border: aqua_core::Oklch,
     pub selection: aqua_core::Oklch,
     pub disabled_opacity: f32,
@@ -37,7 +36,7 @@ impl EditorMetrics {
                     RadiusTokens::value(RadiusStep::Xl),
                 ),
                 Mode::Prompt => (16.0, 24.0, 1.0, 8.0, 4.0, 0.0),
-                Mode::Source => (13.76, 22.704, 8.0, 20.0, 18.0, 9.0),
+                Mode::Source | Mode::Code => (13.76, 22.704, 8.0, 20.0, 18.0, 9.0),
             };
         if inset && mode == Mode::Document {
             padding_x = 12.0;
@@ -49,7 +48,7 @@ impl EditorMetrics {
         Self {
             text_style: TextStyle {
                 families: vec![FontFamily::Named(
-                    if mode == Mode::Source {
+                    if matches!(mode, Mode::Source | Mode::Code) {
                         theme.typography.mono.family
                     } else {
                         theme.typography.sans.family
@@ -59,7 +58,7 @@ impl EditorMetrics {
                 size_px: theme.typography.size(size),
                 line_height_px: theme.typography.size(line_height),
                 weight: ProseTypography::BODY_WEIGHT,
-                letter_spacing_em: Some(if mode == Mode::Source {
+                letter_spacing_em: Some(if matches!(mode, Mode::Source | Mode::Code) {
                     0.0
                 } else {
                     theme.typography.tracking_em
@@ -90,7 +89,6 @@ impl EditorMetrics {
                 colors.text_faint.to_paint()
             },
             background: colors.surface.to_paint(),
-            border: colors.line_strong.to_paint(),
             focus_border: colors.ring.to_paint(),
             selection: colors.text_selection.to_paint(),
             disabled_opacity: Opacity::Disabled.alpha(),

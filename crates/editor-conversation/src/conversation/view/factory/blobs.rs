@@ -28,13 +28,15 @@ impl RowFactory {
     ) -> Option<aqua_ui::element::Element> {
         use aqua_ui::element::Container;
         use aqua_ui::style::{Length, Style};
-        let ItemKind::UserMessage { images, .. } = &item.kind else {
+        use editor_ui::media_frame::MediaFrame;
+        let ItemKind::UserMessage { text, images, .. } = &item.kind else {
             return None;
         };
         if images.is_empty() {
             return None;
         }
-        let mut row = Container::row().spaced(Space::S8).style(
+        let width = MediaFrame::sent_attachment_edge(text.byte_len() != 0, images.len());
+        let mut row = Container::row().spaced(Space::S2).style(
             Style::new()
                 .wrap(true)
                 .max_width(Length::Px(
@@ -43,7 +45,7 @@ impl RowFactory {
                 .justify(aqua_ui::JustifyContent::END),
         );
         for (index, hash) in images.iter().enumerate() {
-            row = row.child(self.blob_frame(owner, item, hash, Some(index), 96.0));
+            row = row.child(self.blob_frame(owner, item, hash, Some(index), width));
         }
         Some(row.build())
     }
@@ -158,10 +160,7 @@ impl RowFactory {
                 }
             }
             _ if attachment.is_none() => MediaFrame::placeholder(&self.theme),
-            _ => Container::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .build(),
+            _ => MediaFrame::sent_attachment_placeholder(&self.theme),
         };
         let content = match arrival {
             Some(progress) => super::super::motion::arrived(content, progress),
@@ -183,7 +182,7 @@ impl RowFactory {
             })
             .unwrap_or(16.0 / 9.0);
         let mut frame = if attachment.is_some() {
-            MediaFrame::sent_attachment(self.theme, content)
+            MediaFrame::sent_attachment(self.theme, content).sent_attachment_width(width)
         } else {
             MediaFrame::transcript_image(self.theme, aspect, width, content)
         };
@@ -241,8 +240,17 @@ impl RowFactory {
             );
         }
         let frame = frame.build();
-        if attachment.is_some() {
-            frame
+        if let Some(index) = attachment {
+            let ItemKind::UserMessage { images, .. } = &item.kind else {
+                unreachable!(
+                    "invariant: sent attachment {index} of item {} belongs to a user message",
+                    item.id
+                )
+            };
+            let count = images.len();
+            frame.style(
+                Style::new().transform(MediaFrame::sent_attachment_tilt(index, count, width)),
+            )
         } else {
             Container::new()
                 .width(Length::Pct(100.0))

@@ -36,4 +36,6 @@ Group "Artisan Editor" [focused]
     Label "No model"
   ScrollView
     TextInput "Message"
-  Button "Send message" [disabled]
+  Group "Composer actions"
+    Button "Voice input" [disabled]
+    Button "Send message" [disabled]

@@ -9,23 +9,42 @@ use super::{
     questionnaire::QuestionnairePanel,
 };
 use artisan_api::{
-    BlobHash, CreateThread, EngineConfig, Item, ItemId, ItemKind, ProjectId, SendMessage,
-    SignInState, Status, Steer, ThreadId,
+    BlobHash, CreateThread, EngineConfig, Item, ItemId, ItemKind, ProjectId, RunId, SendMessage,
+    SignInState, Status, Steer, TextContent, ThreadId,
 };
 use editor_core::{
     Core, HostData, HostId, HostInstance, LocalSend, NewThread, delivery::Delivery,
     runtime::runtime,
 };
 use editor_ui::text::editor::{Editor, ListKey, Mode};
-use std::{cell::RefCell, num::NonZeroUsize, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, num::NonZeroUsize, path::PathBuf, rc::Rc};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+const MAX_MESSAGE_TEXT_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Default)]
 enum ReclaimCancelled {
     #[default]
     Idle,
-    Waiting,
-    Restored {
+    Reclaiming {
+        run: RunId,
         ids: Vec<ItemId>,
+        pending: VecDeque<(ItemId, ReclaimedDraft)>,
+    },
+}
+
+#[derive(Debug)]
+enum ReclaimedDraft {
+    Loading(Vec<BlobHash>),
+    Ready(Box<DraftBody>),
+}
+
+enum TurnUpdate {
+    Action(TurnCompletion),
+    Draft {
+        instance: HostInstance,
+        generation: u64,
+        item: ItemId,
+        text: Result<String, editor_core::client::CopyContentError>,
     },
 }
 
@@ -154,7 +173,6 @@ pub struct Composer {
     pub files: Vec<DraftFile>,
     next_file_key: u64,
     pub file_shake: Option<(u64, web_time::Instant)>,
-    pub(crate) cleared: Option<web_time::Instant>,
     parked: Vec<DraftBody>,
     pub notice: Option<editor_core::Problem>,
     pub(crate) switch_prompt: Option<SwitchPrompt>,
@@ -168,7 +186,7 @@ pub struct Composer {
     reclaim: ReclaimCancelled,
     failed_stops: Vec<ThreadId>,
     pub(crate) continuing: bool,
-    turn_completions: Delivery<TurnCompletion>,
+    turn_completions: Delivery<TurnUpdate>,
     edit_revision: u64,
     restore_revision: Option<u64>,
     shown_epoch: u64,
@@ -223,7 +241,6 @@ impl Composer {
             files: Vec::new(),
             next_file_key: 0,
             file_shake: None,
-            cleared: None,
             parked: Vec::new(),
             notice,
             switch_prompt: None,
@@ -388,15 +405,27 @@ impl Composer {
             TurnCall::Continue if self.continuing => return None,
             TurnCall::Stop => {
                 self.cancelling = true;
-                self.reclaim = if self.has_input() {
-                    ReclaimCancelled::Idle
-                } else {
-                    ReclaimCancelled::Waiting
-                };
+                if let Some(stopping) = host.runs.get(thread) {
+                    match &mut self.reclaim {
+                        ReclaimCancelled::Idle => {
+                            self.reclaim = ReclaimCancelled::Reclaiming {
+                                run: stopping.id.clone(),
+                                ids: Vec::new(),
+                                pending: VecDeque::new(),
+                            };
+                        }
+                        ReclaimCancelled::Reclaiming { run, .. } => {
+                            run.clone_from(&stopping.id);
+                        }
+                    }
+                }
             }
             TurnCall::Continue => {
                 self.continuing = true;
-                self.reclaim = ReclaimCancelled::Idle;
+                if matches!(&self.reclaim, ReclaimCancelled::Reclaiming { pending, .. } if pending.is_empty())
+                {
+                    self.reclaim = ReclaimCancelled::Idle;
+                }
             }
             TurnCall::ClearGoal | TurnCall::Unpark | TurnCall::Compact => {}
         }
@@ -428,13 +457,13 @@ impl Composer {
             };
             let error = result.err().map(TurnFailure::Call);
             delivery
-                .offer(TurnCompletion {
+                .offer(TurnUpdate::Action(TurnCompletion {
                     instance,
                     generation,
                     thread,
                     action: call.action(),
                     error,
-                })
+                }))
                 .await;
         });
         matches!(call, TurnCall::Stop).then_some(issued)
@@ -466,13 +495,13 @@ impl Composer {
             Box::new(move |result| {
                 Box::pin(async move {
                     delivery
-                        .offer(TurnCompletion {
+                        .offer(TurnUpdate::Action(TurnCompletion {
                             instance,
                             generation,
                             thread: completed,
                             action: TurnAction::Permissions,
                             error: result.err().map(TurnFailure::Edit),
-                        })
+                        }))
                         .await;
                 })
             }),
@@ -481,7 +510,23 @@ impl Composer {
 
     pub(crate) fn drain_turn_actions(&mut self, core: &Core) -> bool {
         let before = (self.cancelling, self.continuing, self.notice.clone());
-        for completion in self.turn_completions.drain() {
+        for update in self.turn_completions.drain() {
+            let completion = match update {
+                TurnUpdate::Action(completion) => completion,
+                TurnUpdate::Draft {
+                    instance,
+                    generation,
+                    item,
+                    text,
+                } => {
+                    if self.target_generation == generation
+                        && core.host(self.target.host()).map(HostData::instance) == Some(instance)
+                    {
+                        self.finish_cancelled_draft(&item, text);
+                    }
+                    continue;
+                }
+            };
             if matches!(completion.action, TurnAction::Stop) && completion.error.is_some() {
                 self.failed_stops.push(completion.thread.clone());
             }
@@ -495,7 +540,7 @@ impl Composer {
                 TurnAction::Stop => {
                     self.cancelling = false;
                     if completion.error.is_some()
-                        && matches!(self.reclaim, ReclaimCancelled::Waiting)
+                        && matches!(&self.reclaim, ReclaimCancelled::Reclaiming { ids, .. } if ids.is_empty())
                     {
                         self.reclaim = ReclaimCancelled::Idle;
                     }
@@ -830,22 +875,8 @@ impl Composer {
 
     pub fn edited(&mut self) {
         self.send_state = SendState::Idle;
-        self.reclaim = ReclaimCancelled::Idle;
         self.edit_revision = self.edit_revision.wrapping_add(1);
         self.save();
-    }
-
-    fn has_input(&self) -> bool {
-        !self.editor.borrow().text().is_empty()
-            || self
-                .attachments
-                .as_ref()
-                .is_some_and(|attachments| !attachments.items.is_empty())
-            || !self.files.is_empty()
-            || self
-                .questionnaire
-                .aside_text()
-                .is_some_and(|text| !text.is_empty())
     }
 
     pub fn reclaim_cancelled_item(&mut self, host: &HostData, item: &Item) -> bool {
@@ -856,19 +887,13 @@ impl Composer {
         else {
             return false;
         };
-        let queued_behind_stopped_run = host
-            .runs
-            .get(thread)
-            .is_some_and(|run| item.position > run.input_cutoff);
         if *target_host != host.id
+            || self.host_instance != Some(host.instance())
             || item.thread_id != *thread
-            || !queued_behind_stopped_run
             || item.parent_id.is_some()
             || item.status != Status::Cancelled
             || item.id.as_str().starts_with("answer-")
-            || !self.draft_editable()
-            || self.draft_busy()
-            || self.questionnaire.active().is_some()
+            || self.session.is_none()
         {
             return false;
         }
@@ -881,55 +906,154 @@ impl Composer {
         else {
             return false;
         };
-        let inline = text.inline().filter(|text| !text.is_empty());
-        if inline.is_none() && images.is_empty() {
+        let ReclaimCancelled::Reclaiming { run, ids, pending } = &mut self.reclaim else {
+            return false;
+        };
+        let queued_behind_stopped_run = host
+            .runs
+            .get(thread)
+            .is_some_and(|stopping| stopping.id == *run && item.position > stopping.input_cutoff);
+        if !queued_behind_stopped_run
+            || (text.byte_len() == 0 && images.is_empty())
+            || ids.contains(&item.id)
+        {
             return false;
         }
-        match &mut self.reclaim {
-            ReclaimCancelled::Idle => return false,
-            ReclaimCancelled::Waiting => {
-                if self.has_input() {
-                    self.reclaim = ReclaimCancelled::Idle;
-                    return false;
-                }
-                if let Some(text) = inline {
-                    self.editor.borrow_mut().set_text(text);
-                }
-                if let Some(attachments) = &mut self.attachments {
-                    for hash in images {
-                        attachments.restore(hash.clone());
-                    }
-                }
-                self.reclaim = ReclaimCancelled::Restored {
-                    ids: vec![item.id.clone()],
-                };
+        ids.push(item.id.clone());
+        match text {
+            TextContent::Inline(text) => pending.push_back((
+                item.id.clone(),
+                ReclaimedDraft::Ready(Box::new(DraftBody {
+                    text: text.clone(),
+                    images: images.clone(),
+                    ..DraftBody::default()
+                })),
+            )),
+            TextContent::Stored(source) => {
+                pending.push_back((item.id.clone(), ReclaimedDraft::Loading(images.clone())));
+                let item = item.id.clone();
+                let source = source.clone();
+                let instance = host.instance();
+                let generation = self.target_generation;
+                let client = host.client.clone();
+                let delivery = self.turn_completions.sender();
+                runtime().spawn(async move {
+                    let text = client.copy_content(&source, MAX_MESSAGE_TEXT_BYTES).await;
+                    delivery
+                        .offer(TurnUpdate::Draft {
+                            instance,
+                            generation,
+                            item,
+                            text,
+                        })
+                        .await;
+                });
             }
-            ReclaimCancelled::Restored { ids } => {
-                if ids.contains(&item.id) {
-                    return false;
-                }
-                if let Some(text) = inline {
-                    let mut editor = self.editor.borrow_mut();
-                    let existing = editor.text().to_owned();
-                    let combined = if existing.is_empty() {
-                        text.to_owned()
-                    } else {
-                        format!("{existing}\n\n{text}")
-                    };
-                    editor.set_text(&combined);
-                }
-                if let Some(attachments) = &mut self.attachments {
-                    for hash in images {
-                        attachments.restore(hash.clone());
-                    }
-                }
-                ids.push(item.id.clone());
+        }
+        self.restore_cancelled_drafts()
+    }
+
+    fn finish_cancelled_draft(
+        &mut self,
+        item: &ItemId,
+        text: Result<String, editor_core::client::CopyContentError>,
+    ) {
+        let ReclaimCancelled::Reclaiming { pending, .. } = &mut self.reclaim else {
+            return;
+        };
+        let Some(index) = pending.iter().position(|(id, _)| id == item) else {
+            return;
+        };
+        let (_, state) = pending
+            .get_mut(index)
+            .expect("invariant: the matching draft is queued");
+        let ReclaimedDraft::Loading(images) = state else {
+            unreachable!("invariant: cancelled draft {item} is loading when its text arrives");
+        };
+        match text {
+            Ok(text) => {
+                *state = ReclaimedDraft::Ready(Box::new(DraftBody {
+                    text,
+                    images: std::mem::take(images),
+                    ..DraftBody::default()
+                }));
             }
+            Err(error) => {
+                pending
+                    .remove(index)
+                    .expect("invariant: the failed draft is still queued");
+                self.notice = Some(editor_core::Problem::detailed(
+                    "Couldn't return the cancelled message to the composer.",
+                    error.to_string(),
+                ));
+            }
+        }
+    }
+
+    fn restore_cancelled_drafts(&mut self) -> bool {
+        if !self.draft_editable() {
+            return false;
+        }
+        let ReclaimCancelled::Reclaiming { pending, .. } = &mut self.reclaim else {
+            return false;
+        };
+        let ready = pending
+            .iter()
+            .take_while(|(_, draft)| matches!(draft, ReclaimedDraft::Ready(_)))
+            .count();
+        if ready == 0 {
+            return false;
+        }
+        let drafts: Vec<_> = pending.drain(..ready).collect();
+        for (item, draft) in drafts {
+            let ReclaimedDraft::Ready(draft) = draft else {
+                unreachable!(
+                    "invariant: cancelled draft {item} was ready when removed from the queue"
+                );
+            };
+            self.merge_cancelled_draft(*draft);
         }
         self.edit_revision = self.edit_revision.wrapping_add(1);
         self.restore_revision = None;
         self.save();
         true
+    }
+
+    fn merge_cancelled_draft(&mut self, draft: DraftBody) {
+        if !draft.images.is_empty()
+            && self
+                .attachments
+                .as_ref()
+                .is_none_or(|current| !current.has_room_for(draft.images.len()))
+        {
+            self.parked.push(draft);
+            return;
+        }
+        if !draft.text.is_empty() {
+            let existing = self
+                .questionnaire
+                .aside_text()
+                .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned);
+            if !existing.is_empty()
+                && draft.text.len() + 2 > MAX_MESSAGE_TEXT_BYTES.saturating_sub(existing.len())
+            {
+                self.parked.push(draft);
+                return;
+            }
+            let combined = if existing.is_empty() {
+                draft.text
+            } else {
+                format!("{existing}\n\n{}", draft.text)
+            };
+            if !self.questionnaire.restore_aside_text(&combined) {
+                self.editor.borrow_mut().set_text(&combined);
+            }
+        }
+        if let Some(attachments) = &mut self.attachments {
+            for hash in draft.images {
+                attachments.restore(hash);
+            }
+        }
     }
 
     fn draft_body(&self) -> DraftBody {
@@ -1053,6 +1177,7 @@ impl Composer {
         }
         self.show_lost(lost);
         self.add_held_images();
+        self.restore_cancelled_drafts();
         events
     }
 
@@ -1145,7 +1270,6 @@ impl Composer {
 
     fn reset_input(&mut self) {
         self.parked.clear();
-        self.reclaim = ReclaimCancelled::Idle;
         self.editor.borrow_mut().set_text("");
         if let Some(attachments) = &mut self.attachments {
             attachments.clear();
@@ -1168,7 +1292,6 @@ impl Composer {
 
     fn restore_body(&mut self, body: DraftBody) {
         self.parked = body.follow_ups;
-        self.reclaim = ReclaimCancelled::Idle;
         if !self.questionnaire.restore_aside_text(&body.text) {
             self.editor.borrow_mut().set_text(&body.text);
         }
@@ -1283,17 +1406,20 @@ impl Composer {
             ComposerTarget::Thread { thread, .. } => host.is_working(thread),
             ComposerTarget::NewThread { .. } => false,
         };
+        if !working
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.read(DraftSession::sending))
+        {
+            return (super::view::Primary::Sending, true);
+        }
         let ready = if self.questionnaire.writing_answer() {
             !self.editor.borrow().text().trim().is_empty()
         } else {
             self.blocked(host).is_none()
         };
-        let sending = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.read(DraftSession::sending));
-        let can_continue = !sending
-            && matches!(&self.target, ComposerTarget::Thread { thread, .. } if !self.questionnaire.writing_answer() && self.editor.borrow().text().trim().is_empty() && self.files.is_empty() && self.attachments.as_ref().is_none_or(|items| items.items.is_empty()) && host.can_continue(thread));
+        let can_continue = matches!(&self.target, ComposerTarget::Thread { thread, .. } if !self.questionnaire.writing_answer() && self.editor.borrow().text().trim().is_empty() && self.files.is_empty() && self.attachments.as_ref().is_none_or(|items| items.items.is_empty()) && host.can_continue(thread));
         if working && !ready {
             (super::view::Primary::Stop, self.cancelling)
         } else if !working && !ready && can_continue {
@@ -1476,7 +1602,6 @@ impl Composer {
         )?;
         let sent = local_send(&accepted, attempt);
         self.clear_input();
-        self.cleared = Some(web_time::Instant::now());
         Ok(sent)
     }
 

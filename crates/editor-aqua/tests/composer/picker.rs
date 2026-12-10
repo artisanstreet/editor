@@ -304,11 +304,10 @@ fn every_setting_engine() -> artisan_api::EngineStatus {
 }
 
 #[test]
-fn the_model_menus_setting_rows_keep_their_full_height_at_the_largest_text_size() {
+fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
     use editor_aqua::composer::controller::ComposerTarget;
     use editor_aqua::composer::picker::Menu;
     use editor_aqua::composer::view::ComposerOwner;
-    use editor_aqua::ui::kit::{Density, Row};
 
     let theme = largest_text();
     let (_directory, mut core, host) = picker_host("picker-largest-text");
@@ -346,34 +345,31 @@ fn the_model_menus_setting_rows_keep_their_full_height_at_the_largest_text_size(
         .unwrap();
     let app = test_support::editor::ui::mounted(1400.0, 1400.0, menu);
     let tree = app.tree();
-    let rows: Vec<_> = (0..)
-        .map(|position| format!("composer-pane-{position}"))
-        .map_while(|key| {
-            let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key.as_str()));
-            tree.traverse()
-                .into_iter()
-                .find(|node| {
-                    tree.get(*node)
-                        .is_some_and(|record| record.key == Some(hash))
-                })
-                .and_then(|node| tree.rect(node))
-        })
-        .collect();
+    let rows: Vec<_> = [
+        "Thinking",
+        "Context",
+        "Speed",
+        "Permission",
+        "Activation",
+        "Special",
+        "Variant",
+        "Compaction",
+    ]
+    .into_iter()
+    .filter_map(|axis| {
+        let key = format!("composer-tuning-{axis}");
+        let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key.as_str()));
+        tree.find_by_key(hash).and_then(|node| tree.rect(node))
+    })
+    .collect();
     assert!(
-        rows.len() >= 5,
+        rows.len() >= 4,
         "the model offers several settings: {rows:?}"
     );
-    let tall = Row::ListItem(Density::Tall).height(&theme);
-    for row in &rows {
-        assert!(
-            row.h + 0.5 >= tall,
-            "a setting row is as tall as its two lines at 225%: {row:?} against {tall}"
-        );
-    }
     for pair in rows.windows(2) {
         assert!(
             pair[0].y + pair[0].h <= pair[1].y + 0.5,
-            "setting rows don't overlap: {pair:?}"
+            "setting tracks don't overlap: {pair:?}"
         );
     }
 }

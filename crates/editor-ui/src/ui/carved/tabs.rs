@@ -3,7 +3,7 @@ use aqua_ui::element::{Button, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 
-use super::face::Face;
+use super::face::{Face, outline_layer};
 use super::glyph::{Icon, glyph};
 use super::{Carve, RADIUS_MD, Type};
 use crate::ui::theme::ArtisanTheme;
@@ -77,7 +77,8 @@ pub(crate) fn tab(
         shadows.extend(carve.press());
         button = button
             .style(Style::new().shadows(shadows))
-            .child(Face::pill(radius, 0.34, 0.22).layer());
+            .child(Face::pill(radius).layer())
+            .child(outline_layer(carve, radius));
     }
     button = button.child(content);
     if tab.disabled {
