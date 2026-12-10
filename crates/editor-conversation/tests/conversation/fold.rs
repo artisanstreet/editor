@@ -1,4 +1,4 @@
-use super::{Item, ItemKind, Row, TextSection, ThreadView, expanded, fold};
+use super::{Item, ItemKind, Row, TextSection, ThreadView, expanded, fold, mark_unread};
 use artisan_api::{
     ContentId, ContentRef, Continuation, EngineId, ErrorKind, ItemId, Run, RunId, RunOutcome,
     RunState, RunStatus, Sender, Status, TextContent, ThreadId, ToolKind, WorkSpan,
@@ -318,6 +318,7 @@ fn row_shape(rows: &[Row]) -> Vec<String> {
             Row::Chain { ids, .. } => format!("chain {}", ids.first()),
             Row::EarlierWork { first, .. } => format!("earlier {first}"),
             Row::Status(run) => format!("status {run}"),
+            Row::Unread => "new".to_owned(),
             other @ (Row::Projected { .. }
             | Row::Work { run: None, .. }
             | Row::WorkEntry { .. }
@@ -788,6 +789,7 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
             | Row::Compaction(_)
             | Row::Image(_)
             | Row::Gap
+            | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..)) => other.anchor().map_or("-", |id| id.as_str()).to_owned(),
@@ -806,5 +808,67 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
             "header run-c",
             "reply-6",
         ]
+    );
+}
+
+#[test]
+fn the_new_divider_sits_above_the_first_unseen_row_and_takes_new_work_headers_with_it() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    assert!(view.apply_item(prompt_in("run-a", 1), None));
+    assert!(view.apply_item(reply_in("run-a", 2), None));
+    view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 2_000, None));
+    assert!(view.apply_item(tool_in("run-b", 3, Status::Done), None));
+    assert!(view.apply_item(reply_in("run-b", 4), None));
+    view.remember_run(run_with(
+        "run-b",
+        RunStatus::Done,
+        10_000,
+        15_000,
+        Some(Continuation::Background),
+    ));
+    let marked = |view: &ThreadView, after| {
+        let folded = fold(view, None, None);
+        let rows = mark_unread(
+            expanded(view, folded.rows, &folded.runs),
+            view,
+            &folded.turns,
+            after,
+        );
+        row_shape(&rows.into_iter().map(|(row, _)| row).collect::<Vec<_>>())
+    };
+
+    assert_eq!(
+        marked(&view, 1),
+        ["prompt-1", "new", "work run-a#0", "reply-2", "reply-4"],
+        "collapsed work hiding unseen tools is new with the reply under it"
+    );
+    assert_eq!(
+        marked(&view, 2),
+        ["prompt-1", "work run-a#0", "reply-2", "new", "reply-4"],
+        "a read reply stays above the divider even when unseen work is folded away"
+    );
+    assert_eq!(
+        marked(&view, 0),
+        ["prompt-1", "work run-a#0", "reply-2", "reply-4"]
+    );
+    assert_eq!(
+        marked(&view, 4),
+        ["prompt-1", "work run-a#0", "reply-2", "reply-4"]
+    );
+
+    view.work_open
+        .make_mut()
+        .insert(RunId("run-a".into()), true);
+    assert_eq!(
+        marked(&view, 2),
+        [
+            "prompt-1",
+            "work run-a#0",
+            "reply-2",
+            "new",
+            "chain tool-3",
+            "reply-4"
+        ],
+        "open work puts the divider between the read commentary and the first unseen step"
     );
 }

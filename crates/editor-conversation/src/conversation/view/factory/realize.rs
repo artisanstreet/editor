@@ -179,6 +179,7 @@ impl RowFactory {
                 | Row::Compaction(_)
                 | Row::Image(_)
                 | Row::Gap
+                | Row::Unread
                 | Row::Status(_)
                 | Row::AgentResult(_)
                 | Row::AgentStatus(..) => (1, 0),
@@ -245,6 +246,7 @@ impl RowFactory {
             Row::Prompt(id) => self.prompt_row(cx, out, id),
             Row::Image(id) => self.image_row(cx, id),
             Row::Compaction(id) => self.compaction_row(cx, id),
+            Row::Unread => Ok(Some(super::super::unread::divider(&self.theme))),
             Row::AgentResult(_) => Ok(None),
             Row::Status(run) => Ok(self.status_row(cx, run)),
             Row::AgentStatus(_, doing) => Ok(status::agent(
@@ -815,6 +817,7 @@ impl RowFactory {
                     | Row::Text { .. }
                     | Row::Compaction(_)
                     | Row::Gap
+                    | Row::Unread
                     | Row::Status(_)
                     | Row::AgentStatus(..) => (None, false),
                 };
@@ -901,6 +904,7 @@ impl RowFactory {
             | Row::Compaction(_)
             | Row::Image(_)
             | Row::Gap
+            | Row::Unread
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => "rz_kind_other",
         });

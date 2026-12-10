@@ -118,6 +118,7 @@ impl DisclosureState {
             | Row::Compaction(_)
             | Row::Image(_)
             | Row::Gap
+            | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => return,

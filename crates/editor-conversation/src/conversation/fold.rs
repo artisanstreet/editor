@@ -44,6 +44,7 @@ pub enum Row {
     Compaction(ItemId),
     Image(ItemId),
     Gap,
+    Unread,
     Status(RunId),
     AgentResult(ItemId),
     AgentStatus(ItemId, Option<String>),
@@ -446,6 +447,7 @@ pub enum RowKey {
     EarlierWork(Seq),
     LooseSpan(Seq),
     Gap,
+    Unread,
     Status(RunId),
     AgentTask(ItemId),
     AgentResult(ItemId),
@@ -474,6 +476,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
             | Self::AgentStatus(..) => self,
@@ -492,6 +495,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
             | Self::AgentStatus(..) => None,
@@ -510,6 +514,7 @@ impl Row {
             Self::Chain { ids, .. } => Some(ids.first()),
             Self::WorkHeader(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentStatus(..)
             | Self::EarlierWork { .. } => None,
@@ -529,6 +534,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
             | Self::AgentStatus(..)) => row.anchor(),
@@ -547,6 +553,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
             | Self::AgentStatus(..)) => row.anchor(),
@@ -597,6 +604,7 @@ impl Row {
             } => members.loose_key(),
             Self::EarlierWork { first, .. } => RowKey::EarlierWork(*first),
             Self::Gap => RowKey::Gap,
+            Self::Unread => RowKey::Unread,
             Self::Status(run) => RowKey::Status(run.clone()),
             Self::AgentStatus(id, _) => RowKey::AgentStatus(id.clone()),
         }
@@ -619,6 +627,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::AgentResult(_)
             | Self::AgentStatus(..) => None,
         }
@@ -1072,6 +1081,64 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
     Folded { rows, runs, turns }
 }
 
+pub(crate) fn row_ids(row: &Row) -> impl Iterator<Item = &ItemId> {
+    let (chain, anchor) = match row {
+        Row::Work { .. } | Row::WorkHeader(_) => (None, None),
+        Row::Chain { ids, .. } => (Some(ids.as_slice()), None),
+        other @ (Row::Projected { .. }
+        | Row::EarlierWork { .. }
+        | Row::WorkEntry { .. }
+        | Row::Text { .. }
+        | Row::Prompt(_)
+        | Row::Compaction(_)
+        | Row::Image(_)
+        | Row::Gap
+        | Row::Unread
+        | Row::Status(_)
+        | Row::AgentResult(_)
+        | Row::AgentStatus(..)) => (None, other.anchor()),
+    };
+    chain.into_iter().flatten().chain(anchor)
+}
+
+pub(crate) fn mark_unread(
+    mut rows: Vec<(Row, u64)>,
+    view: &ThreadView,
+    turns: &Turns,
+    after: Seq,
+) -> Vec<(Row, u64)> {
+    let first = {
+        let own: HashSet<&ItemId> = rows.iter().flat_map(|(row, _)| row_ids(row)).collect();
+        let unseen = |id: &ItemId| view.item(id).is_some_and(|item| item.seq > after);
+        let Some(first) = rows.iter().position(|(row, _)| row_ids(row).any(unseen)) else {
+            return rows;
+        };
+        let new_work = |members: &WorkMembers| {
+            let mut hidden = members
+                .entries()
+                .iter()
+                .filter(|id| !own.contains(id))
+                .peekable();
+            hidden.peek().is_none() || hidden.any(unseen)
+        };
+        let turn = row_turn(&rows[first].0, view, turns);
+        let heads_first = |previous: &Row| {
+            turn.is_some()
+                && row_turn(previous, view, turns) == turn
+                && (matches!(previous, Row::WorkHeader(_))
+                    || matches!(previous, Row::Work { members, .. } if new_work(members)))
+        };
+        match first.checked_sub(1) {
+            Some(header) if heads_first(&rows[header].0) => header,
+            _ => first,
+        }
+    };
+    if first > 0 {
+        rows.insert(first, (Row::Unread, 0));
+    }
+    rows
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one pass placing every turn's single header right after its opening message"
@@ -1105,6 +1172,7 @@ fn head_every_run(
             | Row::Compaction(_)
             | Row::Image(_)
             | Row::Gap
+            | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => {}
@@ -1350,6 +1418,7 @@ pub fn expanded(
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Gap
+            | Row::Unread
             | Row::Status(_)
             | Row::AgentStatus(..)) => emit(other),
         }
@@ -1673,6 +1742,7 @@ fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
         | Row::Compaction(_)
         | Row::Image(_)
         | Row::Gap
+        | Row::Unread
         | Row::AgentResult(_)
         | Row::AgentStatus(..)) => other
             .anchor()
@@ -1816,7 +1886,8 @@ fn version(
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Image(_)
-        | Row::Gap => row.anchor().into_iter().collect(),
+        | Row::Gap
+        | Row::Unread => row.anchor().into_iter().collect(),
     };
     while let Some(id) = stack.pop() {
         if let Some(item) = view.item(id) {
