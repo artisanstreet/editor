@@ -1,6 +1,6 @@
 use crate::conversation::adapter::Action;
 use crate::conversation::controller::Conversation;
-use crate::conversation::presentation::{MarkdownOwners, PresentationScope};
+use crate::conversation::presentation::{MarkdownOwners, PresentationScope, ScopedCodeAction};
 use crate::conversation::stored::StoredConversation;
 use crate::conversation::view::factory::{RowFactory, RowServiceParts, RowServices, WorkResources};
 use crate::conversation::view::motion::RowMotion;
@@ -28,6 +28,7 @@ pub(crate) struct Transcript {
     motion: Rc<RefCell<RowMotion>>,
     next_source: Rc<Cell<u64>>,
     dispatched: Rc<RefCell<Vec<Action>>>,
+    code: Rc<RefCell<Vec<ScopedCodeAction>>>,
     stored: Rc<RefCell<StoredConversation>>,
 }
 
@@ -48,6 +49,7 @@ impl Transcript {
             motion: Rc::new(RefCell::new(RowMotion::default())),
             next_source: Rc::new(Cell::new(0)),
             dispatched: Rc::default(),
+            code: Rc::default(),
             stored: Rc::default(),
         }
     }
@@ -90,6 +92,7 @@ impl Transcript {
         .expect("the open thread's own host serves its rows");
         let next_source = Rc::clone(&self.next_source);
         let dispatched = Rc::clone(&self.dispatched);
+        let code_actions = Rc::clone(&self.code);
         let factory = Rc::new(
             RowFactory::new(
                 Vec::new(),
@@ -106,7 +109,7 @@ impl Transcript {
                 Rc::new(|| {}),
                 Rc::new(|_| {}),
                 Rc::new(|_| {}),
-                Rc::new(|_| {}),
+                Rc::new(move |action| code_actions.borrow_mut().push(action)),
                 Rc::new(move |action| dispatched.borrow_mut().push(action)),
                 WorkResources {
                     motion: Rc::clone(&self.motion),
@@ -173,6 +176,11 @@ impl Transcript {
     pub(crate) fn click(&mut self, key: &str) -> Vec<Action> {
         click(&mut self.app, key);
         std::mem::take(&mut *self.dispatched.borrow_mut())
+    }
+
+    pub(crate) fn click_code(&mut self, key: &str) -> Vec<ScopedCodeAction> {
+        click(&mut self.app, key);
+        std::mem::take(&mut *self.code.borrow_mut())
     }
 }
 
