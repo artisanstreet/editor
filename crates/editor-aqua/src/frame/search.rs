@@ -1,5 +1,6 @@
 use crate::frame::sidebar::{Command, Event};
-use crate::frame::sign_in::card::{field_key, key_lip, keyed_field};
+use crate::frame::sign_in::card::{field_key, key_lip};
+use crate::ui::carved::Carve;
 use crate::ui::chrome::card::POLAR_INK;
 use crate::ui::kit::{HitArea, IconSize, KeySize, Radius, Space, Spaced, Surface};
 use crate::ui::theme::{ArtisanTheme, Opacity};
@@ -47,7 +48,39 @@ pub(crate) fn bar(theme: &ArtisanTheme, editor: Element, emit: Rc<dyn Fn(Event)>
                 .build(),
         )
         .build();
-    keyed_field(theme, content, new_thread_key(theme, emit))
+    recessed(theme, content, new_thread_key(theme, emit))
+}
+
+fn recessed(theme: &ArtisanTheme, content: Element, key: Element) -> Element {
+    let padding = Surface::Field.padding_px();
+    let well = Container::column()
+        .style(
+            Radius::Field
+                .style()
+                .flex_grow(1.0)
+                .min_width(Length::Pct(0.0))
+                .padding(Length::Px(padding))
+                .justify(JustifyContent::CENTER)
+                .clip(true)
+                .background(theme.colors.frame.to_paint())
+                .shadows(Carve::of(theme).inset()),
+        )
+        .child(
+            Container::column()
+                .style(
+                    Style::new()
+                        .height(Length::Px(2.0f32.mul_add(-padding, BAR.edge())))
+                        .justify(JustifyContent::CENTER),
+                )
+                .child(content)
+                .build(),
+        )
+        .build();
+    Container::row()
+        .style(Style::new().align(AlignItems::STRETCH))
+        .child(well)
+        .child(key)
+        .build()
 }
 
 fn new_thread_key(theme: &ArtisanTheme, emit: Rc<dyn Fn(Event)>) -> Element {
