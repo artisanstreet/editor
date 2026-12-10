@@ -6,6 +6,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+const RENEW_STEP: Duration = Duration::from_hours(1);
+
 #[derive(Clone)]
 pub(crate) struct Session {
     pub(crate) account: String,
@@ -99,16 +101,30 @@ impl Sessions {
         })
     }
 
-    pub(crate) fn get(&self, key: &str) -> Option<Session> {
-        let entries = self
+    pub(crate) fn renew(
+        &self,
+        key: &str,
+        idle: Duration,
+    ) -> Result<Option<Session>, SaveSessionsError> {
+        let mut entries = self
             .entries
             .lock()
             .expect("invariant: browser sessions are never poisoned");
         let now = SystemTime::now();
-        entries
-            .get(key)
-            .filter(|(expires, _)| *expires > now)
-            .map(|(_, session)| session.clone())
+        let Some((expires, session)) = entries.get_mut(key).filter(|(expires, _)| *expires > now)
+        else {
+            return Ok(None);
+        };
+        let session = session.clone();
+        let renewed = now + idle;
+        if renewed
+            .duration_since(*expires)
+            .is_ok_and(|gained| gained >= RENEW_STEP)
+        {
+            *expires = renewed;
+            save(&self.path, &entries)?;
+        }
+        Ok(Some(session))
     }
 
     pub(crate) fn insert(

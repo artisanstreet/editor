@@ -20,7 +20,7 @@ const PENDING: &str = "artisan_editor_pending";
 const SESSION: &str = "artisan_editor_session";
 const CAPACITY: usize = 64;
 const OAUTH_TTL: Duration = Duration::from_mins(10);
-const SESSION_LIFETIME: Duration = Duration::from_hours(24 * 30);
+const SESSION_IDLE: Duration = Duration::from_hours(24 * 30);
 const COOKIE_LIFETIME: Duration = Duration::from_hours(24 * 400);
 
 type Entries<T> = Mutex<HashMap<String, (Instant, T)>>;
@@ -74,8 +74,13 @@ impl Logins {
         })
     }
 
-    pub(crate) fn session(&self, headers: &HeaderMap) -> Option<Session> {
-        self.sessions.get(cookie(headers, SESSION)?)
+    pub(crate) fn session(&self, headers: &HeaderMap) -> Result<Option<Session>, AuthError> {
+        let Some(key) = cookie(headers, SESSION) else {
+            return Ok(None);
+        };
+        self.sessions
+            .renew(key, SESSION_IDLE)
+            .map_err(AuthError::Renew)
     }
 
     pub(crate) fn end(
@@ -103,7 +108,7 @@ impl Logins {
             self.end(headers, response)?;
         }
         self.sessions
-            .insert(key.clone(), session, SESSION_LIFETIME)
+            .insert(key.clone(), session, SESSION_IDLE)
             .map_err(AuthError::Open)?;
         set_cookie(response, SESSION, &key, COOKIE_LIFETIME);
         Ok(())
@@ -128,6 +133,8 @@ pub(crate) enum AuthError {
     Open(#[source] OpenSessionError),
     #[error("forget the browser session")]
     Forget(#[source] SaveSessionsError),
+    #[error("extend the browser session")]
+    Renew(#[source] SaveSessionsError),
 }
 
 impl IntoResponse for AuthError {
@@ -135,7 +142,7 @@ impl IntoResponse for AuthError {
         let status = match self {
             Self::CrossOrigin => StatusCode::FORBIDDEN,
             Self::Provider | Self::Expired => StatusCode::BAD_REQUEST,
-            Self::Random(_) | Self::Capacity | Self::Open(_) | Self::Forget(_) => {
+            Self::Random(_) | Self::Capacity | Self::Open(_) | Self::Forget(_) | Self::Renew(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::Client(_) => StatusCode::BAD_GATEWAY,

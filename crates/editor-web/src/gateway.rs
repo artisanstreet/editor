@@ -126,6 +126,7 @@ pub(crate) async fn send(
             .0
             .login
             .session(&headers)
+            .map_err(GatewayError::Session)?
             .ok_or(GatewayError::SignedOut)?;
         request = request.bearer_auth(token.token.as_str());
     }
