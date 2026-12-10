@@ -1552,7 +1552,7 @@ fn prompt(
     }) {
         above = above.child(ui::problem(theme, "settings-global-prompt-error", problem).build());
     }
-    let body = ui::prompt_body(theme, above.build(), field);
+    let body = ui::prompt_body(theme, above.build(), field, &controller.prompt_edges);
     let mut actions = ui::actions();
     if core
         .active_host()
@@ -1579,7 +1579,9 @@ fn prompt(
             move || send(ViewAction::LoadLatestPrompt),
         ));
     }
-    let dirty = controller.prompt_editor.borrow().text() != form.saved;
+    let text = controller.prompt_editor.borrow().text().to_owned();
+    let dirty = text != form.saved;
+    let status = ui::desc(theme, form.status(&text)).with_key("settings-global-prompt-status");
     actions = actions.child(ui::button(
         theme,
         "settings-global-prompt-save",
@@ -1590,10 +1592,7 @@ fn prompt(
     ));
     let card = ui::card(
         theme,
-        vec![
-            body,
-            ui::row_of(theme, Container::new().build(), Some(actions.build()), true),
-        ],
+        vec![body, ui::row_of(theme, status, Some(actions.build()), true)],
     );
     page.child(ui::section(theme, "Global Prompt", None, card))
         .build()
