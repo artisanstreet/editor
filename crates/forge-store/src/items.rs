@@ -640,7 +640,7 @@ impl Store {
                 None => false,
             };
             if !parked && !run.status().is_stopped() {
-                tx.take_continue(&run.thread_id)?;
+                tx.clear_continue_unless_woken(&run.thread_id)?;
             }
             let undelivered = match run.status() {
                 RunStatus::Failed | RunStatus::Refused if !parked => Some(Status::Failed),

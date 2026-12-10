@@ -1174,6 +1174,15 @@ impl Tx<'_> {
         Ok(changed)
     }
 
+    pub(crate) fn clear_continue_unless_woken(&mut self, thread: &ThreadId) -> Result<()> {
+        self.sql
+            .prepare_cached(include_str!("sql/continues/clear_unwoken.sql"))
+            .at("continues/clear_unwoken.sql")?
+            .execute(params![thread.as_str(), tag(&Continuation::Background)])
+            .at("continues/clear_unwoken.sql")?;
+        self.set_parked(thread, None)
+    }
+
     pub(crate) fn take_continue(&mut self, thread: &ThreadId) -> Result<Option<Continuation>> {
         let reason: Option<String> = self
             .sql

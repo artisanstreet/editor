@@ -2311,3 +2311,54 @@ async fn dropping_the_store_closes_the_database_before_it_returns() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let mut parking = live_run_with_session(&store, &thread).await;
+    store.request_wake(thread.clone()).await.unwrap();
+    parking
+        .finish(artisan_api::RunOutcome::Done, None, now())
+        .unwrap();
+    store
+        .settle_run(forge_store::Settlement {
+            run: parking,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.take_continue(thread.clone()).await.unwrap(),
+        Some(artisan_api::Continuation::Background),
+        "Claude's new turn reaches the thread instead of running unseen"
+    );
+}
+
+#[tokio::test]
+async fn a_settled_run_drops_a_continue_asked_for_while_it_ran() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let mut running = live_run_with_session(&store, &thread).await;
+    store.request_continue(thread.clone()).await.unwrap();
+    running
+        .finish(artisan_api::RunOutcome::Done, None, now())
+        .unwrap();
+    store
+        .settle_run(forge_store::Settlement {
+            run: running,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !store.continue_pending(&thread).await.unwrap(),
+        "the run that just ended already carried on, so no second run starts"
+    );
+}
