@@ -258,7 +258,6 @@ pub(crate) fn toggle(
         !server.disabled,
         server.name.clone(),
     )
-    .recessed()
     .disabled(controller.extensions.saving || controller.extensions.editing.is_some())
     .on_change(move |enabled| send(ViewAction::McpToggle(instance, previous.clone(), enabled)))
     .build()

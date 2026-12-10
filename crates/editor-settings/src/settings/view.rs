@@ -1303,7 +1303,6 @@ fn host_switch(
     let host_id = host.id.clone();
     let instance = host.instance();
     let control = Switch::new(id.to_owned(), *theme, host.switch(switch), label.to_owned())
-        .recessed()
         .on_change(move |enabled| {
             send(ViewAction::SetHostSetting(
                 host_id.clone(),
@@ -1415,7 +1414,6 @@ fn skill_row(
         skill.enabled,
         skill.name.clone(),
     )
-    .recessed()
     .disabled(controller.skill_pending.contains(&skill.id))
     .on_change(move |enabled| send(ViewAction::SkillToggle(instance, id.clone(), enabled)))
     .build();
@@ -1790,7 +1788,6 @@ fn performance_rows(
         preferences.graphics_vsync.on(),
         "V-Sync",
     )
-    .recessed()
     .on_change(move |on| emit(ViewAction::SetVsync(on)))
     .build();
     [
@@ -1901,7 +1898,6 @@ fn interface_rows(
         preferences.notifications.on(),
         "System notifications",
     )
-    .recessed()
     .on_change(move |value| notify(ViewAction::SetNotifications(value)))
     .build();
     let curated = Switch::new(
@@ -1910,7 +1906,6 @@ fn interface_rows(
         !preferences.show_all_models.on() && preferences.hide_bad_model_options.on(),
         "Curated models",
     )
-    .recessed()
     .on_change({
         let emit = Rc::clone(&emit);
         move |value| emit(ViewAction::SetCuratedModels(value))
@@ -2074,7 +2069,6 @@ fn contrast_switch(
         chosen.unwrap_or(theme.colors.contrast == editor_ui::theme::Contrast::High),
         "Higher contrast",
     )
-    .recessed()
     .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(Some(enabled))))
     .build();
     if chosen.is_some() {

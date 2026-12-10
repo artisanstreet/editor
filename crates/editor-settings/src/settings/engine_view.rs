@@ -162,7 +162,6 @@ fn installation(
         enabled,
         engine.display_name(),
     )
-    .recessed()
     .on_change(move |enabled| {
         toggle(ViewAction::SetHostSetting(
             host_id.clone(),
