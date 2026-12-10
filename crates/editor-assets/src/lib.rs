@@ -487,6 +487,7 @@ catalog! {
     (TABLER_MESSAGE_CIRCLE, "tabler.message-circle", Some("0 0 24 24"), true, "svg/tabler/message-circle.svg"),
     (TABLER_MESSAGE_CIRCLE_QUESTION, "tabler.message-circle-question", Some("0 0 24 24"), true, "svg/tabler/message-circle-question.svg"),
     (TABLER_MESSAGES, "tabler.messages", Some("0 0 24 24"), true, "svg/tabler/messages.svg"),
+    (TABLER_MICROPHONE, "tabler.microphone", Some("0 0 24 24"), true, "svg/tabler/microphone.svg"),
     (TABLER_MINUS, "tabler.minus", Some("0 0 24 24"), true, "svg/tabler/minus.svg"),
     (TABLER_MOON, "tabler.moon", Some("0 0 24 24"), true, "svg/tabler/moon.svg"),
     (TABLER_PENCIL, "tabler.pencil", Some("0 0 24 24"), true, "svg/tabler/pencil.svg"),

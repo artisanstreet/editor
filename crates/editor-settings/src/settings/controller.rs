@@ -118,6 +118,7 @@ pub struct SettingsController {
     tasks: Vec<tokio_util::task::AbortOnDropHandle<()>>,
     active_instance: Option<HostInstance>,
     pub display_rate: super::display::DisplayRate,
+    pub(crate) speech: super::speech_view::SpeechCache,
 }
 
 impl Default for SettingsController {
@@ -170,6 +171,7 @@ impl Default for SettingsController {
             tasks: Vec::new(),
             active_instance: None,
             display_rate: super::display::DisplayRate::Unknown,
+            speech: super::speech_view::SpeechCache::default(),
         }
     }
 }

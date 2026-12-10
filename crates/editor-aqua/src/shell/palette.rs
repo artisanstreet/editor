@@ -303,6 +303,7 @@ impl Palette {
             ("Threads and archive", SettingsPage::Threads),
             ("Global prompt", SettingsPage::GlobalPrompt),
             ("Skills and MCP servers", SettingsPage::Extensions),
+            ("Speech", SettingsPage::Speech),
             ("Browser", SettingsPage::Section(SettingsSection::Browser)),
         ] {
             commands.push(Entry {

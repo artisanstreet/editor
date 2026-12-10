@@ -18,6 +18,7 @@ members = [
     "crates/editor-sidebar",
     "crates/editor-inspector",
     "crates/editor-settings",
+    "crates/editor-speech",
     "crates/editor-marketplace",
     "crates/editor-assets",
     "crates/editor-audio",
@@ -64,6 +65,7 @@ editor-inspector = { path = "crates/editor-inspector" }
 editor-marketplace = { path = "crates/editor-marketplace" }
 editor-settings = { path = "crates/editor-settings" }
 editor-sidebar = { path = "crates/editor-sidebar" }
+editor-speech = { path = "crates/editor-speech" }
 editor-sources = { path = "crates/editor-sources" }
 editor-ui = { path = "crates/editor-ui" }
 forge-browser = { path = "crates/forge-browser" }
@@ -110,6 +112,7 @@ data-url = "=0.3.2"
 unicode-width = "=0.2.2"
 unicode-bidi = "=0.3.18"
 whatlang = "=0.18.0"
+sys-locale = "=0.3.2"
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 icu_casemap = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 icu_calendar = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }

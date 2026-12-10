@@ -1,0 +1,23 @@
+[package]
+name = "editor-speech"
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+icu_locale_core = { workspace = true, features = ["alloc"] }
+sys-locale.workspace = true
+tracing.workspace = true
+whatlang.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
+[lints]
+workspace = true

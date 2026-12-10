@@ -33,6 +33,7 @@ pub enum SettingsPage {
     Threads,
     GlobalPrompt,
     Extensions,
+    Speech,
     Account,
     Engine(EngineId),
 }
@@ -114,6 +115,7 @@ impl SettingsPage {
             | Self::About
             | Self::Threads
             | Self::Extensions
+            | Self::Speech
             | Self::Account
             | Self::Engine(_)) => page,
         }
@@ -132,9 +134,12 @@ impl SettingsPage {
             Self::Threads => vec![S::Automation, S::Assistance, S::Archive],
             Self::Engine(engine) => vec![S::Installation(engine), S::Account(engine)],
             Self::Extensions => vec![S::McpServers, S::Skills, S::Browser],
-            Self::Section(_) | Self::Hosts | Self::About | Self::GlobalPrompt | Self::Account => {
-                Vec::new()
-            }
+            Self::Section(_)
+            | Self::Hosts
+            | Self::About
+            | Self::GlobalPrompt
+            | Self::Speech
+            | Self::Account => Vec::new(),
         }
     }
 
@@ -148,12 +153,13 @@ impl SettingsPage {
             | Self::Threads
             | Self::GlobalPrompt
             | Self::Extensions
+            | Self::Speech
             | Self::Account
             | Self::Engine(_) => true,
         }
     }
 
-    pub(crate) const ALL: [(Self, &'static str); 8] = [
+    pub(crate) const ALL: [(Self, &'static str); 9] = [
         (Self::General, "general"),
         (Self::Account, "account"),
         (Self::Hosts, "hosts"),
@@ -161,6 +167,7 @@ impl SettingsPage {
         (Self::Threads, "threads"),
         (Self::GlobalPrompt, "global-prompt"),
         (Self::Extensions, "extensions"),
+        (Self::Speech, "speech"),
         (Self::Engine(EngineId::ALL[0]), "engines"),
     ];
 
@@ -175,6 +182,7 @@ impl SettingsPage {
             Self::Threads => "Threads",
             Self::GlobalPrompt => "Global Prompt",
             Self::Extensions => "Extensions",
+            Self::Speech => "Speech",
             Self::Engine(engine) => engine.display_name(),
         }
     }

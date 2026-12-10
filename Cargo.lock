@@ -2386,10 +2386,13 @@ dependencies = [
  "aqua",
  "aqua-core",
  "aqua-ui",
+ "artisan-account",
  "artisan-api",
  "artisan-payload",
  "diagnostics",
+ "editor-assets",
  "editor-core",
+ "editor-speech",
  "editor-ui",
  "serde_json",
  "thiserror 2.0.20",
@@ -2433,6 +2436,17 @@ dependencies = [
  "serde",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "editor-speech"
+version = "0.0.0"
+dependencies = [
+ "icu_locale_core",
+ "sys-locale",
+ "tracing",
+ "whatlang",
+ "windows-registry",
 ]
 
 [[package]]
@@ -6684,6 +6698,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.4",
+]
+
+[[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
