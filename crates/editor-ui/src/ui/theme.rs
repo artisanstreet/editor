@@ -1118,7 +1118,6 @@ pub struct DensityTokens {
     pub(crate) control_default: Pixels,
     pub(crate) command_list_max_height: Pixels,
     pub(crate) control_sm: Pixels,
-    pub(crate) switch_default: (Pixels, Pixels),
     pub(crate) badge_height: Pixels,
     pub(crate) card_padding_compact: Pixels,
 }
@@ -1237,7 +1236,6 @@ impl ArtisanTheme {
                 control_default: px(36.0),
                 command_list_max_height: px(288.0),
                 control_sm: px(32.0),
-                switch_default: (px(32.0), px(18.4)),
                 badge_height: px(20.0),
                 card_padding_compact: px(16.0),
             },
