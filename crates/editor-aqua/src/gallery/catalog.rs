@@ -31,6 +31,7 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, _tab: Tab) -> Element {
         .build();
     let content = Container::column()
         .spaced(Space::S16)
+        .style(Style::new().flex_shrink(0.0))
         .child(Container::new().style(Divider::guide(theme)).build())
         .child(body)
         .build();
@@ -53,6 +54,12 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, _tab: Tab) -> Element {
                 .child(
                     Scroll::new()
                         .width(Length::Pct(100.0))
+                        .style(
+                            Style::new()
+                                .axis(aqua_ui::style::Axis::Column)
+                                .flex_grow(1.0)
+                                .min_height(Length::Px(0.0)),
+                        )
                         .child(content)
                         .build(),
                 )

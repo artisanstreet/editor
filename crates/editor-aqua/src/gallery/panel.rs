@@ -244,8 +244,12 @@ fn list(
         }
     }
     Scroll::new()
-        .style(Style::new().max_height(Length::Px(340.0)))
-        .child(content.build())
+        .style(
+            Style::new()
+                .axis(aqua_ui::style::Axis::Column)
+                .max_height(Length::Px(340.0)),
+        )
+        .child(content.style(Style::new().flex_shrink(0.0)).build())
         .build()
         .with_key("gallery-list")
 }
