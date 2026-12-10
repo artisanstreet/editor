@@ -70,7 +70,7 @@ pub(crate) fn double_rule(theme: &ArtisanTheme, bleed: f32) -> Element {
 }
 
 #[must_use]
-pub(crate) fn outlined(
+pub fn outlined(
     ink: Oklch,
     surface: Oklch,
     radius: f32,

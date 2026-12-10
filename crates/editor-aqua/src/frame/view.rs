@@ -4,7 +4,8 @@ use crate::frame::wordmark::LINE_HEIGHTS;
 use crate::shell::layout::{CONTROL_INK_INSET, CONTROL_INSET_X, TITLEBAR_HEIGHT};
 use crate::shell::titlebar::{LEAD, WORDMARK};
 use crate::ui::chrome::account::{AVATAR_INSET, TRIGGER_HEIGHT};
-use crate::ui::kit::{HitArea, Space, Spaced, TextRole};
+use crate::ui::chrome::card::{outlined, rest_shadows};
+use crate::ui::kit::{HitArea, Radius, Space, Spaced, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::Role;
 use aqua_ui::element::{Container, Element, Text};
@@ -22,6 +23,10 @@ const WORDMARK_TRACKING: f32 = -0.05;
 const WORDMARK_HEIGHT: f32 = WORDMARK_SIZE * (LINE_HEIGHTS[0] + LINE_HEIGHTS[1] + LINE_HEIGHTS[2]);
 pub(crate) const INK_X: f32 = CONTROL_INSET_X + CONTROL_INK_INSET;
 pub(crate) const FOOTER_LEFT: f32 = INK_X - AVATAR_INSET;
+const PANE_MARGIN: f32 = SHEET_PADDING;
+const PANE_PADDING: f32 = Radius::Shell.px() - Radius::Field.px();
+const PANE_GAP: f32 = TREE_GAP - PANE_PADDING;
+const PANE_CONTENT: f32 = PANE_MARGIN + PANE_PADDING;
 const WORDMARK_ASCENT: f32 = 0.74;
 const WORDMARK_CONTENT: f32 = 0.972;
 const WORDMARK_APEX: f32 = 0.729;
@@ -103,10 +108,13 @@ fn placed(child: Element, left: f32, top: f32, right: f32, bottom: f32) -> Eleme
 pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
     let mark = wordmark(theme, &sidebar);
     let (_, mark_top) = wordmark_origin();
+    let reveal = reveal(sidebar.width);
+    let inset = PANE_PADDING * reveal;
     let footer_height = match sidebar.footer {
-        Some(_) => TRIGGER_HEIGHT + SHEET_PADDING,
-        None => SHEET_PADDING,
+        Some(_) => TRIGGER_HEIGHT + SHEET_PADDING + inset,
+        None => SHEET_PADDING + inset,
     };
+    let footer_left = (PANE_CONTENT - FOOTER_LEFT).mul_add(reveal, FOOTER_LEFT);
     Container::column()
         .width(sidebar.width)
         .style(
@@ -122,6 +130,7 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                 .build()
                 .debug_selector(LEAD),
         )
+        .child(pane(theme, mark_top + WORDMARK_HEIGHT + PANE_GAP, reveal))
         .child(
             Container::new()
                 .height(mark_top + WORDMARK_HEIGHT)
@@ -139,26 +148,52 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                 )
                 .build(),
         )
-        .child(tree_view(sidebar.width, sidebar.search, sidebar.tree))
+        .child(tree_view(reveal, sidebar.search, sidebar.tree))
         .child(rail_view(theme, sidebar.width, &sidebar.emit))
         .child(
             Container::new()
                 .height(footer_height)
                 .style(Style::new().flex_shrink(0.0))
-                .children(
-                    sidebar.footer.map(|footer| {
-                        placed(footer, FOOTER_LEFT, 0.0, SHEET_PADDING, SHEET_PADDING)
-                    }),
-                )
+                .children(sidebar.footer.map(|footer| {
+                    placed(
+                        footer,
+                        footer_left,
+                        0.0,
+                        SHEET_PADDING + inset,
+                        SHEET_PADDING + inset,
+                    )
+                }))
                 .build(),
         )
         .build()
         .with_key(SIDEBAR)
 }
 
-fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Element {
-    let reveal = reveal(width);
-    let row = crate::sidebar::geometry::TOGGLE.pad().x.px();
+fn pane(theme: &ArtisanTheme, top: f32, reveal: f32) -> Element {
+    Container::column()
+        .style(
+            Style::new()
+                .absolute_at(
+                    Some(PANE_MARGIN),
+                    Some(top),
+                    Some(PANE_MARGIN),
+                    Some(PANE_MARGIN),
+                )
+                .opacity(reveal),
+        )
+        .child(outlined(
+            theme.colors.text,
+            theme.colors.background,
+            Radius::Shell.px(),
+            rest_shadows(theme),
+            Vec::new(),
+        ))
+        .build()
+        .aria_hidden()
+        .exclude_from_hit_testing()
+}
+
+fn tree_view(reveal: f32, search: Option<Element>, tree: Option<Element>) -> Element {
     let column = Container::column()
         .style(grow().opacity(reveal))
         .children((search.is_some() || tree.is_some()).then(|| {
@@ -169,10 +204,10 @@ fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Elem
                     .children(search)
                     .children(tree)
                     .build(),
-                INK_X - row,
+                PANE_CONTENT,
                 TREE_GAP,
-                SHEET_PADDING,
-                TREE_GAP,
+                PANE_CONTENT,
+                Space::S16.px(),
             )
         }))
         .build();
