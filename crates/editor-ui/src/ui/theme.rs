@@ -519,6 +519,8 @@ mod polar {
     pub(super) const BLUE_600: Lch = (0.546, 0.245, 262.881);
     pub(super) const BLUE_700: Lch = (0.488, 0.243, 264.376);
     pub(super) const BLUE_900: Lch = (0.379, 0.146, 265.522);
+    pub(super) const SYSTEM_BLUE: Lch = (0.603, 0.218, 257.424);
+    pub(super) const SYSTEM_BLUE_DARK: Lch = (0.624, 0.206, 255.486);
     pub(super) const PURPLE_300: Lch = (0.827, 0.119, 306.383);
     pub(super) const PURPLE_400: Lch = (0.714, 0.203, 305.504);
     pub(super) const PURPLE_600: Lch = (0.558, 0.288, 302.321);
@@ -623,7 +625,7 @@ impl ColorTokens {
             PINK_400, PINK_600, POLAR_50, POLAR_100, POLAR_300, POLAR_400, POLAR_500, POLAR_600,
             POLAR_700, POLAR_800, POLAR_900, POLAR_950, PURPLE_300, PURPLE_400, PURPLE_600,
             PURPLE_700, RED_50, RED_300, RED_400, RED_500, RED_600, RED_700, RED_950, SKY_400,
-            SKY_700, SLATE_FAINT, SLATE_MUTED, WHITE, under_panel,
+            SKY_700, SLATE_FAINT, SLATE_MUTED, SYSTEM_BLUE, SYSTEM_BLUE_DARK, WHITE, under_panel,
         };
         let dark = mode.is_dark();
         let pick = |light: (f32, f32, f32), dark_value: (f32, f32, f32)| {
@@ -776,7 +778,7 @@ impl ColorTokens {
             banner_success: banner(green),
             banner_error: banner(red),
             favourite: amber.text,
-            unread: link,
+            unread: pick(SYSTEM_BLUE, SYSTEM_BLUE_DARK),
             needs_answer: pick(PINK_600, PINK_400),
             question_tint: pick(INDIGO_50, INDIGO_950),
             thread_title_active: link,
