@@ -585,6 +585,7 @@ pub fn build_with_account(
             super::account_view::page(controller, core, theme, account, &emit)
         }
         (SettingsPage::About, _) => about(controller, theme, build_info, &emit),
+        (SettingsPage::Speech, _) => super::speech_view::page(controller, core, theme),
         (SettingsPage::Hosts, _) => hosts(controller, theme, core, &emit),
         _ => ui::section(
             theme,

@@ -249,6 +249,7 @@ fn save_signed_in_account(
             })
             .collect(),
         latest_config_version: None,
+        country: None,
     };
     let account = serde_json::json!({
         "base_url": CORE_URL,

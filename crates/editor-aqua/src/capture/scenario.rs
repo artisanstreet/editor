@@ -107,6 +107,7 @@ fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
         "about" => SettingsPage::About,
         "prompt" => SettingsPage::GlobalPrompt,
         "extensions" => SettingsPage::Extensions,
+        "speech" => SettingsPage::Speech,
         "account" => SettingsPage::Account,
         "claude" => SettingsPage::Engine(artisan_api::EngineId::Claude),
         "codex" => SettingsPage::Engine(artisan_api::EngineId::Codex),
