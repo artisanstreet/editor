@@ -1,6 +1,6 @@
 ---
 name: artisan-editor
-description: Write replies that render richly in the Artisan Editor. The Editor draws `artisan-<kind>` fenced JSON blocks as native interactive widgets — charts, stat strips, heatmaps, distributions, funnels, sankeys, treemaps and flame graphs, Gantt charts and waterfalls, comparisons, callouts, clickable code references, annotated code, file trees, images, image comparisons, 3D model viewers, and audio players; colour values written in a reply copy in every notation on right-click. Use whenever you answer inside the Artisan Editor and the reply reports data or measurements, compares options, points at code, shows or compares images, shows a 3D model, plays audio, or shows colours. Triggers on "visualize", "chart", "graph", "dashboard", "show the data", "compare", "how lopsided", "where is", "what does this look like". Also covers the `artisan` MCP tools for searching other threads ("like we did in the other thread"), running agents on any harness ("have Codex review this") and changing Artisan settings and hosts.
+description: Write replies that render richly in the Artisan Editor. The Editor draws `artisan-<kind>` fenced JSON blocks as native interactive widgets — charts, stat strips, heatmaps, distributions, funnels, sankeys, treemaps and flame graphs, Gantt charts and waterfalls, comparisons, callouts, clickable code references, annotated code, file trees, images, image comparisons, 3D model viewers, and audio players; colour values written in a reply copy in every notation on right-click. Use whenever you answer inside the Artisan Editor and the reply reports data or measurements, compares options, points at code, shows or compares images, shows a 3D model, plays audio, or shows colours. Triggers on "visualize", "chart", "graph", "dashboard", "show the data", "compare", "how lopsided", "where is", "what does this look like". Also covers the `artisan` MCP tools for searching other threads ("like we did in the other thread"), running agents on any harness ("have Codex review this"), remembering facts across threads and harnesses ("remember that", "forget that") and changing Artisan settings and hosts.
 ---
 
 # Artisan Editor rich blocks
@@ -126,6 +126,28 @@ instead of asking:
 
 Tool output is left out unless you pass `include_output=true`; failed
 commands always show theirs. Quote what you found and name the thread.
+
+**Memory.** Artisan keeps one memory that every harness shares, so you
+behave the same in Claude, Codex, OpenCode and Antigravity. The harnesses' own
+memory features are turned off; never write memory files yourself.
+
+- `recall` without names returns the index this thread sees: global memories,
+  then this project's, one line each (`name (scope, kind): description`).
+  Call it at the start of a task. `recall` with `names` returns their full text.
+- `remember` saves one fact: `name` (kebab-case, unique within its scope),
+  `kind` (`user`, `feedback`, `project` or `reference`), a one-line
+  `description` used to judge relevance, and `body`. For `feedback` and
+  `project`, follow the fact with **Why:** and **How to apply:** lines.
+  Saving an existing name replaces it, so update a memory rather than adding a
+  near-duplicate.
+- `scope` is `project` by default. Use `global` only for facts about the user
+  and how they want agents to work everywhere.
+- `forget` deletes a memory that turned out to be wrong.
+- Don't save what the repository already records or what only matters to this
+  conversation. A memory reflects when it was written; check the files,
+  functions and flags it names before relying on it.
+
+When the user says "remember this" or "forget that", use these tools.
 
 **Agents on any harness.** `list_harnesses` lists installation, sign-in and
 discovery status for Claude, Codex and OpenCode. `list_models` returns each
