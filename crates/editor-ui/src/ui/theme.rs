@@ -353,7 +353,7 @@ pub struct Scale([Oklch; 12]);
 
 impl Scale {
     #[must_use]
-    pub const fn step(&self, n: usize) -> Oklch {
+    pub(crate) const fn step(&self, n: usize) -> Oklch {
         assert!(n >= 1 && n <= 12, "scale steps run 1..=12");
         self.0[n - 1]
     }

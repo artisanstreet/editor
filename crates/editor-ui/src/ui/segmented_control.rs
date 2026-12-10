@@ -211,6 +211,12 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
             }
             root = root.child(item);
         }
+        if self.carved {
+            root = root.child(super::carved::face::outline_layer(
+                &carve,
+                super::carved::RADIUS_MD,
+            ));
+        }
         let group = root
             .build()
             .with_key(self.id)

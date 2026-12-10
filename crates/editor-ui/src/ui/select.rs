@@ -431,7 +431,11 @@ impl<V: Clone + Eq + 'static> Select<V> {
                     .justify(aqua_ui::JustifyContent::SPACE_BETWEEN),
             )
             .child(label)
-            .child(icon);
+            .child(icon)
+            .child(super::carved::face::outline_layer(
+                &carve,
+                super::carved::RADIUS_MD,
+            ));
         if disabled {
             button = button.opacity(Opacity::Disabled.alpha());
         } else {

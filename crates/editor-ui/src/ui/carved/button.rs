@@ -4,7 +4,7 @@ use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
 
-use super::face::Face;
+use super::face::{Face, outline_layer};
 use super::glyph::{Icon, glyph};
 use super::{Carve, RADIUS_SM, Type, inner_shadow};
 use crate::ui::kit::control::{Activation, activatable, pressable};
@@ -225,6 +225,9 @@ impl CarvedButton {
         }
         for child in self.children(&carve) {
             root = root.child(child);
+        }
+        if self.tone != Tone::Quiet {
+            root = root.child(outline_layer(&carve, self.radius));
         }
         let theme = self.theme;
         let quiet_hover = Style::new().hsl_text_color(carve.ink.to_reference_text_color());

@@ -1,6 +1,6 @@
 use super::super::work;
 use super::RowFactory;
-use crate::conversation::fold::{self, Row, RowKey, Slot};
+use crate::conversation::fold::{self, Row, Slot};
 use artisan_api::ItemKind;
 use editor_ui::kit::{Space, Spaced};
 use editor_ui::theme::ArtisanTheme;
@@ -44,29 +44,9 @@ pub(super) fn media_width(reading: f32, slot: Slot, lists: usize) -> f32 {
     lists.mul_add(-editor_ui::markdown::LIST_INDENT, width)
 }
 
-pub(super) fn cancelled_note(theme: &ArtisanTheme) -> aqua_ui::element::Element {
-    editor_ui::kit::TextRole::Caption
-        .text(theme, "Not sent")
-        .hsl_color(theme.colors.text_muted.to_reference_text_color())
-        .build()
-}
-
-pub(super) fn dim_cancelled(
-    element: aqua_ui::element::Element,
-    cancelled: bool,
-) -> aqua_ui::element::Element {
-    if cancelled {
-        element.style(
-            aqua_ui::style::Style::new().opacity(editor_ui::theme::Opacity::Disabled.alpha()),
-        )
-    } else {
-        element
-    }
-}
-
 #[expect(
     clippy::too_many_arguments,
-    reason = "the user bubble composes content, segment position, attachments, sender, sticker and cancelled state"
+    reason = "a bubble segment needs its content, place in the message, attachments, item, arrival and theme together"
 )]
 pub(super) fn user_bubble(
     content: aqua_ui::element::Element,
@@ -74,9 +54,8 @@ pub(super) fn user_bubble(
     count: usize,
     empty: bool,
     attachments: Option<aqua_ui::element::Element>,
-    sender: Option<artisan_api::EngineId>,
-    sticker: Option<editor_ui::sticker::Sticker>,
-    cancelled: bool,
+    item: &artisan_api::Item,
+    arrival: Option<editor_ui::chat_bubble::MessageArrival>,
     theme: &ArtisanTheme,
 ) -> aqua_ui::element::Element {
     use aqua_ui::element::Container;
@@ -86,42 +65,17 @@ pub(super) fn user_bubble(
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(aqua_ui::AlignItems::END));
-    if let Some(attachments) = attachments {
-        root = root.child(dim_cancelled(attachments, cancelled));
-    }
     if empty {
-        if cancelled {
-            root = root.child(cancelled_note(theme));
-        }
-        return root.build();
+        return root.children(attachments).build();
     }
-    let position = SegmentPosition::for_index(index, count);
-    let bubble = ChatBubbleSegment::new(*theme, position, content)
-        .cancelled(cancelled)
-        .sticker(sticker);
-    let bubble = match sender {
-        Some(engine) => bubble.tinted(match engine {
-            artisan_api::EngineId::Claude => theme.colors.claude,
-            artisan_api::EngineId::Codex => theme.colors.text,
-            artisan_api::EngineId::OpenCode => theme.colors.gray.step(9),
-            artisan_api::EngineId::Antigravity => theme.colors.antigravity,
-        }),
-        None => bubble,
-    };
-    root = root.child(bubble.build());
-    if cancelled && index + 1 >= count {
-        root = root.child(cancelled_note(theme));
-    }
-    root.build()
-}
-
-pub(super) fn bubble_sender(
-    item: &artisan_api::Item,
-    author: Option<artisan_api::EngineId>,
-) -> Option<artisan_api::EngineId> {
-    match &item.kind {
-        ItemKind::UserMessage { sender, .. } => sender.as_ref().map(|sender| sender.engine),
-        ItemKind::AssistantMessage { .. }
+    let badge = match &item.kind {
+        ItemKind::UserMessage {
+            sender: Some(sender),
+            ..
+        } if index == 0 => Some(sender_badge(theme, sender.engine)),
+        ItemKind::UserMessage { steer: true, .. } if index == 0 => Some(steer_badge(theme)),
+        ItemKind::UserMessage { .. }
+        | ItemKind::AssistantMessage { .. }
         | ItemKind::Tool { .. }
         | ItemKind::Agent { .. }
         | ItemKind::Question { .. }
@@ -129,8 +83,76 @@ pub(super) fn bubble_sender(
         | ItemKind::Image { .. }
         | ItemKind::Compaction { .. }
         | ItemKind::Notice { .. }
-        | ItemKind::Error { .. } => author,
+        | ItemKind::Error { .. } => None,
+    };
+    if badge.is_some() || attachments.is_some() {
+        let header = Container::row()
+            .spaced(Space::S8)
+            .style(
+                Style::new()
+                    .max_width(Length::Px(ChatBubbleSegment::MAX_WIDTH))
+                    .align(aqua_ui::AlignItems::CENTER)
+                    .justify(aqua_ui::JustifyContent::END)
+                    .wrap(true),
+            )
+            .children(badge)
+            .children(attachments)
+            .build();
+        root = root.child(header);
     }
+    let position = SegmentPosition::for_index(index, count);
+    let bubble = ChatBubbleSegment::new(*theme, position, content)
+        .message()
+        .arrival(arrival);
+    root.child(bubble.build()).build()
+}
+
+fn message_badge(
+    theme: &ArtisanTheme,
+    icon: editor_assets::AssetId,
+    tint: editor_ui::theme::Oklch,
+    label: &str,
+) -> aqua_ui::element::Element {
+    use aqua_ui::element::Container;
+    use aqua_ui::style::Style;
+    use editor_ui::kit::{IconSize, TextRole};
+
+    Container::row()
+        .spaced(Space::S6)
+        .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+        .child(IconSize::Sm.glyph(icon, tint.to_reference_paint()))
+        .child(TextRole::Caption.text(theme, label.to_owned()).build())
+        .build()
+}
+
+fn sender_badge(theme: &ArtisanTheme, engine: artisan_api::EngineId) -> aqua_ui::element::Element {
+    use artisan_api::EngineId;
+    use editor_assets::AssetId;
+
+    let (icon, tint) = match engine {
+        EngineId::Codex => (AssetId::SVGL_OPENAI, theme.colors.text),
+        EngineId::OpenCode => (AssetId::BRANDS_OPENCODE_FOREGROUND, theme.colors.text),
+        EngineId::Claude | EngineId::Antigravity => (
+            editor_ui::engine::engine_icon(theme, engine),
+            theme.colors.text_muted,
+        ),
+    };
+    message_badge(
+        theme,
+        icon,
+        tint,
+        &format!("Sent by {}", engine.display_name()),
+    )
+}
+
+fn steer_badge(theme: &ArtisanTheme) -> aqua_ui::element::Element {
+    editor_ui::kit::IconSize::Sm
+        .glyph(
+            editor_assets::AssetId::TABLER_ARROW_BACK_UP,
+            theme.colors.text_muted.to_reference_paint(),
+        )
+        .role(aqua_core::Role::Image)
+        .aria_label("Steered")
 }
 
 pub(crate) fn message_author(
@@ -176,16 +198,14 @@ pub(super) fn authored(
 }
 
 impl RowFactory {
-    pub(super) fn bubble_sticker(
+    pub(super) fn bubble_arrival(
         &self,
         owner: &super::super::row_cache::RowOwner,
-        key: &RowKey,
-        fresh: bool,
-    ) -> Option<editor_ui::sticker::Sticker> {
-        let now = self.now;
+        arrived: Option<std::time::Instant>,
+    ) -> Option<editor_ui::chat_bubble::MessageArrival> {
         owner
             .motion
             .borrow_mut()
-            .sticker(key.clone(), fresh, self.reduced_motion, now)
+            .outgoing_message(arrived, self.reduced_motion, self.now)
     }
 }

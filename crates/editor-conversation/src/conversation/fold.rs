@@ -169,7 +169,7 @@ impl WorkMembers {
     }
 
     #[must_use]
-    fn has_work(&self) -> bool {
+    pub(crate) fn has_work(&self) -> bool {
         match self {
             Self::Section { entries, spans, .. } => !entries.is_empty() || !spans.is_empty(),
             Self::LaterSegments => true,
@@ -678,14 +678,23 @@ pub struct Folded {
     pub turns: Turns,
 }
 
-pub(crate) const fn in_composer_strip(item: &Item) -> bool {
-    matches!(
-        &item.kind,
+pub(crate) const fn composer_only(item: &Item) -> bool {
+    match &item.kind {
         ItemKind::Notice {
             kind: NoticeKind::Goal { .. } | NoticeKind::YouShouldKnow { .. },
             ..
         }
-    )
+        | ItemKind::Question { .. } => true,
+        ItemKind::UserMessage { .. } => matches!(item.status, Status::Cancelled),
+        ItemKind::AssistantMessage { .. }
+        | ItemKind::Tool { .. }
+        | ItemKind::Agent { .. }
+        | ItemKind::Plan { .. }
+        | ItemKind::Image { .. }
+        | ItemKind::Compaction { .. }
+        | ItemKind::Notice { .. }
+        | ItemKind::Error { .. } => false,
+    }
 }
 
 fn run_order(run: &Run) -> (Timestamp, &RunId) {
@@ -948,7 +957,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
         }) {
             continue;
         }
-        if in_composer_strip(item)
+        if composer_only(item)
             || matches!(item.kind, ItemKind::UserMessage { .. })
                 && item.id.as_str().starts_with("answer-")
         {

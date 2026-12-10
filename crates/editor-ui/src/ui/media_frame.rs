@@ -1,5 +1,5 @@
 use aqua::ImageHandle;
-use aqua_core::{BackgroundPaint, CursorIcon, Insets, Role, image::ImageFit};
+use aqua_core::{BackgroundPaint, CursorIcon, Insets, Role, Transform2D, image::ImageFit};
 use aqua_ui::{
     element::{Button, Canvas, Container, Element, Key, Media},
     style::{Length, Style},
@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::{
     kit::{Media as MediaKind, Surface, concentric},
-    theme::{ArtisanTheme, Opacity},
+    theme::ArtisanTheme,
 };
 
 const FRAME: Surface = Surface::Media(MediaKind::Frame);
@@ -19,7 +19,7 @@ const EDGE: f32 = 1.0;
 enum FrameSize {
     Aspect { aspect: f32, width: f32 },
     Attachment,
-    SentAttachment,
+    SentAttachment { width: f32 },
     Transcript { aspect: f32, width: f32 },
 }
 
@@ -73,9 +73,49 @@ impl MediaFrame {
     )]
     pub fn sent_attachment(theme: ArtisanTheme, content: Element) -> Self {
         Self {
-            size: FrameSize::SentAttachment,
+            size: FrameSize::SentAttachment { width: 96.0 },
             ..Self::new(theme, 1.0, 96.0, content)
         }
+    }
+
+    #[must_use]
+    pub const fn sent_attachment_width(mut self, width: f32) -> Self {
+        self.size = FrameSize::SentAttachment { width };
+        self
+    }
+
+    #[must_use]
+    pub const fn sent_attachment_edge(has_text: bool, count: usize) -> f32 {
+        match (has_text, count == 1) {
+            (false, true) => 104.0,
+            (true, true) => 42.0,
+            (_, false) => 38.0,
+        }
+    }
+
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "attachment bundles are bounded by message size"
+    )]
+    pub fn sent_attachment_tilt(index: usize, count: usize, edge: f32) -> Transform2D {
+        if count <= 1 {
+            return Transform2D::IDENTITY;
+        }
+        let limit = if count == 2 { 3.5_f32 } else { 4.2_f32 };
+        let position = 1.0 - 2.0 * index as f32 / (count - 1) as f32;
+        let (sin, cos) = (limit * position).to_radians().sin_cos();
+        let center = 0.5 * edge;
+        Transform2D::translate(-center, -center)
+            .then(Transform2D {
+                a: cos,
+                b: sin,
+                c: -sin,
+                d: cos,
+                tx: 0.0,
+                ty: 0.0,
+            })
+            .then(Transform2D::translate(center, center))
     }
 
     #[expect(
@@ -189,19 +229,39 @@ impl MediaFrame {
             .build()
     }
 
+    #[must_use]
+    pub fn sent_attachment_placeholder(theme: &ArtisanTheme) -> Element {
+        let ink = super::chrome::card::hex(theme.colors.line_strong);
+        let base = super::chrome::card::hex(theme.colors.background);
+        let source: std::sync::Arc<str> = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><defs><radialGradient id="orb" cx=".31" cy=".27" r=".69"><stop stop-color="{ink}"/><stop offset=".44" stop-color="{base}"/><stop offset="1" stop-color="{base}"/></radialGradient></defs><rect width="48" height="48" fill="url(#orb)"/></svg>"#
+        ).into();
+        Canvas::new()
+            .style(
+                Style::new()
+                    .width(Length::Pct(100.0))
+                    .height(Length::Pct(100.0)),
+            )
+            .on_paint(move |bounds| {
+                vec![aqua_core::DisplayItem::SvgMask {
+                    bounds,
+                    source: std::sync::Arc::clone(&source),
+                    tint: None,
+                    opacity: 1.0,
+                }]
+            })
+            .build()
+            .exclude_from_hit_testing()
+    }
+
     pub fn build(self) -> Element {
-        let edge = if self.error {
-            self.theme.colors.destructive
-        } else {
-            self.theme.colors.text.at(Opacity::MediaEdge)
-        };
-        let (width, height, surface, border) = match self.size {
-            FrameSize::Aspect { aspect, width } => (width, width / aspect, FRAME, None),
-            FrameSize::Attachment => (72.0, 72.0, THUMB, Some(edge)),
-            FrameSize::SentAttachment => (96.0, 96.0, THUMB, Some(self.theme.colors.line)),
+        let (width, height, surface, outlined) = match self.size {
+            FrameSize::Aspect { aspect, width } => (width, width / aspect, FRAME, false),
+            FrameSize::Attachment => (72.0, 72.0, THUMB, true),
+            FrameSize::SentAttachment { width } => (width, width, THUMB, true),
             FrameSize::Transcript { aspect, width } => {
                 let width = width.min(576.0);
-                (width, (width / aspect).min(480.0), FRAME, None)
+                (width, (width / aspect).min(480.0), FRAME, false)
             }
         };
         let mut style = Style::new()
@@ -209,15 +269,31 @@ impl MediaFrame {
             .height(Length::Px(height))
             .radius(Length::Px(surface.radius_px()))
             .shadows(surface.elevation().shadows(&self.theme));
-        if let Some(color) = border {
+        if outlined {
             style = style
                 .flex_shrink(0.0)
-                .hsla_border(Insets::uniform(EDGE), color.to_reference_paint(), false)
+                .border_of(EDGE, aqua_core::Oklch::TRANSPARENT)
                 .background_paint(BackgroundPaint::Solid(
                     self.theme.colors.surface.to_reference_paint(),
                 ));
         }
         let mut children = vec![self.content];
+        if matches!(self.size, FrameSize::SentAttachment { .. }) {
+            let rim = if self.error {
+                self.theme.colors.destructive
+            } else {
+                self.theme.colors.line
+            };
+            style = style.hsla_border(Insets::uniform(EDGE), rim.to_reference_paint(), false);
+        } else if outlined {
+            let outline = super::carved::face::Outline::of(&self.theme);
+            let outline = if self.error {
+                outline.with_rim(self.theme.colors.destructive)
+            } else {
+                outline
+            };
+            children.push(outline.layer(surface.radius_px()));
+        }
         if let Some(visible) = self.visible {
             children.push(
                 Canvas::new()
@@ -236,7 +312,7 @@ impl MediaFrame {
         }
         let mut element = if let Some((label, action)) = self.activation {
             let focus = Style::new().hsla_border(
-                Insets::uniform(if border.is_some() { EDGE } else { 0.0 }),
+                Insets::uniform(if outlined { EDGE } else { 0.0 }),
                 self.theme.colors.ring.to_reference_paint(),
                 false,
             );

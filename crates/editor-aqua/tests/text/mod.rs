@@ -413,6 +413,45 @@ fn mounted_tab_leaves_a_single_line_field() {
 }
 
 #[test]
+fn an_outlined_editor_grows_with_wrapped_text() {
+    use aqua_text::{SharedFonts, SharedRuns};
+    use editor_aqua::ui::text::mount::EditorController;
+    use editor_aqua::ui::theme::ArtisanTheme;
+
+    let height = |content: &str| {
+        let controller = EditorController::new(Editor::new(content, Mode::Document), |_| {});
+        let fonts = SharedFonts::new();
+        editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
+        let mut app = aqua::UiApp::new(fonts, SharedRuns::new());
+        app.mount(|_| {
+            aqua_ui::element::Container::column()
+                .width(140.0)
+                .child(controller.element_with_notice_keyed(
+                    "document",
+                    Mode::Document,
+                    &ArtisanTheme::resolved(),
+                    "",
+                    false,
+                    false,
+                ))
+                .build()
+        })
+        .unwrap();
+        app.set_viewport(320.0, 400.0, 1.0);
+        app.build_frame().unwrap();
+        let leaf = app
+            .tree()
+            .traverse()
+            .into_iter()
+            .find(|node| app.tree().editor_snapshot(*node).is_some())
+            .unwrap();
+        app.tree().rect(leaf).unwrap().h
+    };
+
+    assert!(height(&"wrapped text ".repeat(30)) > height("short"));
+}
+
+#[test]
 fn mounted_home_and_end_stop_at_soft_wrapped_line_edges() {
     use aqua_core::{Modifiers, NamedKey};
 
@@ -1110,7 +1149,12 @@ fn native_text_service_queries_live_selection_and_invalidates_after_edit() {
         .unwrap();
     runtime.set_viewport(400.0, 400.0, 1.0);
     runtime.build_frame().unwrap();
-    let node = runtime.tree().root().unwrap();
+    let node = runtime
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
+        .unwrap();
     runtime.tree_mut().set_focused(Some(node));
     let service = runtime.native_text_service().unwrap();
     let at_end = service.selected_bounds().unwrap();
@@ -1337,4 +1381,25 @@ fn ctrl_arrows_move_by_word_in_the_direction_shown_on_screen() {
         Some("Hello שלום ".len()),
         "a left-to-right line keeps Ctrl+Left moving back a word"
     );
+}
+
+#[test]
+fn source_pairs_braces_and_indents_between_them() {
+    let mut editor = Editor::new("    ", Mode::Code);
+    assert_eq!(editor.replace_input(None, "{", None), EditOutcome::Changed);
+    assert_eq!(editor.text(), "    {}");
+    assert_eq!(editor.selection(), 5..5);
+    assert_eq!(
+        editor.enter(false),
+        CommandOutcome::Edit(EditOutcome::Changed)
+    );
+    assert_eq!(editor.text(), "    {\n        \n    }");
+    assert_eq!(editor.selection(), 14..14);
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "    {}");
+    assert_eq!(
+        editor.replace_input(None, "}", None),
+        EditOutcome::Unchanged
+    );
+    assert_eq!(editor.selection(), 6..6);
 }

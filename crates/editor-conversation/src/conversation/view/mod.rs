@@ -25,8 +25,8 @@ use std::rc::Rc;
 
 pub type Dispatch = Rc<dyn Fn(Action)>;
 
-const COLUMN_MAX: f32 = 768.0;
-const GUTTER: Space = Space::S24;
+pub(crate) const COLUMN_MAX: f32 = 768.0;
+pub(crate) const GUTTER: Space = Space::S24;
 pub const FULL_CHAT_WIDTH: f32 = COLUMN_MAX + 2.0 * GUTTER.px();
 const CHAIN_INDENT: Space = Space::S24;
 const CHAIN_RULE: f32 = 2.0;
@@ -52,6 +52,16 @@ fn spacer(height: f32) -> Element {
         .width(Length::Pct(100.0))
         .height(height)
         .style(Style::new().flex_shrink(0.0))
+        .build()
+}
+
+fn wrapped(text: aqua_ui::element::Text) -> Element {
+    text.wrap(true)
+        .style(
+            Style::new()
+                .width(Length::Pct(100.0))
+                .min_width(Length::Pct(0.0)),
+        )
         .build()
 }
 

@@ -182,6 +182,7 @@ pub struct Workspace {
     composer_editor_dirty: bool,
     composer_focus_pending: bool,
     composer_was_focused: bool,
+    composer_focus: PromptFocus,
     composer_mentions_dirty: bool,
     retiring_tooltips: Vec<crate::ui::hover_tooltip::TooltipHost>,
     composer_tooltip: Option<(
@@ -295,6 +296,7 @@ impl Workspace {
             composer_editor_dirty: false,
             composer_focus_pending: false,
             composer_was_focused: false,
+            composer_focus: PromptFocus::Elsewhere,
             composer_mentions_dirty: true,
             retiring_tooltips: Vec::new(),
             composer_tooltip: None,
@@ -1066,6 +1068,7 @@ impl Workspace {
         }
         let keep_focus = self.composer_was_focused || focused_now;
         self.composer_was_focused = false;
+        self.composer_focus = PromptFocus::Elsewhere;
         self.dispose_composer_popups(ui);
         self.images.clear();
         self.composer_actions.borrow_mut().clear();
@@ -1854,11 +1857,17 @@ impl Workspace {
             owner.editor.sync(ui.tree_mut(), node);
             self.composer_editor_dirty = false;
         }
+        self.composer_focus = self.composer_focus.observe(ui);
+        if self.composer_focus == PromptFocus::Returning {
+            self.composer_focus = PromptFocus::Elsewhere;
+            self.composer_focus_pending = true;
+        }
         if !self.composer_editor_dirty
             && self.composer_focus_pending
             && ui.focus_key("composer-prompt")
         {
             self.composer_focus_pending = false;
+            self.composer_focus = self.composer_focus.observe(ui);
         }
         if settings_visible {
             self.settings.sync_editors(ui);
@@ -2008,6 +2017,32 @@ impl Workspace {
 
     pub(crate) fn open_settings(core: &mut Core) {
         core.navigate(Screen::Settings(SettingsPage::General));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptFocus {
+    Elsewhere,
+    Typing,
+    Parked,
+    Returning,
+}
+
+impl PromptFocus {
+    fn observe(self, ui: &aqua::UiApp) -> Self {
+        let prompt = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-prompt"));
+        let mounted = ui.tree().sole_node_with_key(prompt).is_some();
+        let focused = ui
+            .tree()
+            .focused()
+            .and_then(|node| ui.tree().get(node))
+            .is_some_and(|record| record.key == Some(prompt));
+        match (self, mounted, focused) {
+            (_, true, true) => Self::Typing,
+            (Self::Typing | Self::Parked, false, _) => Self::Parked,
+            (Self::Parked, true, false) => Self::Returning,
+            (Self::Elsewhere | Self::Typing | Self::Returning, _, _) => Self::Elsewhere,
+        }
     }
 }
 

@@ -2,10 +2,10 @@ use crate::conversation::compaction::{CompactionFrame, CompactionMotion, Compact
 use aqua::style::HslTextColor;
 use aqua_ui::element::Element;
 use artisan_api::ItemId;
+use editor_ui::chat_bubble::MessageArrival;
 use editor_ui::kit::TextRole;
 use editor_ui::motion::MotionCurve;
 use editor_ui::phrase::{PhraseMotion, PhraseOverflow, retained_phrase_or_text};
-use editor_ui::sticker::{self, Sticker};
 use editor_ui::theme::ArtisanTheme;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -37,10 +37,6 @@ struct DisclosedState {
     height: Rc<Cell<f32>>,
 }
 
-struct StickerState {
-    started: Option<Instant>,
-}
-
 struct EntranceState {
     started: Option<Instant>,
     height: Rc<Cell<f32>>,
@@ -61,7 +57,6 @@ pub struct RowMotion {
     chevrons: HashMap<String, Chevron>,
     compactions: HashMap<ItemId, CompactionMotion>,
     entrances: HashMap<crate::conversation::fold::RowKey, EntranceState>,
-    stickers: HashMap<crate::conversation::fold::RowKey, StickerState>,
     disclosed: HashMap<String, DisclosedState>,
     swaps: HashMap<String, SwapState>,
     arrivals: HashMap<String, (bool, Option<Instant>)>,
@@ -85,7 +80,6 @@ impl RowMotion {
             self.chevrons.clear();
             self.compactions.clear();
             self.entrances.clear();
-            self.stickers.clear();
             self.disclosed.clear();
             self.swaps.clear();
             self.arrivals.clear();
@@ -212,30 +206,18 @@ impl RowMotion {
         })
     }
 
-    pub fn sticker(
+    pub fn outgoing_message(
         &mut self,
-        key: crate::conversation::fold::RowKey,
-        fresh: bool,
+        arrived: Option<Instant>,
         reduced_motion: bool,
         now: Instant,
-    ) -> Option<Sticker> {
-        let state = self.stickers.entry(key).or_insert_with(|| StickerState {
-            started: (fresh && !reduced_motion).then_some(now),
-        });
-        let elapsed = now.saturating_duration_since(state.started?);
-        if elapsed >= sticker::DURATION || reduced_motion {
+    ) -> Option<MessageArrival> {
+        if reduced_motion {
             return None;
         }
-        Some(Sticker { elapsed })
-    }
-
-    #[must_use]
-    pub(crate) fn sticking(&self, now: Instant) -> bool {
-        self.stickers.values().any(|state| {
-            state
-                .started
-                .is_some_and(|started| now.saturating_duration_since(started) < sticker::DURATION)
-        })
+        let frame = MessageArrival::at(now.saturating_duration_since(arrived?))?;
+        self.animating = true;
+        Some(frame)
     }
 
     pub(crate) fn begin_frame(&mut self) {

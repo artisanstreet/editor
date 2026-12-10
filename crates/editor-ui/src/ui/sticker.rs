@@ -14,7 +14,7 @@ use aqua_ui::style::{HslaShadowLayer, Style};
 use super::motion::MotionCurve;
 use super::theme::{ArtisanTheme, Oklch};
 
-pub const DURATION: Duration = Duration::from_millis(650);
+const DURATION: Duration = Duration::from_millis(650);
 const APPROACH: f64 = 0.4;
 const FADE: f64 = 0.18;
 const GLUE_START: f64 = 0.2;
@@ -33,16 +33,16 @@ const LIFT_ALPHA: f32 = 0.22;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StickerFrame {
-    pub opacity: f32,
-    pub shift: Point,
-    pub scale: f32,
-    pub glue: f32,
-    pub curl: f32,
+    opacity: f32,
+    shift: Point,
+    scale: f32,
+    glue: f32,
+    curl: f32,
 }
 
 impl StickerFrame {
     #[must_use]
-    pub fn at(elapsed: Duration) -> Self {
+    fn at(elapsed: Duration) -> Self {
         let t = elapsed.as_secs_f64() / DURATION.as_secs_f64();
         let approach = MotionCurve::SmoothOut.sample_f32(t / APPROACH);
         let glue = MotionCurve::EaseInOut.sample_f32((t - GLUE_START) / GLUE);
@@ -62,7 +62,7 @@ impl StickerFrame {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sticker {
-    pub elapsed: Duration,
+    elapsed: Duration,
 }
 
 const STEPS: u32 = 24;

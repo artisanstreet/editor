@@ -591,7 +591,7 @@ fn antigravity_with_two_models() -> artisan_api::EngineStatus {
 
 #[test]
 fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
-    use crate::composer::picker::{Axis, PickerState};
+    use crate::composer::picker::PickerState;
     use artisan_api::tls::{Identity, fingerprint};
     use editor_core::{ForgeClient, HostConfig, HostId, HostKind};
 
@@ -615,118 +615,62 @@ fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
         antigravity_with_two_models(),
     );
     let host = core.host(&host_config.id).unwrap();
-    let picker = PickerState::default();
-    let gpt = artisan_api::EngineConfig {
-        model: Some("gpt-oss-120b-medium".into()),
-        ..artisan_api::EngineConfig::new(artisan_api::EngineId::Antigravity)
-    };
-    let gpt_items = super::model_menu::model_menu_items(host, &picker, Some(gpt));
-    let effort = gpt_items
-        .iter()
-        .find(|item| item.pane == Some(Axis::Thinking))
-        .unwrap();
-    assert_eq!(effort.value, "Medium");
-    assert!(effort.locked);
-    let context = gpt_items
-        .iter()
-        .find(|item| item.pane == Some(Axis::Context))
-        .unwrap();
-    assert_eq!(context.value, "128K");
-    assert!(context.locked);
-    let permission = gpt_items
-        .iter()
-        .find(|item| item.pane == Some(Axis::Permission))
-        .unwrap();
-    assert!(!permission.locked);
-
+    let mut picker = PickerState::default();
     let argon = artisan_api::EngineConfig {
         model: Some("gemini-4-argon".into()),
         ..artisan_api::EngineConfig::new(artisan_api::EngineId::Antigravity)
     };
-    let argon_items = super::model_menu::model_menu_items(host, &picker, Some(argon.clone()));
-    let effort = argon_items
-        .iter()
-        .find(|item| item.pane == Some(Axis::Thinking))
-        .unwrap();
-    assert_eq!(effort.value, "Default");
-    assert!(!effort.locked);
-    let context = argon_items
-        .iter()
-        .find(|item| item.pane == Some(Axis::Context))
-        .unwrap();
-    assert_eq!(context.value, "1M");
-    assert!(context.locked);
-    assert_locked_axis_and_plain_model_tab(host, &picker, &argon, &argon_items);
+    picker.menu = Some(crate::composer::picker::Menu::Model);
+    picker.refresh(host, Some(&argon));
+    assert_tuning_controls_and_engine_pill(host, &picker, &argon);
 }
 
-fn assert_locked_axis_and_plain_model_tab(
+fn assert_tuning_controls_and_engine_pill(
     host: &editor_core::HostData,
     picker: &crate::composer::picker::PickerState,
     current: &artisan_api::EngineConfig,
-    items: &[super::ModelMenuItem],
 ) {
-    let context_index = items
-        .iter()
-        .position(|item| item.pane == Some(crate::composer::picker::Axis::Context))
-        .unwrap();
-    let mut mounted = Mounted::new(|dispatch| {
+    let mounted = Mounted::new(|dispatch| {
         super::model_menu::model_menu(
             &ArtisanTheme::resolved(),
             host,
             picker,
             Some(current),
             aqua_core::Size::new(600.0, 600.0),
-            super::ModelMenuFrame {
-                items: items.to_vec(),
-                pane: None,
+            &super::ModelMenuFrame {
                 scroll: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
-                tab: crate::composer::sliding_tab::SlidingTab::new(0.0, 48.0),
-                engine_light: None,
+                engine_pill_x: Some(0.0),
+                axis_thumbs: Vec::new(),
             },
             (host.instance(), 0),
             &dispatch,
         )
     });
-    let has_media = |tree: &aqua_ui::tree::UiTree, root: aqua_core::NodeId| {
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
-            if let Some(node) = tree.get(id) {
-                if matches!(node.kind, aqua_ui::tree::NodeKind::Media(_)) {
-                    return true;
-                }
-                stack.extend(node.children.iter().copied());
-            }
-        }
-        false
+    let tree = mounted.app.tree();
+    let find = |key: &str| {
+        tree.find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
+            .unwrap_or_else(|| panic!("expected node with key {key}"))
     };
-    let model_tab = mounted
-        .app
-        .tree()
-        .find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
-            "composer-pane-0",
-        )))
-        .unwrap();
+    let menu_rect = tree.rect(find("composer-model-menu")).unwrap();
     assert!(
-        !has_media(mounted.app.tree(), model_tab),
-        "model label tab must not render a leading icon"
+        (menu_rect.w - 536.0).abs() < 1.0,
+        "shell width is 536px: {menu_rect:?}"
     );
-    let context_key = format!("composer-pane-{context_index}");
-    let context_tab = mounted
-        .app
-        .tree()
-        .find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
-            context_key.as_str(),
-        )))
-        .unwrap();
-    let context_node = mounted.app.tree().get(context_tab).unwrap();
+    let tuning_rect = tree.rect(find("composer-model-tuning")).unwrap();
     assert!(
-        !has_media(mounted.app.tree(), context_tab),
-        "locked axis tab must not render a lock icon"
+        (tuning_rect.w - 170.0).abs() < 1.0,
+        "right pane is 170px: {tuning_rect:?}"
     );
-    assert!(context_node.semantics.disabled);
-    assert_eq!(context_node.paint().opacity, None);
-    assert!(!mounted.app.focus_key(context_key.as_str()));
+    find("composer-engine-pill");
+    let context_track = tree.rect(find("composer-tuning-Context")).unwrap();
+    let context_opt = tree.rect(find("composer-tuning-Context-0")).unwrap();
+    assert!(
+        (context_opt.w - (context_track.w - 4.0)).abs() < 1.0,
+        "single-option context fills the horizontal track: {context_opt:?} in {context_track:?}"
+    );
+    find("composer-tuning-Thinking");
+    find("composer-tuning-Permission");
 }
 
 fn card_with(attachments: Option<Element>) -> Element {
@@ -747,6 +691,7 @@ fn card_with(attachments: Option<Element>) -> Element {
                 .build()
                 .with_key("typed-text")
                 .focusable(true),
+            prompt_alignment: aqua_ui::AlignSelf::END,
             primary: block("send"),
             questionnaires: None,
             attachments,
@@ -870,4 +815,67 @@ fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
             "after scrolling down",
         );
     }
+}
+
+#[test]
+fn project_picker_scroll_edges_bleed_to_the_menu_edges_and_divider() {
+    use crate::composer::picker::{Menu, PickerState};
+    use editor_ui::kit::{Picker, Surface};
+    use editor_ui::scroll_edge::keyed;
+
+    let projects = ProjectsHost::with_projects(14);
+    let host = projects.host();
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Project);
+    picker.refresh(host, None);
+    let theme = ArtisanTheme::resolved();
+    let mounted = Mounted::new(|dispatch| {
+        super::project_menu(
+            &theme,
+            host,
+            &picker,
+            None,
+            aqua_core::Size::new(420.0, 600.0),
+            &dispatch,
+        )
+    });
+    let menu = mounted
+        .app
+        .tree()
+        .rect(keyed(&mounted.app, "composer-project-menu").unwrap())
+        .unwrap();
+    let top_node = keyed(&mounted.app, super::PROJECT_EDGE_TOP).unwrap();
+    let bottom_node = keyed(&mounted.app, super::PROJECT_EDGE_BOTTOM).unwrap();
+    let top = mounted.app.tree().rect(top_node).unwrap();
+    let bottom = mounted.app.tree().rect(bottom_node).unwrap();
+    assert!(
+        (top.x - menu.x).abs() <= 0.5 && (top.right() - menu.right()).abs() <= 0.5,
+        "top scroll shadow must span the full menu width, got {top:?} in {menu:?}"
+    );
+    assert!(
+        (top.y - menu.y).abs() <= 0.5,
+        "top scroll shadow must sit flush with the top of the menu, got {top:?} in {menu:?}"
+    );
+    assert!(
+        (bottom.x - menu.x).abs() <= 0.5 && (bottom.right() - menu.right()).abs() <= 0.5,
+        "bottom scroll shadow must span the full menu width, got {bottom:?} in {menu:?}"
+    );
+    let top_radius = mounted.app.tree().paint(top_node).unwrap().radius;
+    let expected_radius = Surface::Picker(Picker::List).radius_px();
+    assert!(
+        (top_radius - expected_radius).abs() <= 0.5,
+        "top scroll shadow must follow the menu's corner radius ({expected_radius}), got {top_radius}"
+    );
+    let next_row = mounted
+        .app
+        .tree()
+        .rect(keyed(&mounted.app, "composer-project-New project").unwrap())
+        .unwrap();
+    let expected_gap = editor_ui::kit::Divider::gap_px() + 2.0;
+    assert!(
+        (next_row.y - bottom.bottom() - expected_gap).abs() <= 1.0,
+        "bottom scroll shadow must meet the divider flush above 'New project', got shadow bottom {} and row top {} (expected divider+bottom gap {expected_gap})",
+        bottom.bottom(),
+        next_row.y
+    );
 }

@@ -54,7 +54,6 @@ pub struct IconButton {
     finish: Finish,
     radius: f32,
     muted: bool,
-    selected: bool,
     hover: Hover,
     disabled: bool,
     on_activate: Option<Box<dyn Fn(ActionEvent)>>,
@@ -88,7 +87,6 @@ impl IconButton {
             finish,
             radius: Radius::Field.px(),
             muted: false,
-            selected: false,
             hover: Hover::Neutral,
             disabled: false,
             on_activate: None,
@@ -139,12 +137,6 @@ impl IconButton {
     }
 
     #[must_use]
-    pub const fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-
-    #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -166,6 +158,15 @@ impl IconButton {
 
     #[must_use]
     pub fn build(self) -> Element {
+        self.build_inner(None)
+    }
+
+    #[must_use]
+    pub fn build_with_glyph(self, glyph: Element) -> Element {
+        self.build_inner(Some(glyph))
+    }
+
+    fn build_inner(self, glyph: Option<Element>) -> Element {
         let theme = self.theme;
         let edge = self.size.edge();
         let rest = if self.hover == Hover::Destructive {
@@ -189,13 +190,11 @@ impl IconButton {
             button = button.child(Self::glass(&theme, self.radius));
         }
         if !self.disabled {
-            button = button.child(live::layer(self.hover, &theme, self.radius, self.selected));
+            button = button.child(live::layer(self.hover, &theme, self.radius, false));
         }
-        button = button.child(source_asset_glyph(
-            self.icon,
-            self.size.glyph().px(),
-            rest.to_reference_paint(),
-        ));
+        button = button.child(glyph.unwrap_or_else(|| {
+            source_asset_glyph(self.icon, self.size.glyph().px(), rest.to_reference_paint())
+        }));
         let activation = Activation {
             key: self.key,
             label: self.label,

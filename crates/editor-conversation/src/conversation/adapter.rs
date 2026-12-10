@@ -451,7 +451,7 @@ pub(crate) fn read_boundary(conversation: &Conversation, core: &Core) -> Option<
     if conversation.agent.is_some() || view.viewport.gap.is_some() {
         return None;
     }
-    let rowed = || view.shown().filter(|item| !fold::in_composer_strip(item));
+    let rowed = || view.shown().filter(|item| !fold::composer_only(item));
     let last = rowed().max_by_key(|item| item.position)?;
     let newest = rowed().map(|item| item.seq).max()?;
     let run = core.host(host)?.runs.get(thread)?;

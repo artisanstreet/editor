@@ -34,20 +34,21 @@ const NIGHT_TINT: Oklch = Oklch::new(0.1, 0.03, 265.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Carve {
-    pub dark: bool,
+    outline: face::Outline,
+    dark: bool,
     pub ink: Oklch,
     pub ink_dim: Oklch,
     pub ink_faint: Oklch,
     pub frame: Oklch,
     pub bg: Oklch,
-    pub bg_raised: Oklch,
+    bg_raised: Oklch,
     pub line: Oklch,
-    pub line_soft: Oklch,
+    line_soft: Oklch,
     pub card: Oklch,
     pub well: Oklch,
-    pub tint: Oklch,
-    pub rule_shade: Oklch,
-    pub rule_light: Oklch,
+    tint: Oklch,
+    rule_shade: Oklch,
+    rule_light: Oklch,
     pub ok: Oklch,
     pub warn: Oklch,
     pub err: Oklch,
@@ -58,6 +59,7 @@ impl Carve {
     pub fn of(theme: &ArtisanTheme) -> Self {
         if theme.colors.mode.is_dark() {
             Self {
+                outline: face::Outline::of(theme),
                 dark: true,
                 ink: WHITE,
                 ink_dim: POLAR_300,
@@ -78,6 +80,7 @@ impl Carve {
             }
         } else {
             Self {
+                outline: face::Outline::of(theme),
                 dark: false,
                 ink: BLACK,
                 ink_dim: GRAY_600,
@@ -97,6 +100,11 @@ impl Carve {
                 err: Oklch::new(0.505, 0.213, 27.518),
             }
         }
+    }
+
+    #[must_use]
+    pub const fn outline(&self) -> face::Outline {
+        self.outline
     }
 
     #[must_use]
@@ -152,17 +160,15 @@ impl Carve {
 
     #[must_use]
     pub fn inset(&self) -> Vec<ShadowLayer> {
-        let (deep, light) = if self.dark {
-            ([0.18, 0.12, 0.08], WHITE.with_alpha(0.08))
+        let deep = if self.dark {
+            [0.18, 0.12, 0.08]
         } else {
-            ([0.08, 0.06, 0.04], WHITE.with_alpha(0.9))
+            [0.08, 0.06, 0.04]
         };
         vec![
             inner_shadow(0.0, 1.0, 1.0, -0.5, self.tint.with_alpha(deep[0])),
             inner_shadow(0.0, 3.0, 3.0, -1.5, self.tint.with_alpha(deep[1])),
             inner_shadow(0.0, 6.0, 6.0, -3.0, self.tint.with_alpha(deep[2])),
-            inner_shadow(0.0, -0.5, 0.0, 0.0, light),
-            inner_shadow(0.0, 0.0, 0.0, 0.5, self.ink.with_alpha(0.08)),
         ]
     }
 

@@ -1,24 +1,142 @@
+use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE, voice_glyph};
 use super::{
-    CardParts, ComposerAction, ComposerFailure, ComposerOwner, MODEL_BAR_GAP, MODEL_BAR_HEIGHT,
-    MODEL_ITEM_GAP, MODEL_LIST_HEIGHT, ModelMenuFrame, PROMPT_NAME, composer_card, draft_error,
-    goal_label, model_item_height, model_menu, model_menu_items, model_trigger, primary,
-    project_tab,
+    CardParts, ComposerAction, ComposerFailure, ComposerOwner, MODEL_LIST_HEIGHT, ModelMenuFrame,
+    PROMPT_NAME, TUNING_AXES, composer_card, draft_error, goal_label, model_menu, model_trigger,
+    primary, project_tab,
 };
+use aqua_core::{BackgroundPaint, Role};
 use aqua_ui::{
-    AlignItems,
-    element::{Container, Element},
-    style::Style,
+    AlignItems, AlignSelf,
+    element::{Canvas, Container, Element},
+    style::{Length, Style},
 };
+use editor_assets::AssetId;
 use editor_ui::{
-    kit::{Space, Spaced, TextRole},
-    theme::ArtisanTheme,
+    carved::Carve,
+    chrome::card::{Surfaces, polar_face, solar_face},
+    kit::{Finish, IconButton, IconButtonSize, Radius, Space, Spaced, TextRole},
+    tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
+    theme::{ArtisanTheme, Oklch},
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
+
+const ACTION_CARD_RADIUS: f32 = Radius::Field.px();
+const FACE_PADDING: Space = Space::S2;
+const ACTION_CARD_MARGIN: f32 = 3.0;
+const FACE_RADIUS: f32 = ACTION_CARD_RADIUS + ACTION_CARD_MARGIN + FACE_PADDING.px();
+const SHELL_RADIUS: f32 = FACE_RADIUS + TAB_CARD_PADDING_PX;
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the action card clips its polar and solar faces to the concentric field radius the kit has no token for"
+)]
+pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> Element {
+    let faces = Faces::at(solar);
+    let voice = IconButton::new(
+        "composer-voice",
+        *theme,
+        AssetId::TABLER_MICROPHONE,
+        "Voice input",
+        IconButtonSize::Md,
+        Finish::Plain,
+    )
+    .disabled(true)
+    .build_with_glyph(voice_glyph(faces));
+    let background = |paint: fn(aqua_core::Rect, f32, f32) -> aqua_core::DisplayItem,
+                      opacity: f32,
+                      key: &'static str| {
+        Canvas::new()
+            .style(
+                Style::new()
+                    .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .opacity(opacity),
+            )
+            .on_paint(move |bounds| vec![paint(bounds, 0.0, ACTION_CARD_RADIUS)])
+            .build()
+            .exclude_from_hit_testing()
+            .with_key(key)
+    };
+    Container::row()
+        .spaced(Space::S4)
+        .style(
+            Style::new()
+                .margin(Length::Px(ACTION_CARD_MARGIN))
+                .radius(Length::Px(ACTION_CARD_RADIUS))
+                .flex_shrink(0.0)
+                .clip(true),
+        )
+        .child(background(polar_face, faces.polar, POLAR_FACE))
+        .child(background(solar_face, faces.solar, SOLAR_FACE))
+        .child(voice)
+        .child(send)
+        .child(Carve::of(theme).outline().layer(ACTION_CARD_RADIUS))
+        .build()
+        .role(Role::Group)
+        .aria_label("Composer actions")
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the text card's radius is concentric with the action card inside the tab card, which no kit radius token covers"
+)]
+fn composer_shell(
+    theme: &ArtisanTheme,
+    geometry: Rc<RefCell<GeometryCache>>,
+    model: Element,
+    project: Option<Element>,
+    body: Element,
+    strip: Option<TabCardStrip>,
+    outer_fill: Option<Oklch>,
+) -> Element {
+    let surfaces = Surfaces::of(theme);
+    let text_card = Container::column()
+        .width(Length::Pct(100.0))
+        .padded(FACE_PADDING)
+        .style(
+            Style::new()
+                .radius(Length::Px(FACE_RADIUS))
+                .background_paint(BackgroundPaint::Solid(surfaces.inner.to_reference_paint())),
+        )
+        .child(body)
+        .child(Carve::of(theme).outline().layer(FACE_RADIUS))
+        .build();
+    tabbed_card(model, project, text_card, strip).build_with_fill(
+        *theme,
+        geometry,
+        outer_fill,
+        SHELL_RADIUS,
+    )
+}
+
+fn tabbed_card(
+    model: Element,
+    project: Option<Element>,
+    body: Element,
+    strip: Option<TabCardStrip>,
+) -> TabCard {
+    let tab = Container::new()
+        .height(TAB_CARD_TAB_HEIGHT_PX)
+        .spaced(Space::S16)
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(model)
+        .children(project)
+        .build();
+    TabCard {
+        id: "composer-tab-card".into(),
+        tab,
+        body,
+        strip,
+    }
+}
 
 impl ComposerOwner {
     #[expect(
         clippy::too_many_lines,
         reason = "the owner measures tabs, scroll position and the engine light before building the menu"
+    )]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the shell's menu hosts match on image asset failures from every menu builder, and this one bakes none now"
     )]
     pub fn model_menu(
         &self,
@@ -26,7 +144,7 @@ impl ComposerOwner {
         host: &editor_core::HostData,
         viewport: aqua_core::Size,
         kept_scroll: f32,
-        assets: &aqua::images::ImageAssets,
+        _assets: &aqua::images::ImageAssets,
         now: std::time::Instant,
     ) -> Result<Element, aqua::images::ImageAssetError> {
         use super::super::model_list::ListLayout;
@@ -35,12 +153,6 @@ impl ComposerOwner {
         let current = controller.effective_config(host);
         let engines = super::super::picker::offered_engines(host);
         let layout = ListLayout::new(theme, &picker.models);
-        let items = model_menu_items(host, picker, current.clone());
-        let pane = picker.axis.filter(|axis| {
-            items
-                .iter()
-                .any(|item| item.pane == Some(*axis) && !item.locked)
-        });
         let opening = self.model_menu_serial.replace(picker.open_serial) != picker.open_serial;
         let max = layout.max_scroll(MODEL_LIST_HEIGHT);
         let mut scrolling = self.model_scroll.borrow_mut();
@@ -61,12 +173,7 @@ impl ComposerOwner {
         } else {
             kept_scroll
         };
-        let scroll = if pane.is_none() {
-            scrolling.offset(kept, max, now, self.reduced_motion)
-        } else {
-            scrolling.hide();
-            0.0
-        };
+        let scroll = scrolling.offset(kept, max, now, self.reduced_motion);
         if opening && scroll > 0.0 {
             picker.model_edges.restore(editor_ui::scroll_edge::Hidden {
                 above: scroll,
@@ -79,48 +186,40 @@ impl ComposerOwner {
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
         *self.model_layout.borrow_mut() = Some(layout);
-        let active = super::rows(
-            items
-                .iter()
-                .position(|item| item.pane == pane)
-                .unwrap_or_default(),
-        );
-        let tab = {
-            let mut tab = self.model_tab.borrow_mut();
-            let height = model_item_height(theme);
-            tab.resize(height);
-            tab.aim(active * (height + MODEL_ITEM_GAP), now);
-            if opening || self.reduced_motion {
-                tab.snap();
-            } else {
-                tab.advance(now);
-            }
-            *tab
-        };
-        let engine_light = if let Some((index, engine)) = spied.and_then(|engine| {
-            engines
-                .iter()
-                .position(|status| status.engine == engine)
-                .map(|index| (index, engine))
-        }) {
-            let mut light = self.engine_light.borrow_mut();
-            light.measure(
-                engine,
-                super::rows(index) * (MODEL_BAR_HEIGHT + MODEL_BAR_GAP.px()),
-                MODEL_BAR_HEIGHT,
-                now,
-                self.reduced_motion,
-            );
-            match light.frame(now) {
-                Some((left, _)) => Some(
-                    self.engine_light_image
-                        .borrow_mut()
-                        .element(theme, assets, left)?,
-                ),
-                None => None,
-            }
-        } else {
-            None
+        let engine_index =
+            spied.and_then(|engine| engines.iter().position(|status| status.engine == engine));
+        let pane_config = picker.pane_config(host, current.clone());
+        let model_key = pane_config
+            .as_ref()
+            .map(|config| (config.engine, config.model.clone()));
+        let axis_targets: Vec<_> = pane_config
+            .as_ref()
+            .map(|config| {
+                let model = host.engines.get(&config.engine).and_then(|status| {
+                    status
+                        .models
+                        .iter()
+                        .find(|model| Some(&model.id) == config.model.as_ref())
+                });
+                TUNING_AXES
+                    .into_iter()
+                    .filter_map(|axis| {
+                        let options = picker.axis_options(axis, config, model);
+                        if options.is_empty() {
+                            return None;
+                        }
+                        let selected = options.iter().position(|option| option.selected);
+                        Some((axis, selected))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (engine_pill_x, axis_thumbs) = {
+            let mut motion = self.picker_motion.borrow_mut();
+            let pill = motion.step_engine(engine_index, opening, self.reduced_motion, now);
+            let thumbs =
+                motion.step_axes(model_key, &axis_targets, opening, self.reduced_motion, now);
+            (pill, thumbs)
         };
         Ok(model_menu(
             theme,
@@ -128,13 +227,11 @@ impl ComposerOwner {
             picker,
             current.as_ref(),
             viewport,
-            ModelMenuFrame {
-                items,
-                pane,
+            &ModelMenuFrame {
                 scroll,
                 spied,
-                tab,
-                engine_light,
+                engine_pill_x,
+                axis_thumbs,
             },
             (host.instance(), controller.generation()),
             &self.dispatch,
@@ -171,7 +268,7 @@ impl ComposerOwner {
             }
         };
         self.editor.set_suggestion(suggestion);
-        let (tab, strip) = {
+        let (model, project, strip) = {
             let mut controller = self.controller.borrow_mut();
             let project = match &controller.target {
                 super::super::controller::ComposerTarget::NewThread { .. } => {
@@ -179,64 +276,50 @@ impl ComposerOwner {
                 }
                 super::super::controller::ComposerTarget::Thread { .. } => None,
             };
-            let tab = Some(
-                Container::new()
-                    .height(editor_ui::tab_card::TAB_CARD_TAB_HEIGHT_PX)
-                    .spaced(Space::S16)
-                    .style(Style::new().align(AlignItems::CENTER))
-                    .child(self.model(theme, &controller, host))
-                    .children(project)
-                    .build(),
-            );
-            let strip = if tab.is_some() {
-                if let Some(frame) = controller.strip.motion.frame(now, self.reduced_motion) {
-                    self.strip_moving.set(frame.moving);
-                    let mut ticker = self.note_ticker.borrow_mut();
-                    ticker.set_text(frame.goal.objective.clone());
-                    let content = goal_label(
-                        theme,
-                        &frame,
-                        Container::new()
-                            .style(TextRole::Label.inherit(theme))
-                            .child(ticker.build(TextRole::Label.line_px(theme)))
-                            .build(),
-                        Rc::clone(&self.dispatch),
-                    );
-                    Some(editor_ui::tab_card::TabCardStrip {
-                        reveal: frame.reveal,
-                        content,
-                    })
-                } else {
-                    self.strip_moving.set(false);
-                    None
-                }
+            let model = self.model(theme, &controller, host);
+            let strip = if let Some(frame) = controller.strip.motion.frame(now, self.reduced_motion)
+            {
+                self.strip_moving.set(frame.moving);
+                let mut ticker = self.note_ticker.borrow_mut();
+                ticker.set_text(frame.goal.objective.clone());
+                let content = goal_label(
+                    theme,
+                    &frame,
+                    Container::new()
+                        .style(TextRole::Label.inherit(theme))
+                        .child(ticker.build(TextRole::Label.line_px(theme)))
+                        .build(),
+                    Rc::clone(&self.dispatch),
+                );
+                Some(TabCardStrip {
+                    reveal: frame.reveal,
+                    content,
+                })
             } else {
                 self.strip_moving.set(false);
                 None
             };
-            (tab, strip)
+            (model, project, strip)
         };
-        let nested = tab.is_some();
         let card = self.card(
             theme,
             host,
-            nested,
+            true,
             placeholder,
             questionnaires,
             attachments,
             mention_overlay,
             thread_error,
         );
-        match tab {
-            Some(tab) => editor_ui::tab_card::TabCard {
-                id: "composer-tab-card".into(),
-                tab,
-                body: card,
-                strip,
-            }
-            .build(*theme, Rc::clone(&self.tab_geometry)),
-            None => card,
-        }
+        composer_shell(
+            theme,
+            Rc::clone(&self.tab_geometry),
+            model,
+            project,
+            card,
+            strip,
+            Some(Surfaces::of(theme).bg),
+        )
     }
 
     fn model(
@@ -254,7 +337,12 @@ impl ComposerOwner {
                     .find(|model| Some(&model.id) == config.model.as_ref())
             })
         });
-        model_trigger(theme, config.as_ref(), model, Rc::clone(&self.dispatch))
+        model_trigger(
+            theme,
+            config.as_ref(),
+            model,
+            Some(Rc::clone(&self.dispatch)),
+        )
     }
 
     #[expect(
@@ -277,10 +365,8 @@ impl ComposerOwner {
         let (face, disabled) = controller.primary(host);
         let now = std::time::Instant::now();
         let mut swap = self.primary_swap.get();
-        swap.observe(face, now, self.reduced_motion);
+        let face = swap.observe(face, now, self.reduced_motion);
         self.primary_swap.set(swap);
-        let outgoing = swap.progress(now);
-        let solar = swap.solar_level(now);
         let instance = controller.host_instance();
         let generation = controller.generation();
         let host_id = controller.target.host().clone();
@@ -327,25 +413,41 @@ impl ComposerOwner {
                         draft_error(theme, ComposerFailure::Notice { message }, &self.dispatch)
                     })
             });
+        let pending_text = controller
+            .session
+            .as_ref()
+            .and_then(|session| session.read(|state| state.sending_text().map(str::to_owned)));
+        let pending_editor = self.pending_editor.state();
+        let mut pending = pending_editor.borrow_mut();
+        let shown = pending_text.as_deref().unwrap_or("");
+        if pending.text() != shown {
+            pending.set_text(shown);
+        }
+        drop(pending);
+        let edges = self.prompt_edges(theme);
+        let prompt = match pending_text {
+            Some(_) => self.pending_editor.prompt_with_scroll_edges(
+                "composer-pending-prompt",
+                theme,
+                PROMPT_NAME,
+                placeholder,
+                &edges,
+            ),
+            None => self.editor.prompt_with_scroll_edges(
+                "composer-prompt",
+                theme,
+                PROMPT_NAME,
+                placeholder,
+                &edges,
+            ),
+        };
         composer_card(
             theme,
             nested,
             CardParts {
-                prompt: self.editor.prompt_with_scroll_edges(
-                    "composer-prompt",
-                    theme,
-                    PROMPT_NAME,
-                    placeholder,
-                    &self.prompt_edges(theme),
-                ),
-                primary: primary(
-                    theme,
-                    face,
-                    outgoing,
-                    solar,
-                    disabled,
-                    Rc::clone(&self.dispatch),
-                ),
+                prompt,
+                prompt_alignment: AlignSelf::CENTER,
+                primary: primary(theme, face, swap, now, disabled, Rc::clone(&self.dispatch)),
                 questionnaires,
                 attachments,
                 mention_overlay,

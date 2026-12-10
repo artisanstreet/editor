@@ -1,4 +1,6 @@
 use artisan_api::BlobHash;
+
+const MAX_IMAGES: usize = 8;
 enum Input {
     Encoded,
     Uploaded(BlobHash),
@@ -309,7 +311,7 @@ impl Attachments {
             .collect()
     }
     pub fn add(&mut self, source: Source, name: String) -> bool {
-        if self.items.len() >= 8 {
+        if !self.has_room_for(1) {
             self.notice = Some(editor_core::Problem::new(
                 "A message can contain at most 8 images.",
             ));
@@ -364,8 +366,12 @@ impl Attachments {
         }
         true
     }
+    pub(crate) fn has_room_for(&self, count: usize) -> bool {
+        count <= MAX_IMAGES.saturating_sub(self.items.len())
+    }
+
     pub(crate) fn restore(&mut self, hash: BlobHash) {
-        if self.items.len() >= 8 {
+        if !self.has_room_for(1) {
             self.notice = Some(editor_core::Problem::new(
                 "This draft has more than 8 images, the most a message can contain.",
             ));

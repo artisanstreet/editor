@@ -602,6 +602,7 @@ fn a_refused_permission_change_keeps_a_newer_choice_of_the_same_mode() {
 fn an_image_pasted_while_the_last_message_is_sending_joins_the_next_one() {
     use crate::composer::attachment::Source;
     use crate::composer::draft_session::DraftSession;
+    use crate::composer::view::Primary;
     let mut setup = thread_composer();
     setup.composer.config = Some(chat_thread().config);
     setup.composer.editor.borrow_mut().set_text("hello");
@@ -627,6 +628,14 @@ fn an_image_pasted_while_the_last_message_is_sending_joins_the_next_one() {
             .unwrap()
             .read(DraftSession::sending)
     );
+    assert_eq!(composer.primary(forge.host()), (Primary::Sending, true));
+    assert!(
+        composer
+            .session
+            .as_ref()
+            .unwrap()
+            .read(|draft| draft.sending_text() == Some("hello"))
+    );
     composer.add_image(
         Source::Bytes(test_support::editor::forge::png(7)),
         "Pasted image".into(),
@@ -651,6 +660,7 @@ fn an_image_pasted_while_the_last_message_is_sending_joins_the_next_one() {
         },
     );
     composer.sync(&forge.core);
+    assert_eq!(composer.primary(forge.host()).0, Primary::Send);
     assert_eq!(
         composer
             .attachments
@@ -900,7 +910,7 @@ fn stop_reclaims_queued_cancelled_messages_and_images_into_empty_composer() {
 }
 
 #[test]
-fn stop_does_not_overwrite_existing_or_new_draft_when_reclaiming() {
+fn stop_returns_queued_messages_without_overwriting_existing_or_new_draft_text() {
     let (mut forge, mut sessions, _directory) = chat_host();
     let mut composer = super::Composer::new(&forge.core, &mut sessions, chat_target(&forge));
     load_chat_draft(&mut forge, &mut composer);
@@ -911,8 +921,11 @@ fn stop_does_not_overwrite_existing_or_new_draft_when_reclaiming() {
     composer.editor.borrow_mut().set_text("already typing");
     assert!(composer.stop(host).is_some());
     let item = cancelled_user_item("m1", STOPPED_RUN_CUTOFF + 1, "cancelled text", vec![]);
-    assert!(!composer.reclaim_cancelled_item(host, &item));
-    assert_eq!(composer.editor.borrow().text(), "already typing");
+    assert!(composer.reclaim_cancelled_item(host, &item));
+    assert_eq!(
+        composer.editor.borrow().text(),
+        "already typing\n\ncancelled text"
+    );
 
     composer.editor.borrow_mut().set_text("");
     composer.edited();
@@ -923,8 +936,115 @@ fn stop_does_not_overwrite_existing_or_new_draft_when_reclaiming() {
         .borrow_mut()
         .set_text("typed while stopping");
     composer.edited();
-    assert!(!composer.reclaim_cancelled_item(host, &item));
-    assert_eq!(composer.editor.borrow().text(), "typed while stopping");
+    let later = cancelled_user_item(
+        "m2",
+        STOPPED_RUN_CUTOFF + 2,
+        "another queued message",
+        vec![],
+    );
+    assert!(composer.reclaim_cancelled_item(host, &later));
+    assert_eq!(
+        composer.editor.borrow().text(),
+        "typed while stopping\n\nanother queued message"
+    );
+}
+
+#[test]
+fn stop_restores_stored_text_and_later_messages_in_queue_order() {
+    use artisan_api::{BlobHash, ContentRange, ContentRef, ItemKind, TextContent};
+
+    let (mut forge, mut sessions, _directory) = chat_host();
+    let mut composer = super::Composer::new(&forge.core, &mut sessions, chat_target(&forge));
+    load_chat_draft(&mut forge, &mut composer);
+    stopped_run(&mut forge);
+    let host = forge.core.host(&forge.host).unwrap();
+    assert!(composer.stop(host).is_some());
+
+    let text = "The first queued message";
+    let source = ContentRef::from_text(text);
+    let image = BlobHash("b".repeat(64));
+    let mut first = cancelled_user_item(
+        "stored-message",
+        STOPPED_RUN_CUTOFF + 1,
+        text,
+        vec![image.clone()],
+    );
+    let ItemKind::UserMessage { text: body, .. } = &mut first.kind else {
+        panic!("expected a user message");
+    };
+    *body = TextContent::Stored(source.clone());
+    assert!(!composer.reclaim_cancelled_item(host, &first));
+    let second = cancelled_user_item(
+        "later-message",
+        STOPPED_RUN_CUTOFF + 2,
+        "The second queued message",
+        vec![],
+    );
+    assert!(!composer.reclaim_cancelled_item(host, &second));
+    assert!(composer.editor.borrow().text().is_empty());
+
+    forge
+        .forge
+        .take("GET", &format!("/content/{}", source.id))
+        .respond(ContentRange {
+            id: source.id,
+            start: 0,
+            end: source.bytes,
+            total: source.bytes,
+            text: text.into(),
+        });
+    test_support::wait::wait_until(
+        "the queued messages return to the composer",
+        test_support::wait::LIVENESS,
+        || {
+            drain_draft_writes(&mut forge);
+            composer.drain_turn_actions(&forge.core);
+            composer.sync(&forge.core);
+            !composer.editor.borrow().text().is_empty()
+        },
+    );
+    assert_eq!(
+        composer.editor.borrow().text(),
+        "The first queued message\n\nThe second queued message"
+    );
+    assert_eq!(
+        composer
+            .attachments
+            .as_ref()
+            .and_then(crate::composer::attachment::Attachments::ready_hashes),
+        Some(vec![image]),
+    );
+}
+
+#[test]
+fn stop_keeps_a_cancelled_message_as_a_follow_up_when_the_draft_is_full_of_images() {
+    use artisan_api::BlobHash;
+    let (mut forge, mut sessions, _directory) = chat_host();
+    let mut composer = super::Composer::new(&forge.core, &mut sessions, chat_target(&forge));
+    load_chat_draft(&mut forge, &mut composer);
+    stopped_run(&mut forge);
+    let attachments = composer.attachments.as_mut().unwrap();
+    let original = BlobHash("a".repeat(64));
+    for _ in 0..8 {
+        attachments.restore(original.clone());
+    }
+    let host = forge.core.host(&forge.host).unwrap();
+    assert!(composer.stop(host).is_some());
+    let image = BlobHash("b".repeat(64));
+    let queued = cancelled_user_item(
+        "queued-image",
+        STOPPED_RUN_CUTOFF + 1,
+        "Review this image",
+        vec![image.clone()],
+    );
+    assert!(composer.reclaim_cancelled_item(host, &queued));
+    let body = composer.draft_body();
+    assert_eq!(body.images, vec![original; 8]);
+    let [follow_up] = body.follow_ups.as_slice() else {
+        panic!("expected the cancelled message to be kept as a follow-up");
+    };
+    assert_eq!(follow_up.text, "Review this image");
+    assert_eq!(follow_up.images, [image]);
 }
 
 fn chat_shell(

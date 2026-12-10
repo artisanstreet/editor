@@ -10,12 +10,10 @@ impl ComposerOwner {
             || self
                 .primary_swap
                 .get()
-                .is_animating(std::time::Instant::now())
-            || self.controller.borrow().cleared.is_some()
+                .needs_frame(std::time::Instant::now())
             || self.note_ticker.borrow().is_animating()
             || (self.controller.borrow().picker.menu == Some(super::super::picker::Menu::Model)
-                && (self.engine_light.borrow().animating()
-                    || !self.model_tab.borrow().settled()
+                && (self.picker_motion.borrow().animating()
                     || self.model_scroll.borrow().jumping()))
             || self
                 .model_popup
@@ -47,7 +45,7 @@ impl ComposerOwner {
             scroll: PROMPT_SCROLL,
             top: PROMPT_EDGE_TOP,
             bottom: PROMPT_EDGE_BOTTOM,
-            color: theme.colors.surface,
+            color: editor_ui::chrome::card::Surfaces::of(theme).inner,
             edges: self.prompt_edges.clone(),
         }
     }
@@ -91,24 +89,11 @@ impl ComposerOwner {
 
     pub fn advance_primary(&self, app: &mut aqua::UiApp, now: std::time::Instant) {
         let mut swap = self.primary_swap.get();
-        let solar = swap.solar_level(now);
-        if swap.is_animating(now) {
-            super::super::swap::advance(app, swap.progress(now), solar);
-        } else if swap.settle(now) {
-            super::super::swap::advance(app, None, solar);
+        let settled = swap.settle(now);
+        if settled || swap.needs_frame(now) {
+            super::super::swap::advance(app, swap, now);
         }
         self.primary_swap.set(swap);
-        let cleared = self.controller.borrow().cleared;
-        if let Some(cleared) = cleared {
-            if let Some(progress) =
-                super::super::swap::settle_progress(cleared, now).filter(|_| !self.reduced_motion)
-            {
-                super::super::swap::advance_prompt(app, progress);
-            } else {
-                super::super::swap::advance_prompt(app, 1.0);
-                self.controller.borrow_mut().cleared = None;
-            }
-        }
     }
 
     pub fn advance_note_ticker(&self, app: &mut aqua::UiApp, now: f64) {
