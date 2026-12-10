@@ -837,6 +837,12 @@ async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationT
                 "collect resource snapshots of removed threads"
             );
         }
+        if let Err(error) = store.gc_image_variants().await {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "collect old image copies"
+            );
+        }
         tokio::select! {
             () = shutdown.cancelled() => return,
             () = tokio::time::sleep(std::time::Duration::from_hours(1)) => {}
