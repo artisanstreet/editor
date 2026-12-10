@@ -161,7 +161,7 @@ pub fn outlook(limit: &Limit, now: Timestamp) -> Outlook {
     let Some(reset) = limit.resets_at.filter(|reset| *reset > now) else {
         return Outlook::Unknown;
     };
-    if limit.used_percent >= 100.0 {
+    if limit.used_percent.round() >= 100.0 {
         return Outlook::Exhausted(reset);
     }
     let Some(span) = span(limit.cadence) else {

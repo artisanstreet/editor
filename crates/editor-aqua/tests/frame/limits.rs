@@ -143,6 +143,18 @@ fn a_spent_or_unscheduled_limit_says_no_projection() {
 }
 
 #[test]
+fn a_limit_shown_as_full_is_spent_rather_than_running_out_now() {
+    let now = 10 * DAY;
+    let reset = now + DAY;
+    let limit = weekly(99.8, Some(reset));
+    assert_eq!(outlook(&limit, now), Outlook::Exhausted(reset));
+    assert_eq!(
+        sentence(&limit, outlook(&limit, now)),
+        format!("You have used up 100% of your weekly usage. It resets at {reset}.")
+    );
+}
+
+#[test]
 fn model_limits_name_their_scope() {
     let fable = Limit {
         label: "Fable".to_owned(),
