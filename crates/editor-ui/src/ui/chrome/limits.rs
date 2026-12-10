@@ -48,6 +48,55 @@ pub enum Gauge {
 }
 
 #[must_use]
+pub fn quick_view<'a>(
+    reports: impl IntoIterator<Item = (EngineId, &'a UsageLimits)>,
+) -> Vec<EngineLimits> {
+    let mut quotas = reports
+        .into_iter()
+        .filter_map(|(engine, usage)| {
+            let window = usage
+                .windows
+                .iter()
+                .filter(|window| (0.0..=100.0).contains(&window.used_percent))
+                .filter(|window| match engine {
+                    EngineId::Claude | EngineId::Codex => {
+                        window.scope.is_none()
+                            && matches!(window.cadence, UsageCadence::Week | UsageCadence::Session)
+                    }
+                    EngineId::Antigravity => window
+                        .scope
+                        .as_deref()
+                        .is_some_and(|scope| scope.to_ascii_lowercase().contains("gemini")),
+                    EngineId::OpenCode => window.cadence == UsageCadence::Session,
+                })
+                .min_by_key(|window| {
+                    (window.cadence != UsageCadence::Week, rank(window.cadence))
+                })?;
+            let label = match engine {
+                EngineId::Antigravity => "Gemini",
+                EngineId::Claude | EngineId::Codex | EngineId::OpenCode => {
+                    cadence_label(window.cadence)
+                }
+            };
+            Some(EngineLimits {
+                engine,
+                gauge: Gauge::Meters(vec![Limit {
+                    label: label.to_owned(),
+                    ..limit(window)
+                }]),
+            })
+        })
+        .collect::<Vec<_>>();
+    quotas.sort_by_key(|entry| match entry.engine {
+        EngineId::Claude => 0,
+        EngineId::Codex => 1,
+        EngineId::Antigravity => 2,
+        EngineId::OpenCode => 3,
+    });
+    quotas
+}
+
+#[must_use]
 pub fn resolve<'a>(
     reports: impl IntoIterator<Item = (EngineId, &'a UsageLimits)>,
 ) -> Vec<EngineLimits> {
@@ -70,7 +119,7 @@ pub fn resolve<'a>(
 }
 
 #[must_use]
-pub(crate) fn dollars(cost_usd: f64) -> String {
+fn dollars(cost_usd: f64) -> String {
     format!("${cost_usd:.2}")
 }
 

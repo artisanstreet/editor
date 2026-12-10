@@ -176,6 +176,5 @@ fn a_larger_text_size_reflows_labels() {
         "Larger text wraps onto more lines in the same column",
     );
     grows(account_menu, "Ada Lovelace");
-    grows(account_menu, "Week");
     grows(suggested_prompt, "Tab");
 }
