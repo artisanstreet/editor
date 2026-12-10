@@ -221,7 +221,7 @@ impl Cause {
             | Self::Sidebar
             | Self::Wheel => Refresh::Workspace,
             Self::ViewsFrame => Refresh::None,
-            Self::SidebarMotion | Self::SidebarTick | Self::SidebarState => Refresh::Sidebar,
+            Self::SidebarTick | Self::SidebarState => Refresh::Sidebar,
             Self::ListedThreads => Refresh::Sections,
             Self::LandingExpiry
             | Self::WorkClock
@@ -238,7 +238,9 @@ impl Cause {
             | Self::RowSources
             | Self::StoredRows
             | Self::Viewport => Refresh::Transcript,
-            Self::SidebarAnimation | Self::SidebarResize => Refresh::SidebarFrame,
+            Self::SidebarAnimation | Self::SidebarResize | Self::SidebarMotion => {
+                Refresh::SidebarFrame
+            }
         }
     }
 }

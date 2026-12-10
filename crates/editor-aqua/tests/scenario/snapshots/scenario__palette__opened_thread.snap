@@ -6,16 +6,17 @@ Group "Artisan Editor" [focused]
   Button "Hide sidebar"
   TextInput "Search threads"
   Button "New thread"
-  List
-    ListItem
-      Group "Project"
-        Label "Project"
-    ListItem
-      Button "Parser rewrite" [selected]
-        Label "Parser rewrite"
-    ListItem
-      Button "Greeting"
-        Label "Greeting"
+  Group "Working threads"
+    List
+      ListItem
+        Group "Project"
+          Label "Project"
+      ListItem
+        Button "Parser rewrite" [selected]
+          Label "Parser rewrite"
+      ListItem
+        Button "Greeting"
+          Label "Greeting"
   Button "Test" [collapsed]
     Label "Test"
   Group "Project / Parser rewrite"

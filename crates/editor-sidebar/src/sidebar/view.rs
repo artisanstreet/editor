@@ -79,6 +79,7 @@ pub enum ViewAction {
         generation: u64,
     },
     ToggleHistory,
+    SettleThreads(f32),
     AddProject,
     BrowseFolder {
         picker: PickerIdentity,
@@ -260,6 +261,7 @@ pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> b
         | ViewAction::DismissRename
         | ViewAction::DismissRenameFor { .. }
         | ViewAction::ToggleHistory
+        | ViewAction::SettleThreads(_)
         | ViewAction::AddProject
         | ViewAction::BrowseFolder { .. }
         | ViewAction::CreateProject(_)
@@ -411,6 +413,10 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             }
         }
         ViewAction::ToggleHistory => sidebar.toggle_history(core),
+        ViewAction::SettleThreads(direction) => {
+            sidebar.settle_thread_face(core.clock().now(), direction);
+            return true;
+        }
         ViewAction::AddProject => sidebar.add_project(core),
         ViewAction::BrowseFolder { picker, path } => {
             if sidebar.picker_identity(core).as_ref() == Some(&picker) {
@@ -598,6 +604,7 @@ pub(crate) fn rename_editor(
 pub fn search_editor(
     sidebar: &Sidebar,
     theme: &ArtisanTheme,
+    now: web_time::Instant,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     use editor_ui::text::{
@@ -614,7 +621,7 @@ pub fn search_editor(
         "sidebar-thread-search",
         Mode::SingleLine,
         theme,
-        "Search threads",
+        &sidebar.thread_turn.placeholder(now, None),
         true,
         false,
     )
@@ -778,6 +785,32 @@ pub(crate) fn project_picker_dialog(
 
 pub const ROOT_KEY: &str = "sidebar-root";
 
+pub fn thread_face_keys(sidebar: &Sidebar, area: Element, emit: Rc<dyn Fn(ViewAction)>) -> Element {
+    use super::faces::Turn;
+    use aqua_core::{InputEvent, Key, NamedKey};
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
+
+    let motion = sidebar.thread_turn;
+    area.on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+        if !matches!(motion, Turn::Rest(_)) || event.target != event.current_target {
+            return InputResponse::default();
+        }
+        let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
+            return InputResponse::default();
+        };
+        let direction = match key.key {
+            Key::Named(NamedKey::Left) => -1.0,
+            Key::Named(NamedKey::Right) => 1.0,
+            Key::Named(_) | Key::Char(_) => return InputResponse::default(),
+        };
+        emit(ViewAction::SettleThreads(direction));
+        InputResponse {
+            stop_propagation: true,
+            ..InputResponse::handled()
+        }
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "a pane's entries are sized from the theme's text scale alongside the sidebar, core, viewport, pane, renderer and emitter"
@@ -824,11 +857,15 @@ fn thread_entries(
     let viewport_host = host_id.clone();
     let wheel_emit = emit;
     let fraction = sidebar.history_fraction;
+    let rail = Divider::guide(theme);
     Some(
         List::new()
             .items(items)
             .key(|(key, _, _, _)| key.clone())
-            .row(move |(_, index, entry, lead)| led(*lead, render(*index, entry, fraction)))
+            .row(move |(_, index, entry, lead)| {
+                let row = render(*index, entry, fraction);
+                thread_list_item(*lead, row, project_guide(entry, &rail))
+            })
             .style(
                 Style::new()
                     .width(Length::Pct(100.0))
@@ -875,15 +912,52 @@ fn thread_entries(
     )
 }
 
-fn led(lead: f32, row: Element) -> Element {
-    if lead > 0.0 {
-        Container::column()
-            .width(Length::Pct(100.0))
-            .child(Container::new().height(lead).build().aria_hidden())
-            .child(row)
-            .build()
-    } else {
-        row
+fn project_guide(entry: &super::geometry::Entry, rail: &Style) -> Option<Style> {
+    use super::geometry::{Entry, ThreadLayout};
+
+    let Entry::Thread(_, layout @ ThreadLayout::Grouped) = entry else {
+        return None;
+    };
+    Some(
+        rail.clone()
+            .absolute_at(Some(layout.row().pad().x.px()), Some(0.0), None, Some(0.0)),
+    )
+}
+
+fn thread_list_item(lead: f32, row: Element, rail: Option<Style>) -> Element {
+    if lead <= 0.0 && rail.is_none() {
+        return row;
+    }
+    Container::column()
+        .width(Length::Pct(100.0))
+        .children((lead > 0.0).then(|| Container::new().height(lead).build().aria_hidden()))
+        .child(row)
+        .children(rail.map(|style| {
+            Container::new()
+                .style(style.width(Length::Px(1.0)))
+                .build()
+                .exclude_from_hit_testing()
+                .aria_hidden()
+        }))
+        .build()
+}
+
+fn project_header(
+    theme: &ArtisanTheme,
+    id: &ProjectId,
+    label: String,
+    mark: Option<Element>,
+) -> Element {
+    let row = RowItem::new(
+        format!("sidebar-project-{id}"),
+        *theme,
+        super::geometry::HEADING,
+        super::geometry::LIST,
+        label,
+    );
+    match mark {
+        Some(mark) => row.leading(mark).build(),
+        None => row.build(),
     }
 }
 
@@ -1010,19 +1084,14 @@ pub fn thread_entries_view(
                     });
                 })
             }
-            Entry::Project { id, label } => {
-                let row = RowItem::new(
-                    format!("sidebar-project-{id}"),
-                    *theme,
-                    super::geometry::HEADING,
-                    super::geometry::LIST,
-                    label.clone(),
-                );
-                match project_marks.get(id) {
-                    Some(mark) => row.leading(mark.view(theme.colors.text_muted)).build(),
-                    None => row.build(),
-                }
-            }
+            Entry::Project { id, label } => project_header(
+                theme,
+                id,
+                label.clone(),
+                project_marks
+                    .get(id)
+                    .map(|mark| mark.view(theme.colors.text_muted)),
+            ),
             Entry::Gap(_) | Entry::Spacer => Container::new().build().aria_hidden(),
             Entry::Heading(label) => RowItem::new(
                 format!("sidebar-heading-{label}"),
@@ -1066,11 +1135,7 @@ pub fn thread_entries_view(
     )
 }
 
-pub fn history_toggle(
-    theme: &ArtisanTheme,
-    fraction: f32,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+fn history_toggle(theme: &ArtisanTheme, fraction: f32, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
     let toggle = Rc::clone(emit);
     let caret = editor_ui::icon::disclosure_chevron(
         fraction,

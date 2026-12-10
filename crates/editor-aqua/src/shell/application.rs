@@ -74,7 +74,7 @@ pub trait SectionViews {
     }
     fn pre_input(
         &mut self,
-        _shell: &Shell,
+        _shell: &mut Shell,
         _ui: &mut UiApp,
         _input: &InputEvent,
         _now: Instant,
@@ -1498,7 +1498,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             let pre = {
                 let _tm = Tm::new("input.pre");
                 self.views
-                    .pre_input(&self.shell, self.ui.ui_mut(), event, ctx.now())
+                    .pre_input(&mut self.shell, self.ui.ui_mut(), event, ctx.now())
             };
             if let Some(consumed) = pre {
                 glided = matches!(event, InputEvent::Scroll { .. });

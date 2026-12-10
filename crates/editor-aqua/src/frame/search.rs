@@ -1,6 +1,7 @@
 use crate::frame::sidebar::{Command, Event};
 use crate::frame::sign_in::card::{field_key, key_lip, keyed_field};
 use crate::ui::chrome::card::POLAR_INK;
+use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::kit::{HitArea, IconSize, KeySize, Radius, Space, Spaced, Surface};
 use crate::ui::theme::{ArtisanTheme, Opacity};
 use aqua_core::{
@@ -13,6 +14,8 @@ use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
 use std::rc::Rc;
+use std::time::Duration;
+use web_time::Instant;
 
 pub(crate) const OVERLAY: &str = "artisan-frame-search-overlay";
 pub const QUERY: &str = "sidebar-thread-search";
@@ -24,22 +27,23 @@ const RISE: f32 = 8.0;
 const RESULTS_BLUR: f32 = 2.0;
 const RESULTS_DELAY: f32 = 0.3;
 const BAR_FADE: f32 = 0.4;
+pub(crate) const INDICATOR: &str = "artisan-sidebar-search-indicator";
+const ICON_SWAP: Transition = Transition {
+    duration: Duration::from_millis(250),
+    easing: CubicBezier::new(0.42, 0.0, 0.58, 1.0),
+};
 
 #[must_use]
-pub(crate) fn bar(theme: &ArtisanTheme, editor: Element, emit: Rc<dyn Fn(Event)>) -> Element {
+pub(crate) fn bar(
+    theme: &ArtisanTheme,
+    editor: Element,
+    indicator: Element,
+    emit: Rc<dyn Fn(Event)>,
+) -> Element {
     let content = Container::row()
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
-        .child(
-            Container::new()
-                .style(Style::new().flex_shrink(0.0))
-                .child(IconSize::Md.glyph(
-                    AssetId::TABLER_SEARCH,
-                    theme.colors.text_muted.to_reference_paint(),
-                ))
-                .build()
-                .exclude_from_hit_testing(),
-        )
+        .child(indicator)
         .child(
             Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
@@ -48,6 +52,126 @@ pub(crate) fn bar(theme: &ArtisanTheme, editor: Element, emit: Rc<dyn Fn(Event)>
         )
         .build();
     keyed_field(theme, content, new_thread_key(theme, emit))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Icon {
+    Search,
+    Spinner,
+    Clear,
+}
+
+#[derive(Debug)]
+pub(crate) struct SearchMotion {
+    layers: [Glide; 3],
+    spin_start: Option<Instant>,
+}
+
+impl Default for SearchMotion {
+    fn default() -> Self {
+        Self {
+            layers: [
+                Glide::Resting(1.0),
+                Glide::Resting(0.0),
+                Glide::Resting(0.0),
+            ],
+            spin_start: None,
+        }
+    }
+}
+
+impl SearchMotion {
+    pub(crate) fn moving(&self) -> bool {
+        self.spin_start.is_some() || self.layers.iter().any(Glide::running)
+    }
+
+    pub(crate) fn indicator(
+        &mut self,
+        theme: &ArtisanTheme,
+        shown: Icon,
+        now: Instant,
+        reduced: bool,
+        clear: Rc<dyn Fn()>,
+    ) -> (Element, bool) {
+        let was_moving = self.moving();
+        let edge = IconSize::Md.px();
+        let center = edge * 0.5;
+        let spin = if shown == Icon::Spinner && !reduced {
+            let start = *self.spin_start.get_or_insert(now);
+            now.saturating_duration_since(start).as_secs_f32().fract() * std::f32::consts::TAU
+        } else {
+            self.spin_start = None;
+            0.0
+        };
+        let assets = [
+            (Icon::Search, AssetId::TABLER_SEARCH),
+            (Icon::Spinner, AssetId::TABLER_LOADER_2),
+            (Icon::Clear, AssetId::TABLER_X),
+        ];
+        let icons = assets
+            .into_iter()
+            .zip(&mut self.layers)
+            .map(|((icon, asset), layer)| {
+                let target = if shown == icon { 1.0 } else { 0.0 };
+                *layer = layer.settle(now);
+                if (layer.target() - target).abs() > f32::EPSILON || reduced {
+                    *layer = layer.retarget(target, now, ICON_SWAP, reduced);
+                }
+                let opacity = layer.value(now, ICON_SWAP);
+                let angle = if icon == Icon::Spinner { spin } else { 0.0 };
+                let (sine, cosine) = angle.sin_cos();
+                let scale = 0.75f32.mul_add(opacity, 0.25);
+                let transform = Transform2D::translate(-center, -center)
+                    .then(Transform2D {
+                        a: cosine * scale,
+                        b: sine * scale,
+                        c: -sine * scale,
+                        d: cosine * scale,
+                        tx: 0.0,
+                        ty: 0.0,
+                    })
+                    .then(Transform2D::translate(center, center));
+                Container::new()
+                    .style(
+                        Style::new()
+                            .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .opacity(opacity)
+                            .content_blur(2.0 * (1.0 - opacity))
+                            .transform(transform),
+                    )
+                    .child(IconSize::Md.glyph(asset, theme.colors.text_muted.to_reference_paint()))
+                    .build()
+                    .aria_hidden()
+                    .exclude_from_hit_testing()
+            })
+            .collect::<Vec<_>>();
+        let glyphs = Container::new()
+            .width(edge)
+            .height(edge)
+            .children(icons)
+            .build();
+        let slot = if shown == Icon::Clear {
+            HitArea::new("sidebar-search-clear", theme, Role::Button, "Clear search")
+                .child(glyphs)
+                .on_activate(move || clear())
+                .build()
+                .cursor(CursorIcon::Pointer)
+        } else {
+            glyphs.exclude_from_hit_testing()
+        };
+        let active = was_moving || self.moving();
+        (
+            Container::new()
+                .width(edge)
+                .height(edge)
+                .style(Style::new().flex_shrink(0.0))
+                .child(slot)
+                .build()
+                .with_key(INDICATOR)
+                .debug_selector(INDICATOR),
+            active,
+        )
+    }
 }
 
 fn new_thread_key(theme: &ArtisanTheme, emit: Rc<dyn Fn(Event)>) -> Element {

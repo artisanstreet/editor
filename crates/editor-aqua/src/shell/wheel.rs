@@ -5,6 +5,7 @@ use aqua::UiApp;
 use aqua_core::{InputEvent, NodeId, Point};
 
 pub(crate) const THREADS: &str = "sidebar-threads";
+const SETTLED_THREADS: &str = "sidebar-settled-threads";
 pub use crate::ui::scroll::MODEL_MENU;
 const PROJECT_TREE: &str = "artisan-project-tree";
 const SETTINGS_PAGE: &str = "settings-main-scroll";
@@ -17,6 +18,7 @@ const SETTINGS_PROMPT: &str = "global-prompt-scroll";
 pub enum Surface {
     Transcript,
     Threads,
+    SettledThreads,
     Model,
     Tree,
     SettingsPage,
@@ -86,7 +88,7 @@ pub fn kept_offset(ui: &UiApp, key: &str) -> Point {
 }
 
 impl Surface {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Model,
         Self::Tree,
         Self::SettingsLicences,
@@ -95,6 +97,7 @@ impl Surface {
         Self::SettingsNav,
         Self::SettingsPage,
         Self::Threads,
+        Self::SettledThreads,
         Self::Transcript,
     ];
 
@@ -109,6 +112,7 @@ impl Surface {
             Self::SettingsPage => 6,
             Self::Threads => 7,
             Self::Transcript => 8,
+            Self::SettledThreads => 9,
         }
     }
 
@@ -116,6 +120,7 @@ impl Surface {
         match self {
             Self::Transcript => "conversation-transcript",
             Self::Threads => THREADS,
+            Self::SettledThreads => SETTLED_THREADS,
             Self::Model => MODEL_MENU,
             Self::Tree => PROJECT_TREE,
             Self::SettingsPage => SETTINGS_PAGE,
@@ -151,7 +156,10 @@ impl Surface {
                 },
                 metrics.x,
             ),
-            Self::Threads | Self::SettingsLicences | Self::SettingsArchive => {
+            Self::Threads
+            | Self::SettledThreads
+            | Self::SettingsLicences
+            | Self::SettingsArchive => {
                 ui.scroll_collection_to(self.key(), Point::new(metrics.x, offset))
             }
             Self::Model
@@ -285,7 +293,7 @@ impl WheelGlides {
         Advance {
             moved,
             active,
-            threads_moved: moved && surface == Surface::Threads,
+            threads_moved: moved && matches!(surface, Surface::Threads | Surface::SettledThreads),
             transcript_moved: moved && surface == Surface::Transcript,
         }
     }

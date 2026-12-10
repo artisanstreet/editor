@@ -200,7 +200,9 @@ impl RootViews {
         tree: Option<Element>,
         now: web_time::Instant,
     ) -> (Option<Element>, Option<Element>, Element) {
-        let search = tree.is_some().then(|| self.search_bar(workspace, theme));
+        let search = tree
+            .is_some()
+            .then(|| self.search_bar(workspace, theme, now));
         let ((search, tree), (bar, results)) = if self.sidebar_views.sidebar.searching() {
             ((None, None), (search, tree))
         } else {
@@ -223,16 +225,65 @@ impl RootViews {
         &self,
         workspace: &crate::shell::workspace::Workspace,
         theme: &crate::ui::theme::ArtisanTheme,
+        now: web_time::Instant,
     ) -> Element {
         crate::frame::search::bar(
             theme,
             crate::sidebar::view::search_editor(
                 &workspace.sidebar,
                 theme,
+                now,
                 workspace.sidebar_emit(false),
             ),
+            self.search_indicator(workspace, theme, now).0,
             self.sidebar_views.sidebar.emit(),
         )
+    }
+
+    fn search_indicator(
+        &self,
+        workspace: &crate::shell::workspace::Workspace,
+        theme: &crate::ui::theme::ArtisanTheme,
+        now: web_time::Instant,
+    ) -> (Element, bool) {
+        use crate::frame::search::Icon;
+        use crate::sidebar::controller::TextSearchStatus;
+        let icon = match workspace.sidebar.text_search_status() {
+            TextSearchStatus::Searching => Icon::Spinner,
+            _ if workspace.sidebar.search.borrow().text().trim().is_empty() => Icon::Search,
+            TextSearchStatus::Idle | TextSearchStatus::Failed(_) => Icon::Clear,
+        };
+        let emit = workspace.sidebar_emit(false);
+        self.sidebar_views.search_motion.borrow_mut().indicator(
+            theme,
+            icon,
+            now,
+            theme.interaction.motion == crate::ui::theme::Motion::Reduced,
+            Rc::new(move || emit(crate::sidebar::view::ViewAction::ClearSearch)),
+        )
+    }
+
+    pub(super) fn refresh_search_indicator(&self, shell: &Shell, ui: &mut UiApp) -> bool {
+        use crate::frame::search::INDICATOR;
+        if ui.find_debug_selector(INDICATOR).is_none() {
+            return false;
+        }
+        let Some(workspace) = shell.entry.workspace() else {
+            return false;
+        };
+        let (indicator, active) = self.search_indicator(
+            workspace,
+            &shell.preferences.theme(),
+            shell.core.clock().now(),
+        );
+        match ui.refresh_subtree(INDICATOR, indicator) {
+            Ok(true) => active,
+            Ok(false) => false,
+            Err(error) => {
+                tracing::warn!(%error, "could not refresh the sidebar search indicator");
+                false
+            }
+        }
     }
 
     pub(super) fn sidebar_model(
