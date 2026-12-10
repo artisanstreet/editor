@@ -72,20 +72,22 @@ fn code_block(
     now: Timestamp,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    let copy = Rc::clone(emit);
-    let text = code.code.clone();
+    let mut code_row =
+        ui::inline(14.0).child(ui::typed(theme, CODE, Ink::Plain, code.code.clone()));
+    if !cfg!(target_arch = "wasm32") {
+        let copy = Rc::clone(emit);
+        let text = code.code.clone();
+        code_row = code_row.child(ui::button(
+            theme,
+            "settings-browser-copy-code",
+            "Copy code",
+            ButtonTone::Quiet,
+            false,
+            move || copy(ViewAction::CopyText(text.clone())),
+        ));
+    }
     let mut content = vec![
-        ui::inline(14.0)
-            .child(ui::typed(theme, CODE, Ink::Plain, code.code.clone()))
-            .child(ui::button(
-                theme,
-                "settings-browser-copy-code",
-                "Copy code",
-                ButtonTone::Quiet,
-                false,
-                move || copy(ViewAction::CopyText(text.clone())),
-            ))
-            .build(),
+        code_row.build(),
         ui::desc(
             theme,
             format!(
