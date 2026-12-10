@@ -51,7 +51,7 @@ pub(crate) struct Backfilled {
     pub(crate) turns: usize,
 }
 
-pub(crate) fn roots(engine: EngineId, home: &Path) -> Vec<PathBuf> {
+fn roots(engine: EngineId, home: &Path) -> Vec<PathBuf> {
     match engine {
         EngineId::Claude => vec![home.join(".claude").join("projects")],
         EngineId::Codex => vec![
