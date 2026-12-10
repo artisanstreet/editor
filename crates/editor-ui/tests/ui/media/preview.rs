@@ -299,6 +299,7 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
             | DisplayItem::BackgroundPaint { .. }
             | DisplayItem::Quad { .. }
             | DisplayItem::PushRoundedClip { .. }
+            | DisplayItem::PushPathClip { .. }
             | DisplayItem::Shadow { .. }
             | DisplayItem::PushTextColorMap(_)
             | DisplayItem::PopTextColorMap
