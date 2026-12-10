@@ -10,6 +10,10 @@ enum RunError {
     Config(#[from] editor_web::ConfigError),
     #[error("find the Editor data folder")]
     Data(#[source] artisan_paths::RootError),
+    #[error("find the Forge data folder")]
+    ForgeData(#[source] artisan_paths::RootError),
+    #[error("read the address the local Forge listens on")]
+    ForgeListen(#[source] artisan_paths::ForgeListenError),
     #[error("bind the preview to loopback port {port}")]
     Bind {
         port: u16,
@@ -35,12 +39,19 @@ async fn main() -> Result<(), RunError> {
         .ok_or(RunError::Usage)?
         .parse()
         .map_err(RunError::Port)?;
+    let forge = artisan_paths::forge_listen(
+        &artisan_paths::App::Forge
+            .data()
+            .map_err(RunError::ForgeData)?,
+    )
+    .map_err(RunError::ForgeListen)?;
     let router = editor_web::router(
         port,
         PathBuf::from(assets),
         "https://api.artisan.st".into(),
         "https://artisan.st/auth".into(),
         "wss://relay.editor.artisan.st".into(),
+        forge,
         artisan_paths::App::Editor
             .data()
             .map_err(RunError::Data)?

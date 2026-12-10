@@ -136,6 +136,19 @@ async fn check_relay(origin: &str, cookie: &str) {
             "Relay frames must cross the bridge unchanged"
         );
     }
+    let (mut local, _) =
+        tokio_tungstenite::connect_async(routed("acct_test", LOCAL_MACHINE, origin, Some(cookie)))
+            .await
+            .unwrap();
+    local.send(Message::Text("hello".into())).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(2), local.next())
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.unwrap().unwrap(),
+        Message::Text(LOCAL_FORGE_ANSWER.into()),
+        "a route to this machine reaches the local Forge, not the hosted Relay"
+    );
 }
 
 #[tokio::test]
@@ -339,6 +352,53 @@ async fn oauth_callback_consumes_browser_state_and_keeps_core_credentials_server
     );
 }
 
+const LOCAL_MACHINE: &str = "mch_local";
+const LOCAL_FORGE_ANSWER: &str = "answered by the local Forge";
+
+async fn local_forge() -> std::net::SocketAddr {
+    let forge = listener().await;
+    let address = forge.local_addr().unwrap();
+    let identity = artisan_api::tls::Identity::generate("forge").unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
+        artisan_api::tls::server_config(&identity).unwrap(),
+    ));
+    tokio::spawn(async move {
+        while let Ok((connection, _)) = forge.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let stream = acceptor.accept(connection).await.unwrap();
+                #[expect(
+                    clippy::result_large_err,
+                    reason = "tungstenite's handshake callback refuses with its own ErrorResponse"
+                )]
+                let answering =
+                    |request: &tungstenite::handshake::server::Request,
+                     response: tungstenite::handshake::server::Response| {
+                        if request.uri().path() == format!("/v1/route/acct_test/{LOCAL_MACHINE}") {
+                            Ok(response)
+                        } else {
+                            let mut refusal =
+                                tungstenite::handshake::server::ErrorResponse::new(None);
+                            *refusal.status_mut() = StatusCode::NOT_FOUND;
+                            Err(refusal)
+                        }
+                    };
+                let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, answering).await
+                else {
+                    return;
+                };
+                while let Some(Ok(_)) = socket.next().await {
+                    socket
+                        .send(Message::Text(LOCAL_FORGE_ANSWER.into()))
+                        .await
+                        .unwrap();
+                }
+            });
+        }
+    });
+    address
+}
+
 async fn start_preview(
     core_origin: &str,
     relay_origin: &str,
@@ -352,6 +412,7 @@ async fn start_preview(
         core_origin.to_owned(),
         "https://artisan.st/auth".into(),
         relay_origin.to_owned(),
+        local_forge().await,
         sessions.to_owned(),
     )
     .unwrap();

@@ -13,7 +13,7 @@ enum LegacyError {
     #[error("find Forge's data folder")]
     Data(#[source] artisan_paths::RootError),
     #[error("read where Forge listens")]
-    Listen(#[source] forge_http::ConfiguredListenError),
+    Listen(#[source] artisan_paths::ForgeListenError),
     #[error("open the database")]
     Open(#[source] rusqlite::Error),
     #[error("database schema version {found} is newer than this Forge ({RELEASED_SCHEMA})")]
@@ -57,7 +57,7 @@ fn note(log: Option<&PathBuf>, line: &str) -> Result<(), LegacyError> {
 
 fn serve(log: Option<&PathBuf>) -> Result<(), LegacyError> {
     let data = App::Forge.data().map_err(LegacyError::Data)?;
-    let listen = forge_http::configured_listen(&data).map_err(LegacyError::Listen)?;
+    let listen = artisan_paths::forge_listen(&data).map_err(LegacyError::Listen)?;
     let database = data.join("forge.sqlite3");
     if database.is_file() {
         let found: usize = rusqlite::Connection::open(&database)

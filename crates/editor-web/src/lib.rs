@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone)]
 struct Preview(Arc<Configuration>);
@@ -26,6 +26,8 @@ struct Configuration {
     core: String,
     auth: String,
     relay: String,
+    forge: SocketAddr,
+    forge_tls: tokio_tungstenite::Connector,
     sockets: Arc<tokio::sync::Semaphore>,
     assets: PathBuf,
     http: reqwest::Client,
@@ -40,6 +42,10 @@ pub enum ConfigError {
     Client(#[source] reqwest::Error),
     #[error("restore the browser sessions")]
     Sessions(#[source] LoadSessionsError),
+    #[error("make the certificate the preview shows the local Forge")]
+    ForgeIdentity(#[source] artisan_api::tls::GenerateIdentityError),
+    #[error("configure TLS to the local Forge")]
+    ForgeTls(#[source] artisan_api::tls::TlsConfigError),
 }
 
 pub fn router(
@@ -48,11 +54,16 @@ pub fn router(
     core: String,
     auth: String,
     relay: String,
+    forge: SocketAddr,
     sessions: PathBuf,
 ) -> Result<Router, ConfigError> {
     if port < 1024 {
         return Err(ConfigError::Port);
     }
+    let identity =
+        artisan_api::tls::Identity::generate("editor-web").map_err(ConfigError::ForgeIdentity)?;
+    let forge_tls =
+        artisan_api::tls::relay_carrier_config(&identity).map_err(ConfigError::ForgeTls)?;
     let authority = format!("127.0.0.1:{port}");
     let origin = format!("http://{authority}");
     let preview = Preview(Arc::new(Configuration {
@@ -62,6 +73,8 @@ pub fn router(
         core,
         auth,
         relay,
+        forge,
+        forge_tls: tokio_tungstenite::Connector::Rustls(Arc::new(forge_tls)),
         sockets: Arc::new(tokio::sync::Semaphore::new(64)),
         assets,
         http: reqwest::Client::builder()

@@ -11,12 +11,13 @@ use futures::{SinkExt as _, StreamExt as _};
 use std::{sync::Arc, time::Duration};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    MaybeTlsStream, WebSocketStream, connect_async_tls_with_config, connect_async_with_config,
     tungstenite::{self, Message as RelayFrame, protocol::WebSocketConfig},
 };
 
 const FRAME_LIMIT: usize = 128 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+const LOCAL_OPEN_TIMEOUT: Duration = Duration::from_secs(1);
 
 type RelaySocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -84,7 +85,14 @@ pub(crate) async fn route(
     let permit = Arc::clone(&preview.0.sockets)
         .try_acquire_owned()
         .map_err(|_no_permit| BridgeError::Capacity)?;
-    let relay = open_hosted(&preview, &account, &machine).await?;
+    let relay = match open_local(&preview, &account, &machine).await {
+        LocalRoute::Open(forge) => *forge,
+        LocalRoute::OtherMachine => open_hosted(&preview, &account, &machine).await?,
+        LocalRoute::Unavailable(error) => {
+            eprintln!("{}", diagnostics::chain(&error));
+            open_hosted(&preview, &account, &machine).await?
+        }
+    };
     Ok(upgrade
         .max_frame_size(FRAME_LIMIT)
         .max_message_size(FRAME_LIMIT)
@@ -116,6 +124,58 @@ async fn open_hosted(
     .map_err(BridgeError::Timeout)?
     .map_err(|source| BridgeError::Connect(Box::new(source)))?;
     Ok(relay)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum LocalError {
+    #[error("the local Forge at {forge} did not answer within one second")]
+    Timeout {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
+    #[error("open a route to machine {machine} on the local Forge at {forge}")]
+    Connect {
+        forge: std::net::SocketAddr,
+        machine: String,
+        #[source]
+        source: Box<tungstenite::Error>,
+    },
+}
+
+enum LocalRoute {
+    Open(Box<RelaySocket>),
+    OtherMachine,
+    Unavailable(LocalError),
+}
+
+async fn open_local(preview: &Preview, account: &str, machine: &str) -> LocalRoute {
+    let forge = preview.0.forge;
+    let url = format!("wss://{forge}/v1/route/{account}/{machine}");
+    let opened = tokio::time::timeout(
+        LOCAL_OPEN_TIMEOUT,
+        connect_async_tls_with_config(
+            url,
+            Some(socket_config()),
+            false,
+            Some(preview.0.forge_tls.clone()),
+        ),
+    )
+    .await;
+    match opened {
+        Ok(Ok((socket, _))) => LocalRoute::Open(Box::new(socket)),
+        Ok(Err(tungstenite::Error::Http(response)))
+            if response.status() == StatusCode::NOT_FOUND =>
+        {
+            LocalRoute::OtherMachine
+        }
+        Ok(Err(source)) => LocalRoute::Unavailable(LocalError::Connect {
+            forge,
+            machine: machine.to_owned(),
+            source: Box::new(source),
+        }),
+        Err(source) => LocalRoute::Unavailable(LocalError::Timeout { forge, source }),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

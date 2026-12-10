@@ -141,6 +141,14 @@ impl ForgeClient {
     }
 
     #[must_use]
+    pub(crate) fn uses_hosted_relay(&self) -> bool {
+        matches!(
+            &self.transport,
+            Transport::Relay(relay) if relay.hop() == artisan_account::RelayHop::Hosted
+        )
+    }
+
+    #[must_use]
     pub(crate) const fn relay(&self) -> Option<&Arc<artisan_account::relay_client::RelayClient>> {
         match &self.transport {
             Transport::Relay(relay) => Some(relay),

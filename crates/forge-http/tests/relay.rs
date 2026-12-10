@@ -8,28 +8,28 @@ type StubSink =
 type StubSource =
     futures::stream::SplitStream<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>>;
 
-const FORGE_SECRET: [u8; 32] = [0x44; 32];
-const ADMITTED_CLIENT: [u8; 32] = [0x33; 32];
+pub(super) const FORGE_SECRET: [u8; 32] = [0x44; 32];
+pub(super) const ADMITTED_CLIENT: [u8; 32] = [0x33; 32];
 const UNKNOWN_CLIENT: [u8; 32] = [0x34; 32];
 const WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
-fn public_key(secret: &[u8; 32]) -> [u8; 32] {
+pub(super) fn public_key(secret: &[u8; 32]) -> [u8; 32] {
     ed25519_dalek::SigningKey::from_bytes(secret)
         .verifying_key()
         .to_bytes()
 }
 
-fn b64u(bytes: &[u8]) -> String {
+pub(super) fn b64u(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 #[derive(Clone, Copy)]
-enum PeerCheck {
+pub(super) enum PeerCheck {
     Answers,
     Hangs,
 }
 
-async fn stub_core(check: PeerCheck) -> test_support::http::StubServer {
+pub(super) async fn stub_core(check: PeerCheck) -> test_support::http::StubServer {
     let admitted = b64u(&public_key(&ADMITTED_CLIENT));
     let peer = axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
         let admitted = admitted.clone();

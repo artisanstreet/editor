@@ -32,59 +32,6 @@ use tower::Service;
 
 pub use tls::Identity;
 
-const DEFAULT_PORT: u16 = 47_900;
-
-#[derive(Debug, thiserror::Error)]
-pub enum ConfiguredListenError {
-    #[error("resolve Forge's configuration for {}", data.display())]
-    Paths {
-        data: PathBuf,
-        #[source]
-        source: Box<artisan_paths::RootError>,
-    },
-    #[error("read {}", path.display())]
-    Read {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("parse {}", path.display())]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-}
-
-pub fn configured_listen(data_dir: &Path) -> Result<SocketAddr, ConfiguredListenError> {
-    #[derive(Deserialize)]
-    struct Config {
-        listen: Option<SocketAddr>,
-    }
-    let paths = |source| ConfiguredListenError::Paths {
-        data: data_dir.to_owned(),
-        source: Box::new(source),
-    };
-    let path = artisan_paths::App::Forge
-        .paths_for(data_dir)
-        .map_err(paths)?
-        .config_file("config.json")
-        .map_err(|source| paths(source.into()))?;
-    let listen = match std::fs::read(&path) {
-        Ok(bytes) => {
-            serde_json::from_slice::<Config>(&bytes)
-                .map_err(|source| ConfiguredListenError::Parse {
-                    path: path.clone(),
-                    source,
-                })?
-                .listen
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(source) => return Err(ConfiguredListenError::Read { path, source }),
-    };
-    Ok(listen
-        .unwrap_or_else(|| SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), DEFAULT_PORT)))
-}
 const IDENTITY_KEY: &str = "forge_identity";
 const PAIR_CODE_LIFETIME_MS: Timestamp = 10 * 60 * 1000;
 
@@ -247,6 +194,8 @@ pub enum StartError {
     ScratchProject(#[source] Box<forge_runs::EnsureScratchProjectError>),
     #[error("build the repository observer's HTTP client")]
     Repositories(#[source] reqwest::Error),
+    #[error("build the Core client that admits local Relay clients")]
+    LocalRelay(#[source] core::BuildCoreClientError),
     #[error(transparent)]
     Gateway(#[from] gateway::StartGatewayError),
 }
@@ -527,7 +476,12 @@ async fn start_services(
         pair_limiter: Arc::default(),
         browsers: browsers.clone(),
     };
-    let app = routes::router(routes_app.clone());
+    let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;
+    let app = routes::router(routes_app.clone()).merge(relay::local::router(
+        routes_app.clone(),
+        data_dir.to_path_buf(),
+        core,
+    ));
     gateway::start(hub, &browsers, shutdown.clone(), tasks).await?;
     tasks.spawn({
         let generation = hub.generation().cloned();

@@ -886,6 +886,8 @@ version = "0.0.0"
 dependencies = [
  "hex",
  "rustix",
+ "serde",
+ "serde_json",
  "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.20",
@@ -2602,6 +2604,7 @@ name = "editor-web"
 version = "0.0.0"
 dependencies = [
  "artisan-account",
+ "artisan-api",
  "artisan-paths",
  "axum",
  "base64 0.22.1",
@@ -2615,6 +2618,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
 ]

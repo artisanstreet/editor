@@ -16,7 +16,7 @@ pub use enrollment::{
 };
 pub use frames::{
     AuthenticateFrame, ChannelId, Frame, FrameError, FrameKind, HelloFrame, RelayErrorCode,
-    RelayRole, ServerFrame,
+    RelayHop, RelayRole, ServerFrame,
 };
 pub use machine_file::{KeyProblem, MachineAccount, MachineFileError};
 pub use machine_proof::{
