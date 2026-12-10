@@ -3,7 +3,6 @@ use crate::frame::sign_in::card::{field_key, key_lip};
 use crate::ui::chrome::card::POLAR_INK;
 use crate::ui::kit::{HitArea, IconSize, KeySize, Radius, Space, Spaced, Surface};
 use crate::ui::theme::{ArtisanTheme, Opacity};
-use aqua::ShadowLayer;
 use aqua_core::{
     CursorIcon, DisplayItem, InputEvent, Key as Pressed, NamedKey, Oklch, PointerButton, Role,
     Transform2D,
@@ -20,6 +19,7 @@ pub const QUERY: &str = "sidebar-thread-search";
 const SCOPE: &str = "artisan-frame-search-scope";
 const RAIL_KEY: KeySize = KeySize::Md;
 const BAR: KeySize = KeySize::Lg;
+const SLOT: Surface = Surface::Slot;
 const BLUR: f32 = 4.0;
 const RISE: f32 = 8.0;
 const RESULTS_BLUR: f32 = 2.0;
@@ -51,55 +51,29 @@ pub(crate) fn bar(theme: &ArtisanTheme, editor: Element, emit: Rc<dyn Fn(Event)>
     recessed(theme, content, new_thread_key(theme, emit))
 }
 
-fn cutout(theme: &ArtisanTheme) -> Vec<ShadowLayer> {
-    let (shade, rim, lip) = if theme.colors.mode.is_dark() {
-        (0.6, 0.5, 0.07)
-    } else {
-        (0.14, 0.08, 0.9)
-    };
-    let inner = |dy: f32, blur: f32, spread: f32, color: Oklch| ShadowLayer {
-        dx: 0.0,
-        dy,
-        blur,
-        spread,
-        inset: true,
-        color,
-    };
-    vec![
-        inner(1.5, 3.0, 0.0, Oklch::BLACK.with_alpha(shade)),
-        inner(0.0, 0.0, 1.0, Oklch::BLACK.with_alpha(rim)),
-        inner(-1.0, 0.0, 0.0, Oklch::WHITE.with_alpha(lip)),
-    ]
-}
-
 fn recessed(theme: &ArtisanTheme, content: Element, key: Element) -> Element {
-    let padding = Surface::Field.padding_px();
-    let well = Container::column()
+    let content = Container::column()
         .style(
-            Radius::Field
-                .style()
-                .flex_grow(1.0)
-                .min_width(Length::Pct(0.0))
-                .padding(Length::Px(padding))
-                .justify(JustifyContent::CENTER)
-                .clip(true)
-                .background(theme.colors.frame.to_paint())
-                .shadows(cutout(theme)),
+            Style::new()
+                .height(Length::Px(2.0f32.mul_add(-SLOT.padding_px(), BAR.edge())))
+                .justify(JustifyContent::CENTER),
         )
-        .child(
-            Container::column()
-                .style(
-                    Style::new()
-                        .height(Length::Px(2.0f32.mul_add(-padding, BAR.edge())))
-                        .justify(JustifyContent::CENTER),
-                )
-                .child(content)
-                .build(),
-        )
+        .child(content)
         .build();
     Container::row()
         .style(Style::new().align(AlignItems::STRETCH))
-        .child(well)
+        .child(
+            Container::column()
+                .style(
+                    Radius::Field
+                        .style()
+                        .flex_grow(1.0)
+                        .min_width(Length::Pct(0.0))
+                        .clip(true),
+                )
+                .child(SLOT.build(theme, vec![content]))
+                .build(),
+        )
         .child(key)
         .build()
 }

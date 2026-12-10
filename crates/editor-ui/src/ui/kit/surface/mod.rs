@@ -3,9 +3,10 @@ pub mod drawer;
 pub mod glass;
 
 use crate::ui::carved::Carve;
-use crate::ui::chrome::card::{Surfaces, outlined};
+use crate::ui::chrome::card::{Edge, Surfaces, outlined};
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
 use crate::ui::theme::{ArtisanTheme, Opacity};
+use aqua::ShadowLayer;
 use aqua::style::BackgroundPaint;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
@@ -44,6 +45,7 @@ pub enum Material {
     Filled,
     Recessed,
     Sunken,
+    Cutout,
     Key,
     Raised,
     Clip,
@@ -61,6 +63,7 @@ pub enum Surface {
     Code,
     Composer,
     Field,
+    Slot,
     Media(Media),
     Callout(Tone),
     Pill(f32),
@@ -82,7 +85,7 @@ impl Surface {
                 Corner::Fixed(Radius::Shell)
             }
             Self::Composer => Corner::Fixed(Radius::Well),
-            Self::Field | Self::Media(Media::Thumb) => Corner::Fixed(Radius::Field),
+            Self::Field | Self::Slot | Self::Media(Media::Thumb) => Corner::Fixed(Radius::Field),
             Self::Pill(_) => Corner::Full,
         }
     }
@@ -99,7 +102,8 @@ impl Surface {
             | Self::Card
             | Self::Code
             | Self::Composer
-            | Self::Field => Some(Space::S8),
+            | Self::Field
+            | Self::Slot => Some(Space::S8),
             Self::Callout(_) | Self::Bubble => Some(Space::S12),
             Self::Tooltip(Tooltip::Card) => Some(Space::S16),
             Self::Media(_) => None,
@@ -117,6 +121,7 @@ impl Surface {
             Self::Inset => Material::Recessed,
             Self::Code => Material::Sunken,
             Self::Field => Material::Key,
+            Self::Slot => Material::Cutout,
             Self::Bubble => Material::Raised,
             Self::Media(_) => Material::Clip,
             Self::Callout(tone) => Material::Tint(tone),
@@ -134,7 +139,9 @@ impl Surface {
             | Self::Composer => Elevation::Overlay,
             Self::Card | Self::Inset | Self::Bubble | Self::Media(Media::Frame) => Elevation::Rest,
             Self::Field => Elevation::Key,
-            Self::Code | Self::Media(Media::Thumb) | Self::Callout(_) => Elevation::Flat,
+            Self::Code | Self::Slot | Self::Media(Media::Thumb) | Self::Callout(_) => {
+                Elevation::Flat
+            }
         }
     }
 
@@ -156,6 +163,7 @@ impl Surface {
             | Self::Code
             | Self::Composer
             | Self::Field
+            | Self::Slot
             | Self::Media(_)
             | Self::Callout(_)
             | Self::Bubble => self.corner().resolve(0.0),
@@ -187,6 +195,7 @@ impl Surface {
             | Self::Code
             | Self::Composer
             | Self::Field
+            | Self::Slot
             | Self::Media(_)
             | Self::Callout(_)
             | Self::Bubble => padding,
@@ -216,6 +225,17 @@ impl Surface {
                 .children(children)
                 .build()
                 .style(sized),
+            Material::Cutout => shell()
+                .style(
+                    frame(theme)
+                        .shadows(cutout(theme))
+                        .flex_grow(1.0)
+                        .min_width(Length::Px(0.0))
+                        .min_height(Length::Px(0.0)),
+                )
+                .children(children)
+                .build()
+                .style(sized),
             Material::Filled | Material::Key => {
                 outlined(surfaces.ink, surfaces.bg, radius, shadows, children).style(sized)
             }
@@ -236,6 +256,25 @@ impl Surface {
                 .style(sized),
         }
     }
+}
+
+fn cutout(theme: &ArtisanTheme) -> Vec<ShadowLayer> {
+    let card = theme.colors.background;
+    let edge = Edge::of(card, theme.colors.text);
+    let wall = card.animate_to(theme.colors.black, 0.6);
+    let inner = |dy: f32, blur: f32, spread: f32, color: crate::ui::theme::Oklch| ShadowLayer {
+        dx: 0.0,
+        dy,
+        blur,
+        spread,
+        inset: true,
+        color: color.to_paint(),
+    };
+    vec![
+        inner(2.0, 4.0, 0.0, wall),
+        inner(0.0, 0.0, 1.0, edge.rim_top),
+        inner(-1.0, 0.0, 0.0, edge.highlight_top),
+    ]
 }
 
 #[must_use]
