@@ -9,6 +9,8 @@ use aqua::{AppCtx, Application, ExternalFrame, UiApp};
 use aqua_ui::element::Element;
 
 #[cfg(target_arch = "wasm32")]
+mod browser_history;
+#[cfg(target_arch = "wasm32")]
 mod browser_input;
 #[cfg(target_arch = "wasm32")]
 mod browser_paste;
@@ -191,6 +193,8 @@ pub struct ShellApplication<V> {
     #[cfg(target_arch = "wasm32")]
     pub startup_canvas: Option<web_sys::HtmlCanvasElement>,
     #[cfg(target_arch = "wasm32")]
+    pub browser_history: Option<browser_history::BrowserHistory>,
+    #[cfg(target_arch = "wasm32")]
     pub browser_input: Option<browser_input::BrowserInput>,
     #[cfg(target_arch = "wasm32")]
     pub browser_paste: Option<browser_paste::BrowserPaste>,
@@ -339,15 +343,28 @@ impl<V: SectionViews> ShellApplication<V> {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn browser(
-        core: crate::core::Core,
+        mut core: crate::core::Core,
         failures: &[crate::core::OpenCoreError],
         resources: ShellResources,
         views: V,
         canvas: web_sys::HtmlCanvasElement,
     ) -> Self {
         use wasm_bindgen::JsCast as _;
+        let history = match browser_history::BrowserHistory::install() {
+            Ok((history, opening)) => {
+                if let Some(screen) = opening {
+                    core.navigate(screen);
+                }
+                Some(history)
+            }
+            Err(error) => {
+                web_sys::console::warn_1(&error);
+                None
+            }
+        };
         let (shell, initial) = Shell::browser(core, resources.images.clone(), failures);
         let mut app = Self::from_shell(shell, initial, resources, views);
+        app.browser_history = history;
         match browser_input::BrowserInput::install(canvas.clone()) {
             Ok(input) => app.browser_input = Some(input),
             Err(error) => web_sys::console::warn_1(&error),
@@ -400,6 +417,8 @@ impl<V: SectionViews> ShellApplication<V> {
             render_tap: None,
             #[cfg(target_arch = "wasm32")]
             startup_canvas: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_history: None,
             #[cfg(target_arch = "wasm32")]
             browser_input: None,
             #[cfg(target_arch = "wasm32")]
@@ -1041,6 +1060,10 @@ impl<V: SectionViews> ShellApplication<V> {
             paste.sync(self.ui.ui());
         }
         #[cfg(target_arch = "wasm32")]
+        if let Some(history) = self.browser_history.as_mut() {
+            history.sync(&self.shell.core);
+        }
+        #[cfg(target_arch = "wasm32")]
         if let Some(input) = &self.browser_input {
             input.sync(self.ui.ui());
         }
@@ -1129,6 +1152,10 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         if let Some(paste) = &self.browser_paste {
             paste.bind(ctx, id);
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(history) = &self.browser_history {
+            history.bind(ctx, id);
+        }
         if let Some(updates) = self.initial.take() {
             self.update(ctx, id, updates);
         }
@@ -1150,6 +1177,14 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         }
         #[cfg(target_arch = "wasm32")]
         self.drain_browser_input(ctx, id);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(screen) = self
+            .browser_history
+            .as_mut()
+            .and_then(browser_history::BrowserHistory::popped)
+        {
+            self.shell.navigate(screen);
+        }
         #[cfg(target_arch = "wasm32")]
         if self
             .browser_paste
