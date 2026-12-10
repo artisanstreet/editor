@@ -590,6 +590,7 @@ impl Store {
             attempted,
             park,
             note,
+            background_work,
         } = settlement;
         let (id, thread) = (run.id.clone(), run.thread_id.clone());
         self.write(move |tx| {
@@ -635,6 +636,7 @@ impl Store {
                     tx.save_item(item, Some(old))?;
                 }
             }
+            tx.set_background_work(&run.thread_id, background_work)?;
             let parked = match park.filter(|_| run.status() == RunStatus::Failed) {
                 Some(park) => tx.park(&run, park)?,
                 None => false,

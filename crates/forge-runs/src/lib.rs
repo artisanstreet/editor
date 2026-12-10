@@ -438,6 +438,17 @@ impl Hub {
         }
     }
 
+    fn end_parked_session(&self, thread: &ThreadId) {
+        let parked = self
+            .parked_gateways()
+            .get(thread)
+            .map(|(lodging, _)| *lodging);
+        if let Some(lodging) = parked {
+            tracing::info!(%thread, "stopping the thread ends its parked session and the background work in it");
+            (self.inner.harness_for)(EngineId::Claude).release(thread, lodging);
+        }
+    }
+
     async fn hear_wake(&self, thread: ThreadId, lodging: forge_engines::Lodging) {
         let claude = (self.inner.harness_for)(EngineId::Claude);
         if !claude.lodges(&thread, lodging) {
@@ -1129,6 +1140,7 @@ impl Hub {
         if let Err(error) = self.store().unpark(thread_id.clone()).await {
             failures.push(error.into());
         }
+        self.end_parked_session(thread_id);
         let stopping = match stopped {
             turns::Stopped::Live(saved) => Stopping::Live(saved),
             turns::Stopped::Idle => Stopping::Idle,

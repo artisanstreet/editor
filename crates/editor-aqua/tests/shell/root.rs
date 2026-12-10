@@ -574,6 +574,7 @@ fn the_context_meter_respects_the_configured_compaction_window() {
                 parent_thread_id: None,
                 spawned_by: None,
                 parked_until: None,
+                background_work: false,
             },
         );
         host.runs.insert(
@@ -888,6 +889,7 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
             parent_thread_id: None,
             spawned_by: None,
             parked_until: None,
+            background_work: false,
         },
     );
     host.runs.insert(

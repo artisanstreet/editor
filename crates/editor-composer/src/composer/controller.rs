@@ -1231,7 +1231,7 @@ impl Composer {
             (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
                 "Interrupt and steer"
             }
-            (ComposerTarget::Thread { thread, .. }, false, _) if host.is_working(thread) => {
+            (ComposerTarget::Thread { thread, .. }, false, _) if host.has_live_run(thread) => {
                 "Steer the run"
             }
             (ComposerTarget::Thread { .. }, false, _) => "Reply",

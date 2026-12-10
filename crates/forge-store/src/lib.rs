@@ -179,6 +179,7 @@ pub struct Settlement {
     pub attempted: Vec<ItemId>,
     pub park: Option<Park>,
     pub note: Option<NewItem>,
+    pub background_work: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

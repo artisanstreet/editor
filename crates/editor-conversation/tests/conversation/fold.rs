@@ -808,3 +808,54 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
         ]
     );
 }
+
+#[test]
+fn a_reply_with_background_work_still_running_keeps_its_turn_working() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let job = Item {
+        kind: ItemKind::Tool {
+            tool: ToolKind::Shell {
+                command: "cargo build".into(),
+                cwd: None,
+                background: true,
+                watch: false,
+            },
+            title: None,
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+        ..tool_in("run-a", 2, Status::Running)
+    };
+    for item in [prompt_in("run-a", 1), job, reply_in("run-a", 3)] {
+        assert!(view.apply_item(item, None));
+    }
+    let replied = run_with("run-a", RunStatus::Done, 1_000, 11_000, None);
+    view.remember_run(replied.clone());
+    let id = RunId("run-a".into());
+    let title = |folded: &super::Folded| {
+        let summary = &folded.runs[&id];
+        crate::conversation::phase::section_title(
+            summary.phase,
+            summary.worked,
+            (summary.ended_at.unwrap_or(31_000) - 1_000).unsigned_abs(),
+        )
+    };
+
+    view.set_background_work(true);
+    let parked = fold(&view, Some(&replied), None);
+    assert_eq!(title(&parked), "Working for 30s");
+    assert!(
+        !parked.runs[&id].open,
+        "the reply is the answer, so the work stays folded"
+    );
+    assert!(
+        parked.rows.contains(&Row::Status(id.clone())),
+        "the turn says it is waiting on its background work"
+    );
+
+    view.set_background_work(false);
+    let ended = fold(&view, Some(&replied), None);
+    assert_eq!(title(&ended), "Worked for 10s");
+    assert!(!ended.rows.contains(&Row::Status(id.clone())));
+}

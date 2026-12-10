@@ -10,7 +10,15 @@ pub enum Phase {
     Replying,
     Compacting,
     WaitingOnYou,
+    Background,
     Settled(RunOutcome),
+}
+
+impl Phase {
+    #[must_use]
+    pub(crate) const fn answered(self) -> bool {
+        matches!(self, Self::Settled(RunOutcome::Done) | Self::Background)
+    }
 }
 
 #[must_use]
@@ -99,6 +107,7 @@ pub(crate) const fn status_copy(phase: Phase) -> Option<&'static str> {
         Phase::Thinking => Some("Thinking"),
         Phase::Working => Some("Working"),
         Phase::WaitingOnYou => Some("Waiting for you"),
+        Phase::Background => Some("Waiting on background work"),
         Phase::Unknown | Phase::Replying | Phase::Compacting | Phase::Settled(_) => None,
     }
 }
@@ -122,6 +131,7 @@ pub(crate) fn section_title(phase: Phase, worked: bool, elapsed_ms: u64) -> Stri
         | Phase::Replying
         | Phase::Compacting
         | Phase::WaitingOnYou
+        | Phase::Background
             if worked =>
         {
             format!("Working for {elapsed}")
@@ -130,7 +140,8 @@ pub(crate) fn section_title(phase: Phase, worked: bool, elapsed_ms: u64) -> Stri
         | Phase::Working
         | Phase::Replying
         | Phase::Compacting
-        | Phase::WaitingOnYou => format!("Thinking for {elapsed}"),
+        | Phase::WaitingOnYou
+        | Phase::Background => format!("Thinking for {elapsed}"),
     }
 }
 

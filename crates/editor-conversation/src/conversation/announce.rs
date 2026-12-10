@@ -362,6 +362,7 @@ fn turn(conversation: &Conversation, now: Timestamp) -> Turn {
                 | Phase::Thinking
                 | Phase::Working
                 | Phase::Compacting
+                | Phase::Background
                 | Phase::Settled(_),
             )
             | None => Turn::Working { engine },
