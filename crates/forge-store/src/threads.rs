@@ -58,6 +58,10 @@ operation_error!(
     ReadsGetThroughError(StorageError),
     "read the newest seq to prove reads get through"
 );
+operation_error!(
+    SettledThreadsError(StorageError),
+    "count the settled threads"
+);
 operation_error!(ReadProjectError(StorageError), "read project {project}", project: ProjectId);
 operation_error!(ReadThreadError(StorageError), "read thread {thread}", thread: ThreadId);
 operation_error!(ReadRunError(StorageError), "read run {run}", run: RunId);
@@ -296,6 +300,14 @@ impl Store {
         self.read(|conn| read::max_seq(conn).map(drop))
             .await
             .map_err(|cause| ReadsGetThroughError {
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn settled_threads(&self) -> Result<u32, SettledThreadsError> {
+        self.read(read::settled_threads)
+            .await
+            .map_err(|cause| SettledThreadsError {
                 cause: Box::new(cause),
             })
     }
