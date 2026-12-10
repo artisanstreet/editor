@@ -1,6 +1,6 @@
 pub(crate) mod asset;
 pub mod attachment_tile;
-pub mod badge;
+pub(crate) mod badge;
 pub(crate) mod button;
 pub mod carved;
 pub mod chat_bubble;
