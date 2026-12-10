@@ -1,4 +1,5 @@
 use crate::core::{ConnectionStatus, Core, EditorFiles, EntryGate};
+use crate::gallery::GalleryViews;
 use crate::shell::application::ShellApplication;
 use crate::shell::host::{ShellResources, WINDOW_NAME};
 use crate::shell::root::RootViews;
@@ -8,7 +9,23 @@ use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 use web_sys::HtmlCanvasElement;
 
 thread_local! {
-    static EDITOR: RefCell<Option<BrowserApp<ShellApplication<RootViews>>>> = const { RefCell::new(None) };
+    static EDITOR: RefCell<Option<BrowserApp<ShellApplication<GalleryViews>>>> = const { RefCell::new(None) };
+}
+
+fn requested(flag: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    match window.location().search() {
+        Ok(search) => search
+            .trim_start_matches('?')
+            .split('&')
+            .any(|part| part == flag || part.strip_suffix("=1") == Some(flag)),
+        Err(error) => {
+            web_sys::console::error_1(&error);
+            false
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -40,7 +57,13 @@ pub async fn start(canvas: HtmlCanvasElement) -> Result<(), JsValue> {
     let resources = ShellResources::for_runtime(&runtime, 1.0)
         .ok_or_else(|| JsValue::from_str("prepare the Editor's layout and fonts"))?
         .with_color_profile(aqua_core::ColorProfile::EncodedSrgb);
-    let app = ShellApplication::browser(core, &failures, resources, RootViews::default(), canvas);
+    let app = ShellApplication::browser(
+        core,
+        &failures,
+        resources,
+        GalleryViews::new(RootViews::default(), requested("gallery")),
+        canvas,
+    );
     let app = prepared.run(runtime, app, WINDOW_NAME.to_owned())?;
     EDITOR.replace(Some(app));
     Ok(())

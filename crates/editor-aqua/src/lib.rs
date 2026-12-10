@@ -4,6 +4,7 @@ pub use editor_composer as composer;
 pub use editor_conversation as conversation;
 pub use editor_core as core;
 pub mod frame;
+pub mod gallery;
 pub use editor_inspector as inspector;
 mod logging;
 mod measure;
