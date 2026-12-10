@@ -55,6 +55,16 @@ fn spacer(height: f32) -> Element {
         .build()
 }
 
+fn wrapped(text: aqua_ui::element::Text) -> Element {
+    text.wrap(true)
+        .style(
+            Style::new()
+                .width(Length::Pct(100.0))
+                .min_width(Length::Pct(0.0)),
+        )
+        .build()
+}
+
 fn filling(content: Element) -> Element {
     Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))

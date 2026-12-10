@@ -295,14 +295,30 @@ impl ThreadView {
             .chain(local.map(Arc::as_ref))
     }
 
-    pub(crate) fn sync_local<'a>(&mut self, pending: impl Iterator<Item = &'a Arc<Item>>) {
+    pub(crate) fn sync_local<'a>(
+        &mut self,
+        pending: impl Iterator<Item = &'a Arc<Item>>,
+        shown_at: Option<std::time::Instant>,
+    ) {
         let local: BTreeMap<Seq, Arc<Item>> = pending
             .filter(|item| item.thread_id == self.thread && !self.positions.contains_key(&item.id))
             .map(|item| (item.position, Arc::clone(item)))
             .collect();
-        if *self.local != local {
-            self.local = Shared::new(local);
+        if *self.local == local {
+            return;
         }
+        if let Some(at) = shown_at {
+            let appeared: Vec<ItemId> = local
+                .values()
+                .filter(|item| self.local_item(&item.id).is_none())
+                .map(|item| item.id.clone())
+                .collect();
+            let ui = self.ui.make_mut();
+            for id in appeared {
+                ui.entry(id).or_default().arrived.get_or_insert(at);
+            }
+        }
+        self.local = Shared::new(local);
     }
 
     fn local_item(&self, id: &ItemId) -> Option<&Arc<Item>> {
@@ -403,7 +419,12 @@ impl ThreadView {
             self.streamed_while_loading.make_mut().insert(id.clone());
         }
         if let Some(at) = arrived {
-            self.ui.make_mut().entry(id).or_default().arrived = Some(at);
+            self.ui
+                .make_mut()
+                .entry(id)
+                .or_default()
+                .arrived
+                .get_or_insert(at);
         }
         self.trim_window(None);
         true
@@ -542,7 +563,9 @@ impl ThreadView {
         self.positions
             .retain(|id, position| survives(id, *position));
         self.resident_bytes = self.items.values().map(|item| item.resident_bytes()).sum();
-        self.ui.retain(|id, _| self.positions.contains_key(id));
+        self.ui.retain(|id, _| {
+            self.positions.contains_key(id) || self.local.values().any(|item| &item.id == id)
+        });
     }
 
     pub(crate) fn page_failed(&mut self) -> Vec<Effect> {

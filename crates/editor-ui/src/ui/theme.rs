@@ -142,7 +142,7 @@ impl Opacity {
             Self::RimLight => 0.14,
             Self::RimInner => 0.10,
             Self::RimShade => 0.22,
-            Self::ScrollEdgeShade => 0.32,
+            Self::ScrollEdgeShade => 0.26,
             Self::ScrollEdgeShadeLight => 0.12,
             Self::Hairline => 0.08,
             Self::HairlineFaint => 0.04,
@@ -510,7 +510,6 @@ mod polar {
     pub(super) const INDIGO_900: Lch = (0.359, 0.144, 278.697);
     pub(super) const INDIGO_950: Lch = (0.257, 0.09, 281.288);
     pub(super) const BLUE_100: Lch = (0.932, 0.032, 255.585);
-    pub(super) const BLUE_200: Lch = (0.882, 0.059, 254.128);
     pub(super) const BLUE_300: Lch = (0.809, 0.105, 251.813);
     pub(super) const BLUE_400: Lch = (0.707, 0.165, 254.624);
     pub(super) const SKY_400: Lch = (0.676, 0.075, 250.22);
@@ -786,12 +785,12 @@ impl ColorTokens {
             mention_connector: pick(GRAY_500, POLAR_300),
             mention_command: amber.text,
             syntax: SyntaxColors {
-                comment: text_faint,
-                string: pick(EMERALD_600, EMERALD_300),
-                number: pick(AMBER_600, AMBER_300),
-                keyword: pick(PURPLE_600, PURPLE_300),
-                r#type: pick(GRAY_900, POLAR_50),
-                function: pick(BLUE_600, BLUE_200),
+                comment: pick((0.56511, 0.01888, 250.968), (0.66247, 0.01814, 250.922)),
+                string: pick((0.32103, 0.10845, 259.113), (0.85599, 0.07683, 244.093)),
+                number: pick((0.45095, 0.16414, 258.179), (0.78565, 0.11535, 246.660)),
+                keyword: pick((0.55175, 0.20512, 24.525), (0.73450, 0.16261, 25.784)),
+                r#type: pick((0.46567, 0.13706, 43.346), (0.79915, 0.14119, 60.101)),
+                function: pick((0.56307, 0.20689, 294.969), (0.80051, 0.12745, 305.856)),
             },
         }
     }
@@ -864,7 +863,7 @@ pub struct ProseHeading {
 impl ProseTypography {
     pub(crate) const BODY_SIZE_PX: f32 = 16.0;
     pub(crate) const BODY_LINE_PX: f32 = 28.0;
-    pub(crate) const BODY_WEIGHT: FontWeight = FontWeight(410);
+    pub(crate) const BODY_WEIGHT: FontWeight = FontWeight::NORMAL;
     const TRACKING_EM: f32 = -0.04;
     pub(crate) const HEADING_WEIGHT: FontWeight = FontWeight(630);
     pub const STRONG_WEIGHT: FontWeight = FontWeight(600);
