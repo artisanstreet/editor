@@ -104,6 +104,8 @@ pub fn now() -> Timestamp {
 
 pub const PROTOCOL_VERSION: u32 = 7;
 
+pub const UPDATE_PATH: &str = "/update";
+
 mod collection;
 pub use collection::{
     COLLECTION_RANGE_BYTES, COLLECTION_RANGE_ENTRIES, Collection, CollectionQuery, CollectionRange,

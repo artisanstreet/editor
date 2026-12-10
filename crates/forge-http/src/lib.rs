@@ -12,6 +12,7 @@ mod repository;
 mod routes;
 pub mod sync;
 pub mod tls;
+mod update;
 #[cfg(unix)]
 pub mod upgrade;
 
@@ -526,6 +527,7 @@ async fn start_services(
         icons: Arc::default(),
         pair_limiter: Arc::default(),
         browsers: browsers.clone(),
+        updates: Arc::new(update::Updates::new(update::Detached)),
     };
     let app = routes::router(routes_app.clone());
     gateway::start(hub, &browsers, shutdown.clone(), tasks).await?;
