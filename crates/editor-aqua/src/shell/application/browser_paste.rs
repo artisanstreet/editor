@@ -65,8 +65,20 @@ mod browser {
         #[wasm_bindgen(method, getter, js_name = clipboardData)]
         fn data(this: &PasteEvent) -> Option<Transfer>;
 
+        #[wasm_bindgen(extends = Event, js_name = DragEvent)]
+        type DropEvent;
+
+        #[wasm_bindgen(method, getter, js_name = dataTransfer)]
+        fn transfer(this: &DropEvent) -> Option<Transfer>;
+
         #[wasm_bindgen(js_name = DataTransfer)]
         type Transfer;
+
+        #[wasm_bindgen(method, getter)]
+        fn types(this: &Transfer) -> js_sys::Array;
+
+        #[wasm_bindgen(method, setter, js_name = dropEffect)]
+        fn set_drop_effect(this: &Transfer, effect: &str);
 
         #[wasm_bindgen(method, catch, js_name = getData)]
         fn text(this: &Transfer, format: &str) -> Result<String, JsValue>;
@@ -153,6 +165,10 @@ mod browser {
             text: Option<String>,
             images: Vec<ClipboardFile>,
         },
+        Drop {
+            text: Option<String>,
+            images: Vec<ClipboardFile>,
+        },
         Cut(CutTarget),
     }
 
@@ -161,7 +177,15 @@ mod browser {
             target: NodeId,
             pastes: Vec<ClipboardPaste>,
         },
+        Drop(Vec<ClipboardPaste>),
         Cut(CutTarget),
+    }
+
+    fn carries_content(transfer: &Transfer) -> bool {
+        transfer.types().iter().any(|kind| {
+            kind.as_string()
+                .is_some_and(|kind| kind == "Files" || kind == "text/plain")
+        })
     }
 
     fn images_of(transfer: &Transfer) -> Vec<ClipboardFile> {
@@ -181,6 +205,30 @@ mod browser {
                 None
             }
         }
+    }
+
+    fn composer_editor(ui: &aqua::UiApp) -> Option<NodeId> {
+        use aqua_ui::tree::NodeKind;
+        let tree = ui.tree();
+        let editable = |node: NodeId| {
+            tree.get(node).is_some_and(
+                |record| matches!(&record.kind, NodeKind::Text(text) if text.is_editable()),
+            )
+        };
+        if let Some(focused) = tree.focused().filter(|node| editable(*node)) {
+            return Some(focused);
+        }
+        let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer"));
+        let mut pending = vec![tree.sole_node_with_key(key)?];
+        while let Some(node) = pending.pop() {
+            if editable(node) {
+                return Some(node);
+            }
+            if let Some(record) = tree.get(node) {
+                pending.extend(record.children.iter().rev().copied());
+            }
+        }
+        None
     }
 
     impl BrowserPaste {
@@ -247,6 +295,34 @@ mod browser {
                     })?);
                 }
             }
+            if let Some(canvas) = targets.first() {
+                listeners.push(Listener::install(canvas, "dragover", move |event| {
+                    let Some(transfer) = event.unchecked_ref::<DropEvent>().transfer() else {
+                        return;
+                    };
+                    if carries_content(&transfer) {
+                        event.prevent_default();
+                        transfer.set_drop_effect("copy");
+                    }
+                })?);
+                listeners.push(Listener::install(canvas, "drop", move |event| {
+                    event.prevent_default();
+                    let Some(transfer) = event.unchecked_ref::<DropEvent>().transfer() else {
+                        return;
+                    };
+                    let images = images_of(&transfer);
+                    let text = images.is_empty().then(|| text_of(&transfer)).flatten();
+                    if images.is_empty() && text.is_none() {
+                        return;
+                    }
+                    match requests.try_send(Request::Drop { text, images }) {
+                        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            tracing::warn!("browser drop request queue is full");
+                        }
+                    }
+                })?);
+            }
             spawn_local(read_in_order(receiver, ready.sender()));
             Ok(Self {
                 _listeners: listeners,
@@ -276,6 +352,16 @@ mod browser {
                             changed |= ui.paste_clipboard(paste);
                         }
                     }
+                    Delivery::Drop(pastes) => {
+                        let Some(target) = composer_editor(ui) else {
+                            tracing::warn!("dropped content has no composer to land in");
+                            continue;
+                        };
+                        changed |= ui.tree_mut().set_focused(Some(target));
+                        for paste in pastes {
+                            changed |= ui.paste_clipboard(paste);
+                        }
+                    }
                     Delivery::Cut(target) if target.matches(ui) => {
                         changed |= ui
                             .cut_external_selection()
@@ -292,6 +378,7 @@ mod browser {
         while let Some(request) = requests.recv().await {
             let delivery = match request {
                 Request::Cut(target) => Delivery::Cut(target),
+                Request::Drop { text, images } => Delivery::Drop(read_paste(text, images).await),
                 Request::Paste {
                     target,
                     text,
