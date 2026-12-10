@@ -135,13 +135,15 @@ pub(crate) fn prompt_body(theme: &ArtisanTheme, above: Element, editor: Element)
             top: 16.0,
             bottom: 16.0,
         }))
+        .style(Style::new().flex_grow(1.0))
         .child(above)
         .child(
             Container::column()
                 .width(Length::Pct(100.0))
-                .height(Length::Px(320.0))
                 .style(
                     Style::new()
+                        .flex_grow(1.0)
+                        .min_height(Length::Px(320.0))
                         .radius(Length::Px(RADIUS_MD))
                         .background(carve.well.to_paint())
                         .shadows(carve.inset()),
@@ -257,6 +259,21 @@ pub(crate) fn section(
     action: Option<Element>,
     body: Element,
 ) -> Element {
+    section_box(theme, title, action, body).build()
+}
+
+pub(crate) fn filled_section(theme: &ArtisanTheme, title: &str, body: Element) -> Element {
+    section_box(theme, title, None, body)
+        .style(Style::new().flex_grow(1.0))
+        .build()
+}
+
+fn section_box(
+    theme: &ArtisanTheme,
+    title: &str,
+    action: Option<Element>,
+    body: Element,
+) -> Container {
     let heading = SECTION_TITLE
         .text(theme, ink_color(theme, Ink::Plain), title.to_owned())
         .wrap(false)
@@ -282,7 +299,6 @@ pub(crate) fn section(
         .style(Style::new().gap(10.0).flex_shrink(0.0))
         .child(head.build())
         .child(body)
-        .build()
 }
 
 pub(crate) fn bare_section(body: Element) -> Element {
@@ -295,6 +311,12 @@ pub(crate) fn bare_section(body: Element) -> Element {
 
 pub(crate) fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
     card_box(theme, blocks).build()
+}
+
+pub(crate) fn filled_card(theme: &ArtisanTheme, body: Element, footer: Element) -> Element {
+    card_box(theme, vec![body, footer])
+        .style(Style::new().flex_grow(1.0))
+        .build()
 }
 
 pub(crate) fn ruled(theme: &ArtisanTheme, block: Element) -> Element {
