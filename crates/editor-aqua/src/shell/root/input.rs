@@ -1,17 +1,49 @@
 use super::RootViews;
 use crate::shell::host::Shell;
 use crate::shell::refresh::Cause;
+use crate::shell::zoom::Gesture;
 use aqua::prelude::{AquaWindowId, InputEvent};
 use aqua::{AppCtx, UiApp};
+
+fn content_zooms(ui: &UiApp, at: aqua_core::Point) -> bool {
+    let tree = ui.tree();
+    std::iter::successors(aqua_ui::events::hit_test(tree, at), |node| {
+        tree.get(*node).and_then(|record| record.parent)
+    })
+    .any(|node| {
+        tree.get(node)
+            .and_then(|record| record.debug_selector.as_deref())
+            == Some(crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT)
+    })
+}
+
+fn zoom_key(key: aqua_core::Key, shifted: bool) -> Option<crate::ui::preferences::ZoomStep> {
+    use crate::ui::preferences::ZoomStep;
+    match (key, shifted) {
+        (aqua_core::Key::Char('=' | '+'), _) => Some(ZoomStep::In),
+        (aqua_core::Key::Char('-' | '_'), _) => Some(ZoomStep::Out),
+        (aqua_core::Key::Char('0'), false) => Some(ZoomStep::Reset),
+        _ => None,
+    }
+}
 
 impl RootViews {
     pub(super) fn intercept_input(
         &mut self,
-        shell: &Shell,
+        shell: &mut Shell,
         ui: &mut UiApp,
         input: &InputEvent,
         now: aqua::Instant,
     ) -> Option<bool> {
+        let wheel = self
+            .scroll
+            .zoom_wheel
+            .offer(input, |at| content_zooms(ui, at));
+        match wheel {
+            Gesture::Pass => {}
+            Gesture::Hold => return Some(true),
+            Gesture::Step(step) => return Some(shell.zoom(step)),
+        }
         if let InputEvent::PointerDown(pointer, _) = input
             && self.navigation_views.navigation.dismiss(
                 ui,
@@ -176,6 +208,12 @@ impl RootViews {
         {
             ctx.quit();
             return false;
+        }
+        if command
+            && !modifiers.contains(aqua_core::Modifiers::ALT)
+            && let Some(step) = zoom_key(event.key, modifiers.contains(aqua_core::Modifiers::SHIFT))
+        {
+            return shell.zoom(step);
         }
         if shell.entry.workspace().is_none() {
             return palette_changed;

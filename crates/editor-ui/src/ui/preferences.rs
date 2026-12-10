@@ -11,6 +11,7 @@ pub enum WindowSetting {
     TextRaster,
     FrameRate,
     Vsync,
+    Zoom,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +20,64 @@ pub struct ApplyWindowError {
     setting: WindowSetting,
     #[source]
     source: aqua_protocol::window::WindowError,
+}
+
+pub const ZOOMS_ITS_OWN_CONTENT: &str = "zooms-its-own-content";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zoom {
+    percent: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomStep {
+    In,
+    Out,
+    Reset,
+}
+
+impl Zoom {
+    pub const ACTUAL: Self = Self { percent: 100 };
+
+    #[must_use]
+    pub fn from_percent(percent: u32) -> Self {
+        Self { percent }
+    }
+
+    #[must_use]
+    pub fn percent(self) -> u32 {
+        self.percent
+    }
+
+    #[must_use]
+    fn factor(self) -> f64 {
+        f64::from(self.percent) / 100.0
+    }
+
+    pub fn offered() -> impl Iterator<Item = Self> {
+        artisan_api::choice_values(artisan_api::ZOOM_KEY)
+            .iter()
+            .map(|percent| {
+                percent.map_or_else(
+                    || unreachable!("invariant: every offered scaling is a percent"),
+                    Self::from_percent,
+                )
+            })
+    }
+
+    #[must_use]
+    pub fn stepped(self, step: ZoomStep) -> Self {
+        match step {
+            ZoomStep::Reset => Self::ACTUAL,
+            ZoomStep::In => Self::offered()
+                .find(|zoom| zoom.percent > self.percent)
+                .unwrap_or(self),
+            ZoomStep::Out => Self::offered()
+                .filter(|zoom| zoom.percent < self.percent)
+                .last()
+                .unwrap_or(self),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +125,7 @@ pub struct Preferences {
     pub outline_text: bool,
     pub reduced_motion: Option<bool>,
     pub high_contrast: Option<bool>,
-    pub text_scale: Option<f32>,
+    pub zoom: Zoom,
     pub streaming: StreamingMode,
     pub lower_frame_rate: bool,
     pub vsync: bool,
@@ -89,14 +148,7 @@ impl Preferences {
             outline_text: chosen.outline_text.on(),
             reduced_motion: chosen.reduced_motion,
             high_contrast: chosen.high_contrast,
-            text_scale: chosen.text_percent.map(|percent| {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "the declared text sizes are small whole percents"
-                )]
-                let scale = percent as f32 / 100.0;
-                scale
-            }),
+            zoom: Zoom::from_percent(chosen.zoom_percent),
             streaming: match chosen.streaming {
                 editor_core::Streaming::Smooth => StreamingMode::Smooth,
                 editor_core::Streaming::Swift => StreamingMode::Swift,
@@ -127,8 +179,7 @@ impl Preferences {
 
     pub fn theme(&self) -> ArtisanTheme {
         let mut theme = *ArtisanTheme::for_mode_and_contrast(self.theme, self.contrast());
-        theme.typography = TypographyTokens::new(self.fonts)
-            .scaled(self.text_scale.unwrap_or(self.system.text_scale));
+        theme.typography = TypographyTokens::new(self.fonts).scaled(self.system.text_scale);
         theme.interaction.motion = self.motion();
         theme
     }
@@ -164,6 +215,8 @@ impl Preferences {
         ))
         .map_err(failed(WindowSetting::FrameRate))?;
         ctx.request_window(WindowRequest::SetVsync(window, self.vsync))
-            .map_err(failed(WindowSetting::Vsync))
+            .map_err(failed(WindowSetting::Vsync))?;
+        ctx.request_window(WindowRequest::SetZoom(window, self.zoom.factor()))
+            .map_err(failed(WindowSetting::Zoom))
     }
 }

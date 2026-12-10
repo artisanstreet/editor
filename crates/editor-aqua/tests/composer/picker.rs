@@ -240,11 +240,14 @@ fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
         outline_text: true,
         reduced_motion: None,
         high_contrast: None,
-        text_scale: Some(2.25),
+        zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,
         vsync: true,
-        system: SystemAccess::default(),
+        system: SystemAccess {
+            text_scale: 2.25,
+            ..SystemAccess::default()
+        },
     }
     .theme()
 }

@@ -1287,12 +1287,12 @@ fn settings_pages_expose_their_title_and_sections_as_headings() {
 }
 
 #[test]
-fn general_settings_choose_text_size_and_high_contrast_or_follow_the_system() {
+fn general_settings_choose_the_scaling_and_high_contrast_or_follow_the_system() {
     use editor_aqua::core::{Screen, SettingsPage};
     use editor_aqua::settings::{
         about::BuildInfo,
         controller::SettingsController,
-        view::{ViewAction, build, dispatch, text_size_menu},
+        view::{ViewAction, build, dispatch, zoom_menu},
     };
     use editor_aqua::ui::preferences::{Preferences, SystemAccess};
     use editor_aqua::ui::theme::Contrast;
@@ -1308,13 +1308,13 @@ fn general_settings_choose_text_size_and_high_contrast_or_follow_the_system() {
         text_scale: 1.25,
         ..SystemAccess::default()
     };
-    let mut choose = |size: &str, contrast_control: &str| {
+    let mut choose = |scaling: &str, contrast_control: &str| {
         let actions = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&actions);
         let emit: Rc<dyn Fn(ViewAction)> = Rc::new(move |action| sink.borrow_mut().push(action));
         let theme = Preferences::from_core(&core, system).theme();
-        let (menu, _) = text_size_menu(&settings, &core, &theme, Rc::clone(&emit)).into_parts();
-        click_text(&mut mounted(400.0, 600.0, menu), size);
+        let (menu, _) = zoom_menu(&settings, &core, &theme, Rc::clone(&emit)).into_parts();
+        click_text(&mut mounted(400.0, 600.0, menu), scaling);
         let page = build(
             &settings,
             &core,
@@ -1328,20 +1328,25 @@ fn general_settings_choose_text_size_and_high_contrast_or_follow_the_system() {
         for action in actions.take() {
             assert!(matches!(
                 action,
-                ViewAction::SetTextScale(_)
+                ViewAction::SetZoom(_)
                     | ViewAction::SetHighContrast(_)
-                    | ViewAction::TextSizeMenu(_)
+                    | ViewAction::ZoomMenu(_)
                     | ViewAction::ContrastMenu(_)
             ));
             dispatch(&mut settings, &mut core, action);
         }
-        Preferences::from_core(&core, system).theme()
+        let preferences = Preferences::from_core(&core, system);
+        (preferences.zoom.percent(), preferences.theme())
     };
-    let chosen = choose("Biggest", "settings-higher-contrast");
-    assert!((chosen.typography.scale - 1.5).abs() < f32::EPSILON);
+    let (zoom, chosen) = choose("110%", "settings-higher-contrast");
+    assert_eq!(zoom, 110);
+    assert!(
+        (chosen.typography.scale - 1.25).abs() < f32::EPSILON,
+        "scaling zooms the window, so the text keeps the system's text size"
+    );
     assert_eq!(chosen.colors.contrast, Contrast::Standard);
-    let followed = choose("Match system", "settings-contrast-follow-system");
-    assert!((followed.typography.scale - 1.25).abs() < f32::EPSILON);
+    let (zoom, followed) = choose("75%", "settings-contrast-follow-system");
+    assert_eq!(zoom, 75);
     assert_eq!(followed.colors.contrast, Contrast::High);
 }
 

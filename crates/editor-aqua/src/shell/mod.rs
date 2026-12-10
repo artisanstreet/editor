@@ -32,6 +32,7 @@ pub mod titlebar;
 pub(crate) mod view;
 pub mod wheel;
 pub mod workspace;
+pub mod zoom;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenUrlError {

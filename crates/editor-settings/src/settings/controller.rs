@@ -70,7 +70,7 @@ pub(crate) enum Menu {
     Font,
     Streaming,
     Retention,
-    TextSize,
+    Zoom,
     Contrast,
 }
 
@@ -94,7 +94,7 @@ pub struct SettingsController {
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
-    pub text_size_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
+    pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
     pub contrast_select: Rc<RefCell<editor_ui::select::SelectState<Option<bool>>>>,
     pub version_select: Rc<RefCell<editor_ui::select::SelectState<String>>>,
     pub(crate) gear: Option<Gear>,
@@ -137,7 +137,7 @@ impl Default for SettingsController {
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 std::time::Instant::now(),
             ))),
-            text_size_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
+            zoom_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 std::time::Instant::now(),
             ))),
             contrast_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(

@@ -78,7 +78,7 @@ pub struct EditorPreferences {
     pub show_all_models: Switch,
     pub reduced_motion: Option<bool>,
     pub high_contrast: Option<bool>,
-    pub text_percent: Option<u32>,
+    pub zoom_percent: u32,
     pub fonts: Fonts,
     pub streaming: Streaming,
     pub browser: Browser,
@@ -134,17 +134,16 @@ impl EditorPreferences {
             ),
             reduced_motion: system_switch("reduced_motion"),
             high_contrast: system_switch("high_contrast"),
-            text_percent: match declared("text_scale") {
-                Value::Null => None,
-                Value::Number(percent) => Some(
-                    percent
-                        .as_u64()
-                        .and_then(|percent| u32::try_from(percent).ok())
-                        .unwrap_or_else(|| accepted("text_scale")),
-                ),
-                Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
-                    accepted("text_scale")
-                }
+            zoom_percent: match declared(artisan_api::ZOOM_KEY) {
+                Value::Number(percent) => percent
+                    .as_u64()
+                    .and_then(|percent| u32::try_from(percent).ok())
+                    .unwrap_or_else(|| accepted(artisan_api::ZOOM_KEY)),
+                Value::Null
+                | Value::Bool(_)
+                | Value::String(_)
+                | Value::Array(_)
+                | Value::Object(_) => accepted(artisan_api::ZOOM_KEY),
             },
             fonts: match text("font_set").as_str() {
                 "spline" => Fonts::Spline,
