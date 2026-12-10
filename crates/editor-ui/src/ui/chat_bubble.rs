@@ -113,6 +113,12 @@ impl ChatBubbleSegment {
     }
 
     #[must_use]
+    pub fn lip(mut self, lip: Option<Element>) -> Self {
+        self.lip = lip;
+        self
+    }
+
+    #[must_use]
     pub fn arrival(mut self, arrival: Option<MessageArrival>) -> Self {
         self.arrival = arrival;
         self

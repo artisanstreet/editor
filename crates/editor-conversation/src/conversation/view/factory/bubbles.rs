@@ -107,6 +107,14 @@ pub(super) fn user_bubble(
     root.child(bubble.build()).build()
 }
 
+pub(crate) fn message_lip(
+    theme: &ArtisanTheme,
+    icon: editor_assets::AssetId,
+    label: &str,
+) -> aqua_ui::element::Element {
+    message_badge(theme, icon, theme.colors.text_muted, label)
+}
+
 fn message_badge(
     theme: &ArtisanTheme,
     icon: editor_assets::AssetId,
