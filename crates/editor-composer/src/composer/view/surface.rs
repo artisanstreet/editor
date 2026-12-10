@@ -1,7 +1,7 @@
 use super::{
     CardParts, ComposerAction, ComposerFailure, ComposerOwner, MODEL_BAR_GAP, MODEL_BAR_HEIGHT,
     MODEL_ITEM_GAP, MODEL_LIST_HEIGHT, ModelMenuFrame, PROMPT_NAME, composer_card, draft_error,
-    goal_label, model_item_height, model_menu, model_menu_items, model_trigger, primary,
+    goal_label, host_tab, model_item_height, model_menu, model_menu_items, model_trigger, primary,
     project_tab,
 };
 use aqua_ui::{
@@ -149,6 +149,7 @@ impl ComposerOwner {
         &self,
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
+        hosts: &[crate::composer::hosts::HostChoice],
         placeholder: &str,
         questionnaires: Option<Element>,
         attachments: Option<Element>,
@@ -179,12 +180,14 @@ impl ComposerOwner {
                 }
                 super::super::controller::ComposerTarget::Thread { .. } => None,
             };
+            let machine = host_tab(theme, &controller, hosts, Rc::clone(&self.dispatch));
             let tab = Some(
                 Container::new()
                     .height(editor_ui::tab_card::TAB_CARD_TAB_HEIGHT_PX)
                     .spaced(Space::S16)
                     .style(Style::new().align(AlignItems::CENTER))
                     .child(self.model(theme, &controller, host))
+                    .children(machine)
                     .children(project)
                     .build(),
             );

@@ -425,25 +425,34 @@ struct ProjectsHost {
     _forge: test_support::net::SilentListener,
 }
 
+fn connect_host(
+    core: &mut editor_core::Core,
+    id: &str,
+    name: &str,
+) -> (editor_core::HostId, test_support::net::SilentListener) {
+    use artisan_api::tls::{Identity, fingerprint};
+    use editor_core::{ForgeClient, HostConfig, HostId, HostKind};
+
+    let forge = test_support::net::SilentListener::bind();
+    let identity = Identity::generate(id).unwrap();
+    let config = HostConfig {
+        id: HostId(id.into()),
+        name: name.into(),
+        address: forge.address().to_string(),
+        fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()),
+        kind: HostKind::Local,
+    };
+    let client = ForgeClient::new(&config.address, &config.fingerprint, &identity).unwrap();
+    test_support::editor::core::connect_client(core, &config, client);
+    (config.id, forge)
+}
+
 impl ProjectsHost {
     fn with_projects(count: i64) -> Self {
-        use artisan_api::tls::{Identity, fingerprint};
-        use editor_core::{ForgeClient, HostConfig, HostId, HostKind};
-
         let directory = tempfile::tempdir().unwrap();
         let mut core = test_support::editor::core::test_core(directory.path());
-        let forge = test_support::net::SilentListener::bind();
-        let identity = Identity::generate("projects").unwrap();
-        let config = HostConfig {
-            id: HostId("projects".into()),
-            name: "Forge".into(),
-            address: forge.address().to_string(),
-            fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()),
-            kind: HostKind::Local,
-        };
-        let client = ForgeClient::new(&config.address, &config.fingerprint, &identity).unwrap();
-        test_support::editor::core::connect_client(&mut core, &config, client);
-        let host = core.host_mut(&config.id).unwrap();
+        let (id, forge) = connect_host(&mut core, "projects", "Forge");
+        let host = core.host_mut(&id).unwrap();
         for index in 0..count {
             let id = artisan_api::ProjectId(format!("project-{index}"));
             host.projects.insert(
@@ -461,7 +470,7 @@ impl ProjectsHost {
         Self {
             directory,
             core,
-            id: config.id,
+            id,
             _forge: forge,
         }
     }
@@ -870,4 +879,69 @@ fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
             "after scrolling down",
         );
     }
+}
+
+#[test]
+fn choosing_another_host_moves_the_new_thread_there() {
+    use crate::composer::{
+        controller::ComposerTarget,
+        hosts::host_choices,
+        persistence::DraftSessions,
+        picker::Menu,
+        spool::{DraftSpool, LocalDisk},
+    };
+    use editor_core::Screen;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let (wsl, _wsl_forge) = connect_host(&mut core, "wsl", "WSL");
+    let (mac, _mac_forge) = connect_host(&mut core, "mac", "Mac mini");
+    core.navigate(Screen::NewThread {
+        host: wsl.clone(),
+        project: None,
+    });
+    let mut sessions =
+        DraftSessions::with_spool(DraftSpool::new(directory.path(), LocalDisk::shared()));
+    let owner = super::ComposerOwner::new(
+        &core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: wsl.clone(),
+            project: None,
+        },
+        Rc::new(|_| {}),
+    );
+    owner.dispatch_with_change(&mut core, ComposerAction::ToggleHost, None);
+    assert_eq!(
+        owner.controller.borrow().picker.menu,
+        Some(Menu::Host),
+        "the host chip opens the host menu"
+    );
+    let choices = host_choices(&core);
+    let mut mounted = Mounted::new(|dispatch| {
+        super::host_menu(
+            &ArtisanTheme::resolved(),
+            &choices,
+            &wsl,
+            aqua_core::Size::new(420.0, 600.0),
+            &dispatch,
+        )
+    });
+    let said = mounted.said();
+    assert!(
+        said.iter().any(|text| text == "WSL") && said.iter().any(|text| text == "Mac mini"),
+        "the host menu lists every paired host, it says {said:?}"
+    );
+    for action in mounted.press(&format!("composer-host-{mac}")) {
+        owner.dispatch_with_change(&mut core, action, None);
+    }
+    assert_eq!(
+        core.workspace_screen(),
+        &Screen::NewThread {
+            host: mac,
+            project: None,
+        },
+        "the new thread is now composed on the chosen host"
+    );
+    assert_eq!(owner.controller.borrow().picker.menu, None);
 }

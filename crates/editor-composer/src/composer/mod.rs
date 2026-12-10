@@ -5,6 +5,7 @@ pub mod draft_session;
 pub mod encode;
 pub mod engine_light;
 pub mod goal_strip;
+pub mod hosts;
 pub mod mentions;
 pub mod model_line;
 pub mod model_list;

@@ -139,6 +139,7 @@ fn measured_composer(
         None => owner.surface(
             theme,
             host,
+            &crate::composer::hosts::host_choices(core),
             placeholder,
             parts.questionnaires,
             parts.attachments,

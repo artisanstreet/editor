@@ -15,6 +15,7 @@ use editor_ui::{
 };
 mod answers;
 mod dispatch;
+mod host;
 mod mentions;
 mod model_menu;
 mod motion;
@@ -23,6 +24,8 @@ mod project;
 mod questionnaire;
 mod surface;
 mod switch_dialog;
+pub use self::host::host_menu;
+use self::host::host_tab;
 pub(crate) use self::model_menu::model_menu;
 use self::model_menu::{
     MODEL_BAR_GAP, MODEL_BAR_HEIGHT, MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, MODEL_ITEM_GAP,
@@ -39,6 +42,8 @@ const MENTION_ROWS_SHOWN: f32 = 9.5;
 const PROJECT_MENU_WIDTH: f32 = 320.0;
 const PROJECT_TAB_WIDTH: f32 = 240.0;
 const PROJECT_ROWS_SHOWN: usize = 8;
+const HOST_MENU_WIDTH: f32 = 280.0;
+const HOST_TAB_WIDTH: f32 = 200.0;
 const MENU_VIEWPORT_MARGIN: f32 = 32.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +67,7 @@ pub enum ComposerAction {
     Continue,
     ToggleModel,
     ToggleProject,
+    ToggleHost,
     JumpEngine(artisan_api::EngineId),
     OpenEngineSettings(artisan_api::EngineId),
     ToggleModelGroup {
@@ -91,6 +97,7 @@ pub enum ComposerAction {
     },
     ChooseProject(artisan_api::ProjectId),
     NewProject,
+    ChooseHost(editor_core::HostId),
     SelectMention(usize),
     HoverMention(usize, bool),
     RemoveImage(u64),
@@ -642,6 +649,7 @@ pub struct ComposerOwner {
     model_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     mention_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     project_popup: Option<editor_ui::popover::AnimatedPickerHost>,
+    host_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     engine_light: std::cell::RefCell<super::engine_light::EngineLight>,
     engine_light_image: std::cell::RefCell<super::engine_light::EngineLightImage>,
     tab_geometry: Rc<std::cell::RefCell<editor_ui::tab_card::GeometryCache>>,
@@ -924,6 +932,7 @@ impl ComposerOwner {
             model_popup: None,
             mention_popup: None,
             project_popup: None,
+            host_popup: None,
             engine_light: std::cell::RefCell::new(super::engine_light::EngineLight::default()),
             engine_light_image: std::cell::RefCell::new(
                 super::engine_light::EngineLightImage::default(),
@@ -1151,12 +1160,13 @@ const PROJECT_EDGE_BOTTOM: &str = "composer-project-edge-bottom";
 pub enum PopupKind {
     Model,
     Project,
+    Host,
     Mentions,
 }
 impl PopupKind {
     const fn gap(self) -> f32 {
         match self {
-            Self::Project | Self::Model | Self::Mentions => Space::S8.px(),
+            Self::Project | Self::Host | Self::Model | Self::Mentions => Space::S8.px(),
         }
     }
 }

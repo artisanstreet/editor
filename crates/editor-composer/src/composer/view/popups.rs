@@ -138,6 +138,9 @@ impl ComposerOwner {
         if let Some(popup) = self.project_popup.take() {
             popup.dispose(app);
         }
+        if let Some(popup) = self.host_popup.take() {
+            popup.dispose(app);
+        }
         self.dispose_switch_dialog(app);
     }
 
@@ -181,7 +184,9 @@ impl ComposerOwner {
             move |_| {
                 action(match kind {
                     PopupKind::Mentions => ComposerAction::DismissMentions,
-                    PopupKind::Model | PopupKind::Project => ComposerAction::ClosePicker,
+                    PopupKind::Model | PopupKind::Project | PopupKind::Host => {
+                        ComposerAction::ClosePicker
+                    }
                 });
             },
         )?;
@@ -189,6 +194,7 @@ impl ComposerOwner {
             PopupKind::Model => &mut self.model_popup,
             PopupKind::Mentions => &mut self.mention_popup,
             PopupKind::Project => &mut self.project_popup,
+            PopupKind::Host => &mut self.host_popup,
         };
         if let Some(old) = slot.replace(popup) {
             old.dispose(app);
@@ -207,6 +213,7 @@ impl ComposerOwner {
                 .project_popup
                 .as_ref()
                 .and_then(|popup| popup.root(app)),
+            PopupKind::Host => self.host_popup.as_ref().and_then(|popup| popup.root(app)),
         }
     }
 
@@ -252,6 +259,16 @@ impl ComposerOwner {
                     }
                     popup.refresh_content(app, content)
                 }),
+            PopupKind::Host => self
+                .host_popup
+                .as_mut()
+                .filter(|popup| popup.is_open(app))
+                .map_or(Ok(()), |popup| {
+                    if popup.is_closing() {
+                        popup.begin_open(app, now)?;
+                    }
+                    popup.refresh_content(app, content)
+                }),
         }
     }
 
@@ -277,6 +294,11 @@ impl ComposerOwner {
                     popup.begin_close(app, now)?;
                 }
             }
+            PopupKind::Host => {
+                if let Some(popup) = &mut self.host_popup {
+                    popup.begin_close(app, now)?;
+                }
+            }
         }
         Ok(())
     }
@@ -290,6 +312,7 @@ impl ComposerOwner {
             &mut self.model_popup,
             &mut self.mention_popup,
             &mut self.project_popup,
+            &mut self.host_popup,
         ] {
             if let Some(popup) = popup
                 && popup.is_open(app)
@@ -309,6 +332,7 @@ impl ComposerOwner {
             (&mut self.model_popup, ComposerAction::ClosePicker),
             (&mut self.mention_popup, ComposerAction::DismissMentions),
             (&mut self.project_popup, ComposerAction::ClosePicker),
+            (&mut self.host_popup, ComposerAction::ClosePicker),
         ] {
             if let Some(popup) = popup
                 && popup.is_open(app)
