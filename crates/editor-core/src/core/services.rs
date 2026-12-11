@@ -107,6 +107,7 @@ pub struct RelayDialRequest {
     pub(crate) forge_ed25519_b64u: String,
     pub(crate) ticket: String,
     pub(crate) cnf_secret: [u8; 32],
+    pub(crate) endpoints: Vec<artisan_account::endpoint::Endpoint>,
 }
 
 impl RelayDialRequest {
@@ -183,6 +184,7 @@ pub(crate) async fn open_relay(
         forge_ed25519_b64u: machine.public_key.x,
         ticket: ticket.ticket,
         cnf_secret: *keypair.secret(),
+        endpoints: machine.endpoints,
     };
     let dialed = match route {
         RelayRoute::Dial(relay) => relay.dial(request, core, session).await,

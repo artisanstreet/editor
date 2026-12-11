@@ -982,3 +982,72 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
         .unwrap()
         .expect("the direct listener stops cleanly");
 }
+
+#[tokio::test]
+async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live = listener.local_addr().unwrap();
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let serving = tokio::spawn(serve_direct(
+        listener,
+        Peer {
+            machine_secret: FORGE_SECRET,
+            account: ACCOUNT.into(),
+            machine: MACHINE.into(),
+            core: crate::core::CoreClient::new(core.url()).unwrap(),
+            app: test_app(),
+        },
+        shutdown.clone(),
+    ));
+    let endpoint = |kind, address: std::net::SocketAddr| artisan_account::endpoint::Endpoint {
+        kind,
+        address: address.ip(),
+        port: address.port(),
+    };
+    let attempts = artisan_account::connector::ladder(
+        &[
+            endpoint(artisan_account::endpoint::EndpointKind::Lan, dead),
+            endpoint(artisan_account::endpoint::EndpointKind::Overlay, live),
+        ],
+        Some("ws://127.0.0.1:9"),
+    );
+    let forge_key = b64u(&public_key(&FORGE_SECRET));
+    let (carrier, client) = tokio::time::timeout(
+        WAIT,
+        artisan_account::connector::race(attempts, |carrier| {
+            artisan_account::relay_client::RelayClient::connect(
+                carrier,
+                ACCOUNT,
+                MACHINE,
+                "rtk_unused_on_direct",
+                &ADMITTED_CLIENT,
+                &forge_key,
+                artisan_account::CoreSessionClient::new(core.url()).unwrap(),
+                artisan_account::SessionToken::new("session".into()),
+            )
+        }),
+    )
+    .await
+    .expect("a path answers in time")
+    .expect("the live direct address answers");
+    assert_eq!(
+        carrier,
+        artisan_account::relay_client::Carrier::Direct { address: live }
+    );
+    client
+        .raw_bytes("GET", "/engines", None, 1 << 20)
+        .await
+        .expect("Forge answers over the direct carrier");
+    client.close_all();
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
+}

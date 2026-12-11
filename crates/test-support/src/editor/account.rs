@@ -247,6 +247,7 @@ pub(crate) fn machine(id: &str, label: &str) -> MachineEntry {
         created_at: "2026-01-01T00:00:00.000Z".to_owned(),
         revoked_at: None,
         last_seen_at: None,
+        endpoints: Vec::new(),
     }
 }
 
@@ -335,7 +336,10 @@ impl DialRelay for StubRelay {
         {
             *refused -= 1;
             return Box::pin(std::future::ready(Err(RelayClientError::Connect(
-                artisan_account::relay_client::ConnectRelayError::ForgeKeyLength { bytes: 0 },
+                artisan_account::connector::Unreached {
+                    machine: request.machine_id().to_owned(),
+                    failures: Vec::new(),
+                },
             ))));
         }
         let client = sessions

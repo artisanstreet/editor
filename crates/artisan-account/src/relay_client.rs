@@ -281,6 +281,15 @@ pub enum Carrier {
     Direct { address: std::net::SocketAddr },
 }
 
+impl std::fmt::Display for Carrier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Relay { .. } => f.write_str("through the Relay"),
+            Self::Direct { address } => write!(f, "directly at {address}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RelayClient {
     route: Arc<Route>,
