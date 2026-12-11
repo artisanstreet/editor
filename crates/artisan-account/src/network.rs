@@ -110,6 +110,8 @@ pub struct MachineEntry {
     pub revoked_at: Option<String>,
     #[serde(default)]
     pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub endpoints: Vec<crate::endpoint::Endpoint>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

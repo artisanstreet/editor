@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod connector;
 mod enrollment;
 pub mod endpoint;
 mod frames;

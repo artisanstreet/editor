@@ -169,8 +169,11 @@ pub enum ExportContentError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelayClientError {
-    #[error("connect to the Relay")]
-    Connect(#[source] artisan_account::relay_client::ConnectRelayError),
+    #[error("connect to the Forge")]
+    Connect(
+        #[source]
+        artisan_account::connector::Unreached<artisan_account::relay_client::ConnectRelayError>,
+    ),
     #[error("read the Forge's protocol through the Relay")]
     State(#[source] artisan_account::relay_client::RelayCallError),
     #[error("decode the Forge's initial state through the Relay")]

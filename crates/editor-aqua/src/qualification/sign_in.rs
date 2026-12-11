@@ -250,6 +250,7 @@ fn save_signed_in_account(
                 created_at: "2026-01-01T00:00:00.000Z".to_owned(),
                 revoked_at: None,
                 last_seen_at: None,
+                endpoints: Vec::new(),
             })
             .collect(),
         latest_config_version: None,

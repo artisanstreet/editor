@@ -1182,20 +1182,28 @@ impl ForgeClient {
         struct Probe {
             protocol: Option<u64>,
         }
-        let relay = artisan_account::relay_client::RelayClient::connect(
-            artisan_account::relay_client::Carrier::Relay {
-                base_url: ctx.relay_base_url.clone(),
-            },
-            &request.account_id,
-            &request.machine_id,
-            &request.ticket,
-            &request.cnf_secret,
-            &request.forge_ed25519_b64u,
-            ctx.core.clone(),
-            ctx.session.clone(),
-        )
+        let attempts =
+            artisan_account::connector::ladder(&request.endpoints, Some(&ctx.relay_base_url));
+        let (carrier, relay) = artisan_account::connector::race(attempts, |carrier| {
+            artisan_account::relay_client::RelayClient::connect(
+                carrier,
+                &request.account_id,
+                &request.machine_id,
+                &request.ticket,
+                &request.cnf_secret,
+                &request.forge_ed25519_b64u,
+                ctx.core.clone(),
+                ctx.session.clone(),
+            )
+        })
         .await
-        .map_err(RelayClientError::Connect)?;
+        .map_err(|failures| {
+            RelayClientError::Connect(artisan_account::connector::Unreached {
+                machine: request.machine_id.clone(),
+                failures,
+            })
+        })?;
+        tracing::info!(machine = %request.machine_id, %carrier, "connected to the Forge");
         let bytes = relay
             .raw_bytes("GET", "/state?compact=true", None, BodyLimit::ANSWER.0)
             .await
