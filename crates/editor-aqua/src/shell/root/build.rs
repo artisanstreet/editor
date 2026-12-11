@@ -50,6 +50,7 @@ impl RootViews {
             return Ok(entry);
         }
         let app_media = Self::app_media(shell, window);
+        self.imprint_scale = crate::measure::narrow(window.scale_factor);
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let now = shell.core.clock().now();
         let phase = self.lost.advance(&shell.core, now, reduced);
@@ -450,6 +451,7 @@ impl RootViews {
                         motion: Rc::clone(&self.sidebar_views.seam),
                         clock: shell.core.clock().clone(),
                     },
+                    self.imprint.image().as_ref(),
                     reduced,
                 )
             }
@@ -532,6 +534,7 @@ impl RootViews {
     ) {
         self.sync_account_menu(shell, ui, ctx, window);
         self.sync_sign_in(shell, ui, ctx, window);
+        self.sync_imprint(shell, ui, ctx, window);
         if self.sidebar_views.sidebar.take_search_focus() {
             ui.focus_key(crate::frame::search::QUERY);
         }
