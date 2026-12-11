@@ -47,6 +47,7 @@ pub enum Gear {
     Skill(String),
     Browser(artisan_api::BrowserId),
     Account(EngineId),
+    PooledAccount(EngineId, artisan_api::AccountId),
     AddAccount(EngineId),
 }
 
@@ -59,6 +60,9 @@ impl Gear {
             Self::Skill(id) => format!("settings-gear-skill-{id}"),
             Self::Browser(id) => format!("settings-gear-browser-{id}"),
             Self::Account(engine) => format!("settings-gear-account-{engine}"),
+            Self::PooledAccount(engine, account) => {
+                format!("settings-gear-account-{engine}-{account}")
+            }
             Self::AddAccount(engine) => format!("settings-add-account-{engine}"),
         }
     }
@@ -745,7 +749,9 @@ impl SettingsController {
             return;
         }
         let request = match action {
-            EngineCommand::CancelLogin {} => self.engines.begin_cancel(engine),
+            EngineCommand::CancelLogin {} | EngineCommand::CancelAccountLogin { .. } => {
+                self.engines.begin_cancel(engine)
+            }
             EngineCommand::Install {}
             | EngineCommand::Update {}
             | EngineCommand::Rollback {}
@@ -755,7 +761,10 @@ impl SettingsController {
             | EngineCommand::LoginCode { .. }
             | EngineCommand::Logout {}
             | EngineCommand::Refresh {}
-            | EngineCommand::Versions {} => self.engines.begin(engine),
+            | EngineCommand::Versions {}
+            | EngineCommand::AddAccount {}
+            | EngineCommand::AccountLoginCode { .. }
+            | EngineCommand::RemoveAccount { .. } => self.engines.begin(engine),
         };
         let Some(request) = request else {
             return;
@@ -959,9 +968,15 @@ fn engine_verb(action: &EngineCommand) -> &'static str {
         EngineCommand::Use { .. } => "switch the version of",
         EngineCommand::Versions {} => "list the published versions of",
         EngineCommand::Login {} | EngineCommand::LoginApiKey { .. } => "start signing in to",
-        EngineCommand::LoginCode { .. } => "finish signing in to",
-        EngineCommand::CancelLogin {} => "cancel signing in to",
+        EngineCommand::AddAccount {} => "add an account to",
+        EngineCommand::LoginCode { .. } | EngineCommand::AccountLoginCode { .. } => {
+            "finish signing in to"
+        }
+        EngineCommand::CancelLogin {} | EngineCommand::CancelAccountLogin { .. } => {
+            "cancel signing in to"
+        }
         EngineCommand::Logout {} => "sign out of",
+        EngineCommand::RemoveAccount { .. } => "remove an account from",
         EngineCommand::Refresh {} => "refresh",
     }
 }

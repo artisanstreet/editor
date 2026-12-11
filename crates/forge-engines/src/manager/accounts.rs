@@ -28,6 +28,7 @@ impl Engines {
             tracing::info!(%engine, error = diagnostics::chain(&error), "couldn't list models");
         }
         self.refresh_usage(engine, true).await;
+        self.refresh_pooled(engine).await;
     }
 
     async fn keep_usage_fresh(&self) {
@@ -66,6 +67,7 @@ impl Engines {
             let next = reading
                 .iter()
                 .map(|engine| self.inner.usage.due_at(*engine))
+                .chain(self.pooled_usage_due_at())
                 .min();
             tokio::select! {
                 () = until(next) => {}
@@ -82,6 +84,7 @@ impl Engines {
                     self.refresh_usage(engine, false).await;
                 }
             }
+            self.refresh_due_pooled_usage(now).await;
         }
     }
 

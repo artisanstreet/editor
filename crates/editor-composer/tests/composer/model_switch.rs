@@ -32,6 +32,7 @@ fn antigravity() -> EngineStatus {
         versions: std::sync::Arc::from([]),
         partial_models: false,
         partial_commands: false,
+        accounts: Vec::new(),
     }
 }
 

@@ -11,8 +11,10 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 mod accounts;
+mod pooled;
 
 pub use accounts::NotInstalled;
+pub use pooled::{AddAccountError, PooledLoginCodeError, RemoveAccountError, UnknownAccount};
 
 #[derive(Debug, Clone)]
 pub struct Engines {
@@ -61,6 +63,7 @@ struct Slot {
     models: Mutex<ModelCache>,
     sign_in: Arc<crate::SignIn>,
     sign_in_follower: Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
+    pooled: Mutex<Vec<Arc<pooled::Pooled>>>,
     model_reading: tokio::sync::Mutex<()>,
     versions: Mutex<Arc<[PublishedVersion]>>,
     commands: Mutex<Arc<[SlashCommand]>>,
@@ -298,6 +301,7 @@ impl Engines {
                 models: Mutex::new(ModelCache::default()),
                 sign_in: crate::SignIn::new(engine, layout.home(engine)),
                 sign_in_follower: Mutex::new(None),
+                pooled: Mutex::new(pooled::load(&layout, engine)),
                 model_reading: tokio::sync::Mutex::new(()),
                 versions: Mutex::new(Arc::from([])),
                 commands: Mutex::new(Arc::from([])),
@@ -349,6 +353,7 @@ impl Engines {
             versions: self.published(engine),
             partial_models: false,
             partial_commands: false,
+            accounts: self.pooled_statuses(engine),
         }
     }
 
