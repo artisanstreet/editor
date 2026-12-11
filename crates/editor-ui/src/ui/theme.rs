@@ -826,7 +826,7 @@ impl FontSet {
     const fn sans(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans",
-            Self::System if cfg!(target_os = "windows") => "Segoe UI",
+            Self::System if cfg!(target_os = "windows") => "Segoe UI Variable",
             Self::System => ".SystemUIFont",
         }
     }
