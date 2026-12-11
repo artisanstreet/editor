@@ -298,7 +298,7 @@ impl ThreadView {
     pub(crate) fn sync_local<'a>(
         &mut self,
         pending: impl Iterator<Item = &'a Arc<Item>>,
-        shown_at: Option<std::time::Instant>,
+        shown_at: Option<web_time::Instant>,
     ) {
         let local: BTreeMap<Seq, Arc<Item>> = pending
             .filter(|item| item.thread_id == self.thread && !self.positions.contains_key(&item.id))

@@ -135,7 +135,7 @@ impl BrowserSocket {
                                 ServerFrame::Presence { .. } => continue,
                                 ServerFrame::Error { code, message } => return Err(SocketError::Refused { code, message }),
                                 ServerFrame::Challenge { nonce } => Inbound::Challenge { nonce },
-                                ServerFrame::Ready { .. } => Inbound::Ready,
+                                ServerFrame::Ready { hop, .. } => Inbound::Ready { hop },
                             },
                             Some(Incoming::Binary(bytes)) => Inbound::Frame(Frame::decode(&bytes).map_err(SocketError::Frame)?),
                             Some(Incoming::Open) => continue,
