@@ -828,7 +828,7 @@ impl FontSet {
         match self {
             Self::Spline => "Spline Sans",
             Self::System if cfg!(target_arch = "wasm32") => "Spline Sans",
-            Self::System if cfg!(target_os = "windows") => "Segoe UI",
+            Self::System if cfg!(target_os = "windows") => "Segoe UI Variable",
             Self::System => ".SystemUIFont",
         }
     }
