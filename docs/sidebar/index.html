@@ -102,15 +102,37 @@
   .flyout[hidden], [hidden], body:not(:has(#future:checked)) .future { display: none }
   .sidebar { height: clamp(660px, 80vh, 820px); position: relative }
   .stage { background: oklch(18% 0 0); border-radius: 15px }
-  .rail .sidebar { width: 48px; padding-inline: 0; border-radius: 15px 0 0 15px }
+  .rail .sidebar { width: 60px; padding-inline: 0; border-radius: 15px }
   .rail .mark { font-size: 23px; margin: 18px auto }
   .rail footer { justify-content: center }
   .actions { margin-top: 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line) }
-  .actions .row { font-size: 15px; gap: 12px }
-  .rail .actions { border: none }
+  .actions > .row { font-size: 15px; gap: 12px }
+  .rail .actions {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    border: none;
+  }
+  .rail .actions > .row {
+    width: 44px;
+    min-height: 44px;
+    border-radius: 50%;
+    background: oklch(18% 0 0);
+  }
+  .rail .trigger { position: relative; z-index: 1 }
+  .rail .trigger:hover { background: oklch(27% .015 285) }
+  .rail .trigger[aria-expanded=true] {
+    background: linear-gradient(oklch(85% .11 295), oklch(65% .21 286));
+    color: oklch(16% .045 285);
+    box-shadow:
+      inset 0 1px 2px oklch(95% .04 290),
+      inset 0 -2px 4px oklch(80% .13 290),
+      0 5px 20px oklch(57% .24 286 / .42);
+  }
   .rail .row { justify-content: center; min-height: 48px }
   .rail .icon, .rail .dial { width: 24px; height: 24px }
-  .rail .name, .rail .actions .search, .wide .trigger { display: none }
+  .rail .name, .wide .trigger { display: none }
   .pen { color: var(--blue) }
   .project { margin-top: 10px; color: var(--muted) }
   .results { min-height: 0; overflow: auto }
@@ -129,30 +151,73 @@
   button { cursor: pointer; border-radius: 6px }
   button:hover, button:focus-visible, button.active { background: oklch(29% .012 260) }
   button:focus-visible { outline: 1px solid var(--blue); outline-offset: -1px }
-  .trigger[aria-expanded=true], .search:focus-within .glass { color: var(--blue) }
+  .search:focus-within .glass { color: var(--blue) }
   .search { cursor: text; min-height: 38px }
   .search .glass { flex-shrink: 0 }
   .search input { outline: none; caret-color: var(--blue) }
   .search input::placeholder { color: inherit; opacity: 1 }
   .search input:focus::placeholder { color: var(--muted) }
+  .rail { container-type: inline-size }
   .flyout {
+    --surface: oklch(24% .003 280);
     position: absolute;
-    top: 134px;
+    top: -4px;
     left: 56px;
-    width: min(336px, var(--available));
+    width: min(336px, 100cqi - 64px);
     display: flex;
     flex-direction: column;
-    max-height: calc(100% - 144px);
-    background: oklch(22% .003 260);
-    border: 1px solid oklch(32% .004 260);
-    border-radius: 12px;
-    padding: 0 12px 8px;
-    box-shadow: 0 12px 32px oklch(0% 0 0 / .26);
+    max-height: 470px;
+    background: var(--surface);
+    border-radius: 0 26px 26px 26px;
+    box-shadow: inset 0 1px oklch(36% .003 280);
+    filter: drop-shadow(0 12px 18px oklch(0% 0 0 / .32));
+    padding: 0 5px 8px;
   }
-  .rail { container-type: inline-size; --available: calc(100cqi - 64px) }
-  .flyout .search { justify-content: start; border-bottom: 1px solid var(--line); font-size: 15px }
-  .flyout .glass { height: 18px; width: 18px }
-  .flyout .project { justify-content: start; min-height: 34px; margin-top: 4px }
+  .flyout::before, .flyout::after {
+    content: "";
+    position: absolute;
+    right: 100%;
+  }
+  .flyout::before {
+    top: 0;
+    width: 52px;
+    height: 52px;
+    border-radius: 50% 0 0 50%;
+    background: var(--surface);
+    box-shadow: inherit;
+  }
+  .flyout::after {
+    top: 52px;
+    width: 26px;
+    height: 26px;
+    background: radial-gradient(circle at bottom left, transparent 25px, var(--surface) 26px);
+    pointer-events: none;
+  }
+  .flyout .search {
+    min-height: 52px;
+    padding-inline: 16px;
+    font-size: 16px;
+  }
+  .flyout .glass, .flyout li button::after { display: none }
+  .flyout input { caret-color: oklch(82% .1 292) }
+  .flyout .project { justify-content: start; min-height: 32px; margin: 0; padding-inline: 14px }
+  .flyout ul { margin: 0; padding: 0; border: none }
+  .flyout li button {
+    min-height: 44px;
+    border-radius: 22px;
+    padding: 9px 16px;
+    gap: 12px;
+  }
+  .flyout li button::before {
+    content: "";
+    flex: 0 0 16px;
+    height: 16px;
+    background: oklch(72% .003 280);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round' d='M5 3h10q3 0 3 3v6q0 3-3 3H9l-5 3v-3q-2 0-2-3V6q0-3 3-3Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  .flyout li button:is(:hover, :focus-visible, .active) { background: oklch(30% .003 280) }
+  .flyout li button:is(:hover, :focus-visible, .active)::before { background: oklch(81% .115 292) }
+  .flyout ul:has(button:hover) button.active:not(:hover) { background: none }
   .empty { margin: 16px 8px; color: var(--muted) }
   .selection { color: var(--ink); margin: 10px 0; overflow-wrap: anywhere }
   @media (max-width: 755px) {
@@ -243,6 +308,7 @@
       filter()
     }
     if (collapsed) {
+      trigger.parentElement.append(panel)
       panel.append(input.parentElement, results)
       trigger.onclick = () => {
         if (!panel.hidden) return close()
