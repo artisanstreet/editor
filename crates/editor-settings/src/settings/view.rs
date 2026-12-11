@@ -105,6 +105,8 @@ pub enum ViewAction {
     SetZoom(u32),
     StreamingMenu(bool),
     SetStreaming(&'static str),
+    ArtworkMenu(bool),
+    SetArtwork(editor_core::DisplayedArtwork),
     SetFrameRate(bool),
     SetVsync(bool),
     SetNotifications(bool),
@@ -314,6 +316,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::FontMenu(open) => controller.reported_menus.report(Menu::Font, open),
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
+        ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
         ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
         ViewAction::ContrastMenu(open) => controller.reported_menus.report(Menu::Contrast, open),
         ViewAction::SetFont(font) => controller.set_editor_setting(core, "font_set", font.into()),
@@ -351,6 +354,9 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::SetStreaming(mode) => {
             controller.set_editor_setting(core, "streaming_mode", mode.into());
+        }
+        ViewAction::SetArtwork(artwork) => {
+            controller.set_editor_setting(core, "displayed_artwork", artwork.key().into());
         }
         ViewAction::SetFrameRate(enabled) => {
             controller.set_editor_setting(core, "lower_refresh_rate", enabled.into());
@@ -1885,6 +1891,69 @@ fn streaming_row(
     ui::row(theme, "Text streaming", "", Some(ui::fixed(select)))
 }
 
+pub type ArtworkPictures<'a> = &'a dyn Fn(editor_core::Artwork) -> Option<aqua_core::ImageRef>;
+
+fn artwork_entries(
+    pictures: ArtworkPictures<'_>,
+) -> Vec<SelectEntry<editor_core::DisplayedArtwork>> {
+    std::iter::once(SelectEntry::item(
+        editor_core::DisplayedArtwork::None,
+        "None",
+    ))
+    .chain(editor_core::Artwork::ALL.into_iter().map(|artwork| {
+        let entry = SelectEntry::item(
+            editor_core::DisplayedArtwork::Shown(artwork),
+            artwork.title(),
+        );
+        match pictures(artwork) {
+            Some(picture) => entry.with_picture(picture),
+            None => entry,
+        }
+    }))
+    .collect()
+}
+
+pub fn artwork_menu(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+    pictures: ArtworkPictures<'_>,
+) -> SelectMenu<editor_core::DisplayedArtwork> {
+    let change = Rc::clone(&emit);
+    SelectMenu::new(
+        *theme,
+        Some(core.settings().preferences().displayed_artwork),
+        artwork_entries(pictures),
+        Rc::clone(&controller.artwork_select),
+        ui::CONTROL_WIDTH,
+    )
+    .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
+    .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
+}
+
+fn artwork_row(
+    controller: &SettingsController,
+    theme: &ArtisanTheme,
+    core: &Core,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let change = Rc::clone(&emit);
+    let chosen = core.settings().preferences().displayed_artwork;
+    let select = Select::new(
+        "settings-displayed-artwork",
+        *theme,
+        Some(chosen),
+        artwork_entries(&|_| None),
+        Rc::clone(&controller.artwork_select),
+    )
+    .label("Displayed artwork")
+    .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
+    .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
+    .build();
+    ui::row(theme, "Displayed artwork", "", Some(ui::fixed(select)))
+}
+
 fn interface(
     controller: &SettingsController,
     theme: &ArtisanTheme,
@@ -1905,7 +1974,7 @@ fn interface_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 3] {
+) -> [(&'static str, Element); 4] {
     let preferences = core.settings().preferences();
     let notify = Rc::clone(&emit);
     let notifications = Switch::new(
@@ -1930,7 +1999,11 @@ fn interface_rows(
     [
         (
             "text streaming smooth swift",
-            streaming_row(controller, theme, core, emit),
+            streaming_row(controller, theme, core, Rc::clone(&emit)),
+        ),
+        (
+            "displayed artwork painting photograph picture engraving background",
+            artwork_row(controller, theme, core, emit),
         ),
         (
             "system notifications notify alerts",
