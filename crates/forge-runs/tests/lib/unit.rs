@@ -6021,10 +6021,11 @@ esac
 async fn a_turn_the_usage_limit_stopped_continues_at_once_on_another_pooled_account() {
     let asked = Asked::default();
     let homes: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let resets_at = artisan_api::now() + 3_600_000;
     let limited = Outcome::retryable(
         "You've hit your limit",
         forge_engines::Retry::UsageLimit {
-            resets_at: Some(artisan_api::now() + 3_600_000),
+            resets_at: Some(resets_at),
         },
     );
     let scripted = failing_then_done(&asked, vec![limited]);
@@ -6056,17 +6057,37 @@ async fn a_turn_the_usage_limit_stopped_continues_at_once_on_another_pooled_acco
         .send_message(&fixture.thread_id, message("refactor the parser"))
         .await
         .unwrap();
-    fixture.latest_run_once(RunStatus::Failed).await;
-    let parked = fixture.thread().await.parked_until.expect("parked");
-    fixture.skip_to(parked);
-    let continued = fixture.latest_run_once(RunStatus::Done).await;
+    let continued = test_support::wait::while_progressing(
+        "the stopped turn to continue on the pooled account",
+        test_support::wait::LIVENESS,
+        || fixture.hub.store().head(),
+        || async {
+            if let Some(due) = fixture.thread().await.parked_until {
+                fixture.skip_to(due);
+            }
+            fixture
+                .hub
+                .store()
+                .latest_run(&fixture.thread_id)
+                .await
+                .unwrap()
+                .filter(|run| run.status() == RunStatus::Done)
+        },
+    )
+    .await;
 
     let pooled = artisan_api::Seat::Pooled {
         account: added.clone(),
     };
     assert_eq!(continued.seat, pooled);
+    let runs = fixture.runs().await;
+    assert_eq!(
+        runs[0].status(),
+        RunStatus::Failed,
+        "the usage limit stopped the first run"
+    );
     assert!(
-        parked < artisan_api::now() + 60_000,
+        fixture.hub.store().now() < resets_at,
         "another account takes the turn without waiting for the reset"
     );
     let homes = homes.lock().unwrap().clone();
