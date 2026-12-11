@@ -100,6 +100,7 @@ jobs:
       - name: Repository rules
         run: python3 src/rules.py
       - name: Present a WSL interop registration to the dev launcher
+        if: runner.environment != 'self-hosted'
         shell: bash
         run: |
           mountpoint -q /proc/sys/fs/binfmt_misc || sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
