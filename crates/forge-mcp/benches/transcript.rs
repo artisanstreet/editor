@@ -68,7 +68,11 @@ static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
             .expect("bench: item")
             .id;
         let hub = Hub::new(store, Engines::new(dir.path()), dir.path().to_path_buf());
-        (ArtisanMcp::new(hub), thread, item)
+        (
+            ArtisanMcp::new(hub, forge_mcp::machines::Machines::Unenrolled),
+            thread,
+            item,
+        )
     });
     Fixture {
         _dir: dir,

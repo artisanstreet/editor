@@ -360,6 +360,7 @@ fn peer_message_in(run: &str, position: u64) -> Item {
                 thread: ThreadId("peer-thread".into()),
                 engine: EngineId::Claude,
                 title: Some("Peer".into()),
+                machine: None,
             }),
         },
         ..reply_in(run, position)

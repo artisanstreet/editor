@@ -43,12 +43,15 @@ pub enum CallToolError {
         #[source]
         source: serde_json::Error,
     },
+    #[error(transparent)]
+    Machines(#[from] crate::machines::MachinesError),
 }
 
 impl CallToolError {
     pub(crate) fn failure(&self) -> Failure<'_> {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
+            Self::Machines(error) => Failure::Refused(diagnostics::chain(error)),
             Self::Forge { source, .. } => source.failure(),
             Self::Vanished { .. }
             | Self::Render(_)
@@ -120,7 +123,7 @@ fn with_scope(mut properties: Value) -> Value {
 
 fn read_properties() -> Value {
     json!({
-        "thread": { "type": "string", "description": "The thread's id or artisan:// link; this one when left out." },
+        "thread": { "type": "string", "description": "The thread's id or artisan:// link (artisan://thread/<machine>/<thread> reads it on that machine); this one when left out." },
         "item": { "type": "string", "description": "Read around this item (from a search or grep hit)." },
         "before": { "type": "integer", "description": "With item: how many items before it (default 5)." },
         "after": { "type": "integer", "description": "With item: how many items after it (default 5)." },
@@ -231,9 +234,10 @@ fn thread_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "create_thread",
-            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. Engine, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. For work you need back, use spawn_agent instead.",
+            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for message_thread and read_thread. For work you need back, use spawn_agent instead.",
             properties: || {
                 json!({
+                    "host": { "type": "string", "description": "The machine to run it on, by name or id from list_hosts." },
                     "title": { "type": "string" },
                     "prompt": { "type": "string", "description": "Its first message; empty starts it idle." },
                     "project": { "type": "string", "description": "Default this thread's project." },
@@ -247,7 +251,7 @@ fn thread_tools() -> Vec<Tool> {
                     "permissions": { "type": "string", "enum": ["auto", "full"] },
                 })
             },
-            required: &["title"],
+            required: &["host", "title"],
             output_schema: None,
             read_only: false,
             destructive: false,
@@ -257,7 +261,7 @@ fn thread_tools() -> Vec<Tool> {
             description: "Sends a message to another thread: it starts a turn, or steers the running one. It shows as sent by this thread's agent.",
             properties: || {
                 json!({
-                    "thread": { "type": "string" },
+                    "thread": { "type": "string", "description": "A thread id, or an artisan://thread/<machine>/<thread> link for a thread on another machine." },
                     "text": { "type": "string" },
                 })
             },
@@ -440,7 +444,7 @@ fn host_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "list_hosts",
-            description: "The Forges this Editor is paired with, and which one is connected. Needs the Editor open.",
+            description: "The machines on this Forge's Artisan account that threads can run on, with this thread's machine marked. Without an account, the Forges this Editor is paired with (needs the Editor open).",
             properties: || json!({}),
             required: &[],
             output_schema: None,
@@ -703,7 +707,7 @@ const fn auth_note(status: Option<&artisan_api::McpAuthStatus>) -> &'static str 
     }
 }
 
-fn args<T: DeserializeOwned>(arguments: Value) -> Result<T> {
+pub(crate) fn args<T: DeserializeOwned>(arguments: Value) -> Result<T> {
     serde_json::from_value(arguments)
         .map_err(|error| Refused(format!("Those arguments don't fit: {error}")).into())
 }
@@ -783,6 +787,10 @@ struct Read {
     whole: bool,
     #[serde(default)]
     include_output: bool,
+}
+
+pub async fn read_for_peer(hub: &Hub, thread: &ThreadId, arguments: Value) -> Result<String> {
+    read_thread(hub, thread, args(arguments)?).await
 }
 
 async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String> {

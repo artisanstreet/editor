@@ -76,6 +76,7 @@ fn a_message_is_read_with_its_author_once_at_its_start() {
         thread: ThreadId("other".into()),
         engine: EngineId::Codex,
         title: None,
+        machine: None,
     }));
     assert_eq!(
         message_author(&block(user_row, 0), Some(&forwarded), None),

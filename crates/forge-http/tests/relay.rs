@@ -375,3 +375,303 @@ async fn zstd_opt_in_compresses_unary_and_streaming_relay_frames() {
     }
     assert!(saw_hello, "streaming zstd relay delivered hello");
 }
+
+const DESKTOP: &str = "mch_22222222222222222222222222";
+const DESKTOP_SECRET: [u8; 32] = [0x55; 32];
+
+async fn account_core() -> test_support::http::StubServer {
+    let machines = serde_json::json!({"machines": [
+        {"id": DESKTOP, "label": "desktop", "public_key": {"kty": "OKP", "crv": "Ed25519", "x": b64u(&public_key(&DESKTOP_SECRET))}, "created_at": "2026-12-01T00:00:00.000Z", "revoked_at": null, "last_seen_at": null},
+        {"id": MACHINE, "label": "Mac mini", "public_key": {"kty": "OKP", "crv": "Ed25519", "x": b64u(&public_key(&FORGE_SECRET))}, "created_at": "2026-12-01T00:00:00.000Z", "revoked_at": null, "last_seen_at": null},
+    ]});
+    test_support::http::StubServer::serve(
+        axum::Router::new()
+            .route(
+                "/v1/relay/peer",
+                axum::routing::post(|| async {
+                    axum::Json(serde_json::json!({"account_id": ACCOUNT}))
+                }),
+            )
+            .route(
+                "/v1/relay/ticket",
+                axum::routing::post(|| async {
+                    axum::Json(serde_json::json!({"ticket": "rtk_dial"}))
+                }),
+            )
+            .route(
+                "/v1/machines",
+                axum::routing::get(move || {
+                    let machines = machines.clone();
+                    async move { axum::Json(machines) }
+                }),
+            ),
+    )
+    .await
+}
+
+async fn admit_side(listener: &tokio::net::TcpListener, role: &str) -> (StubSink, StubSource) {
+    let stream = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+        .await
+        .unwrap();
+    let (mut sink, mut source) = stream.split();
+    let next_text = async |source: &mut StubSource| loop {
+        let message = tokio::time::timeout(WAIT, source.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Ws::Text(text) = message
+            && text.as_str() != RELAY_PING
+        {
+            return serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        }
+    };
+    let hello = next_text(&mut source).await;
+    assert_eq!(hello["t"].as_str().unwrap_or("hello"), "hello", "{hello}");
+    sink.send(Ws::Text(
+        serde_json::json!({"v": 1, "t": "challenge", "nonce": "bm9uY2U", "timeout_ms": 10_000})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_text(&mut source).await["t"], "authenticate");
+    sink.send(Ws::Text(
+        serde_json::json!({"v": 1, "t": "ready", "role": role, "forge_online": true, "quota_remaining_bytes": 1_000_000})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    (sink, source)
+}
+
+async fn bridge(listener: tokio::net::TcpListener) {
+    let (mut forge_sink, mut forge_source) = admit_side(&listener, "forge").await;
+    let (mut client_sink, mut client_source) = admit_side(&listener, "client").await;
+    loop {
+        tokio::select! {
+            Some(Ok(message)) = forge_source.next() => {
+                if matches!(message, Ws::Binary(_)) {
+                    client_sink.send(message).await.unwrap();
+                }
+            }
+            Some(Ok(message)) = client_source.next() => {
+                if matches!(message, Ws::Binary(_)) {
+                    forge_sink.send(message).await.unwrap();
+                }
+            }
+            else => return,
+        }
+    }
+}
+
+struct TwoMachines {
+    desktop: crate::routes::App,
+    mini: crate::routes::App,
+    mini_project: artisan_api::ProjectId,
+    caller: artisan_api::ThreadId,
+    mcp: forge_mcp::ArtisanMcp,
+    _core: test_support::http::StubServer,
+    relay: tokio::task::JoinHandle<()>,
+    serving: tokio::task::JoinHandle<Result<(), ServeChannelError>>,
+}
+
+impl Drop for TwoMachines {
+    fn drop(&mut self) {
+        self.desktop.hub.shutdown();
+        self.mini.hub.shutdown();
+        self.relay.abort();
+        self.serving.abort();
+    }
+}
+
+async fn two_machines() -> TwoMachines {
+    use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId};
+
+    let core = account_core().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+
+    let mini = test_app();
+    let mini_project = mini
+        .hub
+        .store()
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/Users/sander/editor".into(),
+            name: Some("editor".into()),
+        })
+        .await
+        .unwrap();
+    let serving = tokio::spawn(serve_channel(Tunnel {
+        ws_url: format!("ws://{address}/v1/route/{ACCOUNT}/{MACHINE}"),
+        ticket: "rtk_forge".into(),
+        machine_secret: FORGE_SECRET,
+        account: ACCOUNT.into(),
+        machine: MACHINE.into(),
+        core: crate::core::CoreClient::new(core.url()).unwrap(),
+        app: mini.clone(),
+    }));
+    let relay = tokio::spawn(bridge(listener));
+
+    let desktop = test_app();
+    let desktop_project = desktop
+        .hub
+        .store()
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/home/sander/editor".into(),
+            name: Some("editor".into()),
+        })
+        .await
+        .unwrap();
+    let caller = artisan_api::ThreadId::new();
+    desktop
+        .hub
+        .store()
+        .create_thread(CreateThread {
+            id: caller.clone(),
+            project_id: desktop_project.id,
+            config: EngineConfig::new(EngineId::Codex),
+            title: Some("Plan the release".into()),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let machines = forge_mcp::machines::Machines::enrolled(
+        artisan_account::CoreMachineClient::new(
+            core.url(),
+            artisan_account::MachineCredential::new(ACCOUNT.into(), DESKTOP.into(), DESKTOP_SECRET),
+        )
+        .unwrap(),
+        format!("ws://{address}"),
+    );
+    let mcp = forge_mcp::ArtisanMcp::new(desktop.hub.clone(), machines);
+    TwoMachines {
+        desktop,
+        mini,
+        mini_project: mini_project.id,
+        caller,
+        mcp,
+        _core: core,
+        relay,
+        serving,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_starts_and_messages_a_thread_on_another_machine_of_its_account() {
+    let machines = two_machines().await;
+    let TwoMachines {
+        mini,
+        mini_project,
+        caller,
+        mcp,
+        ..
+    } = &machines;
+    let gateway = forge_runs::GatewayCaller {
+        thread: caller.clone(),
+        ended: tokio_util::sync::CancellationToken::new(),
+        acting: forge_runs::Acting::Run {
+            stopped: tokio_util::sync::CancellationToken::new(),
+        },
+    };
+    let call = async |name: &str, arguments: serde_json::Value| {
+        let reply = forge_mcp::server::handle(
+            mcp,
+            &gateway,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}),
+        )
+        .await
+        .unwrap();
+        assert_ne!(reply["result"]["isError"], true, "{name}: {reply}");
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    let hosts = call("list_hosts", serde_json::json!({})).await;
+    assert!(
+        hosts.contains("**desktop** · this thread's machine") && hosts.contains("**Mac mini**"),
+        "{hosts}"
+    );
+
+    let started = call(
+        "create_thread",
+        serde_json::json!({"host": "mac mini", "title": "Build on the Mac", "prompt": "Run the macOS build"}),
+    )
+    .await;
+    let link = started
+        .split_whitespace()
+        .find(|word| word.starts_with("artisan://thread/"))
+        .expect(&started)
+        .to_owned();
+    let remote = artisan_api::ThreadId::from(link.rsplit('/').next().unwrap());
+    assert_eq!(link, format!("artisan://thread/{MACHINE}/{remote}"));
+    let thread = mini.hub.store().thread(&remote).await.unwrap().unwrap();
+    assert_eq!(
+        (thread.title.as_deref(), &thread.project_id),
+        (Some("Build on the Mac"), mini_project)
+    );
+
+    call(
+        "message_thread",
+        serde_json::json!({"thread": link, "text": "Also run the tests"}),
+    )
+    .await;
+    let page = mini
+        .hub
+        .store()
+        .transcript_page(
+            &remote,
+            None,
+            artisan_api::ItemsQuery {
+                before: None,
+                after: None,
+                limit: Some(50),
+            },
+        )
+        .await
+        .unwrap();
+    let messages: Vec<(String, Option<String>, Option<String>)> = page
+        .items
+        .iter()
+        .filter_map(|item| {
+            let artisan_api::ItemKind::UserMessage { text, sender, .. } = &item.kind else {
+                return None;
+            };
+            Some((
+                text.inline().unwrap_or_default().to_owned(),
+                sender.as_ref().and_then(|sender| sender.title.clone()),
+                sender.as_ref().and_then(|sender| {
+                    sender.machine.as_ref().map(|machine| machine.label.clone())
+                }),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            (
+                "Run the macOS build".to_owned(),
+                Some("Plan the release".to_owned()),
+                Some("desktop".to_owned())
+            ),
+            (
+                "Also run the tests".to_owned(),
+                Some("Plan the release".to_owned()),
+                Some("desktop".to_owned())
+            ),
+        ],
+        "both messages land on the Mac, sent by the desktop agent"
+    );
+
+    let read = call("read_thread", serde_json::json!({"thread": link})).await;
+    assert!(
+        read.contains("Build on the Mac") && read.contains("Also run the tests"),
+        "{read}"
+    );
+}

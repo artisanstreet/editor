@@ -55,7 +55,8 @@ pub use image::{Edge, ImageSize};
 pub use item::{
     AgentAction, Approval, ApprovalRequest, Decision, ErrorKind, FileChange, FileOp, Item,
     ItemKind, MessageDirection, ModelSwitch, NamedModel, NoticeKind, Output, Phase, PlanStep,
-    Question, QuestionAnswer, QuestionOption, SearchMode, Sender, Status, StepStatus, ToolKind,
+    Question, QuestionAnswer, QuestionOption, SearchMode, Sender, SenderMachine, Status,
+    StepStatus, ToolKind,
 };
 pub use model::{
     Capability, ChoiceSemantic, ConfigBinding, CustomizationScope, DiscoveryState, FieldSource,
@@ -69,10 +70,10 @@ pub use request::{
     Account, Answer, BlobRef, CreateProject, CreateThread, DatabaseRollback, DirEntry, DirListing,
     DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode, InspectorAgent,
     InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow, ItemsPage, ItemsQuery,
-    ModelGroup, OutlineEntry, PairRequest, PairResponse, PendingItem, ProjectRepository,
-    SendMessage, SettleThread, Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState,
-    ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, WorkSpan,
-    WriteDraft,
+    ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerMessage, PeerRead, PendingItem,
+    ProjectRepository, SendMessage, SettleThread, Skill, State, Steer, ThreadCursor, ThreadGoal,
+    ThreadGoalState, ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread,
+    WorkSpan, WriteDraft,
 };
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;

@@ -76,7 +76,7 @@ async fn fixture() -> Fixture {
         Engines::new(directory.path()),
         directory.path().to_path_buf(),
     );
-    let mcp = ArtisanMcp::new(hub.clone());
+    let mcp = ArtisanMcp::new(hub.clone(), crate::machines::Machines::Unenrolled);
     Fixture {
         _directory: directory,
         hub,

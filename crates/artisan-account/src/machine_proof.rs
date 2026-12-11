@@ -6,12 +6,12 @@ const PROOF_TIMESTAMP_WINDOW_S: i64 = 300;
 const MIN_NONCE_BYTES: usize = 12;
 
 #[must_use]
-pub fn body_hash_hex(body: &[u8]) -> String {
+fn body_hash_hex(body: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(body))
 }
 
 #[must_use]
-pub fn canonical_request(
+fn canonical_request(
     timestamp_sec: i64,
     nonce_b64u: &str,
     method: &str,
@@ -37,7 +37,7 @@ pub struct MachineProof<'a> {
 }
 
 #[must_use]
-pub fn sign_proof(secret: &[u8; 32], canonical: &str) -> [u8; 64] {
+fn sign_proof(secret: &[u8; 32], canonical: &str) -> [u8; 64] {
     use ed25519_dalek::Signer as _;
     let key = ed25519_dalek::SigningKey::from_bytes(secret);
     key.sign(canonical.as_bytes()).to_bytes()
@@ -97,3 +97,61 @@ pub fn verify_machine_proof(proof: &MachineProof<'_>) -> Result<(), MachineProof
 #[cfg(test)]
 #[path = "../tests/machine_proof/unit.rs"]
 mod tests;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProofHeadersError {
+    #[error("draw the nonce of a machine proof")]
+    Nonce(#[source] getrandom::Error),
+    #[error("put the machine proof's {header} header on a request")]
+    Header {
+        header: &'static str,
+        #[source]
+        source: reqwest::header::InvalidHeaderValue,
+    },
+}
+
+fn proof_header(
+    header: &'static str,
+    value: &str,
+) -> Result<reqwest::header::HeaderValue, ProofHeadersError> {
+    value
+        .parse()
+        .map_err(|source| ProofHeadersError::Header { header, source })
+}
+
+pub fn machine_proof_headers(
+    subject: &str,
+    secret: &[u8; 32],
+    method: &str,
+    path_and_query: &str,
+    body: &[u8],
+    now_sec: i64,
+) -> Result<reqwest::header::HeaderMap, ProofHeadersError> {
+    let mut raw = [0_u8; 16];
+    getrandom::fill(&mut raw).map_err(ProofHeadersError::Nonce)?;
+    let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+    let canonical = canonical_request(
+        now_sec,
+        &nonce,
+        method,
+        path_and_query,
+        &body_hash_hex(body),
+    );
+    let signature = sign_proof(secret, &canonical);
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("X-AST-Machine", proof_header("X-AST-Machine", subject)?);
+    headers.insert(
+        "X-AST-Timestamp",
+        proof_header("X-AST-Timestamp", &now_sec.to_string())?,
+    );
+    headers.insert("X-AST-Nonce", proof_header("X-AST-Nonce", &nonce)?);
+    let authorization = format!(
+        "AST-Machine {}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature)
+    );
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        proof_header("Authorization", &authorization)?,
+    );
+    Ok(headers)
+}

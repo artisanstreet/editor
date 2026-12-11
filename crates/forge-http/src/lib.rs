@@ -497,7 +497,14 @@ async fn start_services(
         data_dir.to_path_buf(),
         core,
     ));
-    gateway::start(hub, &browsers, shutdown.clone(), tasks).await?;
+    gateway::start(
+        hub,
+        account_service::machines(data_dir),
+        &browsers,
+        shutdown.clone(),
+        tasks,
+    )
+    .await?;
     tasks.spawn({
         let generation = hub.generation().cloned();
         let drain = drain.clone();

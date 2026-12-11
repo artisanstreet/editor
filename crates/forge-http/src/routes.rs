@@ -135,6 +135,8 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/inspector", get(inspector))
         .route("/threads/{id}/resource", get(resource))
         .route("/threads/{id}/messages", post(send_message))
+        .route("/threads/{id}/peer-messages", post(send_from_peer))
+        .route("/threads/{id}/read", post(read_for_peer))
         .route("/threads/{id}/cancel", post(cancel))
         .route("/threads/{id}/continue", post(continue_turn))
         .route("/threads/{id}/goal/clear", post(clear_goal))
@@ -695,6 +697,8 @@ route_errors! {
     McpSignInStart(forge_runs::McpSignInStartError) => forge_runs::McpSignInStartError::wire,
     McpSignInFinish(forge_runs::McpSignInFinishError) => forge_runs::McpSignInFinishError::wire,
     Send(forge_runs::SendError) => forge_runs::SendError::wire,
+    SendFromPeer(forge_runs::SendFromPeerError) => forge_runs::SendFromPeerError::wire,
+    ReadForPeer(forge_mcp::CallToolError) => internal,
     Answer(forge_runs::AnswerError) => forge_runs::AnswerError::wire,
     Continue(forge_runs::ContinueError) => forge_runs::ContinueError::wire,
     Update(forge_runs::UpdateError) => forge_runs::UpdateError::wire,
@@ -1385,6 +1389,28 @@ async fn send_message(
     Json(message): Json<SendMessage>,
 ) -> Result<Json<Item>> {
     Ok(Json(app.hub.send_message(&ThreadId(id), message).await?))
+}
+
+async fn send_from_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+    Json(message): Json<artisan_api::PeerMessage>,
+) -> Result<Json<Item>> {
+    Ok(Json(app.hub.send_from_peer(&ThreadId(id), message).await?))
+}
+
+async fn read_for_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+    Json(arguments): Json<serde_json::Value>,
+) -> Result<Json<artisan_api::PeerRead>> {
+    let thread = ThreadId(id);
+    if app.hub.store().thread(&thread).await?.is_none() {
+        return Err(Missing::Thread(thread).into());
+    }
+    Ok(Json(artisan_api::PeerRead {
+        text: forge_mcp::read_for_peer(&app.hub, &thread, arguments).await?,
+    }))
 }
 
 async fn cancel(AppState(app): AppState<App>, Path(id): Path<String>) -> Result<StatusCode> {

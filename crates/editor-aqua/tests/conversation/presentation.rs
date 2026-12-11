@@ -585,6 +585,7 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
                 thread: ThreadId("sender-thread".into()),
                 engine: artisan_api::EngineId::Claude,
                 title: None,
+                machine: None,
             }),
         },
         ..items::item(user_id.clone(), item.thread_id.clone(), 2, user_message(""))
