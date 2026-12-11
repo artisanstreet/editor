@@ -278,14 +278,14 @@ impl TicketIssuer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Carrier {
     Relay { base_url: String },
-    Direct { address: std::net::SocketAddr },
+    Direct { endpoint: crate::endpoint::Endpoint },
 }
 
 impl std::fmt::Display for Carrier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Relay { .. } => f.write_str("through the Relay"),
-            Self::Direct { address } => write!(f, "directly at {address}"),
+            Self::Direct { endpoint } => write!(f, "directly at {}", endpoint.socket()),
         }
     }
 }
@@ -377,6 +377,11 @@ impl RelayClient {
 
     pub fn close_all(&self) {
         self.cancel.cancel();
+    }
+
+    #[must_use]
+    pub fn carrier(&self) -> &Carrier {
+        &self.route.carrier
     }
 
     pub async fn raw_bytes(
@@ -652,8 +657,8 @@ impl Route {
                 .await?;
                 (socket, Some(hop))
             }
-            Carrier::Direct { address } => (
-                connect_socket(&format!("ws://{address}"), parent.child_token()).await?,
+            Carrier::Direct { endpoint } => (
+                connect_socket(&format!("ws://{}", endpoint.socket()), parent.child_token()).await?,
                 None,
             ),
         };

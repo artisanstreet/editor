@@ -56,9 +56,7 @@ pub fn ladder(endpoints: &[Endpoint], relay_base_url: Option<&str>) -> Vec<Attem
     let mut attempts: Vec<Attempt> = (0_u32..)
         .zip(direct)
         .map(|(rung, endpoint)| Attempt {
-            carrier: Carrier::Direct {
-                address: endpoint.socket(),
-            },
+            carrier: Carrier::Direct { endpoint },
             after: DIRECT_STAGGER * rung,
         })
         .chain(relay_base_url.map(|base_url| Attempt {

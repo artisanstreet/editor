@@ -37,6 +37,15 @@ pub struct ForgeClient {
     initial_state: Arc<std::sync::Mutex<InitialState>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgePath {
+    SameMachine,
+    Lan,
+    Overlay,
+    Public,
+    Relay,
+}
+
 #[derive(Clone)]
 enum Transport {
     #[cfg(not(target_arch = "wasm32"))]
@@ -135,16 +144,29 @@ impl ForgeClient {
     }
 
     #[must_use]
-    pub(crate) const fn is_relay(&self) -> bool {
-        matches!(self.transport, Transport::Relay(_))
+    pub(crate) fn path(&self) -> ForgePath {
+        use artisan_account::endpoint::EndpointKind;
+        use artisan_account::relay_client::Carrier;
+        match &self.transport {
+            #[cfg(not(target_arch = "wasm32"))]
+            Transport::Direct(_) => ForgePath::SameMachine,
+            Transport::Relay(relay) => match relay.carrier() {
+                Carrier::Relay { .. } if relay.hop() == Some(artisan_account::RelayHop::Local) => {
+                    ForgePath::SameMachine
+                }
+                Carrier::Relay { .. } => ForgePath::Relay,
+                Carrier::Direct { endpoint } => match endpoint.kind {
+                    EndpointKind::Lan => ForgePath::Lan,
+                    EndpointKind::Overlay => ForgePath::Overlay,
+                    EndpointKind::Public => ForgePath::Public,
+                },
+            },
+        }
     }
 
     #[must_use]
-    pub(crate) fn uses_hosted_relay(&self) -> bool {
-        matches!(
-            &self.transport,
-            Transport::Relay(relay) if relay.hop() == Some(artisan_account::RelayHop::Hosted)
-        )
+    pub(crate) const fn is_relay(&self) -> bool {
+        matches!(self.transport, Transport::Relay(_))
     }
 
     #[must_use]

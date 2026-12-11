@@ -12,11 +12,9 @@ fn endpoint(kind: EndpointKind, address: &str) -> Endpoint {
     }
 }
 
-fn direct(address: &str) -> Carrier {
+fn direct(kind: EndpointKind, address: &str) -> Carrier {
     Carrier::Direct {
-        address: format!("{address}:47910")
-            .parse()
-            .expect("test socket parses"),
+        endpoint: endpoint(kind, address),
     }
 }
 
@@ -86,15 +84,15 @@ fn the_ladder_tries_lan_then_overlay_then_public_and_keeps_the_relay_for_last() 
         ladder(&endpoints, Some(RELAY)),
         [
             Attempt {
-                carrier: direct("192.168.0.49"),
+                carrier: direct(EndpointKind::Lan, "192.168.0.49"),
                 after: Duration::ZERO,
             },
             Attempt {
-                carrier: direct("100.101.102.103"),
+                carrier: direct(EndpointKind::Overlay, "100.101.102.103"),
                 after: DIRECT_STAGGER,
             },
             Attempt {
-                carrier: direct("203.0.114.7"),
+                carrier: direct(EndpointKind::Public, "203.0.114.7"),
                 after: DIRECT_STAGGER * 2,
             },
             Attempt {
@@ -129,8 +127,14 @@ async fn a_lan_answer_wins_without_ever_dialing_the_relay() {
     .await
     .expect("the LAN path answers");
 
-    assert_eq!(won, (direct("192.168.0.49"), "connected"));
-    assert_eq!(network.dialed(), [(direct("192.168.0.49"), Duration::ZERO)]);
+    assert_eq!(
+        won,
+        (direct(EndpointKind::Lan, "192.168.0.49"), "connected")
+    );
+    assert_eq!(
+        network.dialed(),
+        [(direct(EndpointKind::Lan, "192.168.0.49"), Duration::ZERO)]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -159,8 +163,11 @@ async fn refused_direct_paths_hand_over_to_the_relay_at_once() {
     assert_eq!(
         network.dialed(),
         [
-            (direct("192.168.0.49"), Duration::ZERO),
-            (direct("100.101.102.103"), Duration::from_millis(5)),
+            (direct(EndpointKind::Lan, "192.168.0.49"), Duration::ZERO),
+            (
+                direct(EndpointKind::Overlay, "100.101.102.103"),
+                Duration::from_millis(5)
+            ),
             (relay(), Duration::from_millis(10)),
         ]
     );
@@ -202,7 +209,10 @@ async fn a_slow_lan_path_still_beats_the_relay_when_it_answers_first() {
     .await
     .expect("a path answers");
 
-    assert_eq!(won, (direct("192.168.0.49"), "connected"));
+    assert_eq!(
+        won,
+        (direct(EndpointKind::Lan, "192.168.0.49"), "connected")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -219,5 +229,8 @@ async fn when_every_path_fails_each_failure_is_reported() {
     .expect_err("nothing answers");
 
     let carriers: Vec<Carrier> = failures.into_iter().map(|failed| failed.carrier).collect();
-    assert_eq!(carriers, [direct("192.168.0.49"), relay()]);
+    assert_eq!(
+        carriers,
+        [direct(EndpointKind::Lan, "192.168.0.49"), relay()]
+    );
 }
