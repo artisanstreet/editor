@@ -1,8 +1,8 @@
 use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE, voice_glyph};
 use super::{
-    CardParts, ComposerAction, ComposerFailure, ComposerOwner, MODEL_LIST_HEIGHT, ModelMenuFrame,
-    PROMPT_NAME, TUNING_AXES, composer_card, draft_error, goal_label, host_tab, model_menu,
-    model_trigger, primary, project_tab,
+    CardParts, ComposerAction, ComposerFailure, ComposerOwner, ModelMenuFrame, PROMPT_NAME,
+    TUNING_AXES, composer_card, draft_error, goal_label, host_tab, model_menu, model_trigger,
+    primary, project_tab,
 };
 use aqua_core::{BackgroundPaint, Role};
 use aqua_ui::{
@@ -154,7 +154,36 @@ impl ComposerOwner {
         let engines = super::super::picker::offered_engines(host);
         let layout = ListLayout::new(theme, &picker.models);
         let opening = self.model_menu_serial.replace(picker.open_serial) != picker.open_serial;
-        let max = layout.max_scroll(MODEL_LIST_HEIGHT);
+        let pane_config = picker.pane_config(host, current.clone());
+        let model_key = pane_config
+            .as_ref()
+            .map(|config| (config.engine, config.model.clone()));
+        let mut tuning = model_menu::TuningHeight::default();
+        let axis_targets: Vec<_> = pane_config
+            .as_ref()
+            .map(|config| {
+                let model = host.engines.get(&config.engine).and_then(|status| {
+                    status
+                        .models
+                        .iter()
+                        .find(|model| Some(&model.id) == config.model.as_ref())
+                });
+                TUNING_AXES
+                    .into_iter()
+                    .filter_map(|axis| {
+                        let options = picker.axis_options(axis, config, model);
+                        if options.is_empty() {
+                            return None;
+                        }
+                        tuning.push(axis, &options);
+                        let selected = options.iter().position(|option| option.selected);
+                        Some((axis, selected))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let list_height = tuning.list_height();
+        let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();
         let kept = if opening {
             let centred = current
@@ -164,7 +193,7 @@ impl ComposerOwner {
                         &picker.models,
                         config.engine,
                         config.model.as_deref()?,
-                        MODEL_LIST_HEIGHT,
+                        list_height,
                     )
                 })
                 .unwrap_or(0.0);
@@ -182,38 +211,12 @@ impl ComposerOwner {
         }
         let spied = scrolling
             .target()
-            .or_else(|| layout.spied(&picker.models, scroll, MODEL_LIST_HEIGHT))
+            .or_else(|| layout.spied(&picker.models, scroll, list_height))
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
-        *self.model_layout.borrow_mut() = Some(layout);
+        *self.model_layout.borrow_mut() = Some((layout, list_height));
         let engine_index =
             spied.and_then(|engine| engines.iter().position(|status| status.engine == engine));
-        let pane_config = picker.pane_config(host, current.clone());
-        let model_key = pane_config
-            .as_ref()
-            .map(|config| (config.engine, config.model.clone()));
-        let axis_targets: Vec<_> = pane_config
-            .as_ref()
-            .map(|config| {
-                let model = host.engines.get(&config.engine).and_then(|status| {
-                    status
-                        .models
-                        .iter()
-                        .find(|model| Some(&model.id) == config.model.as_ref())
-                });
-                TUNING_AXES
-                    .into_iter()
-                    .filter_map(|axis| {
-                        let options = picker.axis_options(axis, config, model);
-                        if options.is_empty() {
-                            return None;
-                        }
-                        let selected = options.iter().position(|option| option.selected);
-                        Some((axis, selected))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         let (engine_pill_x, axis_thumbs) = {
             let mut motion = self.picker_motion.borrow_mut();
             let pill = motion.step_engine(engine_index, opening, self.reduced_motion, now);

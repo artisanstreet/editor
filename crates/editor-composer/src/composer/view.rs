@@ -28,8 +28,8 @@ pub use self::host::host_menu;
 use self::host::host_tab;
 pub(crate) use self::model_menu::model_menu;
 use self::model_menu::{
-    MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, MODEL_LIST_HEIGHT, PickerMotion, TUNING_AXES, axis_options,
-    choose_axis_config, engine_icon,
+    MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, PickerMotion, TUNING_AXES, axis_options, choose_axis_config,
+    engine_icon,
 };
 pub use self::project::project_menu;
 pub(crate) use self::project::project_tab;
@@ -658,7 +658,7 @@ pub struct ComposerOwner {
     model_menu_serial: std::cell::Cell<u64>,
     prompt_edges: editor_ui::scroll_edge::ScrollEdges,
     model_scroll: std::cell::RefCell<super::model_list::ModelScroll>,
-    model_layout: std::cell::RefCell<Option<super::model_list::ListLayout>>,
+    model_layout: std::cell::RefCell<Option<(super::model_list::ListLayout, f32)>>,
     last_visible: std::cell::RefCell<ComposerVisible>,
     tooltip: std::cell::RefCell<super::picker::PickerTooltip>,
     switch_dialog: Option<(

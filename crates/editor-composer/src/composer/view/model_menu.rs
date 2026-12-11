@@ -44,7 +44,7 @@ const ENG_BTN_HEIGHT: f32 = 32.0;
 const ENG_BTN_RADIUS: f32 = 6.5;
 const ENG_BAR_HEIGHT: f32 = ENG_BTN_HEIGHT + 2.0 * ENG_BAR_PADDING;
 
-pub(super) const MODEL_LIST_HEIGHT: f32 = 286.0;
+const MODEL_LIST_HEIGHT: f32 = 286.0;
 const LEFT_HEIGHT: f32 =
     ENG_BAR_MARGIN_TOP + ENG_BAR_HEIGHT + ENG_BAR_MARGIN_BOTTOM + MODEL_LIST_HEIGHT;
 
@@ -880,14 +880,17 @@ fn model_list_pane(
         }
     }
     Container::column()
-        .height(MODEL_LIST_HEIGHT)
         .clip(true)
-        .style(Style::new().flex_shrink(0.0))
+        .style(
+            Style::new()
+                .height(Length::Px(MODEL_LIST_HEIGHT))
+                .flex_grow(1.0)
+                .flex_shrink(0.0),
+        )
         .child(
             Scroll::new()
-                .height(MODEL_LIST_HEIGHT)
                 .offset(Point::new(0.0, scroll))
-                .style(Style::new().column())
+                .style(Style::new().column().height(Length::Pct(100.0)))
                 .child(rows.build())
                 .build()
                 .with_key(editor_ui::scroll::MODEL_MENU),
@@ -1081,6 +1084,29 @@ fn horizontal_track(
         .aria_label(label)
 }
 
+#[derive(Default)]
+pub(super) struct TuningHeight(f32);
+
+impl TuningHeight {
+    pub(super) fn push(
+        &mut self,
+        axis: super::super::picker::Axis,
+        options: &[super::super::picker::AxisOption],
+    ) {
+        let rows = if axis_uses_vertical_track(axis, options) {
+            super::rows(options.len())
+        } else {
+            1.0
+        };
+        let track = rows.mul_add(OPT_HEIGHT, 2.0 * TRACK_PADDING);
+        self.0 += RIGHT_GAP + CTRL_LABEL_HEIGHT + CTRL_GAP + track;
+    }
+
+    pub(super) fn list_height(&self) -> f32 {
+        MODEL_LIST_HEIGHT + (self.0 - RIGHT_GAP - RIGHT_INNER_HEIGHT).max(0.0)
+    }
+}
+
 fn tuning_control(
     theme: &ArtisanTheme,
     palette: PickerPalette,
@@ -1088,7 +1114,7 @@ fn tuning_control(
     options: &[super::super::picker::AxisOption],
     thumb_index: Option<f32>,
     dispatch: &Dispatch,
-) -> Option<(Element, f32)> {
+) -> Option<Element> {
     if options.is_empty() {
         return None;
     }
@@ -1099,12 +1125,6 @@ fn tuning_control(
     } else {
         horizontal_track(theme, palette, axis, label, options, thumb_index, dispatch)
     };
-    let track_height = if vertical {
-        2.0f32.mul_add(TRACK_PADDING, super::rows(options.len()) * OPT_HEIGHT)
-    } else {
-        2.0f32.mul_add(TRACK_PADDING, OPT_HEIGHT)
-    };
-    let total_height = CTRL_LABEL_HEIGHT + CTRL_GAP + track_height;
     let control = Container::column()
         .style(Style::new().row_gap(CTRL_GAP).flex_shrink(0.0))
         .child(
@@ -1131,13 +1151,9 @@ fn tuning_control(
         )
         .child(track)
         .build();
-    Some((control, total_height))
+    Some(control)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the tuning pane lays out every axis track, its options and thumb in one column"
-)]
 fn right_pane(
     theme: &ArtisanTheme,
     palette: PickerPalette,
@@ -1155,7 +1171,7 @@ fn right_pane(
             .find(|model| Some(&model.id) == config.model.as_ref())
     });
     let mut controls = Vec::new();
-    let mut natural_height = 0.0;
+
     for axis in TUNING_AXES {
         let options = picker.axis_options(axis, &config, model);
         let thumb = axis_thumbs
@@ -1168,15 +1184,9 @@ fn right_pane(
                     .position(|option| option.selected)
                     .map(super::rows)
             });
-        if let Some((control, height)) =
-            tuning_control(theme, palette, axis, &options, thumb, dispatch)
-        {
-            if !controls.is_empty() {
-                natural_height += RIGHT_GAP;
-            }
-            natural_height += height;
-            controls.push(control);
-        }
+        controls.extend(tuning_control(
+            theme, palette, axis, &options, thumb, dispatch,
+        ));
     }
     let notes: Vec<Element> = model
         .map(|model| {
@@ -1199,20 +1209,8 @@ fn right_pane(
                 .collect()
         })
         .unwrap_or_default();
-    let needs_scroll = natural_height > RIGHT_INNER_HEIGHT || !notes.is_empty();
-    let body = if needs_scroll {
-        let stack = Container::column()
-            .style(Style::new().row_gap(RIGHT_GAP).width(Length::Pct(100.0)))
-            .children(controls)
-            .children(notes)
-            .build();
-        Scroll::new()
-            .height(RIGHT_INNER_HEIGHT)
-            .style(Style::new().column().width(Length::Pct(100.0)))
-            .child(stack)
-            .build()
-            .with_key("composer-model-tuning-scroll")
-    } else if controls.len() >= 3 {
+    controls.extend(notes);
+    let body = if controls.len() >= 3 {
         let mut controls = controls.into_iter();
         let lead = controls
             .next()
@@ -1222,10 +1220,11 @@ fn right_pane(
             .children(controls)
             .build();
         Container::column()
-            .height(RIGHT_INNER_HEIGHT)
             .style(
                 Style::new()
                     .width(Length::Pct(100.0))
+                    .min_height(Length::Px(RIGHT_INNER_HEIGHT))
+                    .row_gap(RIGHT_GAP)
                     .justify(JustifyContent::SPACE_BETWEEN),
             )
             .child(lead)
@@ -1233,7 +1232,6 @@ fn right_pane(
             .build()
     } else {
         Container::column()
-            .height(RIGHT_INNER_HEIGHT)
             .style(
                 Style::new()
                     .width(Length::Pct(100.0))
@@ -1246,7 +1244,6 @@ fn right_pane(
     Some(
         Container::column()
             .width(RIGHT_WIDTH)
-            .height(LEFT_HEIGHT)
             .clip(true)
             .style(
                 Style::new()
@@ -1329,7 +1326,17 @@ pub(crate) fn model_menu(
                 .radius(Length::Px(SHELL_RADIUS)),
         )
         .child(shell_backdrop(palette, SHELL_RADIUS))
-        .child(content)
+        .child(
+            Scroll::new()
+                .layout("column")
+                .style(
+                    Style::new()
+                        .max_height(Length::Px((viewport.h - MENU_VIEWPORT_MARGIN).max(1.0))),
+                )
+                .child(content)
+                .build()
+                .with_key("composer-model-page"),
+        )
         .child(editor_ui::carved::face::Outline::of(theme).layer(SHELL_RADIUS))
         .build();
     Container::column()

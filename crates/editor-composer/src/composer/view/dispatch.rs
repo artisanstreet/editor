@@ -1,6 +1,6 @@
 use super::{
-    ComposerAction, ComposerEffect, ComposerOwner, ComposerVisible, MODEL_LIST_HEIGHT,
-    axis_options, choose_axis_config,
+    ComposerAction, ComposerEffect, ComposerOwner, ComposerVisible, axis_options,
+    choose_axis_config,
 };
 
 impl ComposerOwner {
@@ -249,9 +249,14 @@ impl ComposerOwner {
             }
             ComposerAction::JumpEngine(engine) => {
                 self.tooltip.borrow_mut().clear();
-                if let Some(to) = self.model_layout.borrow().as_ref().and_then(|layout| {
-                    layout.anchor(&composer.picker.models, engine, MODEL_LIST_HEIGHT)
-                }) {
+                if let Some(to) =
+                    self.model_layout
+                        .borrow()
+                        .as_ref()
+                        .and_then(|(layout, height)| {
+                            layout.anchor(&composer.picker.models, engine, *height)
+                        })
+                {
                     self.model_scroll.borrow_mut().jump(engine, to);
                 }
             }

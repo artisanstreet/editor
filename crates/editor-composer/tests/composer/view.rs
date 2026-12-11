@@ -639,18 +639,61 @@ fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
     assert_tuning_controls_and_engine_pill(host, &picker, &argon);
 }
 
-fn assert_tuning_controls_and_engine_pill(
+#[test]
+fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
+    use crate::composer::picker::{Menu, PickerState};
+
+    let mut fixture = ProjectsHost::with_projects(0);
+    let mut status = antigravity_with_two_models();
+    let model = &mut std::sync::Arc::make_mut(&mut status.models)[1];
+    let current = artisan_api::EngineConfig {
+        model: Some(model.id.clone()),
+        ..artisan_api::EngineConfig::new(status.engine)
+    };
+    model
+        .efforts
+        .extend(["xhigh", "max", "persistent"].map(String::from));
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    host.engines.insert(status.engine, status);
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Model);
+    picker.refresh(host, Some(&current));
+    let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
+    let tree = mounted.app.tree();
+    let rect = |key: &str| {
+        let node = tree
+            .find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
+            .unwrap();
+        tree.rect(node).unwrap()
+    };
+    let last = "composer-tuning-Variant-0";
+    assert!(rect(last).bottom() <= rect("composer-model-tuning").bottom());
+    assert!(rect(last).bottom() <= rect(editor_ui::scroll::MODEL_MENU).bottom());
+    assert!(matches!(
+        mounted.press(last).as_slice(),
+        [ComposerAction::ChooseAxis { .. }]
+    ));
+
+    let small = mount_model_picker(host, &picker, &current, 300.0);
+    let page = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-model-page"));
+    let small_tree = small.app.tree();
+    let node = small_tree.find_by_key(page).unwrap();
+    assert!(small_tree.scroll_limit(node).y > 0.0);
+}
+
+fn mount_model_picker(
     host: &editor_core::HostData,
     picker: &crate::composer::picker::PickerState,
     current: &artisan_api::EngineConfig,
-) {
-    let mounted = Mounted::new(|dispatch| {
+    height: f32,
+) -> Mounted {
+    Mounted::new(|dispatch| {
         super::model_menu::model_menu(
             &ArtisanTheme::resolved(),
             host,
             picker,
             Some(current),
-            aqua_core::Size::new(600.0, 600.0),
+            aqua_core::Size::new(600.0, height),
             &super::ModelMenuFrame {
                 scroll: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
@@ -660,7 +703,15 @@ fn assert_tuning_controls_and_engine_pill(
             (host.instance(), 0),
             &dispatch,
         )
-    });
+    })
+}
+
+fn assert_tuning_controls_and_engine_pill(
+    host: &editor_core::HostData,
+    picker: &crate::composer::picker::PickerState,
+    current: &artisan_api::EngineConfig,
+) {
+    let mounted = mount_model_picker(host, picker, current, 600.0);
     let tree = mounted.app.tree();
     let find = |key: &str| {
         tree.find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
