@@ -215,6 +215,10 @@ impl Layout {
         self.root.join(engine.as_str())
     }
 
+    pub(crate) fn pooled_accounts(&self, engine: EngineId) -> PathBuf {
+        self.engine_dir(engine).join("accounts")
+    }
+
     fn versions(&self, engine: EngineId) -> PathBuf {
         self.engine_dir(engine).join("versions")
     }

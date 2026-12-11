@@ -283,6 +283,7 @@ fn run_with(
         seq: 1,
         started_at,
         continuation,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

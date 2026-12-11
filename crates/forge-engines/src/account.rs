@@ -1,4 +1,4 @@
-use artisan_api::{EngineId, SignInState};
+use artisan_api::{EngineId, Plan, PlanReading, SignInState};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -155,7 +155,7 @@ enum CodexClaimsError {
 
 struct Identity {
     email: String,
-    plan: Option<String>,
+    plan: Option<PlanReading>,
 }
 
 fn identity(id_token: &str) -> Result<Identity, CodexClaimsError> {
@@ -174,8 +174,7 @@ fn identity(id_token: &str) -> Result<Identity, CodexClaimsError> {
         .ok_or(CodexClaimsError::NoEmail)?;
     let plan = claims["https://api.openai.com/auth"]["chatgpt_plan_type"]
         .as_str()
-        .and_then(crate::plan::chatgpt)
-        .map(str::to_owned);
+        .map(crate::plan::chatgpt);
     Ok(Identity { email, plan })
 }
 
@@ -277,8 +276,7 @@ fn parse_status(
                 let account = json["email"].as_str().map(str::to_owned);
                 let plan = json["subscriptionType"]
                     .as_str()
-                    .and_then(|kind| crate::plan::claude(kind, claude_tier))
-                    .map(str::to_owned);
+                    .map(|kind| crate::plan::claude(kind, claude_tier));
                 SignInState::SignedIn { account, plan }
             } else {
                 SignInState::SignedOut
@@ -473,7 +471,7 @@ fn provider_sign_in(credentials: &[Credential], integrations: &[Integration]) ->
         .all(|credential| credential.login == Login::Key);
     SignInState::SignedIn {
         account: Some(names.join(", ")),
-        plan: keys_only.then(|| "API Key".to_owned()),
+        plan: keys_only.then_some(PlanReading::Known { plan: Plan::ApiKey }),
     }
 }
 
@@ -692,7 +690,7 @@ enum State {
     SignedOut {},
     SignedIn {
         account: Option<String>,
-        plan: Option<String>,
+        plan: Option<PlanReading>,
     },
     Failed {
         message: String,

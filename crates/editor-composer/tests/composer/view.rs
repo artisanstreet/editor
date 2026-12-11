@@ -589,6 +589,7 @@ fn antigravity_with_two_models() -> artisan_api::EngineStatus {
         versions: std::sync::Arc::from([]),
         partial_models: false,
         partial_commands: false,
+        accounts: Vec::new(),
     }
 }
 

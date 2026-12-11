@@ -55,6 +55,7 @@ fn run(id: &RunId, status: RunStatus, started_at: i64, carried: bool) -> Run {
         seq: 1,
         started_at,
         continuation: carried.then_some(Continuation::Restart),
+        seat: artisan_api::Seat::Primary,
     }
 }
 

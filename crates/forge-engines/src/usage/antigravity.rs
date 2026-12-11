@@ -1,5 +1,5 @@
 use crate::account::engine_command;
-use artisan_api::{EngineId, Timestamp, UsageCadence, UsageWindow};
+use artisan_api::{EngineId, PlanReading, Timestamp, UsageCadence, UsageWindow};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -60,7 +60,7 @@ pub(crate) enum ReadAntigravityPlanError {
 pub(crate) async fn read(
     binary: &Path,
     home: &Path,
-) -> Result<(Vec<UsageWindow>, Option<&'static str>), ReadAntigravityUsageError> {
+) -> Result<(Vec<UsageWindow>, Option<PlanReading>), ReadAntigravityUsageError> {
     let lock = crate::install::usage_lock(home).map_err(|source| {
         ReadAntigravityUsageError::UsageLock {
             home: home.to_owned(),
@@ -106,7 +106,7 @@ struct Token {
     access_token: String,
 }
 
-async fn read_plan(home: &Path) -> Result<Option<&'static str>, ReadAntigravityPlanError> {
+async fn read_plan(home: &Path) -> Result<Option<PlanReading>, ReadAntigravityPlanError> {
     let path = crate::antigravity::token_path(home);
     let text = std::fs::read(&path).map_err(|source| ReadAntigravityPlanError::Read {
         path: path.clone(),
@@ -150,12 +150,12 @@ struct Tier {
     id: String,
 }
 
-pub(crate) fn parse_plan(body: &[u8]) -> Result<Option<&'static str>, serde_json::Error> {
+pub(crate) fn parse_plan(body: &[u8]) -> Result<Option<PlanReading>, serde_json::Error> {
     let assist: CodeAssist = serde_json::from_slice(body)?;
     Ok(assist
         .paid_tier
         .or(assist.current_tier)
-        .and_then(|tier| crate::plan::google(&tier.id)))
+        .map(|tier| crate::plan::google(&tier.id)))
 }
 
 #[derive(serde::Deserialize)]

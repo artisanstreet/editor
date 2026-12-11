@@ -11,8 +11,11 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 mod accounts;
+mod pooled;
+mod seats;
 
 pub use accounts::NotInstalled;
+pub use pooled::{AddAccountError, PooledLoginCodeError, RemoveAccountError, UnknownAccount};
 
 #[derive(Debug, Clone)]
 pub struct Engines {
@@ -61,6 +64,8 @@ struct Slot {
     models: Mutex<ModelCache>,
     sign_in: Arc<crate::SignIn>,
     sign_in_follower: Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
+    pooled: Mutex<Vec<Arc<pooled::Pooled>>>,
+    resting: Mutex<std::collections::HashMap<artisan_api::Seat, artisan_api::Timestamp>>,
     model_reading: tokio::sync::Mutex<()>,
     versions: Mutex<Arc<[PublishedVersion]>>,
     commands: Mutex<Arc<[SlashCommand]>>,
@@ -298,6 +303,8 @@ impl Engines {
                 models: Mutex::new(ModelCache::default()),
                 sign_in: crate::SignIn::new(engine, layout.home(engine)),
                 sign_in_follower: Mutex::new(None),
+                pooled: Mutex::new(pooled::load(&layout, engine)),
+                resting: Mutex::new(std::collections::HashMap::new()),
                 model_reading: tokio::sync::Mutex::new(()),
                 versions: Mutex::new(Arc::from([])),
                 commands: Mutex::new(Arc::from([])),
@@ -349,6 +356,7 @@ impl Engines {
             versions: self.published(engine),
             partial_models: false,
             partial_commands: false,
+            accounts: self.pooled_statuses(engine),
         }
     }
 
@@ -552,11 +560,6 @@ impl Engines {
     #[must_use]
     pub fn home(&self, engine: EngineId) -> PathBuf {
         self.inner.layout.home(engine)
-    }
-
-    #[must_use]
-    pub fn launch_env_for_binary(&self, engine: EngineId, binary: &Path) -> Vec<(String, String)> {
-        crate::engines::environment(engine, Some(binary), &self.home(engine))
     }
 
     pub fn validate_version(engine: EngineId, version: &str) -> Result<(), ValidateVersionError> {
@@ -940,13 +943,13 @@ mod install_resolved;
 
 fn with_plan(
     sign_in: artisan_api::SignInState,
-    plan: Option<&'static str>,
+    plan: Option<artisan_api::PlanReading>,
 ) -> artisan_api::SignInState {
     match (sign_in, plan) {
         (artisan_api::SignInState::SignedIn { account, .. }, Some(plan)) => {
             artisan_api::SignInState::SignedIn {
                 account,
-                plan: Some(plan.to_owned()),
+                plan: Some(plan),
             }
         }
         (sign_in, _) => sign_in,

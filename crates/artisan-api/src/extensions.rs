@@ -208,14 +208,31 @@ pub enum EngineCommand {
     Install {},
     Update {},
     Rollback {},
-    Use { version: String },
+    Use {
+        version: String,
+    },
     Login {},
-    LoginApiKey { key: crate::Secret },
-    LoginCode { code: String },
+    LoginApiKey {
+        key: crate::Secret,
+    },
+    LoginCode {
+        code: String,
+    },
     CancelLogin {},
     Logout {},
     Refresh {},
     Versions {},
+    AddAccount {},
+    AccountLoginCode {
+        account: crate::AccountId,
+        code: String,
+    },
+    CancelAccountLogin {
+        account: crate::AccountId,
+    },
+    RemoveAccount {
+        account: crate::AccountId,
+    },
 }
 impl EngineCommand {
     pub const fn as_str(&self) -> &'static str {
@@ -231,6 +248,10 @@ impl EngineCommand {
             Self::Logout {} => "logout",
             Self::Refresh {} => "refresh",
             Self::Versions {} => "versions",
+            Self::AddAccount {} => "add-account",
+            Self::AccountLoginCode { .. } => "account-login-code",
+            Self::CancelAccountLogin { .. } => "cancel-account-login",
+            Self::RemoveAccount { .. } => "remove-account",
         }
     }
 }

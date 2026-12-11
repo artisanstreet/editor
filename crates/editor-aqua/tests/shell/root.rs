@@ -596,6 +596,7 @@ fn the_context_meter_respects_the_configured_compaction_window() {
                 seq: 1,
                 started_at: 0,
                 continuation: None,
+                seat: artisan_api::Seat::Primary,
             },
         );
         rebuild(&mut root, &mut shell, &mut resources.ui, &window);
@@ -916,6 +917,7 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
             seq: 1,
             started_at: started_at - 10_000,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         },
     );
     let window = opened.window("cache");

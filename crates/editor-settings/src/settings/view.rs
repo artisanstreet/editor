@@ -43,6 +43,8 @@ pub enum ViewAction {
     Gear(Option<Gear>),
     EngineUse(artisan_api::EngineId, String),
     EngineCode(artisan_api::EngineId),
+    PooledCode(artisan_api::EngineId, artisan_api::AccountId),
+    AddAccount(artisan_api::EngineId),
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
@@ -217,6 +219,22 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                     artisan_api::EngineCommand::LoginCode { code },
                 );
             }
+        }
+        ViewAction::PooledCode(engine, account) => {
+            if let Some(code) = controller.engines.login_code(engine) {
+                controller.engine_action(
+                    core,
+                    engine,
+                    artisan_api::EngineCommand::AccountLoginCode { account, code },
+                );
+            }
+        }
+        ViewAction::AddAccount(engine) => {
+            let command = super::engine_view::add_account_command(
+                core.active_host()
+                    .and_then(|host| host.engines.get(&engine)),
+            );
+            controller.engine_action(core, engine, command);
         }
         ViewAction::AccountRequestLink => controller.sign_in.request_link(core),
         ViewAction::AccountFinish => controller.sign_in.finish_sign_in(core),
@@ -2456,7 +2474,9 @@ pub fn gear_menu(
             })
             .into_iter()
             .collect(),
-        Gear::Account(_) | Gear::AddAccount(_) => super::engine_view::gear_entries(&gear),
+        Gear::Account(_) | Gear::PooledAccount(..) | Gear::AddAccount(_) => {
+            super::engine_view::gear_entries(&gear)
+        }
     };
     let pick = Rc::clone(&emit);
     Some((

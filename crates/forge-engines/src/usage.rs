@@ -5,8 +5,8 @@ mod history;
 
 use crate::account::engine_command;
 use artisan_api::{
-    EngineId, SpendLine, Timestamp, UsageCadence, UsageForecast, UsageLimits, UsageSpend,
-    UsageWindow,
+    EngineId, Plan, PlanReading, SpendLine, Timestamp, UsageCadence, UsageForecast, UsageLimits,
+    UsageSpend, UsageWindow,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ pub(crate) enum ReadUsageError {
 #[derive(Debug)]
 struct Reading {
     limits: UsageLimits,
-    plan: Option<&'static str>,
+    plan: Option<PlanReading>,
 }
 
 async fn read_usage(engine: EngineId, binary: &Path, home: &Path) -> Option<Reading> {
@@ -127,8 +127,8 @@ impl UsageCache {
     }
 
     #[must_use]
-    pub(crate) fn plan(&self, engine: EngineId) -> Option<&'static str> {
-        self.slots.get(&engine)?.last().good.as_ref()?.plan
+    pub(crate) fn plan(&self, engine: EngineId) -> Option<PlanReading> {
+        self.slots.get(&engine)?.last().good.as_ref()?.plan.clone()
     }
 
     pub(crate) async fn read(
@@ -506,7 +506,7 @@ pub(crate) enum ReadCodexUsageError {
 async fn read_codex(
     binary: &Path,
     home: &Path,
-) -> Result<(Vec<UsageWindow>, Option<&'static str>), ReadCodexUsageError> {
+) -> Result<(Vec<UsageWindow>, Option<PlanReading>), ReadCodexUsageError> {
     tokio::time::timeout(CODEX_TIMEOUT, read_codex_inner(binary, home))
         .await
         .map_err(|_elapsed| ReadCodexUsageError::TimedOut)?
@@ -515,7 +515,7 @@ async fn read_codex(
 async fn read_codex_inner(
     binary: &Path,
     home: &Path,
-) -> Result<(Vec<UsageWindow>, Option<&'static str>), ReadCodexUsageError> {
+) -> Result<(Vec<UsageWindow>, Option<PlanReading>), ReadCodexUsageError> {
     let command = engine_command(EngineId::Codex, binary, home);
     let mut session = crate::rpc::Session::codex(command)
         .await
@@ -534,7 +534,7 @@ async fn read_codex_inner(
     Ok((parse_codex_limits(&limits), parse_codex_plan(&limits)))
 }
 
-fn parse_codex_plan(result: &Value) -> Option<&'static str> {
+fn parse_codex_plan(result: &Value) -> Option<PlanReading> {
     let buckets = result["rateLimitsByLimitId"]
         .as_object()
         .into_iter()
@@ -543,7 +543,7 @@ fn parse_codex_plan(result: &Value) -> Option<&'static str> {
         .get("rateLimits")
         .into_iter()
         .chain(buckets)
-        .find_map(|bucket| bucket["planType"].as_str().and_then(crate::plan::chatgpt))
+        .find_map(|bucket| bucket["planType"].as_str().map(crate::plan::chatgpt))
 }
 
 fn parse_codex_limits(result: &Value) -> Vec<UsageWindow> {
@@ -603,7 +603,7 @@ pub(crate) struct ReadOpenCodeUsageError {
 async fn read_opencode(
     binary: &Path,
     home: &Path,
-) -> Result<(Vec<UsageWindow>, Option<UsageSpend>, Option<&'static str>), ReadOpenCodeUsageError> {
+) -> Result<(Vec<UsageWindow>, Option<UsageSpend>, Option<PlanReading>), ReadOpenCodeUsageError> {
     let (go, spend) = tokio::join!(
         read_opencode_go(binary, home),
         read_opencode_spend(binary, home)
@@ -615,8 +615,18 @@ async fn read_opencode(
         }),
         (go, spend) => {
             let (windows, plan) = match go {
-                Ok(Go::Subscribed(windows)) => (windows, Some("OpenCode Go")),
-                Ok(Go::Unsubscribed) => (Vec::new(), Some("OpenCode Zen")),
+                Ok(Go::Subscribed(windows)) => (
+                    windows,
+                    Some(PlanReading::Known {
+                        plan: Plan::OpencodeGo,
+                    }),
+                ),
+                Ok(Go::Unsubscribed) => (
+                    Vec::new(),
+                    Some(PlanReading::Known {
+                        plan: Plan::OpencodeZen,
+                    }),
+                ),
                 Err(error) => {
                     tracing::info!(home = %home.display(), error = diagnostics::chain(&error), "OpenCode Go limits unavailable");
                     (Vec::new(), None)

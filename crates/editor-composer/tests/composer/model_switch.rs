@@ -32,6 +32,7 @@ fn antigravity() -> EngineStatus {
         versions: std::sync::Arc::from([]),
         partial_models: false,
         partial_commands: false,
+        accounts: Vec::new(),
     }
 }
 
@@ -52,6 +53,7 @@ fn run(context_used: u64, state: RunState) -> Run {
         seq: 1,
         started_at: 1,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

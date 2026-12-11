@@ -117,6 +117,7 @@ fn engine_deltas_update_in_place_and_models_and_commands_load_on_demand() {
         versions: std::sync::Arc::from([]),
         partial_models: true,
         partial_commands: true,
+        accounts: Vec::new(),
     });
     let mut forge = StubbedHost::start(state, axum::Router::new());
 
@@ -204,6 +205,7 @@ fn run_usage_delta_updates_active_run_in_place() {
         seq: 1,
         started_at: 100,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     });
     let mut forge = StubbedHost::start(state, axum::Router::new());
     forge.forge.publish(Event::RunUsage {

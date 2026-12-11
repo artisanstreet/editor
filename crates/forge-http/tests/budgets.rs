@@ -390,6 +390,7 @@ fn done_run(
         seq: 0,
         started_at: 1000 + seed,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 
@@ -423,6 +424,7 @@ fn running_run(
         seq: 0,
         started_at: 5000,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

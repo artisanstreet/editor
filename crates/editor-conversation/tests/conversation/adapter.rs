@@ -44,6 +44,7 @@ fn a_finished_tool_settles_while_its_turn_is_still_thinking() {
             seq: 1,
             started_at: 0,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         },
     });
     forge.publish(Event::Item {
