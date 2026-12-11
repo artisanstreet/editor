@@ -19,7 +19,7 @@ use aqua_ui::{
 use editor_assets::{AssetId, Presentation};
 use editor_ui::{
     chrome::glide::{CubicBezier, Glide, Transition},
-    kit::{Hover, IconSize, Link, LinkTone, Spaced, live},
+    kit::{Divider, Hover, IconSize, Link, LinkTone, Spaced, live},
     theme::{ArtisanTheme, Opacity},
 };
 use std::rc::Rc;
@@ -904,36 +904,11 @@ fn model_list_pane(
         .build()
 }
 
-const DIVIDER_HEIGHT: f32 = 9.0;
-
 fn divider_index(options: &[super::super::picker::AxisOption]) -> Option<usize> {
     options
         .iter()
         .position(|option| option.special)
         .filter(|index| *index > 0)
-}
-
-fn reasoning_divider(palette: PickerPalette) -> Element {
-    Container::column()
-        .height(DIVIDER_HEIGHT)
-        .style(
-            Style::new()
-                .justify(JustifyContent::CENTER)
-                .padding_insets(Insets {
-                    left: 9.0,
-                    right: 9.0,
-                    top: 0.0,
-                    bottom: 0.0,
-                }),
-        )
-        .child(
-            Container::new()
-                .height(1.0)
-                .style(Style::new().background(palette.ink.with_alpha(0.15)))
-                .build(),
-        )
-        .build()
-        .exclude_from_hit_testing()
 }
 
 fn vertical_track(
@@ -957,7 +932,7 @@ fn vertical_track(
     let divider = divider_index(options);
     if let Some(position) = thumb_index {
         let offset = divider.map_or(0.0, |index| {
-            (position - super::rows(index - 1)).clamp(0.0, 1.0) * DIVIDER_HEIGHT
+            (position - super::rows(index - 1)).clamp(0.0, 1.0) * Divider::Rule.height(theme)
         });
         let thumb = Container::new()
             .style(
@@ -981,7 +956,11 @@ fn vertical_track(
     }
     for (index, option) in options.iter().enumerate() {
         if divider == Some(index) {
-            track = track.child(reasoning_divider(palette));
+            track = track.child(
+                Divider::Rule
+                    .build(theme, TRACK_PADDING)
+                    .exclude_from_hit_testing(),
+            );
         }
         let emit = Rc::clone(dispatch);
         let color = if option.selected {
@@ -1123,6 +1102,7 @@ pub(super) struct TuningHeight(f32);
 impl TuningHeight {
     pub(super) fn push(
         &mut self,
+        theme: &ArtisanTheme,
         axis: super::super::picker::Axis,
         options: &[super::super::picker::AxisOption],
     ) {
@@ -1131,7 +1111,7 @@ impl TuningHeight {
         } else {
             1.0
         };
-        let divider = divider_index(options).map_or(0.0, |_| DIVIDER_HEIGHT);
+        let divider = divider_index(options).map_or(0.0, |_| Divider::Rule.height(theme));
         let track = rows.mul_add(OPT_HEIGHT, 2.0f32.mul_add(TRACK_PADDING, divider));
         self.0 += RIGHT_GAP + CTRL_LABEL_HEIGHT + CTRL_GAP + track;
     }
