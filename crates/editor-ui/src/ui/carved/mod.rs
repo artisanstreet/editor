@@ -2,6 +2,7 @@ pub mod avatar;
 pub mod button;
 pub mod face;
 pub mod glyph;
+pub mod lamp;
 pub mod menu;
 pub mod tabs;
 pub mod well;

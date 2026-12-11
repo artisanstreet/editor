@@ -17,7 +17,7 @@ use aqua_ui::{
 };
 use editor_assets::{AssetId, Presentation};
 use editor_ui::{
-    carved::{Carve, tabs::selection},
+    carved::{Carve, lamp::Lamp, tabs::selection},
     chrome::glide::{CubicBezier, Glide, Transition},
     kit::{Divider, Hover, IconSize, Link, LinkTone, Spaced, live},
     theme::{ArtisanTheme, Opacity},
@@ -174,11 +174,9 @@ struct PickerPalette {
     shell: Oklch,
     pane: Oklch,
     well: Oklch,
-    row_active: Oklch,
     ink: Oklch,
     ink_dim: Oklch,
     ink_faint: Oklch,
-    link: Oklch,
     shadow_tint: Oklch,
 }
 
@@ -190,11 +188,9 @@ impl PickerPalette {
                 shell: Oklch::new(0.15, 0.0, 0.0).with_alpha(0.94),
                 pane: Oklch::new(0.178, 0.0, 0.0).with_alpha(0.96),
                 well: Oklch::new(0.13, 0.0, 0.0).with_alpha(0.88),
-                row_active: Oklch::new(0.623, 0.214, 259.815).with_alpha(0.14),
                 ink: WHITE,
                 ink_dim: Oklch::new(0.709, 0.0, 0.0),
                 ink_faint: Oklch::new(0.56, 0.0, 0.0),
-                link: Oklch::new(0.676, 0.075, 250.22),
                 shadow_tint: Oklch::new(0.1, 0.03, 265.0),
             }
         } else {
@@ -203,11 +199,9 @@ impl PickerPalette {
                 shell: Oklch::new(0.955, 0.004, 262.0).with_alpha(0.96),
                 pane: Oklch::new(0.988, 0.003, 262.0).with_alpha(0.98),
                 well: Oklch::new(0.928, 0.005, 262.0).with_alpha(0.94),
-                row_active: Oklch::new(0.497, 0.106, 256.73).with_alpha(0.10),
                 ink: Oklch::new(0.14, 0.01, 260.0),
                 ink_dim: Oklch::new(0.45, 0.025, 260.0),
                 ink_faint: Oklch::new(0.55, 0.022, 260.0),
-                link: Oklch::new(0.497, 0.106, 256.73),
                 shadow_tint: Oklch::new(0.21, 0.034, 264.665),
             }
         }
@@ -431,21 +425,16 @@ fn model_engine_bar(
             })
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
-            .background(palette.well)
-            .shadows(palette.inset_shadows())
+            .background(palette.pane)
+            .shadows(palette.pane_shadows())
             .align(AlignItems::CENTER),
     );
     if let Some(x) = pill_x {
-        let pill = selection(
-            &Carve::of(theme),
-            ENG_BTN_RADIUS,
-            Style::new()
-                .absolute_at(Some(ENG_BAR_PADDING + x), Some(ENG_BAR_PADDING), None, None)
-                .width(Length::Px(ENG_BTN_WIDTH))
-                .height(Length::Px(ENG_BTN_HEIGHT)),
-        )
-        .with_key("composer-engine-pill");
-        bar = bar.child(pill);
+        bar = bar.child(
+            Lamp::Top
+                .layer(theme, 0.0, ENG_BAR_PADDING + x + ENG_BTN_WIDTH / 2.0, 0.0)
+                .with_key("composer-engine-pill"),
+        );
     }
     for status in engines {
         let engine = status.engine;
@@ -523,11 +512,7 @@ pub(super) fn engine_tab(
                 .justify(JustifyContent::CENTER)
                 .opacity(opacity),
         )
-        .child(glyph(
-            engine_icon(theme, engine),
-            16.0,
-            if active { WHITE } else { palette.ink },
-        ))
+        .child(glyph(engine_icon(theme, engine), 16.0, palette.ink))
         .on_activate(move || action(ComposerAction::JumpEngine(engine)))
         .build()
         .with_key(format!("composer-engine-{engine}"))
@@ -760,7 +745,7 @@ fn model_list_pane(
                     .as_deref()
                     .and_then(lab_icon)
                     .unwrap_or_else(|| engine_icon(theme, engine));
-                let mut row_style = Style::new()
+                let row_style = Style::new()
                     .width(Length::Pct(100.0))
                     .flex_shrink(0.0)
                     .padding_insets(Insets {
@@ -772,9 +757,6 @@ fn model_list_pane(
                     .column_gap(10.0)
                     .radius(Length::Px(8.0))
                     .align(AlignItems::CENTER);
-                if chosen {
-                    row_style = row_style.background(palette.row_active);
-                }
                 let mut button = Button::builder()
                     .height(model_row_height(theme))
                     .style(row_style)
@@ -794,7 +776,12 @@ fn model_list_pane(
                         });
                     });
                 if chosen {
-                    button = button.child(glyph(AssetId::TABLER_CHECK, 15.0, palette.link));
+                    button = button.child(Lamp::Left.layer(
+                        theme,
+                        -PADDING_X,
+                        model_row_height(theme) / 2.0,
+                        0.0,
+                    ));
                 }
                 let row = live::track(
                     button

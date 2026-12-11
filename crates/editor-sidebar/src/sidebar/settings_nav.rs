@@ -4,13 +4,13 @@
     reason = "the Settings rail follows the carved prototype's geometry, which has no kit tokens"
 )]
 
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 use web_time::Instant;
 
-use aqua_core::{DisplayItem, Role, Transform2D};
+use aqua_core::Role;
 use aqua_ui::{
     AlignItems,
-    element::{Button, Canvas, Container, Element, Scroll},
+    element::{Button, Container, Element, Scroll},
     style::{Length, Style},
 };
 use artisan_api::{InstallState, SignInState};
@@ -19,8 +19,8 @@ use editor_ui::{
     carved::{
         Carve, RADIUS_MD, Type,
         glyph::{Icon, glyph},
+        lamp::Lamp,
     },
-    chrome::card::hex,
     engine::engine_icon,
     kit::{Hover, IconSize, live},
     theme::ArtisanTheme,
@@ -29,8 +29,6 @@ use editor_ui::{
 const ITEM: f32 = 36.0;
 const ITEM_GAP: f32 = 2.0;
 const GROUP_GAP: f32 = 36.0;
-const LAMP_WIDTH: f32 = 44.0;
-const LAMP_HEIGHT: f32 = 42.0;
 const INSET: f32 = 16.0;
 const SLIDE_MS: f32 = 250.0;
 const LABEL: Type = Type::sans(14.4, 20.0, 400);
@@ -108,36 +106,6 @@ fn offset(page: SettingsPage, engines: &[SettingsPage]) -> Option<f32> {
         })
 }
 
-fn lamp_source(ink: editor_ui::theme::Oklch) -> String {
-    let ink = hex(ink);
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 42"><defs><linearGradient id="g" x1="0" y1="0" x2="44" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{ink}" stop-opacity="0.34"/><stop offset="0.28" stop-color="{ink}" stop-opacity="0.11"/><stop offset="0.55" stop-color="{ink}" stop-opacity="0.022"/><stop offset="0.78" stop-color="{ink}" stop-opacity="0"/></linearGradient><radialGradient id="m" gradientUnits="userSpaceOnUse" cx="14.08" cy="21" r="30.8" gradientTransform="translate(14.08 21) scale(1 0.6545) translate(-14.08 -21)"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="0.42" stop-color="#fff" stop-opacity="0.5"/><stop offset="0.68" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.88" stop-color="#fff" stop-opacity="0"/></radialGradient><mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="44" height="42"><rect width="44" height="42" fill="url(#m)"/></mask><filter id="b" x="-10" y="-10" width="64" height="62" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="2.5"/></filter><linearGradient id="v" x1="0" y1="12" x2="0" y2="30" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{ink}" stop-opacity="0"/><stop offset="0.5" stop-color="{ink}" stop-opacity="0.55"/><stop offset="1" stop-color="{ink}" stop-opacity="0"/></linearGradient></defs><g mask="url(#k)"><rect width="44" height="42" fill="url(#g)" filter="url(#b)"/></g><rect x="0" y="12" width="1.5" height="18" rx="0.75" fill="url(#v)"/></svg>"##
-    )
-}
-
-fn lamp(theme: &ArtisanTheme, shift: f32) -> Element {
-    let source: Arc<str> = lamp_source(Carve::of(theme).ink).into();
-    Canvas::new()
-        .width(LAMP_WIDTH)
-        .height(LAMP_HEIGHT)
-        .style(
-            Style::new()
-                .absolute_at(Some(-INSET), Some((ITEM - LAMP_HEIGHT) / 2.0), None, None)
-                .transform(Transform2D::translate(0.0, shift)),
-        )
-        .scroll_stable()
-        .on_paint(move |bounds| {
-            vec![DisplayItem::SvgMask {
-                bounds,
-                source: Arc::clone(&source),
-                tint: None,
-                opacity: 1.0,
-            }]
-        })
-        .build()
-        .exclude_from_hit_testing()
-}
-
 struct Entry {
     page: SettingsPage,
     mark: Element,
@@ -211,7 +179,11 @@ fn entry(
     Container::new()
         .width(Length::Pct(100.0))
         .child(row)
-        .children(shift.filter(|_| selected).map(|shift| lamp(theme, shift)))
+        .children(
+            shift
+                .filter(|_| selected)
+                .map(|shift| Lamp::Left.layer(theme, -INSET, ITEM / 2.0, shift)),
+        )
         .build()
 }
 

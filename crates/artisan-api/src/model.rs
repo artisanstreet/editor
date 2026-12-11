@@ -103,7 +103,7 @@ impl ModelAxis {
             Self::Speed => "Speed",
             Self::Context => "Context Window",
             Self::Compaction => "Compaction window",
-            Self::Permission => "Permission",
+            Self::Permission => "Permissions",
         }
     }
 }

@@ -247,7 +247,7 @@ impl Model {
     fn add_permissions(spec: &mut ModelSpecification, harness: EngineId) {
         for (value, label) in [
             (Permissions::Auto, "Auto"),
-            (Permissions::Full, "Full access"),
+            (Permissions::Full, "Full"),
         ] {
             let description = match (harness, value) {
                 (EngineId::Codex, Permissions::Auto) => {
