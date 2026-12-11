@@ -1068,6 +1068,7 @@ async fn the_starting_state_fits_the_editor_with_every_collection_full() {
             input_cutoff: 0,
             started_at: 0,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         })
     }))
     .await
@@ -2254,6 +2255,7 @@ fn finished_run(
         seq: 0,
         started_at: 100,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

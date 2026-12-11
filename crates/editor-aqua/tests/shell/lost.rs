@@ -284,6 +284,7 @@ fn a_turn_that_loses_its_forge_stops_its_clock_at_the_drop_and_keeps_that_time()
         seq: 2,
         started_at: started,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     };
     let mut state = empty_state();
     state.runs.push(running.clone());

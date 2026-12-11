@@ -1,5 +1,6 @@
 use crate::Hub;
 use artisan_api::{Continuation, Run, Timestamp, UsageLimits};
+use forge_engines::pool::schedule::{Activity, Binding, Decision, decide};
 use forge_engines::{Outcome, Retry};
 use forge_store::{CONTINUE_AFTER_USAGE_LIMIT_KEY, Park, RETRY_WHEN_OVERLOADED_KEY};
 use std::time::Duration;
@@ -33,20 +34,34 @@ pub(crate) async fn plan(hub: &Hub, run: &Run, outcome: &Outcome) -> Option<Park
             })
         }
         Retry::UsageLimit { resets_at } => {
-            if !hub.enabled(CONTINUE_AFTER_USAGE_LIMIT_KEY).await {
-                return None;
-            }
+            let engines = hub.engines();
             let resets_at = match resets_at {
                 Some(resets_at) => Some(resets_at),
-                None => hub
-                    .engines()
-                    .refresh_usage(run.engine, true)
+                None => engines
+                    .refresh_seat_usage(run.engine, &run.seat)
                     .await
                     .and_then(|limits| exhausted_reset(&limits, now)),
             };
+            let resets = usage_due(resets_at, now);
+            engines.rest(run.engine, run.seat.clone(), resets);
+            if !hub.enabled(CONTINUE_AFTER_USAGE_LIMIT_KEY).await {
+                return None;
+            }
+            let elsewhere = matches!(
+                decide(
+                    Some(&Binding {
+                        seat: run.seat.clone(),
+                        activity: Activity::Running,
+                    }),
+                    &engines.candidates(run.engine),
+                    now,
+                ),
+                Decision::Move { .. }
+            );
+            tracing::info!(thread = %run.thread_id, run = %run.id, engine = %run.engine, seat = ?run.seat, rests_until = resets, elsewhere, "a usage limit rests the account");
             Some(Park {
                 continuation: Continuation::UsageLimit,
-                due_at: usage_due(resets_at, now),
+                due_at: if elsewhere { now } else { resets },
             })
         }
     }

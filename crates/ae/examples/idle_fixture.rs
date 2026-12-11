@@ -157,6 +157,7 @@ async fn main() -> Result<(), FixtureError> {
                 seq: 0,
                 started_at: 1_700_000_000_000 + turn * 60_000,
                 continuation: None,
+                seat: artisan_api::Seat::Primary,
             })
             .await?;
         let items = [

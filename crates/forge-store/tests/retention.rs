@@ -62,6 +62,7 @@ fn run(thread: &ThreadId, status: RunStatus) -> Run {
         seq: 0,
         started_at: now(),
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

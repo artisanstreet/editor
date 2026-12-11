@@ -171,6 +171,7 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
         seq: 2,
         started_at: 0,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     };
     let mut state = empty_state();
     state.threads.push(thread.clone());
@@ -420,6 +421,7 @@ mod withdrawal {
             seq: 1,
             started_at: 0,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         }
     }
 

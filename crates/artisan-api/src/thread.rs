@@ -72,6 +72,7 @@ pub struct Run {
     pub seq: Seq,
     pub started_at: Timestamp,
     pub continuation: Option<Continuation>,
+    pub seat: crate::Seat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -223,6 +224,8 @@ struct RunWire {
     ended_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation: Option<Continuation>,
+    #[serde(default, skip_serializing_if = "crate::Seat::is_primary")]
+    seat: crate::Seat,
 }
 
 impl TryFrom<RunWire> for Run {
@@ -253,6 +256,7 @@ impl TryFrom<RunWire> for Run {
             seq: wire.seq,
             started_at: wire.started_at,
             continuation: wire.continuation,
+            seat: wire.seat,
         })
     }
 }
@@ -282,6 +286,7 @@ impl From<Run> for RunWire {
             started_at: run.started_at,
             ended_at,
             continuation: run.continuation,
+            seat: run.seat,
         }
     }
 }

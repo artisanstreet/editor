@@ -819,6 +819,7 @@ fn stopped_run(forge: &mut test_support::editor::core::StubbedHost) {
             seq: 6,
             started_at: 1,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         },
     });
     forge.apply_published();
@@ -972,6 +973,7 @@ fn chat_run(seq: u64, engine: artisan_api::EngineId) -> artisan_api::Run {
         seq,
         started_at: 1,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

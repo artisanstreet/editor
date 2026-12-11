@@ -82,6 +82,7 @@ async fn run(store: &Store, thread: &ThreadId, id: &RunId, status: RunStatus) {
             seq: 0,
             started_at: 0,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         })
         .await
         .unwrap();

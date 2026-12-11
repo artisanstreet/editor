@@ -19,6 +19,12 @@ use tokio_util::sync::CancellationToken;
 pub enum PrepareError {
     #[error("{} is not installed", engine.display_name())]
     NotInstalled { engine: EngineId },
+    #[error("find the account thread {thread} runs on")]
+    Account {
+        thread: ThreadId,
+        #[source]
+        source: forge_engines::UnknownAccount,
+    },
     #[error("{engine} is turned off. Turn it on in Settings to use it.")]
     EngineDisabled { engine: EngineId },
     #[error(transparent)]
@@ -393,6 +399,7 @@ fn unstarted(
         input_cutoff,
         started_at,
         continuation,
+        seat: artisan_api::Seat::Primary,
     }
 }
 
@@ -412,6 +419,16 @@ async fn start(
     let store = hub.store();
     let previous = store.latest_run(&thread.id).await?;
     let first_run = previous.is_none();
+    let inherited = match (&previous, &thread.parent_thread_id) {
+        (None, Some(parent)) => store.latest_run(parent).await?,
+        (Some(_) | None, _) => None,
+    };
+    run.seat = crate::seat::choose(
+        hub.engines(),
+        thread,
+        previous.as_ref().or(inherited.as_ref()),
+        store.now(),
+    );
     let launch = LaunchSession::current(run.engine, previous.as_ref());
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
@@ -419,7 +436,9 @@ async fn start(
     let run = store.begin_run(run).await?;
     let carry_on = match run.continuation {
         Some(artisan_api::Continuation::Background) | None => None,
-        Some(continuation) => Some(continue_prompt(hub, continuation, previous.as_ref()).await?),
+        Some(continuation) => {
+            Some(continue_prompt(hub, continuation, previous.as_ref(), &run.seat).await?)
+        }
     };
     Ok(Started {
         run,
@@ -519,7 +538,9 @@ async fn continue_prompt(
     hub: &Hub,
     continuation: artisan_api::Continuation,
     previous: Option<&Run>,
+    seat: &artisan_api::Seat,
 ) -> Result<String, forge_store::CancelledItemsError> {
+    let moved = previous.is_some_and(|previous| previous.seat != *seat);
     let mut text = match continuation {
         artisan_api::Continuation::Requested => "Continue from where you left off.".to_owned(),
         artisan_api::Continuation::Restart => "Artisan restarted and interrupted this turn. \
@@ -529,6 +550,10 @@ async fn continue_prompt(
 
         artisan_api::Continuation::Overloaded => "The provider was overloaded and this turn \
             failed. It is available again: continue from where you left off; check the \
+            current state before repeating anything that may already have finished."
+            .to_owned(),
+        artisan_api::Continuation::UsageLimit if moved => "The usage limit stopped this turn, \
+            so it continues on another account. Continue from where you left off; check the \
             current state before repeating anything that may already have finished."
             .to_owned(),
         artisan_api::Continuation::UsageLimit => "The usage limit stopped this turn and has \
@@ -714,6 +739,7 @@ async fn execute(
                 .binary
                 .as_ref()
                 .map(|lease| lease.path().to_path_buf()),
+            &run.seat,
         )
         .await?;
         Ok::<_, ExecuteError>((prepared, initial_ids, initial_ack))
@@ -1067,10 +1093,17 @@ pub(crate) async fn prepare(
     session: &LaunchSession,
     input: UserInput,
     binary: Option<PathBuf>,
+    seat: &artisan_api::Seat,
 ) -> Result<Prepared, PrepareError> {
     let engine = thread.config.engine;
     let engines = hub.engines();
     let binary = binary.ok_or(PrepareError::NotInstalled { engine })?;
+    let home = engines
+        .seat_home(engine, seat)
+        .map_err(|source| PrepareError::Account {
+            thread: thread.id.clone(),
+            source,
+        })?;
     let cwd = hub
         .thread_folder(thread)
         .await
@@ -1107,9 +1140,10 @@ pub(crate) async fn prepare(
     })
     .await
     .map_err(|source| PrepareError::HomeTask { engine, source })??;
-    launch
-        .env
-        .splice(0..0, engines.launch_env_for_binary(engine, &binary));
+    launch.env.splice(
+        0..0,
+        forge_engines::Engines::launch_env(engine, &binary, &home),
+    );
     let gateway = hub
         .gateway_pass(&thread.id)
         .await
@@ -1144,7 +1178,7 @@ pub(crate) async fn prepare(
             thread_id: thread.id.clone(),
             engine,
             binary,
-            home: engines.home(engine),
+            home,
             cwd,
             config,
             session_id: session.resume().map(|session| session.as_str().to_owned()),

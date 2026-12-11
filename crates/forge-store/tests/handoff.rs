@@ -41,6 +41,7 @@ async fn running(store: &Store) -> Run {
             input_cutoff: 0,
             started_at: now(),
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         })
         .await
         .unwrap()

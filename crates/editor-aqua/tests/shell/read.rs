@@ -85,6 +85,7 @@ impl ReadScene {
             seq: RUN_SEQ,
             started_at: 0,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         });
         state.head = RUN_SEQ;
         let forge = editor_aqua::core::runtime::runtime()
