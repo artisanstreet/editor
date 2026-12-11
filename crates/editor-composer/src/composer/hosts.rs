@@ -29,9 +29,9 @@ impl Reach {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostChoice {
-    pub id: HostId,
-    pub name: String,
-    pub reach: Reach,
+    pub(crate) id: HostId,
+    pub(crate) name: String,
+    pub(crate) reach: Reach,
 }
 
 pub fn host_choices(core: &Core) -> Vec<HostChoice> {
