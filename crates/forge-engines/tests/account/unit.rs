@@ -307,3 +307,11 @@ fn codex_sign_in_names_the_chatgpt_account_and_plan_from_its_identity_token() {
         Err(CodexAccountError::NoIdentity { .. })
     ));
 }
+
+#[test]
+fn claude_names_its_keychain_login_after_the_configuration_folder() {
+    assert_eq!(
+        keychain_service("/Users/ada/.artisan/claude/home/.claude"),
+        "Claude Code-credentials-b2a922af"
+    );
+}
