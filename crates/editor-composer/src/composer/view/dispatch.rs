@@ -160,6 +160,7 @@ impl ComposerOwner {
                     let host_id = host.id.clone();
                     match composer.send(host) {
                         Ok(sent) => {
+                            self.present_send(&sent.thread);
                             begin_send(core, &host_id, instance, sent, &mut effects);
                             effects.push(ComposerEffect::EditorChanged);
                         }
@@ -336,6 +337,7 @@ impl ComposerOwner {
                     let host_id = host.id.clone();
                     match composer.send(host) {
                         Ok(sent) => {
+                            self.present_send(&sent.thread);
                             begin_send(core, &host_id, instance, sent, &mut effects);
                             effects.push(ComposerEffect::EditorChanged);
                         }
@@ -454,6 +456,13 @@ impl ComposerOwner {
             }
         }
         effects
+    }
+
+    fn present_send(&self, thread: &artisan_api::ThreadId) {
+        *self.feedback_thread.borrow_mut() = Some(thread.clone());
+        let mut swap = self.primary_swap.get();
+        swap.submitted();
+        self.primary_swap.set(swap);
     }
 }
 

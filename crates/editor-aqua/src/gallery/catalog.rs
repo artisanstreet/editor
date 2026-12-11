@@ -193,7 +193,6 @@ fn keys(theme: &ArtisanTheme) -> Element {
                 ),
             )
             .wide()
-            .primary()
             .build(),
         );
     Surface::Card.build(theme, vec![row.build()])

@@ -572,9 +572,13 @@ impl EditorController {
     ) -> Element {
         *self.text_key.borrow_mut() = Some(key.clone());
         let show_notice = self.state.borrow().limit_notice();
-        let leaf = self
-            .named_leaf(mode, theme, name, placeholder, bare, inset)
-            .with_key(key);
+        let leaf = self.named_leaf(
+            theme,
+            name,
+            placeholder,
+            Framing { mode, bare, inset },
+            Some(key),
+        );
         let mut root = Container::new()
             .style(Style::new().axis(Axis::Column).min_width(px(0.0)))
             .child(wrap_prompt_scroll(
@@ -609,7 +613,13 @@ impl EditorController {
         bare: bool,
         inset: bool,
     ) -> Element {
-        self.named_leaf(mode, theme, placeholder, placeholder, bare, inset)
+        self.named_leaf(
+            theme,
+            placeholder,
+            placeholder,
+            Framing { mode, bare, inset },
+            None,
+        )
     }
 
     #[expect(
@@ -618,12 +628,11 @@ impl EditorController {
     )]
     fn named_leaf(
         &self,
-        mode: Mode,
         theme: &ArtisanTheme,
         name: &str,
         placeholder: &str,
-        bare: bool,
-        inset: bool,
+        Framing { mode, bare, inset }: Framing,
+        key: Option<aqua_ui::element::Key>,
     ) -> Element {
         let metrics = EditorMetrics::resolve(theme, mode, bare, inset);
         *self.theme.borrow_mut() = Some(*theme);
@@ -652,7 +661,7 @@ impl EditorController {
             style = style
                 .background(metrics.background)
                 .radius(px(metrics.radius))
-                .border_of(metrics.border_width, metrics.border)
+                .border_of(metrics.border_width, aqua_core::Oklch::TRANSPARENT)
                 .focus_ring(metrics.border_width, metrics.focus_border);
         }
         if inset && mode != Mode::Prompt && !bare {
@@ -686,9 +695,11 @@ impl EditorController {
             style = style.flex_shrink(0.0);
         }
         let mut leaf = Text::new(text);
-        if mode == Mode::Prompt {
-            leaf = leaf.viewport_scroll_max(0.4, metrics.min_height() * 2.0);
-        }
+        leaf = match mode {
+            Mode::Prompt => leaf.viewport_scroll_max(0.4, metrics.min_height() * 2.0),
+            Mode::Code => leaf.viewport_scroll_max(1.0, 0.0),
+            Mode::Document | Mode::Source | Mode::SingleLine => leaf,
+        };
         if let Some((spans, paints)) = presentation {
             leaf = leaf.spans(spans).inline_paints(paints);
         }
@@ -743,7 +754,18 @@ impl EditorController {
                 controller.handle(event, &theme, &text_style)
             });
         }
-        element
+        if let Some(key) = key {
+            element = element.with_key(key);
+        }
+        if mode == Mode::Prompt || bare {
+            return element;
+        }
+        let outline = crate::ui::carved::face::Outline::of(theme).layer(metrics.radius);
+        Container::column()
+            .style(Style::new().width(pct(100.0)).min_width(px(0.0)))
+            .child(element)
+            .child(outline)
+            .build()
     }
 }
 

@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/thread.rs
-expression: "editor.settle(\"the command to wait for approval\", |view|\n{ view.find(Role::Button, \"Approve\").is_some() })"
+expression: "editor.settle(\"the command to wait for approval\", |view|\n{\n    view.find(Role::Button, \"Approve\").is_some() &&\n    view.shows(\"Waiting for you\") && view.shows(\"OpenCode is waiting for you\")\n    && view.find(Role::Button, \"Stop\").is_some()\n})"
 ---
 Group "Artisan Editor"
   Button "Hide sidebar"
@@ -51,4 +51,6 @@ Group "Artisan Editor"
     Label "No model"
   ScrollView
     TextInput "Message" [focused]
-  Button "Stop"
+  Group "Composer actions"
+    Button "Voice input" [disabled]
+    Button "Stop"

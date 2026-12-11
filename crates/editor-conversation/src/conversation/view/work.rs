@@ -302,10 +302,13 @@ pub(crate) fn activity_row<E>(
                         .width(Length::Pct(100.0))
                         .child(match error {
                             TextContent::Stored(_) => stored_failure()?,
-                            TextContent::Inline(error) => TextRole::Label
-                                .text(theme, error.trim().to_owned())
-                                .hsl_color(theme.colors.destructive_text.to_reference_text_color())
-                                .build(),
+                            TextContent::Inline(error) => super::wrapped(
+                                TextRole::Label
+                                    .text(theme, error.trim().to_owned())
+                                    .hsl_color(
+                                        theme.colors.destructive_text.to_reference_text_color(),
+                                    ),
+                            ),
                         })
                         .child(spacer(FAILURE_TAIL))
                         .build(),

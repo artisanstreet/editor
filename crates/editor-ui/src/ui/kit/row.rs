@@ -148,7 +148,6 @@ pub struct RowItem {
     body: Option<Element>,
     trailing: Option<Element>,
     selected: bool,
-    hoverable: bool,
     disabled: bool,
     role: Role,
     on_activate: Option<Box<dyn Fn()>>,
@@ -188,7 +187,6 @@ impl RowItem {
             body: None,
             trailing: None,
             selected: false,
-            hoverable: true,
             disabled: false,
             role: match row {
                 RowKind::Fixed(Row::MenuItem) => Role::MenuItem,
@@ -246,12 +244,6 @@ impl RowItem {
     #[must_use]
     pub const fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
-        self
-    }
-
-    #[must_use]
-    pub const fn hoverable(mut self, hoverable: bool) -> Self {
-        self.hoverable = hoverable;
         self
     }
 
@@ -418,7 +410,7 @@ impl RowItem {
         if let Some(face) = self.face.take() {
             button = button.child(face);
         }
-        let lit = !self.disabled && self.hoverable;
+        let lit = !self.disabled;
         if lit {
             button = button.child(live::layer(
                 self.hover,

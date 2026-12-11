@@ -161,6 +161,7 @@ pub(crate) fn prompt_body(
                 .child(editor)
                 .child(edges.band(PROMPT_EDGE_TOP, Edge::Top, carve.well))
                 .child(edges.band(PROMPT_EDGE_BOTTOM, Edge::Bottom, carve.well))
+                .child(outline_layer(&carve, RADIUS_MD))
                 .build(),
         )
         .build()
@@ -479,6 +480,7 @@ pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
                 .child(field)
                 .build(),
         )
+        .child(outline_layer(&carve, RADIUS_MD))
         .build()
 }
 
@@ -533,6 +535,7 @@ pub(crate) fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
                 .wrap(false)
                 .build(),
         )
+        .child(outline_layer(&carve, editor_ui::carved::RADIUS_SM))
         .build()
 }
 
@@ -544,7 +547,7 @@ pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
                 .flex_shrink(0.0)
                 .radius(Length::Px(5.0))
                 .background(carve.bg.to_paint())
-                .border_of(1.0, carve.line.to_paint())
+                .border_of(1.0, aqua_core::Oklch::TRANSPARENT)
                 .padding_insets(aqua_core::Insets {
                     left: 7.0,
                     right: 7.0,
@@ -558,6 +561,7 @@ pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
                 .wrap(false)
                 .build(),
         )
+        .child(outline_layer(&carve, 5.0))
         .build()
 }
 
@@ -676,41 +680,7 @@ pub(crate) fn licence(
         .aria_expanded(open)
         .cursor(aqua_core::CursorIcon::Pointer)
         .focus_visible_style(editor_ui::carved::button::focus(theme));
-    let well = body.map(|body| {
-        Container::new()
-            .width(Length::Pct(100.0))
-            .style(Style::new().padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: 0.0,
-                bottom: 16.0,
-            }))
-            .child(
-                aqua_ui::element::Scroll::new()
-                    .width(Length::Pct(100.0))
-                    .style(
-                        Style::new()
-                            .max_height(Length::Px(220.0))
-                            .radius(Length::Px(RADIUS_MD))
-                            .background(carve.well.to_paint())
-                            .shadows(carve.inset())
-                            .padding_insets(aqua_core::Insets {
-                                left: 16.0,
-                                right: 16.0,
-                                top: 14.0,
-                                bottom: 14.0,
-                            }),
-                    )
-                    .child(
-                        Type::mono(12.48, 19.0, 400)
-                            .text(theme, carve.ink_dim, body.to_owned())
-                            .wrap(true)
-                            .build(),
-                    )
-                    .build(),
-            )
-            .build()
-    });
+    let well = body.map(|body| licence_well(theme, &carve, body));
     editor_ui::kit::live::track(
         Container::column()
             .width(Length::Pct(100.0))
@@ -719,6 +689,48 @@ pub(crate) fn licence(
             .children(well)
             .build(),
     )
+}
+
+fn licence_well(theme: &ArtisanTheme, carve: &Carve, body: &str) -> Element {
+    Container::new()
+        .width(Length::Pct(100.0))
+        .style(Style::new().padding_insets(aqua_core::Insets {
+            left: PAD_X,
+            right: PAD_X,
+            top: 0.0,
+            bottom: 16.0,
+        }))
+        .child(
+            Container::column()
+                .width(Length::Pct(100.0))
+                .child(
+                    aqua_ui::element::Scroll::new()
+                        .width(Length::Pct(100.0))
+                        .style(
+                            Style::new()
+                                .max_height(Length::Px(220.0))
+                                .radius(Length::Px(RADIUS_MD))
+                                .background(carve.well.to_paint())
+                                .shadows(carve.inset())
+                                .padding_insets(aqua_core::Insets {
+                                    left: 16.0,
+                                    right: 16.0,
+                                    top: 14.0,
+                                    bottom: 14.0,
+                                }),
+                        )
+                        .child(
+                            Type::mono(12.48, 19.0, 400)
+                                .text(theme, carve.ink_dim, body.to_owned())
+                                .wrap(true)
+                                .build(),
+                        )
+                        .build(),
+                )
+                .child(outline_layer(carve, RADIUS_MD))
+                .build(),
+        )
+        .build()
 }
 
 pub(crate) fn hero(identity: Element, actions: Element) -> Element {

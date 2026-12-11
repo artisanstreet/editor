@@ -1,10 +1,10 @@
 use super::{Activation, activatable, focus_ring, pressable};
 use crate::ui::asset::source_asset_glyph;
-use crate::ui::chrome::card::{POLAR_INK, Surfaces, key_face, polar_face, solar_face};
+use crate::ui::chrome::card::{Surfaces, key_face};
 use crate::ui::kit::tokens::{IconSize, Radius};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::CursorIcon;
-use aqua_ui::element::{Button, Canvas, Container, Element, Key as NodeKey};
+use aqua_ui::element::{Button, Container, Element, Key as NodeKey};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
@@ -41,9 +41,6 @@ pub struct Key {
     size: KeySize,
     face: KeyFace,
     wide: bool,
-    primary: bool,
-    solar: Option<(&'static str, f32)>,
-    disabled: bool,
     on_activate: Option<Box<dyn Fn(ActionEvent)>>,
 }
 
@@ -72,9 +69,6 @@ impl Key {
             size,
             face,
             wide: false,
-            primary: false,
-            solar: None,
-            disabled: false,
             on_activate: None,
         }
     }
@@ -82,24 +76,6 @@ impl Key {
     #[must_use]
     pub const fn wide(mut self) -> Self {
         self.wide = true;
-        self
-    }
-
-    #[must_use]
-    pub const fn primary(mut self) -> Self {
-        self.primary = true;
-        self
-    }
-
-    #[must_use]
-    pub const fn solar_overlay(mut self, key: &'static str, opacity: f32) -> Self {
-        self.solar = Some((key, opacity));
-        self
-    }
-
-    #[must_use]
-    pub const fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
         self
     }
 
@@ -120,53 +96,13 @@ impl Key {
         } else {
             Length::Px(edge)
         };
-        let ink = if self.primary {
-            POLAR_INK
-        } else {
-            surfaces.ink
-        };
         let content = match self.face {
             KeyFace::Glyph(icon) => {
-                source_asset_glyph(icon, IconSize::Md.px(), ink.to_reference_paint())
+                source_asset_glyph(icon, IconSize::Md.px(), surfaces.ink.to_reference_paint())
             }
             KeyFace::Content(element) => element,
         };
-        let face = if self.primary {
-            let gloss = |paint: fn(aqua_core::Rect, f32, f32) -> aqua_core::DisplayItem| {
-                Canvas::new()
-                    .style(
-                        Style::new()
-                            .width(Length::Pct(100.0))
-                            .height(Length::Pct(100.0)),
-                    )
-                    .on_paint(move |bounds| vec![paint(bounds, 0.0, radius)])
-                    .build()
-            };
-            match self.solar {
-                Some((key, opacity)) => Container::new()
-                    .style(
-                        Style::new()
-                            .width(Length::Pct(100.0))
-                            .height(Length::Pct(100.0)),
-                    )
-                    .child(gloss(polar_face))
-                    .child(
-                        Container::new()
-                            .style(
-                                Style::new()
-                                    .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                                    .opacity(opacity),
-                            )
-                            .child(gloss(solar_face))
-                            .build()
-                            .with_key(key),
-                    )
-                    .build(),
-                None => gloss(polar_face),
-            }
-        } else {
-            key_face(&theme, radius, edge)
-        };
+        let face = key_face(&theme, radius, edge);
         let button = Button::builder()
             .style(
                 Style::new()
@@ -188,7 +124,7 @@ impl Key {
         let activation = Activation {
             key: self.id,
             label: self.label,
-            disabled: self.disabled,
+            disabled: false,
             on_activate: self.on_activate,
             debug_selector: None,
         };

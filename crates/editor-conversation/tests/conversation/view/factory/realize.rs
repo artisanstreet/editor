@@ -1,0 +1,240 @@
+use crate::conversation::controller::Conversation;
+use crate::conversation::view::factory::realize::harness::{Transcript, deliver};
+use crate::conversation::view::{COLUMN_MAX, GUTTER};
+use artisan_api::{
+    Approval, ApprovalRequest, BlobHash, Collection, Decision, EngineId, ErrorKind, Event, Item,
+    ItemKind, Question, QuestionAnswer, Run, RunId, RunState, Status, TextContent, ThreadId, Usage,
+};
+use editor_core::{Core, CoreEvent, HostEvent, Screen};
+use test_support::editor::core::StubbedHost;
+use test_support::editor::forge::empty_state;
+use test_support::items::{item, read_tool};
+
+const VIEWPORT: f32 = 900.0;
+const COMMAND: &str = "cargo test --package editor-conversation --lib -- conversation::view::factory::realize::tests --exact --nocapture --test-threads=1";
+const CWD: &str = "in /home/sander/projects/artisanstreet/editor/crates/editor-conversation/src/conversation/view/factory/a-directory-name-without-any-spaces-that-keeps-going";
+const REASON: &str = "The command runs the conversation tests against the shared target directory, which needs write access outside the sandbox the engine was started with today.";
+const LIMIT: &str = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 6th, 2026 2:18 AM.";
+
+struct Shown {
+    _core: Core,
+    _directory: tempfile::TempDir,
+    transcript: Transcript,
+}
+
+fn run(thread: &ThreadId) -> Run {
+    Run {
+        config: None,
+        id: RunId("bounded-run".into()),
+        thread_id: thread.clone(),
+        engine: EngineId::Codex,
+        model: None,
+        input_cutoff: 0,
+        state: RunState::Running,
+        usage: Usage::default(),
+        session_id: None,
+        seq: 1,
+        started_at: 0,
+        continuation: None,
+    }
+}
+
+fn show(shown: Item) -> Shown {
+    let StubbedHost {
+        mut core,
+        forge,
+        host,
+        directory,
+    } = StubbedHost::start(empty_state(), axum::Router::new());
+    let thread = ThreadId("bounded-thread".into());
+    core.navigate(Screen::Thread {
+        host: host.clone(),
+        thread: thread.clone(),
+    });
+    let mut conversation = Conversation::new(&core);
+    conversation.open_thread(&mut core, host, thread.clone());
+    let mut transcript = Transcript::open(&conversation, &core);
+    forge.publish(Event::Run { run: run(&thread) });
+    let id = shown.id.clone();
+    forge.publish(Event::Item { item: shown });
+    deliver(
+        &mut core,
+        &mut conversation,
+        "the shown item",
+        |event| matches!(event, CoreEvent::Host { event: HostEvent::Item(item), .. } if item.id == id),
+    );
+    transcript.render(&mut conversation, &core);
+    Shown {
+        _core: core,
+        _directory: directory,
+        transcript,
+    }
+}
+
+fn assert_wraps_inside_the_column(shown: &Shown, text: &str) {
+    let right = f32::midpoint(VIEWPORT, COLUMN_MAX.min(VIEWPORT)) - GUTTER.px();
+    let bounds = shown.transcript.text_bounds(text);
+    assert!(!bounds.is_empty(), "{text:?} is shown");
+    for rect in bounds {
+        assert!(
+            rect.x + rect.w <= right + 0.5,
+            "{text:?} ends at {} but the column ends at {right}",
+            rect.x + rect.w
+        );
+        assert!(
+            rect.h > 30.0,
+            "{text:?} is one {} px line, so it was laid out past the column",
+            rect.h
+        );
+    }
+}
+
+#[test]
+fn a_long_run_error_wraps_inside_the_column() {
+    let mut error = item(
+        "limit",
+        "bounded-thread",
+        2,
+        ItemKind::Error {
+            kind: ErrorKind::Api,
+            message: TextContent::Inline(LIMIT.into()),
+            retryable: false,
+        },
+    );
+    error.run_id = Some(RunId("bounded-run".into()));
+    let shown = show(error);
+    assert_wraps_inside_the_column(&shown, LIMIT);
+}
+
+#[test]
+fn a_long_approval_request_wraps_inside_the_column() {
+    let mut asked = item("asked", "bounded-thread", 2, read_tool("src/main.rs"));
+    asked.status = Status::AwaitingUser;
+    asked.run_id = Some(RunId("bounded-run".into()));
+    if let ItemKind::Tool { approval, .. } = &mut asked.kind {
+        *approval = Some(Approval {
+            request: ApprovalRequest::Command {
+                command: TextContent::Inline(COMMAND.into()),
+                cwd: Some(CWD.trim_start_matches("in ").into()),
+            },
+            reason: Some(TextContent::Inline(REASON.into())),
+            options: vec![Decision::AllowOnce, Decision::DenyOnce],
+            decision: None,
+        });
+    }
+    let shown = show(asked);
+    for text in [COMMAND, CWD, REASON] {
+        assert_wraps_inside_the_column(&shown, text);
+    }
+}
+
+#[test]
+fn a_sent_messages_attachment_sits_above_its_tailed_text_bubble() {
+    let message = "Can you match the screenshot?";
+    let mut shown = show(item(
+        "with-image",
+        "bounded-thread",
+        2,
+        ItemKind::UserMessage {
+            text: TextContent::Inline(message.into()),
+            images: vec![BlobHash("a".repeat(64))],
+            steer: false,
+            from_agent: None,
+            sender: None,
+        },
+    ));
+    let attachment = shown
+        .transcript
+        .selector_bounds("sent-image-with-image-0")
+        .expect("the attachment is visible");
+    let tails = shown.transcript.painted_message_tails();
+    let [bubble] = tails.as_slice() else {
+        panic!("expected one outgoing bubble, found {tails:?}");
+    };
+    assert!(
+        attachment.bottom() <= bubble.y,
+        "the attachment sits outside the bubble"
+    );
+    assert!(
+        shown
+            .transcript
+            .texts()
+            .iter()
+            .any(|text| text.contains(message))
+    );
+}
+
+#[test]
+fn questionnaires_stay_out_of_the_transcript_before_and_after_an_answer() {
+    let prompt = "Which version should I use?";
+    let reply = "Use the wider version.";
+    for (status, answers) in [
+        (Status::AwaitingUser, None),
+        (
+            Status::Done,
+            Some(Collection::Inline(vec![Some(QuestionAnswer::Text {
+                text: reply.into(),
+            })])),
+        ),
+        (Status::Declined, None),
+    ] {
+        let mut asked = item(
+            "questionnaire",
+            "bounded-thread",
+            2,
+            ItemKind::Question {
+                blocking: true,
+                questions: Collection::Inline(vec![Question {
+                    id: "version".into(),
+                    header: None,
+                    text: TextContent::Inline(prompt.into()),
+                    multi_select: false,
+                    options: Collection::Inline(Vec::new()),
+                }]),
+                answers,
+                answer_text: None,
+            },
+        );
+        asked.status = status;
+        asked.run_id = Some(RunId("bounded-run".into()));
+        let shown = show(asked);
+        let texts = shown.transcript.texts();
+        assert!(
+            texts
+                .iter()
+                .all(|text| !text.contains(prompt) && !text.contains(reply)),
+            "questionnaire content appeared in the transcript for {status:?}",
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_user_message_and_its_attachment_are_absent_from_the_transcript() {
+    let draft = "Try the wider spacing.";
+    let mut unsent = item(
+        "cancelled-input",
+        "bounded-thread",
+        2,
+        ItemKind::UserMessage {
+            text: TextContent::Inline(draft.into()),
+            images: vec![BlobHash("a".repeat(64))],
+            steer: false,
+            from_agent: None,
+            sender: None,
+        },
+    );
+    unsent.status = Status::Cancelled;
+    let shown = show(unsent);
+    assert!(
+        shown
+            .transcript
+            .texts()
+            .iter()
+            .all(|text| !text.contains(draft))
+    );
+    assert!(
+        !shown
+            .transcript
+            .shows_selector("sent-image-cancelled-input-0")
+    );
+}

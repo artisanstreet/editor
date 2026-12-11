@@ -280,7 +280,7 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
         let (reservation, loopback) = reserve();
         let forge = runtime
             .block_on(ForgeServer::start(forge_data, loopback))
-            .unwrap_or_else(|error| panic!("start the Forge {}: {error}", seed.name));
+            .unwrap_or_else(|error| panic!("start the Forge {}: {}", seed.name, causes(&error)));
         let fixture = Fixture {
             version: 1,
             projects: vec![CreateProject {
@@ -789,4 +789,11 @@ impl std::fmt::Debug for Editor {
             .field("engine", &self.engine)
             .finish_non_exhaustive()
     }
+}
+
+fn causes(error: &dyn std::error::Error) -> String {
+    std::iter::successors(Some(error), |error| error.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
 }

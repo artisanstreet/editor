@@ -114,10 +114,23 @@ pub fn svg(width: f32, height: f32, radius: f32, orbit_degrees: f32) -> String {
             .expect("invariant: writing to a String cannot fail");
             fan
         });
-    let outer = rounded(0.0, 0.0, w, h, radius);
-    let inner = rounded(1.0, 1.0, w - 2.0, h - 2.0, (radius - 1.0).max(0.0));
+    let silhouette = rounded(0.0, 0.0, w, h, radius);
+    let outer = rounded(
+        2.0,
+        2.0,
+        (w - 4.0).max(0.0),
+        (h - 4.0).max(0.0),
+        (radius - 2.0).max(0.0),
+    );
+    let inner = rounded(
+        3.0,
+        3.0,
+        (w - 6.0).max(0.0),
+        (h - 6.0).max(0.0),
+        (radius - 3.0).max(0.0),
+    );
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs><clipPath id="ring"><path clip-rule="evenodd" d="{outer}{inner}"/></clipPath><clipPath id="face"><path d="{inner}"/></clipPath><radialGradient id="body" gradientUnits="userSpaceOnUse" cx="{gx}" cy="{gy}" r="{gr}" gradientTransform="translate({gx} {gy}) scale(1 {ratio}) translate(-{gx} -{gy})"><stop offset="0" stop-color="{lit}"/><stop offset="0.7" stop-color="{base}"/></radialGradient></defs><g clip-path="url(#ring)">{fan}</g><path d="{inner}" fill="url(#body)"/><g clip-path="url(#face)"><rect x="0" y="1" width="{w}" height="1" fill="{top}"/><rect x="0" y="{low}" width="{w}" height="1" fill="{shade}"/></g></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs><clipPath id="ring"><path clip-rule="evenodd" d="{outer}{inner}"/></clipPath><clipPath id="face"><path d="{inner}"/></clipPath><radialGradient id="body" gradientUnits="userSpaceOnUse" cx="{gx}" cy="{gy}" r="{gr}" gradientTransform="translate({gx} {gy}) scale(1 {ratio}) translate(-{gx} -{gy})"><stop offset="0" stop-color="{lit}"/><stop offset="0.7" stop-color="{base}"/></radialGradient></defs><path d="{silhouette}" fill="url(#body)"/><g clip-path="url(#ring)">{fan}</g><g clip-path="url(#face)"><rect x="0" y="3" width="{w}" height="1" fill="{top}"/><rect x="0" y="{low}" width="{w}" height="1" fill="{shade}"/></g></svg>"#,
         gx = w * 0.5,
         gy = h * 1.15,
         gr = w * 0.7,
@@ -126,6 +139,6 @@ pub fn svg(width: f32, height: f32, radius: f32, orbit_degrees: f32) -> String {
         base = hex(BODY),
         top = mix(BODY, INK, 0.12),
         shade = mix(BODY, SHADE, 0.25),
-        low = h - 2.0,
+        low = h - 4.0,
     )
 }

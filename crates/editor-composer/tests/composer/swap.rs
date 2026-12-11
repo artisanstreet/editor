@@ -48,6 +48,76 @@ fn reduced_motion_swaps_instantly() {
 }
 
 #[test]
+fn the_spinner_turns_until_its_outgoing_fade_finishes() {
+    let start = Instant::now();
+    let mut swap = PrimarySwap::default();
+    swap.observe(Primary::Send, start, false);
+    swap.observe(Primary::Sending, start, false);
+    let acknowledgement = start + DURATION * 2;
+    assert!(swap.needs_frame(acknowledgement));
+    assert_eq!(swap.progress(acknowledgement), None);
+    assert!(swap.angle(Some(Primary::Sending), acknowledgement) > 0.0);
+
+    swap.observe(Primary::Send, acknowledgement, false);
+    let fading = acknowledgement + DURATION / 2;
+    assert!(swap.needs_frame(fading));
+    assert_eq!(swap.progress(fading).unwrap().previous, Primary::Sending);
+    assert!(
+        swap.angle(Some(Primary::Sending), fading)
+            > swap.angle(Some(Primary::Sending), acknowledgement)
+    );
+    let settled = acknowledgement + DURATION;
+    swap.settle(settled);
+    assert!(!swap.needs_frame(settled));
+    assert_eq!(swap.angle(Some(Primary::Sending), settled), 0.0);
+}
+
+#[test]
+fn reduced_motion_shows_a_static_spinner_without_requesting_frames() {
+    let start = Instant::now();
+    let mut swap = PrimarySwap::default();
+    swap.observe(Primary::Send, start, true);
+    swap.observe(Primary::Sending, start, true);
+    assert!(!swap.needs_frame(start));
+    assert_eq!(swap.angle(Some(Primary::Sending), start + DURATION), 0.0);
+}
+
+#[test]
+fn a_quick_acknowledgement_reverses_the_cross_fade_without_dropping_either_icon() {
+    let start = Instant::now();
+    let mut swap = PrimarySwap::default();
+    swap.observe(Primary::Send, start, false);
+    swap.observe(Primary::Sending, start, false);
+    let acknowledgement = start + DURATION / 5;
+    let waiting = swap.progress(acknowledgement).unwrap();
+    swap.observe(Primary::Send, acknowledgement, false);
+    let returning = swap.progress(acknowledgement).unwrap();
+    assert_eq!(returning.incoming(), waiting.outgoing());
+    assert_eq!(returning.outgoing(), waiting.incoming());
+}
+
+#[test]
+fn a_send_acknowledged_before_paint_still_shows_the_spinner() {
+    let now = Instant::now();
+    let mut swap = PrimarySwap::default();
+    swap.observe(Primary::Send, now, false);
+    swap.submitted();
+    let painted = now + Duration::from_millis(16);
+    assert_eq!(
+        swap.observe(Primary::Stop, painted, false),
+        Primary::Sending
+    );
+    let halfway = painted + DURATION;
+    assert_eq!(
+        swap.observe(Primary::Stop, halfway, false),
+        Primary::Sending
+    );
+    let elapsed = painted + SEND_FEEDBACK;
+    assert_eq!(swap.observe(Primary::Stop, elapsed, false), Primary::Stop);
+    assert_eq!(swap.progress(elapsed).unwrap().previous, Primary::Sending);
+}
+
+#[test]
 fn layers_cross_blur_and_scale() {
     assert_eq!(Layer::incoming(0.0), Layer::outgoing(1.0));
     let start = Layer::incoming(0.0);
@@ -56,14 +126,6 @@ fn layers_cross_blur_and_scale() {
     assert!(start.scale < 1.0);
     let end = Layer::incoming(1.0);
     assert_eq!((end.opacity, end.scale, end.blur), (1.0, 1.0, 0.0));
-}
-
-#[test]
-fn the_prompt_settles_back_in_after_a_send() {
-    let now = Instant::now();
-    assert_eq!(settle_progress(now, now), Some(0.0));
-    assert!(settle_progress(now, now + SETTLE / 2).is_some_and(|p| p > 0.5 && p < 1.0));
-    assert_eq!(settle_progress(now, now + SETTLE), None);
 }
 
 #[test]
@@ -96,6 +158,14 @@ fn the_button_fades_to_gold_for_an_interrupting_steer_and_back_to_blue_after() {
     let rising = swap.solar_level(now + DURATION / 2);
     assert!(rising > 0.0 && rising < 1.0, "{rising}");
     assert_eq!(swap.solar_level(now + DURATION), 1.0);
+    assert_eq!(
+        Faces::at(swap.solar_level(now + DURATION)),
+        Faces {
+            polar: 0.0,
+            solar: 1.0
+        }
+    );
+    assert_eq!(Faces::at(rising).polar, 1.0);
 
     let back = now + DURATION;
     swap.observe(Primary::Send, back, false);

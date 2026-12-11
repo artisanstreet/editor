@@ -40,7 +40,6 @@ pub mod scroll_edge;
 pub mod segmented_control;
 pub mod select;
 pub mod shimmer_text;
-pub mod sky;
 pub mod slider;
 pub mod status_chip;
 pub mod sticker;

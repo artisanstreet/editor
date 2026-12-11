@@ -4,6 +4,36 @@ use artisan_api::{
 use editor_aqua::frame::limits::{Limit, Outlook, essentials, explanation, outlook};
 use editor_aqua::ui::hint_card::Phrase;
 
+#[test]
+fn account_quota_uses_one_relevant_subscription_window_per_engine() {
+    use editor_aqua::ui::chrome::limits::{Gauge, quick_view};
+    let claude = usage(vec![
+        window(UsageCadence::Session, None, 40.0),
+        window(UsageCadence::Week, Some("Fable"), 80.0),
+        window(UsageCadence::Week, None, 30.0),
+    ]);
+    let antigravity = usage(vec![
+        window(UsageCadence::Session, Some("Claude and GPT models"), 50.0),
+        window(UsageCadence::Week, Some("Gemini Models"), 23.0),
+    ]);
+    let opencode = usage(vec![window(UsageCadence::Month, None, 40.0)]);
+    let quotas = quick_view([
+        (EngineId::Antigravity, &antigravity),
+        (EngineId::OpenCode, &opencode),
+        (EngineId::Claude, &claude),
+    ]);
+    let shown = quotas
+        .iter()
+        .flat_map(|quota| match &quota.gauge {
+            Gauge::Meters(meters) => meters
+                .iter()
+                .map(|meter| (meter.label.as_str(), meter.used_percent)),
+            Gauge::Spend { .. } => panic!("account quick view included spend"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(shown, [("Weekly", 30.0), ("Gemini", 23.0)]);
+}
+
 fn window(cadence: UsageCadence, scope: Option<&str>, used_percent: f64) -> UsageWindow {
     UsageWindow {
         label: String::new(),
@@ -219,6 +249,26 @@ fn a_spent_or_unscheduled_limit_says_no_projection() {
     assert_eq!(
         outlook(&weekly(40.0, Some(now - HOUR)), now),
         Outlook::Unknown
+    );
+}
+
+#[test]
+fn a_limit_shown_as_full_is_spent_rather_than_running_out_now() {
+    let now = 10 * DAY;
+    let reset = now + DAY;
+    let limit = forecast(
+        weekly(99.8, Some(reset)),
+        UsageForecast::RunsOut {
+            basis: ForecastBasis::Pace,
+            likely: now,
+            earliest: now,
+            latest: ForecastLatest::RunsOut(now),
+        },
+    );
+    assert_eq!(outlook(&limit, now), Outlook::Resets(reset));
+    assert_eq!(
+        sentence(&limit, outlook(&limit, now)),
+        format!("You have used up 100% of your weekly usage. It resets at {reset}.")
     );
 }
 
