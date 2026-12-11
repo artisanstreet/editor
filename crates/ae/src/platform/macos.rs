@@ -3,7 +3,6 @@ use crate::sys::{self, RemoveError, RunError, WriteError};
 use artisan_paths::{App, EnvPathError};
 use std::path::{Path, PathBuf};
 
-const BUNDLE: &str = "Artisan Editor.app";
 const IDENTIFIER: &str = "com.artisanstreet.editor";
 const ICON_NAME: &str = "artisan-editor";
 const ICON: &[u8] = include_bytes!("../../../editor-assets/app/macos/artisan-editor.icns");
@@ -74,7 +73,9 @@ pub(crate) enum RemoveBundleError {
 }
 
 pub(crate) fn bundle() -> Result<PathBuf, EnvPathError> {
-    Ok(artisan_paths::home()?.join("Applications").join(BUNDLE))
+    Ok(artisan_paths::home()?
+        .join("Applications")
+        .join(crate::release::MAC_APP))
 }
 
 fn program(bundle: &Path) -> PathBuf {
