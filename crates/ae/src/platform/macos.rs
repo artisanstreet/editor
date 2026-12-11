@@ -7,6 +7,7 @@ const BUNDLE: &str = "Artisan Editor.app";
 const IDENTIFIER: &str = "com.artisanstreet.editor";
 const ICON_NAME: &str = "artisan-editor";
 const ICON: &[u8] = include_bytes!("../../../editor-assets/app/macos/artisan-editor.icns");
+const ASSET_CATALOG: &[u8] = include_bytes!("../../../editor-assets/app/macos/Assets.car");
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 #[derive(Debug, thiserror::Error)]
@@ -105,9 +106,12 @@ pub(crate) fn install_bundle() -> Result<(), InstallBundleError> {
         editor: editor.clone(),
         source,
     })?;
-    let icon = resources.join(format!("{ICON_NAME}.icns"));
-    std::fs::write(&icon, ICON)
-        .map_err(|source| InstallBundleError::Icon { path: icon, source })?;
+    for (path, bytes) in [
+        (resources.join(format!("{ICON_NAME}.icns")), ICON),
+        (resources.join("Assets.car"), ASSET_CATALOG),
+    ] {
+        std::fs::write(&path, bytes).map_err(|source| InstallBundleError::Icon { path, source })?;
+    }
     sys::run(LSREGISTER, &["-f", &bundle.to_string_lossy()]).map_err(|source| {
         InstallBundleError::Register {
             bundle: bundle.clone(),
@@ -152,6 +156,7 @@ fn info_plist(version: &str) -> String {
          \t<key>CFBundleDisplayName</key><string>Artisan Editor</string>\n\
          \t<key>CFBundleExecutable</key><string>{executable}</string>\n\
          \t<key>CFBundleIconFile</key><string>{ICON_NAME}</string>\n\
+         \t<key>CFBundleIconName</key><string>{ICON_NAME}</string>\n\
          \t<key>CFBundleIdentifier</key><string>{IDENTIFIER}</string>\n\
          \t<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>\n\
          \t<key>CFBundleName</key><string>Artisan Editor</string>\n\
