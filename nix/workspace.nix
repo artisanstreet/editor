@@ -7,6 +7,8 @@
 }:
 let
   inherit (pkgs) lib;
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
+  hostSystem = if isLinux then "linux" else "macos";
   manifest = builtins.fromTOML (builtins.readFile ../Cargo.toml);
   inherit (manifest.workspace.package) version;
   rust = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
@@ -52,16 +54,20 @@ let
       ) parts);
   };
 
-  libraries = with pkgs; [
-    fontconfig
-    freetype
-    wayland
-    libxkbcommon
-    libX11
-    libxcb
-    openssl
-    sqlite
-  ];
+  libraries =
+    with pkgs;
+    lib.optionals isLinux [
+      fontconfig
+      freetype
+      wayland
+      libxkbcommon
+      libX11
+      libxcb
+    ]
+    ++ [
+      openssl
+      sqlite
+    ];
   libraryPath = lib.makeLibraryPath libraries;
   nativeTools = with pkgs; [
     git
@@ -190,7 +196,7 @@ let
         // rerunnableBuild
         // {
           inherit src version;
-          pname = "${name}-${platform}";
+          pname = "${name}-${if platform == "linux" then hostSystem else platform}";
           preBuild =
             writableTarget
             + lib.optionalString (platform == "windows" && package == "editor-aqua") shaderTools.prepare;
@@ -334,6 +340,12 @@ let
         nativeBuildInputs = platforms.linux.fastLinker.nativeBuildInputs ++ [ rust ];
       }
     );
+    macos = pkgs.mkShell (
+      platforms.linux.environment
+      // {
+        nativeBuildInputs = platforms.linux.environment.nativeBuildInputs ++ [ rust ];
+      }
+    );
     windows = windowsPkgs.mkShell (
       platforms.windows.fastLinker
       // {
@@ -384,7 +396,7 @@ let
   };
 in
 {
-  inherit checks;
+  checks = lib.optionalAttrs isLinux checks;
   formatter = pkgs.writeShellApplication {
     name = "artisan-nixfmt";
     runtimeInputs = [ pkgs.nixfmt ];
@@ -397,14 +409,20 @@ in
   };
   devShells = {
     default = shell [ ];
-    cargo-linux = cargoShells.linux;
-    cargo-windows = cargoShells.windows;
     maintenance = shell [ pkgs.gh ];
-    performance = shell [
-      pkgs.perf
-      pkgs.hyperfine
-    ];
-  };
+    performance = shell ([ pkgs.hyperfine ] ++ lib.optionals isLinux [ pkgs.perf ]);
+  }
+  // (
+    if isLinux then
+      {
+        cargo-linux = cargoShells.linux;
+        cargo-windows = cargoShells.windows;
+      }
+    else
+      {
+        cargo-macos = cargoShells.macos;
+      }
+  );
   packages = {
     default = ae;
     inherit ae forge;
@@ -412,7 +430,8 @@ in
   // windows;
   apps = {
     default = dev;
-    inherit dev devfast;
+    inherit dev;
     release = devLoopWithReleaseProfile;
-  };
+  }
+  // lib.optionalAttrs isLinux { inherit devfast; };
 }

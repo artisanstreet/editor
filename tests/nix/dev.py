@@ -39,10 +39,16 @@ elif name == "nix":
         for binary in ("ae", "forge"):
             (directory / binary).write_text(Path(sys.argv[0]).read_text())
             (directory / binary).chmod(0o755)
+        if "editor-aqua" in arguments:
+            (directory / "editor-aqua").write_bytes(b"fixture")
+elif name == "uname":
+    print(os.environ.get("TEST_UNAME", "Linux"))
 elif name == "ae":
     source = Path(arguments[arguments.index("--from") + 1])
+    platform = source / ("macos" if (source / "macos").is_dir() else "linux")
+    staged = sorted(path.name for path in platform.iterdir())
     with Path(os.environ["TEST_LOG"]).open("a") as log:
-        log.write(json.dumps(["stage", str(source), (source / "linux/VERSION").read_text().strip()]) + "\\n")
+        log.write(json.dumps(["stage", str(source), (platform / "VERSION").read_text().strip(), staged]) + "\\n")
     if os.environ.get("TEST_INSTALL_FAILURE"):
         sys.exit(31)
 elif name == "systemctl":
@@ -72,7 +78,7 @@ class DevLauncher(unittest.TestCase):
         (self.root / "Cargo.toml").write_text('version = "1.2.3"\n')
         binaries = root / "bin"
         binaries.mkdir()
-        for name in ("git", "nix", "wslpath", "powershell.exe", "systemctl", "systemd-run"):
+        for name in ("git", "nix", "uname", "wslpath", "powershell.exe", "systemctl", "systemd-run"):
             executable = binaries / name
             executable.write_text(STUB)
             executable.chmod(0o755)
@@ -94,7 +100,7 @@ class DevLauncher(unittest.TestCase):
             cwd=self.root, env=self.environment, capture_output=True, text=True,
         )
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
-        return result, calls
+        return result, [entry for entry in calls if entry[0] != "uname"]
 
 
 class Staging(DevLauncher):
@@ -130,6 +136,37 @@ class Staging(DevLauncher):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--tracy profiles the Editor", result.stderr)
         self.assertEqual([name for name, _ in calls], ["git"])
+
+
+class MacInstall(DevLauncher):
+    def setUp(self):
+        super().setUp()
+        self.environment["TEST_UNAME"] = "Darwin"
+
+    def test_run_builds_everything_natively_and_installs_the_editor_on_this_mac(self):
+        result, calls = self.run_dev()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [entry[1] for entry in calls if entry[0] == "nix"]
+        self.assertEqual(len(builds), 1)
+        self.assertTrue(any(argument.endswith("#cargo-macos") for argument in builds[0]))
+        for package in ("ae", "forge", "editor-aqua"):
+            self.assertIn(package, builds[0])
+        stage = next(entry for entry in calls if entry[0] == "stage")
+        self.assertEqual(stage[3], ["VERSION", "ae", "artisan-editor", "forge"])
+        install = next(entry[1] for entry in calls if entry[0] == "ae")
+        self.assertEqual(install[install.index("--editor") + 1], "here")
+        self.assertEqual(install[install.index("--forge") + 1], "here")
+        self.assertFalse(Path(stage[1]).exists())
+
+    def test_forge_mode_stages_and_installs_no_editor(self):
+        result, calls = self.run_dev("forge")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build = next(entry[1] for entry in calls if entry[0] == "nix")
+        self.assertNotIn("editor-aqua", build)
+        stage = next(entry for entry in calls if entry[0] == "stage")
+        self.assertEqual(stage[3], ["VERSION", "ae", "forge"])
+        install = next(entry[1] for entry in calls if entry[0] == "ae")
+        self.assertEqual(install[install.index("--editor") + 1], "none")
 
 
 @unittest.skipUnless(WSL, "client-only launching requires WSL")
