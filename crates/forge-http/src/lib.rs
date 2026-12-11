@@ -1,5 +1,6 @@
 mod account_service;
 pub mod core;
+pub mod endpoints;
 mod events;
 mod extensions;
 #[cfg(unix)]

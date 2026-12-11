@@ -1,3 +1,4 @@
+use crate::endpoints::Stack;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -66,12 +67,42 @@ pub(crate) async fn run(
 enum DirectListenError {
     #[error(transparent)]
     Core(#[from] crate::core::BuildCoreClientError),
-    #[error("listen for direct connections on {address}")]
+    #[error("listen for direct connections on port {port}")]
     Bind {
-        address: std::net::SocketAddr,
+        port: u16,
         #[source]
         source: std::io::Error,
     },
+}
+
+fn bind_dual_stack(port: u16) -> std::io::Result<std::net::TcpListener> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    socket.set_only_v6(false)?;
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.bind(&std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())?;
+    socket.listen(1024)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
+async fn bind_direct(port: u16) -> Result<(tokio::net::TcpListener, Stack), DirectListenError> {
+    let dual = bind_dual_stack(port).and_then(tokio::net::TcpListener::from_std);
+    match dual {
+        Ok(listener) => Ok((listener, Stack::Dual)),
+        Err(dual) => {
+            tracing::debug!(error = %dual, port, "no dual-stack listener; listening on IPv4 only");
+            let address = std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port));
+            let listener = tokio::net::TcpListener::bind(address)
+                .await
+                .map_err(|source| DirectListenError::Bind { port, source })?;
+            Ok((listener, Stack::V4))
+        }
+    }
 }
 
 async fn spawn_direct(
@@ -80,15 +111,12 @@ async fn spawn_direct(
     shutdown: &tokio_util::sync::CancellationToken,
     tasks: &tokio_util::task::TaskTracker,
 ) {
-    let address = std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, DIRECT_PORT));
     let bound = async {
         let core = crate::core::CoreClient::new(&crate::core::core_base_url(None))?;
-        let listener = tokio::net::TcpListener::bind(address)
-            .await
-            .map_err(|source| DirectListenError::Bind { address, source })?;
-        Ok::<_, DirectListenError>((core, listener))
+        let (listener, stack) = bind_direct(DIRECT_PORT).await?;
+        Ok::<_, DirectListenError>((core, listener, stack))
     };
-    let (core, listener) = match bound.await {
+    let (core, listener, stack) = match bound.await {
         Ok(bound) => bound,
         Err(error) => {
             tracing::warn!(
@@ -99,7 +127,17 @@ async fn spawn_direct(
             return;
         }
     };
-    tracing::info!(machine = %identity.machine_id, %address, "listening for direct connections");
+    tracing::info!(machine = %identity.machine_id, port = DIRECT_PORT, ?stack, "listening for direct connections");
+    tasks.spawn(
+        crate::endpoints::Publisher {
+            core: core.clone(),
+            machine: identity.machine_id.clone(),
+            secret: identity.secret,
+            stack,
+            port: DIRECT_PORT,
+        }
+        .run(shutdown.clone()),
+    );
     let peer = crate::relay::Peer {
         machine_secret: identity.secret,
         account: identity.account_id.clone(),
