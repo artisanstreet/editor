@@ -33,7 +33,7 @@ env:
   AWS_SECRET_ACCESS_KEY: ${{ github.event_name != 'pull_request' && secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_READ_SECRET_ACCESS_KEY }}
 jobs:
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       everything: ${{ steps.affected.outputs.everything }}
@@ -59,13 +59,18 @@ jobs:
   checks:
     needs: changes
     if: needs.changes.outputs.checks == 'true' || needs.changes.outputs.everything == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -124,7 +129,7 @@ jobs:
             target: x86_64-pc-windows-gnu
             features: capture
     name: clippy (${{ matrix.os }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     env:
       CARGO: nix develop .#${{ matrix.shell }} --command cargo
@@ -133,6 +138,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.19.0
@@ -141,12 +150,14 @@ jobs:
         shell: bash
         run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - name: Enter the toolchain shell
         run: $CARGO --version
       - uses: ./.github/actions/target-cache
+        if: runner.environment != 'self-hosted'
         with:
           action: restore
           name: clippy-${{ matrix.os }}
@@ -157,7 +168,7 @@ jobs:
       - name: Clippy for the shipped binaries without test features
         if: matrix.os == 'windows'
         run: $CARGO clippy --locked --target "$TARGET" -p ae -p forge -p editor-aqua --bins
-      - if: ${{ success() && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
@@ -165,7 +176,7 @@ jobs:
   linux:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
       CARGO_COMMAND: nix develop .#cargo-linux --command cargo
@@ -174,6 +185,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.19.0
@@ -182,6 +197,7 @@ jobs:
         shell: bash
         run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -191,6 +207,7 @@ jobs:
       - name: Enter the toolchain shell
         run: $CARGO_COMMAND --version
       - uses: ./.github/actions/target-cache
+        if: runner.environment != 'self-hosted'
         with:
           action: restore
           name: linux
@@ -236,7 +253,7 @@ jobs:
           name: junit-${{ github.job }}-${{ strategy.job-index }}
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
-      - if: ${{ success() && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
@@ -290,7 +307,7 @@ jobs:
             shell: cargo-windows
             target: x86_64-pc-windows-gnu
     name: hawk (${{ matrix.os }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       HAWK_VERSION: 0.1.18
@@ -301,7 +318,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -317,6 +339,7 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP/hawk" --strip-components=1
           echo "$RUNNER_TEMP/hawk" >> "$GITHUB_PATH"
       - uses: ./.github/actions/target-cache
+        if: runner.environment != 'self-hosted'
         with:
           action: restore
           name: hawk-${{ matrix.os }}-${{ env.HAWK_VERSION }}-${{ env.HAWK_TOOLCHAIN }}
@@ -329,7 +352,7 @@ jobs:
         run: |
           nix develop .#${{ matrix.shell }} --command bash -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" cargo +$HAWK_TOOLCHAIN hawk check \
             --target $TARGET --target-dir target/hawk -D warnings"
-      - if: ${{ success() && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
@@ -339,7 +362,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     name: windows (build)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 40
     env:
       CARGO_COMMAND: nix develop .#cargo-windows --command cargo
@@ -348,6 +371,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.19.0
@@ -356,6 +383,7 @@ jobs:
         shell: bash
         run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -365,6 +393,7 @@ jobs:
       - name: Enter the toolchain shell
         run: $CARGO_COMMAND --version
       - uses: ./.github/actions/target-cache
+        if: runner.environment != 'self-hosted'
         with:
           action: restore
           name: windows
@@ -391,7 +420,7 @@ jobs:
           path: ${{ runner.temp }}/aqua.tar.zst
           compression-level: 0
           retention-days: 1
-      - if: ${{ success() && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
@@ -411,7 +440,7 @@ jobs:
           - shard: editor
             archive: aqua
     name: windows (${{ matrix.shard }})
-    runs-on: windows-2025
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.WINDOWS_RUNNER || '"windows-2025"') || 'windows-2025' }}
     timeout-minutes: 30
     defaults:
       run:
@@ -490,6 +519,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.19.0
@@ -669,6 +702,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: runner.environment != 'self-hosted'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -680,7 +714,7 @@ jobs:
     name: Check
     if: always()
     needs: [changes, checks, lint, linux, hawk, windows-build, windows, macos, arm, shipping, nix-packages, extension]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Every job that ran passed
