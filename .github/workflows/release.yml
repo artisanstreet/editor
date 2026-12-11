@@ -368,3 +368,49 @@ jobs:
               echo "The latest release is already $current; $RELEASE_VERSION stays published without becoming the latest."
             fi
           fi
+  web:
+    needs: [select, publish]
+    if: needs.select.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || !inputs.dry_run)
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_VERSION: ${{ needs.select.outputs.version }}
+      EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
+      ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        run: ln -sfn "$CARGO_TARGET_DIR" target
+      - name: Prepare the browser build
+        run: |
+          python3 src/release.py stamp --version "$RELEASE_VERSION"
+          rustup target add wasm32-unknown-unknown
+          wanted="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)"
+          if [[ "$(wasm-bindgen --version 2> /dev/null)" != "wasm-bindgen $wanted" ]]; then
+            cargo install wasm-bindgen-cli --version "$wanted" --locked
+          fi
+      - name: Build the browser Editor
+        env:
+          CARGO_PROFILE_WEB_OPT_LEVEL: z
+          CARGO_PROFILE_WEB_LTO: fat
+          CARGO_PROFILE_WEB_CODEGEN_UNITS: 1
+          CARGO_PROFILE_WEB_STRIP: true
+        run: |
+          cargo rustc --locked -p editor-aqua --lib --target wasm32-unknown-unknown --crate-type cdylib --profile web
+          wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir web-bundle target/wasm32-unknown-unknown/web/editor_aqua.wasm
+          python3 src/release.py web --bundle web-bundle --output web-release --version "$RELEASE_VERSION"
+      - name: Attach the browser Editor to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          immutable="$(python3 src/release.py tag --version "$RELEASE_VERSION")"
+          gh release upload "$immutable" web-release/* --repo "$GITHUB_REPOSITORY" --clobber
