@@ -5,8 +5,8 @@ use crate::platform::{
     RemoveEditorIntegrationError, RemoveFromPathError,
 };
 use crate::release::{
-    self, Carried, Feed, FetchCarrierError, Release, ReleaseVersionError, ResolveError, Source,
-    SourceError, UnpackError,
+    self, Carried, Feed, FetchCarrierError, FetchEditorError, Release, ReleaseVersionError,
+    ResolveError, Source, SourceError, UnpackError,
 };
 use crate::service::{AddressError, AutostartError, StartError, StopError};
 use crate::sys::{self, RemoveError, RunError, SpawnError};
@@ -137,6 +137,10 @@ pub(crate) enum HandOverError {
     WindowsTemp(#[from] WindowsTempError),
     #[error(transparent)]
     Carrier(#[from] FetchCarrierError),
+    #[error(transparent)]
+    Editor(#[from] FetchEditorError),
+    #[error(transparent)]
+    Installed(#[from] InstalledError),
     #[error("run {}", program.display())]
     Run {
         program: PathBuf,
@@ -1496,6 +1500,10 @@ fn hand_over(
     } else {
         command.args(["install", "--apply"]);
     }
+    if feed.ships_editor_apart(os()) && editor_goes_here(&editor)? {
+        let editor = runtime.block_on(feed.fetch_editor(os(), staging.path()))?;
+        command.arg("--bundled-editor").arg(editor);
+    }
     let status = command
         .args(["--editor", editor.argument()])
         .args(["--forge", &forge.argument()])
@@ -1513,6 +1521,14 @@ fn hand_over(
         });
     }
     Ok(())
+}
+
+fn editor_goes_here(editor: &EditorPlace) -> Result<bool, InstalledError> {
+    Ok(match editor {
+        EditorPlace::Here => true,
+        EditorPlace::Keep => installed(App::Editor)?.is_present(),
+        EditorPlace::Windows | EditorPlace::Skip => false,
+    })
 }
 
 fn windows_temp() -> Result<(tempfile::TempDir, String), WindowsTempError> {

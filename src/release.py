@@ -4,16 +4,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from zoneinfo import ZoneInfo
 
 ANCHOR = "400a4b35cffdfa088227b9824176affb37b807fb26eb3c59b48ae56fbf5e4d8b"
 SPKI = "302a300506032b6570032100"
 NAMESPACE = "artisan-release"
-EXPECTED = {("ae", "linux", "x86_64"), ("ae", "macos", "aarch64"), ("editor", "windows", "x86_64")}
+EXPECTED = {("ae", "linux", "x86_64"), ("ae", "macos", "aarch64"), ("editor", "macos", "aarch64"), ("editor", "windows", "x86_64")}
 SYSTEMS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
 CHIPS = {("macos", "aarch64"): "Apple Silicon"}
 SBOMS = {"ae": "ae CLI", "forge": "Forge", "editor-aqua": "Artisan Editor"}
@@ -22,10 +24,20 @@ STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 NIGHTLY_VERSION = re.compile(r"0\.0\.0-nightly\.([0-9]{14})\+[0-9a-f]{12}")
 LATEST = "releases/latest/download/release.json"
 NIGHTLY = "releases/download/nightly/release.json"
+BUNDLE = "Artisan Editor.app"
+EXECUTABLE = "artisan-editor"
+IDENTIFIER = "com.artisanstreet.editor"
+ICON = "artisan-editor"
+MAC_ASSETS = ("crates/editor-assets/app/macos/artisan-editor.icns", "crates/editor-assets/app/macos/Assets.car")
+SEAL = "Contents/_CodeSignature/CodeResources"
 
 
 def filename(app, system, arch):
-    return f"Artisan-Editor-{arch}.exe" if app == "editor" else f"ae-{system}-{arch}"
+    if app == "ae":
+        return f"ae-{system}-{arch}"
+    if system == "macos":
+        return f"Artisan-Editor-macos-{arch}.tar.gz"
+    return f"Artisan-Editor-{arch}.exe"
 
 
 def label(app, system, arch):
@@ -142,15 +154,69 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def info_plist(version):
+    return plistlib.dumps({
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleDisplayName": "Artisan Editor",
+        "CFBundleExecutable": EXECUTABLE,
+        "CFBundleIconFile": ICON,
+        "CFBundleIconName": ICON,
+        "CFBundleIdentifier": IDENTIFIER,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "Artisan Editor",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+        "CFBundleURLTypes": [{"CFBundleURLName": "Artisan link", "CFBundleURLSchemes": ["artisan"]}],
+        "LSApplicationCategoryType": "public.app-category.developer-tools",
+        "LSMinimumSystemVersion": "14.0",
+        "NSHighResolutionCapable": True,
+        "NSSupportsAutomaticGraphicsSwitching": True,
+    })
+
+
+def bundle(root, binaries, output, version):
+    app = output / BUNDLE
+    if app.exists():
+        shutil.rmtree(app)
+    contents = app / "Contents"
+    for folder in ("MacOS", "Resources"):
+        (contents / folder).mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(info_plist(version))
+    shutil.copyfile(binaries / "editor-aqua", contents / "MacOS" / EXECUTABLE)
+    (contents / "MacOS" / EXECUTABLE).chmod(0o755)
+    for asset in MAC_ASSETS:
+        shutil.copyfile(root / asset, contents / "Resources" / Path(asset).name)
+    return app
+
+
+def owned_by_nobody(member):
+    member.uid = member.gid = 0
+    member.uname = member.gname = ""
+    return member
+
+
+def archive(app, path):
+    if not (app / "Contents/MacOS" / EXECUTABLE).is_file():
+        raise ValueError(f"{app} has no {EXECUTABLE} to run")
+    if not (app / SEAL).is_file():
+        raise ValueError(f"{app} is not signed; run codesign on it first")
+    with tarfile.open(path, "w:gz") as tar:
+        tar.add(app, arcname=BUNDLE, filter=owned_by_nobody)
+
+
 def package(binaries, output, app, system, arch):
     if (app, system, arch) not in EXPECTED:
         raise ValueError("unsupported release artifact")
     output.mkdir(parents=True, exist_ok=True)
-    binary = "editor-aqua" if app == "editor" else app
-    binary += ".exe" if system == "windows" else ""
     name = filename(app, system, arch)
-    shutil.copyfile(binaries / binary, output / name)
-    (output / name).chmod(0o755)
+    if app == "editor" and system == "macos":
+        archive(binaries / BUNDLE, output / name)
+    else:
+        binary = "editor-aqua" if app == "editor" else app
+        binary += ".exe" if system == "windows" else ""
+        shutil.copyfile(binaries / binary, output / name)
+        (output / name).chmod(0o755)
     entry = {"app": app, "os": system, "arch": arch, "file": name, "sha256": digest(output / name)}
     (output / f"{name}.json").write_text(json.dumps(entry), encoding="utf-8")
     return entry
@@ -297,6 +363,9 @@ def main():
     check = commands.add_parser("gate")
     check.add_argument("--repository", required=True)
     check.add_argument("--sha", required=True)
+    bundling = commands.add_parser("bundle")
+    for name in ("binaries", "output", "version"):
+        bundling.add_argument(f"--{name}", required=True)
     pack = commands.add_parser("package")
     for name in ("binaries", "output", "app", "os", "arch"):
         pack.add_argument(f"--{name}", required=True)
@@ -326,6 +395,8 @@ def main():
         print(public_key(args.value))
     elif args.command == "gate":
         gate(args.repository, args.sha)
+    elif args.command == "bundle":
+        bundle(root, Path(args.binaries), Path(args.output), args.version)
     elif args.command == "package":
         package(Path(args.binaries), Path(args.output), args.app, args.os, args.arch)
     elif args.command == "assemble":

@@ -398,3 +398,127 @@ fn an_unreadable_local_version_is_reported_instead_of_invented() {
         "0.0.0-local"
     );
 }
+
+fn mac_app(files: &[(&Path, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    for (path, bytes) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, path, *bytes)
+            .expect("add to the app archive");
+    }
+    tar.into_inner()
+        .and_then(flate2::write::GzEncoder::finish)
+        .expect("finish the app archive")
+}
+
+impl SignedRelease {
+    fn shipping_mac_editor(archive: &[u8], listed_sha256: Option<&str>) -> Self {
+        let release = Self::new();
+        let file = format!("Artisan-Editor-macos-{}.tar.gz", std::env::consts::ARCH);
+        std::fs::write(release.folder.path().join(&file), archive).expect("write the app");
+        let sha256 =
+            listed_sha256.map_or_else(|| hex::encode(Sha256::digest(archive)), str::to_owned);
+        let manifest = serde_json::json!({
+            "version": "1.2.3",
+            "artifacts": [
+                {"app": "ae", "os": "macos", "arch": std::env::consts::ARCH, "file": "ae-macos", "sha256": "0"},
+                {"app": "editor", "os": "macos", "arch": std::env::consts::ARCH, "file": file, "sha256": sha256},
+            ],
+        });
+        release.write(manifest.to_string().as_bytes(), &release.key);
+        release
+    }
+
+    fn feed(&self) -> Box<Feed> {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        match runtime.block_on(resolve_signed(
+            &Source::Dir(self.folder.path().to_owned()),
+            Carried::default(),
+            &self.key.verifying_key(),
+            LIMITS,
+        )) {
+            Ok(Release::Feed(feed)) => feed,
+            Ok(Release::Local { .. } | Release::Bundled(_)) => panic!("not a signed release"),
+            Err(error) => panic!("{}", diagnostics::chain(&error)),
+        }
+    }
+
+    fn fetch_editor(&self, folder: &Path) -> Result<PathBuf, FetchEditorError> {
+        let feed = self.feed();
+        tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(feed.fetch_editor("macos", folder))
+    }
+}
+
+#[test]
+fn the_mac_editor_comes_apart_from_ae_and_installs_the_program_inside_its_app() {
+    let program = mac_app_program();
+    let plist = Path::new(MAC_APP).join("Contents/Info.plist");
+    let archive = mac_app(&[(&plist, b"<plist/>"), (&program, b"the mac editor")]);
+    let release = SignedRelease::shipping_mac_editor(&archive, None);
+    let feed = release.feed();
+    assert!(feed.ships_editor_apart("macos"));
+    assert!(!feed.ships_editor_apart("linux"));
+    assert!(Release::Feed(release.feed()).has(App::Editor, "macos"));
+    assert!(!Release::Feed(release.feed()).has(App::Editor, "windows"));
+    let folder = tempfile::tempdir().expect("staging");
+
+    let unpacked = release
+        .fetch_editor(folder.path())
+        .expect("fetch the Editor");
+
+    assert_eq!(unpacked, folder.path().join("artisan-editor"));
+    assert_eq!(
+        std::fs::read(&unpacked).expect("read the Editor"),
+        b"the mac editor"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&unpacked)
+            .expect("stat")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "the Editor is runnable");
+    }
+}
+
+#[test]
+fn a_mac_app_without_the_editor_or_with_another_checksum_installs_nothing() {
+    let plist = Path::new(MAC_APP).join("Contents/Info.plist");
+    let stray = Path::new(MAC_APP).join("Contents/Resources/artisan-editor");
+    let hollow = mac_app(&[(&plist, b"<plist/>"), (&stray, b"not the program")]);
+    let folder = tempfile::tempdir().expect("staging");
+    let error = SignedRelease::shipping_mac_editor(&hollow, None)
+        .fetch_editor(folder.path())
+        .expect_err("an app without the Editor");
+    assert!(
+        matches!(
+            error,
+            FetchEditorError::Unpack(UnpackAppError::NoProgram { .. })
+        ),
+        "{}",
+        diagnostics::chain(&error)
+    );
+    assert!(!folder.path().join("artisan-editor").exists());
+
+    let whole = mac_app(&[(&mac_app_program(), b"the mac editor")]);
+    let error = SignedRelease::shipping_mac_editor(&whole, Some(&"0".repeat(64)))
+        .fetch_editor(folder.path())
+        .expect_err("an app that isn't the one signed for");
+    assert!(
+        matches!(
+            error,
+            FetchEditorError::Fetch(FetchCarrierError::Corrupt { .. })
+        ),
+        "{}",
+        diagnostics::chain(&error)
+    );
+    assert!(!folder.path().join("artisan-editor").exists());
+}
