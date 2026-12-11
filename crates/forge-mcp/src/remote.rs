@@ -101,7 +101,12 @@ fn take_string(arguments: &mut Value, field: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
+const HERE: &str = "here";
+
 async fn resolve(hub: &Hub, machines: &Machines, host: &str) -> Result<Target> {
+    if host.trim().eq_ignore_ascii_case(HERE) {
+        return Ok(Target::Here);
+    }
     match machines {
         Machines::Unenrolled => paired_host(hub, host).await,
         Machines::Enrolled(_) => machines.resolve(host).await?.ok_or_else(|| {
