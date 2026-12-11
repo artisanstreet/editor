@@ -267,9 +267,9 @@ pub struct OverviewPanel<'a> {
 
 impl<'a> OverviewPanel<'a> {
     #[must_use]
-    pub fn in_window(window_height: f32, edges: &'a ScrollEdges) -> Self {
+    pub fn in_window(window_height: f32, zoom: f64, edges: &'a ScrollEdges) -> Self {
         Self {
-            height: panel_height(window_height),
+            height: panel_height(window_height, zoom),
             edges,
         }
     }
@@ -280,11 +280,15 @@ fn shrinking() -> Style {
 }
 
 #[must_use]
-pub(crate) fn panel_height(viewport_height: f32) -> f32 {
+pub(crate) fn panel_height(viewport_height: f32, zoom: f64) -> f32 {
     2.0f32
         .mul_add(
             -Inset::Frame.px(),
-            viewport_height - crate::shell::layout::TITLEBAR_HEIGHT,
+            viewport_height
+                - crate::shell::titlebar::pinned_height(
+                    crate::shell::layout::TITLEBAR_HEIGHT,
+                    zoom,
+                ),
         )
         .max(0.0)
 }

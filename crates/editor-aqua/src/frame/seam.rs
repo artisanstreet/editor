@@ -47,7 +47,9 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                         sheet = tree.rect(id);
                         continue;
                     }
-                    Some(ACTIVE) => tab = node.key.zip(tree.rect(id)),
+                    Some(ACTIVE) => {
+                        tab = node.key.zip(tree.rect(id).zip(tree.visual_transform(id)));
+                    }
                     _ => {}
                 }
                 nodes.extend(node.children.iter().copied());
@@ -59,16 +61,18 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                 return;
             };
             let local = sheet.translate(-bounds.x, -bounds.y);
-            let tab = tab.map(|(key, rect)| {
+            let tab = tab.map(|(key, (rect, placed))| {
+                let band = Rect::from_edges(
+                    0.0,
+                    (rect.h - crate::frame::strip::height(&theme)) * 0.5,
+                    rect.w,
+                    rect.h,
+                )
+                .transform(placed);
                 (
                     key,
-                    Rect::from_edges(
-                        rect.x,
-                        (rect.h - crate::frame::strip::height(&theme)).mul_add(0.5, rect.y),
-                        rect.right(),
-                        sheet.y,
-                    )
-                    .translate(-bounds.x, -bounds.y),
+                    Rect::from_edges(band.x, band.y, band.right(), sheet.y)
+                        .translate(-bounds.x, -bounds.y),
                 )
             });
             targeting.borrow_mut().target(local, tab, clock.now(), true);
@@ -93,7 +97,7 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                 bounds,
                 damage: Rect::from_edges(
                     sheet.x - 24.0,
-                    sheet.y - crate::frame::strip::height(&theme) - 24.0,
+                    bounds.y - 24.0,
                     sheet.right() + 24.0,
                     sheet.y + Radius::Shell.px() + 24.0,
                 ),
