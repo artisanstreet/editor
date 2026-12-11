@@ -202,6 +202,7 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
+        if: runner.environment != 'self-hosted'
         with:
           tool: cargo-nextest@0.9.152
       - name: Enter the toolchain shell
@@ -388,6 +389,7 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
+        if: runner.environment != 'self-hosted'
         with:
           tool: cargo-nextest@0.9.152
       - name: Enter the toolchain shell
@@ -458,8 +460,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
+        if: runner.environment != 'self-hosted'
         with:
           tool: cargo-nextest@0.9.152
+      - name: Use the runner's preinstalled tools
+        if: runner.environment == 'self-hosted'
+        run: echo 'C:\ci\bin' >> "$GITHUB_PATH"
       - if: matrix.archive == 'workspace' || needs.changes.outputs.aqua == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -531,6 +537,7 @@ jobs:
         shell: bash
         run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
+        if: runner.environment != 'self-hosted'
         with:
           tool: cargo-nextest@0.9.152
       - name: Restore the pinned LunarG SDK
