@@ -205,7 +205,7 @@ pub(crate) fn agent(info: &AgentInfo) -> String {
         .flatten()
         .collect();
     let mut out = format!(
-        "**{}** · {}{} · {state} `{}`\n",
+        "**{}** · {}{}{} · {state} `{}`\n",
         info.task,
         info.harness.display_name(),
         if setup.is_empty() {
@@ -213,6 +213,9 @@ pub(crate) fn agent(info: &AgentInfo) -> String {
         } else {
             format!(" ({})", setup.join(", "))
         },
+        info.machine
+            .as_ref()
+            .map_or_else(String::new, |machine| format!(" on {}", machine.label)),
         info.agent,
     );
     if let Some(error) = &info.error {

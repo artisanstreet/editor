@@ -1,7 +1,10 @@
 use artisan_account::relay_client::{DialRelayError, RelayCallError, RelayClient, TicketIssuer};
 use artisan_account::{CoreMachineClient, ReachableMachine, network::NetworkError};
-use std::collections::HashMap;
+use artisan_api::{AgentState, ItemId, PeerAgent, PeerWatch};
+use forge_runs::{Hub, WatchedAgent};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub enum Machines {
@@ -14,6 +17,7 @@ pub struct Enrolled {
     core: CoreMachineClient,
     relay_base: String,
     routes: tokio::sync::Mutex<HashMap<String, RelayClient>>,
+    watching: std::sync::Mutex<HashSet<ItemId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +51,9 @@ pub enum MachinesError {
 }
 
 const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
+const WATCH_SECONDS: u64 = 20;
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const LONGEST_RETRY: Duration = Duration::from_mins(1);
 
 impl Machines {
     #[must_use]
@@ -55,6 +62,7 @@ impl Machines {
             core,
             relay_base,
             routes: tokio::sync::Mutex::new(HashMap::new()),
+            watching: std::sync::Mutex::new(HashSet::new()),
         }))
     }
 
@@ -75,6 +83,79 @@ impl Machines {
                         (machine, is_here)
                     })
                     .collect())
+            }
+        }
+    }
+
+    pub(crate) async fn reach(&self, id: &str) -> Result<Option<ReachableMachine>, MachinesError> {
+        Ok(self
+            .list()
+            .await?
+            .into_iter()
+            .find(|(machine, is_here)| machine.id == id && !is_here)
+            .map(|(machine, _)| machine))
+    }
+
+    pub(crate) async fn watch_agent(
+        &self,
+        machine: &ReachableMachine,
+        thread: &artisan_api::ThreadId,
+        after: Option<AgentState>,
+        wait_seconds: u64,
+    ) -> Result<PeerAgent, MachinesError> {
+        self.call(
+            machine,
+            "POST",
+            &format!("/threads/{thread}/agent-watch"),
+            Some(
+                serde_json::to_value(PeerWatch {
+                    after,
+                    wait_seconds,
+                })
+                .expect("invariant: a watch request always encodes as JSON"),
+            ),
+        )
+        .await
+    }
+
+    pub(crate) fn follow(&self, hub: &Hub, agent: WatchedAgent) {
+        let Self::Enrolled(enrolled) = self else {
+            unreachable!(
+                "agent {} runs on machine {} though this Forge has no account",
+                agent.agent, agent.machine.id
+            );
+        };
+        if !enrolled.watching().insert(agent.agent.clone()) {
+            return;
+        }
+        let (hub, machines) = (hub.clone(), self.clone());
+        tokio::spawn(async move {
+            let id = agent.agent.clone();
+            tokio::select! {
+                () = follow(&hub, &machines, agent) => {}
+                () = hub.stopped() => {}
+            }
+            if let Self::Enrolled(enrolled) = &machines {
+                enrolled.watching().remove(&id);
+            }
+        });
+    }
+
+    pub async fn follow_all(&self, hub: &Hub) {
+        if matches!(self, Self::Unenrolled) {
+            return;
+        }
+        match hub.watched_remote_agents().await {
+            Ok(agents) => {
+                for agent in agents {
+                    self.follow(hub, agent);
+                }
+            }
+            Err(error) => {
+                tracing::error!(
+                    "reading the agents on other machines to follow: {}",
+                    diagnostics::chain(&error)
+                );
             }
         }
     }
@@ -128,7 +209,69 @@ impl Machines {
     }
 }
 
+async fn follow(hub: &Hub, machines: &Machines, agent: WatchedAgent) {
+    let mut after = agent.state;
+    let mut retry = FIRST_RETRY;
+    loop {
+        let peer = match machines.reach(&agent.machine.id).await {
+            Ok(Some(machine)) => {
+                machines
+                    .watch_agent(&machine, &agent.thread, Some(after), WATCH_SECONDS)
+                    .await
+            }
+            Ok(None) => Ok(PeerAgent {
+                state: AgentState::Failed,
+                result: None,
+                error: Some(format!(
+                    "{} is no longer on this Artisan account.",
+                    agent.machine.label
+                )),
+            }),
+            Err(error) => Err(error),
+        };
+        let peer = match peer {
+            Ok(peer) => peer,
+            Err(error) => {
+                tracing::warn!(
+                    agent = %agent.agent,
+                    machine = %agent.machine.id,
+                    thread = %agent.thread,
+                    retry_seconds = retry.as_secs(),
+                    "following an agent on another machine: {}",
+                    diagnostics::chain(&error)
+                );
+                tokio::time::sleep(retry).await;
+                retry = (retry * 2).min(LONGEST_RETRY);
+                continue;
+            }
+        };
+        retry = FIRST_RETRY;
+        let state = peer.state;
+        if state != after
+            && let Err(error) = hub.remote_agent_moved(&agent.agent, peer).await
+        {
+            tracing::error!(
+                agent = %agent.agent,
+                machine = %agent.machine.id,
+                "updating an agent on another machine: {}",
+                diagnostics::chain(&error)
+            );
+            return;
+        }
+        if state.is_settled() {
+            return;
+        }
+        after = state;
+    }
+}
+
 impl Enrolled {
+    fn watching(&self) -> std::sync::MutexGuard<'_, HashSet<ItemId>> {
+        self.watching
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     async fn route(&self, machine: &ReachableMachine) -> Result<RelayClient, MachinesError> {
         let mut routes = self.routes.lock().await;
         if let Some(route) = routes.get(&machine.id) {

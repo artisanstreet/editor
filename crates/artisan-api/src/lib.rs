@@ -67,13 +67,13 @@ pub use model::{
 };
 pub use reassembly::{Reassembly, ReassemblyError};
 pub use request::{
-    Account, Answer, BlobRef, CreateProject, CreateThread, DatabaseRollback, DirEntry, DirListing,
-    DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode, InspectorAgent,
-    InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow, ItemsPage, ItemsQuery,
-    ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerMessage, PeerRead, PendingItem,
-    ProjectRepository, SendMessage, SettleThread, Skill, State, Steer, ThreadCursor, ThreadGoal,
-    ThreadGoalState, ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread,
-    WorkSpan, WriteDraft,
+    Account, AgentState, Answer, BlobRef, CreateProject, CreateThread, DatabaseRollback, DirEntry,
+    DirListing, DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode,
+    InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow,
+    ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerAgent,
+    PeerMessage, PeerRead, PeerWatch, PendingItem, ProjectRepository, SendMessage, SettleThread,
+    Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
+    ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, WorkSpan, WriteDraft,
 };
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;

@@ -282,6 +282,7 @@ async fn discovery_filters_before_pagination_and_can_find_other_parents_children
                 label: None,
                 engine: Some(EngineId::Codex),
                 thread: Some(child.clone()),
+                machine: None,
             },
         })
         .await

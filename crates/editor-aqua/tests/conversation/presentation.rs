@@ -742,6 +742,7 @@ fn agent_tasks_and_reports_read_as_markdown() {
             label: None,
             engine: None,
             thread: None,
+            machine: None,
         },
         ..items::item(id.clone(), opened.thread, 1, user_message(""))
     });

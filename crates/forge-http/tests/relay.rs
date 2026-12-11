@@ -1,4 +1,4 @@
-use super::tests::{ACCOUNT, MACHINE, ctx, test_app};
+use super::tests::{ACCOUNT, MACHINE, app_in, ctx, test_app};
 use super::*;
 use artisan_account::NoiseChannel;
 use base64::Engine as _;
@@ -486,20 +486,23 @@ impl Drop for TwoMachines {
     }
 }
 
-async fn two_machines() -> TwoMachines {
-    use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId};
+async fn two_machines(
+    mini: crate::routes::App,
+    engine: artisan_api::EngineId,
+    caller: artisan_api::ThreadId,
+) -> TwoMachines {
+    use artisan_api::{CreateProject, CreateThread, EngineConfig, ProjectId};
 
     let core = account_core().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
 
-    let mini = test_app();
     let mini_project = mini
         .hub
         .store()
         .create_project(CreateProject {
             id: ProjectId::new(),
-            path: "/Users/sander/editor".into(),
+            path: std::env::temp_dir().display().to_string(),
             name: Some("editor".into()),
         })
         .await
@@ -526,14 +529,13 @@ async fn two_machines() -> TwoMachines {
         })
         .await
         .unwrap();
-    let caller = artisan_api::ThreadId::new();
     desktop
         .hub
         .store()
         .create_thread(CreateThread {
             id: caller.clone(),
             project_id: desktop_project.id,
-            config: EngineConfig::new(EngineId::Codex),
+            config: EngineConfig::new(engine),
             title: Some("Plan the release".into()),
             parent_thread_id: None,
             spawned_by: None,
@@ -563,34 +565,17 @@ async fn two_machines() -> TwoMachines {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_starts_and_messages_a_thread_on_another_machine_of_its_account() {
-    let machines = two_machines().await;
+    let machines = two_machines(
+        test_app(),
+        artisan_api::EngineId::Codex,
+        artisan_api::ThreadId::new(),
+    )
+    .await;
     let TwoMachines {
-        mini,
-        mini_project,
-        caller,
-        mcp,
-        ..
+        mini, mini_project, ..
     } = &machines;
-    let gateway = forge_runs::GatewayCaller {
-        thread: caller.clone(),
-        ended: tokio_util::sync::CancellationToken::new(),
-        acting: forge_runs::Acting::Run {
-            stopped: tokio_util::sync::CancellationToken::new(),
-        },
-    };
     let call = async |name: &str, arguments: serde_json::Value| {
-        let reply = forge_mcp::server::handle(
-            mcp,
-            &gateway,
-            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}),
-        )
-        .await
-        .unwrap();
-        assert_ne!(reply["result"]["isError"], true, "{name}: {reply}");
-        reply["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        text(&call_tool(&machines, name, arguments).await)
     };
 
     let hosts = call("list_hosts", serde_json::json!({})).await;
@@ -674,4 +659,195 @@ async fn an_agent_starts_and_messages_a_thread_on_another_machine_of_its_account
         read.contains("Build on the Mac") && read.contains("Also run the tests"),
         "{read}"
     );
+}
+
+fn replaying_mini(
+    caller: &artisan_api::ThreadId,
+) -> (crate::routes::App, test_support::replay::ReplayingEngine) {
+    let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()))
+        .path()
+        .to_owned();
+    let header = format!(
+        "[A Claude Code agent in the Artisan thread \"Plan the release\" on desktop (artisan://thread/{DESKTOP}/{caller}) sent this message, not the user.]\n\nSay hello"
+    );
+    let escaped = |text: &str| {
+        let quoted = serde_json::to_string(text).unwrap();
+        quoted
+            .strip_prefix('"')
+            .and_then(|inner| inner.strip_suffix('"'))
+            .unwrap()
+            .to_owned()
+    };
+    let reply = std::fs::read_to_string(
+        test_support::executable::package_dir()
+            .join("../forge-engines/transcripts/replay/claude/reply.jsonl"),
+    )
+    .unwrap()
+    .replace("Say hello", &escaped(&escaped(&header)));
+    let engine = test_support::replay::ReplayingEngine::install_transcript(
+        &dir,
+        "replay_engine",
+        artisan_api::EngineId::Claude,
+        &test_support::transcript::Transcript::parse(&reply).unwrap(),
+    );
+    (app_in(dir), engine)
+}
+
+async fn quiet_side_queries(app: &crate::routes::App) {
+    for key in [
+        forge_runs::SUGGESTIONS_KEY,
+        forge_runs::YOU_SHOULD_KNOW_KEY,
+        forge_runs::SUMMARY_TITLES_KEY,
+    ] {
+        app.hub
+            .store()
+            .set_setting(key.to_owned(), serde_json::json!(false))
+            .await
+            .unwrap();
+    }
+}
+
+async fn call_tool(
+    machines: &TwoMachines,
+    name: &str,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
+    let gateway = forge_runs::GatewayCaller {
+        thread: machines.caller.clone(),
+        ended: tokio_util::sync::CancellationToken::new(),
+        acting: forge_runs::Acting::Run {
+            stopped: tokio_util::sync::CancellationToken::new(),
+        },
+    };
+    forge_mcp::server::handle(
+        &machines.mcp,
+        &gateway,
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}),
+    )
+    .await
+    .unwrap()
+}
+
+fn text(reply: &serde_json::Value) -> String {
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn agent_id(started: &str) -> String {
+    started
+        .split('`')
+        .nth(1)
+        .unwrap_or_else(|| panic!("no agent id in {started}"))
+        .to_owned()
+}
+
+async fn spawn_on_the_mini(machines: &TwoMachines, background: bool) -> String {
+    let started = text(
+        &call_tool(
+            machines,
+            "spawn_agent",
+            serde_json::json!({
+                "host": "Mac mini",
+                "task": "Greet from the Mac",
+                "prompt": "Say hello",
+                "background": background,
+            }),
+        )
+        .await,
+    );
+    assert!(started.contains("on Mac mini"), "{started}");
+    agent_id(&started)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_an_agent_on_another_machine_returns_its_reply() {
+    let caller = artisan_api::ThreadId::new();
+    let (mini, _engine) = replaying_mini(&caller);
+    quiet_side_queries(&mini).await;
+    let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
+
+    let agent = spawn_on_the_mini(&machines, false).await;
+    let waited = text(
+        &call_tool(
+            &machines,
+            "wait_for_agents",
+            serde_json::json!({"agents": [agent], "timeout_seconds": 60}),
+        )
+        .await,
+    );
+
+    assert!(
+        waited.contains("on Mac mini · done") && waited.contains("Hello from the replay."),
+        "{waited}"
+    );
+    let item = machines
+        .desktop
+        .hub
+        .store()
+        .item(&artisan_api::ItemId::from(agent.as_str()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.status, artisan_api::Status::Done);
+    let listed = machines.desktop.hub.agents(&machines.caller).await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|agent| (
+                agent.machine.as_ref().map(|machine| machine.label.as_str()),
+                agent.state
+            ))
+            .collect::<Vec<_>>(),
+        [(Some("Mac mini"), artisan_api::AgentState::Done)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_agent_on_another_machine_reports_back_to_the_thread_that_started_it() {
+    let caller = artisan_api::ThreadId::new();
+    let (mini, _engine) = replaying_mini(&caller);
+    quiet_side_queries(&mini).await;
+    let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
+
+    spawn_on_the_mini(&machines, true).await;
+
+    let desktop = machines.desktop.hub.clone();
+    let caller = machines.caller.clone();
+    test_support::wait::eventually(
+        "the Mac agent's report to reach the desktop thread",
+        std::time::Duration::from_secs(60),
+        || {
+            let desktop = desktop.clone();
+            let caller = caller.clone();
+            async move {
+                let page = desktop
+                    .store()
+                    .transcript_page(
+                        &caller,
+                        None,
+                        artisan_api::ItemsQuery {
+                            before: None,
+                            after: None,
+                            limit: Some(50),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                page.items.iter().any(|item| {
+                    let artisan_api::ItemKind::UserMessage { text, .. } = &item.kind else {
+                        return false;
+                    };
+                    text.inline().is_some_and(|text| {
+                        text.contains("(Claude Code, ")
+                            && text.contains("finished")
+                            && text.contains("Hello from the replay.")
+                    })
+                })
+            }
+        },
+    )
+    .await;
 }

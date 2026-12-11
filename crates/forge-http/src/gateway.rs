@@ -35,6 +35,7 @@ pub(crate) async fn start(
     let address = listener.local_addr().map_err(StartGatewayError::Address)?;
     let computer = ComputerMcp::for_host(hub);
     hub.set_gateway(format!("http://{address}/mcp/"), computer.is_some());
+    machines.follow_all(hub).await;
     let artisan = Served {
         hub: hub.clone(),
         set: ArtisanMcp::new(hub.clone(), machines),

@@ -1751,7 +1751,7 @@ impl forge_engines::Harness for McpScripted {
                     &http,
                     &url,
                     "agent_spawn",
-                    serde_json::json!({ "task": "echo", "prompt": "say hi", "harness": "codex" }),
+                    serde_json::json!({ "host": "here", "task": "echo", "prompt": "say hi", "harness": "codex" }),
                 )
                 .await;
                 let waited = tool(
@@ -1774,7 +1774,7 @@ impl forge_engines::Harness for McpScripted {
                     &reqwest::Client::new(),
                     &url,
                     "agent_spawn",
-                    serde_json::json!({ "task": "echo later", "prompt": "later", "harness": "codex", "background": true }),
+                    serde_json::json!({ "host": "here", "task": "echo later", "prompt": "later", "harness": "codex", "background": true }),
                 )
                 .await
             } else {

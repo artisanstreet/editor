@@ -164,6 +164,7 @@ impl Subagent {
                 label: named(&self.role),
                 engine: None,
                 thread: None,
+                machine: None,
             },
         }
     }

@@ -710,6 +710,7 @@ async fn threads_are_refused_under_removed_projects_and_with_impossible_lineage(
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         })
         .await
@@ -1713,6 +1714,7 @@ async fn agents_get_unique_stable_names_across_harnesses_and_tool_promotions() {
                 background: false,
                 result: None,
                 label: None,
+                machine: None,
             };
             let named = store.upsert_item(agent.clone()).await.unwrap();
             let ItemKind::Agent {
@@ -1762,6 +1764,7 @@ async fn canonical_agent_message_appears_in_both_pages_without_another_row() {
         background: true,
         result: None,
         label: None,
+        machine: None,
     };
     let owner = store.upsert_item(agent).await.unwrap();
     let mut sent = message(&thread, "sent-message", "");
@@ -1821,6 +1824,7 @@ async fn inline_metadata_pages_enforce_byte_budget_without_cursor_gaps() {
             model: Some(label.clone()),
             background: false,
             label: Some(label.clone()),
+            machine: None,
         };
         positions.push(store.upsert_item(item).await.unwrap().position);
     }
@@ -1927,6 +1931,7 @@ async fn a_settled_agent_leaves_the_inspector_at_once() {
             background: true,
             result: None,
             label: Some(id.into()),
+            machine: None,
         };
         item
     };
@@ -1973,6 +1978,7 @@ async fn an_engine_subagent_shows_the_threads_settings_with_its_own_model() {
         background: true,
         result: None,
         label: Some("Solveig".into()),
+        machine: None,
     };
     store.upsert_item(item).await.unwrap();
     let summary = store.inspector(&thread).await.unwrap();
@@ -2183,6 +2189,7 @@ async fn an_agent_forge_started_keeps_working_through_a_restart() {
             label: None,
             engine: Some(EngineId::Codex),
             thread: Some(child.clone()),
+            machine: None,
         };
         store.upsert_item(agent).await.unwrap();
         live_run_with_session(&store, &child).await;

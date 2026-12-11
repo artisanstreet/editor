@@ -109,10 +109,10 @@ pub use threads::{
     AgentThreadsError, AwaitsUserError, ChangesSinceError, CreateProjectError,
     CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, MAX_LIVE_PROJECTS,
     MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES, MarkUnreadError, ReadProjectError,
-    ReadRunError, ReadThreadError, ReadsGetThroughError, RemoveProjectError, ReplaceTitleError,
-    ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError, StateError,
-    ThreadIdsError, ThreadTitlesError, ThreadsPageError, UpdateThreadError, UpsertRunError,
-    WorkingAgentsError,
+    ReadRunError, ReadThreadError, ReadsGetThroughError, RemoteAgentsError, RemoveProjectError,
+    ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError,
+    StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError, UpdateThreadError,
+    UpsertRunError, WorkingAgentsError,
 };
 pub use variants::{
     BlobVariantError, CollectVariantsError, ImageVariant, ImageVariantError, VariantFailure,

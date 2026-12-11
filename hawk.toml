@@ -75,15 +75,6 @@ target = "cfg(windows)"
 reason = "used by Linux-only code or tests (target_os = linux), so the Windows run cannot see the use"
 
 [[override]]
-lint = "hawk::dead_public"
-crate = "test_support"
-item = "replay::ReplayingEngine::install_transcript"
-kind = "inherent_method"
-level = "expect"
-target = "cfg(windows)"
-reason = "used by Linux-only code or tests (target_os = linux), so the Windows run cannot see the use"
-
-[[override]]
 lint = "hawk::unnecessary_public"
 crate = "forge_store"
 item = "progress::Progress::with_heartbeat"

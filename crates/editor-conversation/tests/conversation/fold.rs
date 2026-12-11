@@ -27,6 +27,7 @@ fn agent(name: &str, description: TextContent, prompt: Option<TextContent>) -> I
             label: None,
             engine: None,
             thread: None,
+            machine: None,
         },
     }
 }

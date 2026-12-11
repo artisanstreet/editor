@@ -130,6 +130,8 @@ pub enum ItemKind {
         engine: Option<EngineId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<SenderMachine>,
     },
     Question {
         blocking: bool,
