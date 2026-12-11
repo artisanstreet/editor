@@ -2,7 +2,7 @@ use super::RootViews;
 use crate::shell::host::Shell;
 use aqua::AppCtx;
 use aqua::prelude::AquaWindowId;
-use std::time::Instant;
+use web_time::Instant;
 
 #[derive(Default)]
 pub(super) struct PendingStall {

@@ -8,6 +8,13 @@ use aqua::prelude::{
 use aqua::{AppCtx, Application, ExternalFrame, UiApp};
 use aqua_ui::element::Element;
 
+#[cfg(target_arch = "wasm32")]
+mod browser_history;
+#[cfg(target_arch = "wasm32")]
+mod browser_input;
+#[cfg(target_arch = "wasm32")]
+mod browser_paste;
+
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
     #[error("the account workspace is gone")]
@@ -69,7 +76,7 @@ pub trait SectionViews {
     }
     fn pre_input(
         &mut self,
-        _shell: &Shell,
+        _shell: &mut Shell,
         _ui: &mut UiApp,
         _input: &InputEvent,
         _now: Instant,
@@ -156,6 +163,13 @@ pub enum NotificationStart {
     Started,
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        private_interfaces,
+        reason = "the browser hooks are reachable only through the wasm entry point"
+    )
+)]
 pub struct ShellApplication<V> {
     pub shell: Shell,
     pub views: V,
@@ -166,7 +180,7 @@ pub struct ShellApplication<V> {
     pub mounted: bool,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub text_size_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub contrast_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -176,6 +190,14 @@ pub struct ShellApplication<V> {
     pub fit_launch: bool,
     #[cfg(feature = "capture")]
     pub render_tap: Option<std::rc::Rc<std::cell::RefCell<Vec<aqua_protocol::RenderCommand>>>>,
+    #[cfg(target_arch = "wasm32")]
+    pub startup_canvas: Option<web_sys::HtmlCanvasElement>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_history: Option<browser_history::BrowserHistory>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_input: Option<browser_input::BrowserInput>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_paste: Option<browser_paste::BrowserPaste>,
 }
 
 impl<V> std::fmt::Debug for ShellApplication<V> {
@@ -256,7 +278,7 @@ impl<V: SectionViews> ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.streaming_popup,
-            &mut self.text_size_popup,
+            &mut self.zoom_popup,
             &mut self.contrast_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
@@ -301,11 +323,13 @@ impl<V: SectionViews> ShellApplication<V> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(files: crate::core::EditorFiles, resources: ShellResources, views: V) -> Self {
         let (shell, initial) = Shell::new(files, resources.images.clone());
         Self::from_shell(shell, initial, resources, views)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn opening(
         files: crate::core::EditorFiles,
         prefetch: crate::core::StartupPrefetch,
@@ -315,6 +339,46 @@ impl<V: SectionViews> ShellApplication<V> {
     ) -> Self {
         let (shell, initial) = Shell::opening(files, prefetch, resources.images.clone(), link);
         Self::from_shell(shell, initial, resources, views)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn browser(
+        mut core: crate::core::Core,
+        failures: &[crate::core::OpenCoreError],
+        resources: ShellResources,
+        views: V,
+        canvas: web_sys::HtmlCanvasElement,
+    ) -> Self {
+        use wasm_bindgen::JsCast as _;
+        let history = match browser_history::BrowserHistory::install() {
+            Ok((history, opening)) => {
+                if let Some(screen) = opening {
+                    core.navigate(screen);
+                }
+                Some(history)
+            }
+            Err(error) => {
+                web_sys::console::warn_1(&error);
+                None
+            }
+        };
+        let (shell, initial) = Shell::browser(core, resources.images.clone(), failures);
+        let mut app = Self::from_shell(shell, initial, resources, views);
+        app.browser_history = history;
+        match browser_input::BrowserInput::install(canvas.clone()) {
+            Ok(input) => app.browser_input = Some(input),
+            Err(error) => web_sys::console::warn_1(&error),
+        }
+        let mut targets = vec![canvas.unchecked_ref()];
+        if let Some(input) = &app.browser_input {
+            targets.push(input.clipboard_target());
+        }
+        match browser_paste::BrowserPaste::install(&targets) {
+            Ok(paste) => app.browser_paste = Some(paste),
+            Err(error) => web_sys::console::warn_1(&error),
+        }
+        app.startup_canvas = Some(canvas);
+        app
     }
 
     #[cfg(feature = "qualification")]
@@ -341,7 +405,7 @@ impl<V: SectionViews> ShellApplication<V> {
             mounted: false,
             font_popup: None,
             streaming_popup: None,
-            text_size_popup: None,
+            zoom_popup: None,
             contrast_popup: None,
             retention_popup: None,
             version_popup: None,
@@ -351,6 +415,14 @@ impl<V: SectionViews> ShellApplication<V> {
             fit_launch: false,
             #[cfg(feature = "capture")]
             render_tap: None,
+            #[cfg(target_arch = "wasm32")]
+            startup_canvas: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_history: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_input: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_paste: None,
         }
     }
 
@@ -391,6 +463,13 @@ impl<V: SectionViews> ShellApplication<V> {
             match effect {
                 crate::shell::workspace::SettingsPlatformEffect::OpenUrl(url) => {
                     if let Err(error) = crate::shell::open_url(&url) {
+                        self.shell.failures.link(url, &error);
+                        failed = true;
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                crate::shell::workspace::SettingsPlatformEffect::BrowserSignIn(url) => {
+                    if let Err(error) = crate::shell::navigate_to_sign_in(&url) {
                         self.shell.failures.link(url, &error);
                         failed = true;
                     }
@@ -713,7 +792,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let Some(workspace) = self.shell.entry.workspace() else {
             close_popup(self.ui.ui_mut(), &mut self.font_popup);
             close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
-            close_popup(self.ui.ui_mut(), &mut self.text_size_popup);
+            close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
             close_popup(self.ui.ui_mut(), &mut self.contrast_popup);
             close_popup(self.ui.ui_mut(), &mut self.retention_popup);
             close_popup(self.ui.ui_mut(), &mut self.version_popup);
@@ -725,8 +804,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let font_open = settings_open && workspace.settings.font_select.borrow().is_open();
         let streaming_open =
             settings_open && workspace.settings.streaming_select.borrow().is_open();
-        let text_size_open =
-            settings_open && workspace.settings.text_size_select.borrow().is_open();
+        let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
         let contrast_open = settings_open && workspace.settings.contrast_select.borrow().is_open();
         let retention_open =
             settings_open && workspace.settings.retention_select.borrow().is_open();
@@ -749,8 +827,8 @@ impl<V: SectionViews> ShellApplication<V> {
             )
             .into_parts()
         });
-        let text_size = text_size_open.then(|| {
-            crate::settings::view::text_size_menu(
+        let zoom = zoom_open.then(|| {
+            crate::settings::view::zoom_menu(
                 &workspace.settings,
                 &self.shell.core,
                 &theme,
@@ -788,7 +866,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 "settings-streaming-mode",
                 streaming,
             ),
-            (&mut self.text_size_popup, "settings-text-size", text_size),
+            (&mut self.zoom_popup, "settings-zoom", zoom),
             (
                 &mut self.contrast_popup,
                 "settings-text-rendering",
@@ -976,6 +1054,29 @@ impl<V: SectionViews> ShellApplication<V> {
         {
             self.rebuild(ctx, id, FrameReason::INPUT, &causes);
         }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(paste) = &self.browser_paste {
+            paste.sync(self.ui.ui());
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(history) = self.browser_history.as_mut() {
+            history.sync(&self.shell.core);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(input) = &self.browser_input {
+            input.sync(self.ui.ui());
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn drain_browser_input(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
+        if let Some(input) = self.browser_input.as_mut() {
+            for (target, event) in input.drain() {
+                if self.ui.ui().tree().focused() == Some(target) {
+                    self.on_input(ctx, id, &event);
+                }
+            }
+        }
     }
 }
 
@@ -1042,6 +1143,18 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.shell.preferences.system =
             editor_ui::preferences::SystemAccess::from_os(ctx.system_preferences());
         self.shell.bind(ctx, id);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(input) = &self.browser_input {
+            input.bind(ctx, id);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(paste) = &self.browser_paste {
+            paste.bind(ctx, id);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(history) = &self.browser_history {
+            history.bind(ctx, id);
+        }
         if let Some(updates) = self.initial.take() {
             self.update(ctx, id, updates);
         }
@@ -1060,6 +1173,24 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let changed = self.views.wake(&mut self.shell, self.ui.ui_mut(), ctx, id);
         if self.views.glide_active() {
             ctx.request_frame(id, FrameReason::ANIMATION);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.drain_browser_input(ctx, id);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(screen) = self
+            .browser_history
+            .as_mut()
+            .and_then(browser_history::BrowserHistory::popped)
+        {
+            self.shell.navigate(screen);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self
+            .browser_paste
+            .as_mut()
+            .is_some_and(|paste| paste.deliver(self.ui.ui_mut()))
+        {
+            ctx.request_frame(id, FrameReason::INPUT);
         }
         self.drain(ctx, id, changed);
     }
@@ -1114,6 +1245,14 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         }
         crate::core::diagnostics::open_timing::presented();
         self.ui.on_frame_completed(ctx, id, sequence);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(canvas) = self.startup_canvas.as_ref() {
+            if crate::web::finish_startup(canvas, &self.shell.core, self.ui.ui()) {
+                self.startup_canvas = None;
+            } else {
+                update_browser_startup_stage(canvas, &self.shell.core);
+            }
+        }
         self.shell.bind(ctx, id);
         let views_changed =
             self.views
@@ -1228,7 +1367,10 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 workspace
                     .sidebar
                     .sync(&self.shell.core, self.shell.core.clock().timestamp());
-                refresh = causes.note(Cause::SidebarTick, true);
+                refresh |= causes.note(
+                    Cause::SidebarTick,
+                    !matches!(self.shell.core.screen(), crate::core::Screen::Settings(_)),
+                );
             }
             refresh |= causes.note(
                 Cause::LandingExpiry,
@@ -1328,10 +1470,25 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn on_input(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, event: &InputEvent) {
         let _tm = Tm::new("input");
+        #[cfg(target_arch = "wasm32")]
+        if let Some(paste) = &self.browser_paste
+            && let InputEvent::KeyDown(key) = event
+            && [
+                aqua_core::EditingConventions::Pc,
+                aqua_core::EditingConventions::Mac,
+            ]
+            .into_iter()
+            .any(|conventions| conventions.clipboard_command(key).is_some())
+        {
+            paste.sync(self.ui.ui());
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.drain_browser_input(ctx, id);
         for popup in [
             &mut self.font_popup,
             &mut self.streaming_popup,
-            &mut self.text_size_popup,
+            &mut self.zoom_popup,
             &mut self.contrast_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
@@ -1378,7 +1535,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             let pre = {
                 let _tm = Tm::new("input.pre");
                 self.views
-                    .pre_input(&self.shell, self.ui.ui_mut(), event, ctx.now())
+                    .pre_input(&mut self.shell, self.ui.ui_mut(), event, ctx.now())
             };
             if let Some(consumed) = pre {
                 glided = matches!(event, InputEvent::Scroll { .. });
@@ -1487,6 +1644,30 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn reactive_runtime_for(&self, id: AquaWindowId) -> Option<&aqua_reactive::Runtime> {
         self.ui.reactive_runtime_for(id)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn update_browser_startup_stage(canvas: &web_sys::HtmlCanvasElement, core: &crate::core::Core) {
+    use crate::core::{ConnectionStatus, EntryGate};
+
+    let stage = if core.account().browser_session_pending()
+        || matches!(core.entry_gate(), EntryGate::Restoring)
+    {
+        "session"
+    } else {
+        match core.active_host().map(|host| &host.status) {
+            Some(ConnectionStatus::Connecting) => "computer",
+            Some(ConnectionStatus::Reconnecting { .. }) => "reconnecting",
+            None if core.opening_forge() => "computer",
+            Some(ConnectionStatus::Live | ConnectionStatus::Offline { .. }) | None => "workspace",
+        }
+    };
+    let attribute = "data-startup-stage";
+    if canvas.get_attribute(attribute).as_deref() != Some(stage)
+        && let Err(error) = canvas.set_attribute(attribute, stage)
+    {
+        web_sys::console::error_1(&error);
     }
 }
 

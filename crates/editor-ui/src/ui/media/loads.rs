@@ -2,9 +2,9 @@ use super::{
     resource_cache::{LoadTicket, ResourceCache, ResourceLoader},
     source::MediaFetcher,
 };
+use editor_core::runtime::AbortHandle;
 use editor_core::{delivery::Delivery, runtime};
 use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync::Arc};
-use tokio::task::AbortHandle;
 
 struct Completion<T> {
     id: u64,
@@ -71,11 +71,7 @@ impl<L: ResourceLoader, T: Send + 'static> Loads<L, T> {
     pub(crate) fn cache<'a>(&'a self, fetcher: Option<&'a MediaFetcher>) -> &'a Arc<ResourceCache> {
         fetcher.map_or(&self.fallback, MediaFetcher::resources)
     }
-    pub(crate) fn start(
-        &self,
-        ticket: LoadTicket<L>,
-        load: impl Future<Output = T> + Send + 'static,
-    ) {
+    pub(crate) fn start(&self, ticket: LoadTicket<L>, load: impl runtime::TaskFuture<T>) {
         let mut state = self.state.borrow_mut();
         let id = state.next;
         state.next = state.next.wrapping_add(1);

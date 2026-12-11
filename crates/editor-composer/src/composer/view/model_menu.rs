@@ -226,7 +226,7 @@ pub(super) fn engine_reason(status: &artisan_api::EngineStatus) -> Option<String
         Gate::SigningIn => format!("Signing in to {name}…"),
         Gate::Checking => format!("Checking {name}…"),
         Gate::NoModels => format!("{name} hasn't reported any models."),
-        Gate::DiscoveringModels | Gate::DiscoveryFailed => {
+        Gate::DiscoveringModels | Gate::DiscoveryRetrying => {
             status.discovery.description(artisan_api::now())
         }
     })

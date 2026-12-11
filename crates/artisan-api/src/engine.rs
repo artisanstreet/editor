@@ -362,6 +362,36 @@ pub struct UsageWindow {
     pub used_percent: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<crate::Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastBasis {
+    Pattern,
+    Pace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UsageForecast {
+    RunsOut {
+        basis: ForecastBasis,
+        likely: crate::Timestamp,
+        earliest: crate::Timestamp,
+        latest: ForecastLatest,
+    },
+    Lasts {
+        basis: ForecastBasis,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "at", rename_all = "snake_case")]
+pub enum ForecastLatest {
+    RunsOut(crate::Timestamp),
+    MayLast,
 }
 
 #[cfg(test)]

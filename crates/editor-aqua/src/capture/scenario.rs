@@ -2,7 +2,7 @@ use crate::core::{EditorFiles, HostId, SettingsPage};
 use crate::qualification::fixture::{
     Fixture, ForgeServer, InvalidFixture, PairingError, SeedError, StartForgeError,
 };
-use crate::qualification::sign_in::{JoinForgeError, join_forge};
+use crate::qualification::sign_in::{ForgeInvite, JoinForgeError, MACHINE_ID, join_forge};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -107,6 +107,7 @@ fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
         "about" => SettingsPage::About,
         "prompt" => SettingsPage::GlobalPrompt,
         "extensions" => SettingsPage::Extensions,
+        "speech" => SettingsPage::Speech,
         "account" => SettingsPage::Account,
         "claude" => SettingsPage::Engine(artisan_api::EngineId::Claude),
         "codex" => SettingsPage::Engine(artisan_api::EngineId::Codex),
@@ -131,6 +132,7 @@ fn forge_listen() -> Result<SocketAddr, ScenarioError> {
 
 pub(crate) struct Served {
     forge: Option<ForgeServer>,
+    machines: Vec<ForgeServer>,
 }
 
 impl Served {
@@ -194,13 +196,48 @@ impl Served {
                 .map_err(ScenarioError::Proxy)?
                 .to_string();
         }
+        let mut invites = vec![ForgeInvite {
+            host: HostId(MACHINE_ID.to_owned()),
+            name: fixture
+                .stage
+                .machine
+                .clone()
+                .unwrap_or_else(|| "Forge".to_owned()),
+            pairing,
+        }];
+        let mut machines = Vec::with_capacity(fixture.stage.machines.len());
+        for machine in &fixture.stage.machines {
+            let machine_dir = root.join(format!("forge-{}", machine.id));
+            std::fs::create_dir_all(&machine_dir).map_err(|source| {
+                ScenarioError::CreateDirectory {
+                    path: machine_dir.clone(),
+                    source,
+                }
+            })?;
+            let server = runtime
+                .block_on(ForgeServer::start(machine_dir, forge_listen()?))
+                .map_err(ScenarioError::Start)?;
+            runtime
+                .block_on(machine.fixture().seed(&server.store))
+                .map_err(ScenarioError::Seed)?;
+            invites.push(ForgeInvite {
+                host: HostId(format!("mch_{}", machine.id)),
+                name: machine.name.clone(),
+                pairing: runtime
+                    .block_on(server.pairing_input())
+                    .map_err(ScenarioError::Invite)?,
+            });
+            machines.push(server);
+        }
         let files = EditorFiles {
             dir: editor_dir.to_path_buf(),
         };
-        let host = join_forge(&files, &pairing).map_err(ScenarioError::Join)?;
+        let account = fixture.stage.account.as_deref().unwrap_or("Capture");
+        let host = join_forge(&files, account, &invites).map_err(ScenarioError::Join)?;
         Ok((
             Self {
                 forge: Some(server),
+                machines,
             },
             files,
             host,
@@ -209,13 +246,13 @@ impl Served {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        if let Some(server) = self.forge.take()
-            && let Err(error) = crate::core::runtime::runtime().block_on(server.shutdown())
-        {
-            tracing::warn!(
-                error = %::diagnostics::chain(&error),
-                "could not stop the capture Forge"
-            );
+        for server in self.forge.take().into_iter().chain(self.machines.drain(..)) {
+            if let Err(error) = crate::core::runtime::runtime().block_on(server.shutdown()) {
+                tracing::warn!(
+                    error = %::diagnostics::chain(&error),
+                    "could not stop the capture Forge"
+                );
+            }
         }
     }
 }

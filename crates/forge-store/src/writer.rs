@@ -406,6 +406,7 @@ impl Tx<'_> {
             parent_thread_id: request.parent_thread_id,
             spawned_by: request.spawned_by,
             parked_until: None,
+            background_work: false,
         })
         .map_err(|source| CreateThreadError::Storage { thread, source })
     }
@@ -945,6 +946,17 @@ impl Tx<'_> {
                 .execute([])
                 .at("continues/forget_wakes.sql")?;
         }
+        let backgrounded: Vec<String> = self
+            .sql
+            .prepare_cached(include_str!("sql/recovery/background_work.sql"))
+            .at("recovery/background_work.sql")?
+            .query_map([&scope], |row| row.get(0))
+            .at("recovery/background_work.sql")?
+            .collect::<rusqlite::Result<_>>()
+            .at("recovery/background_work.sql")?;
+        for thread in backgrounded {
+            self.set_background_work(&ThreadId(thread), false)?;
+        }
         let interrupted = runs.len();
         let mut continued = 0;
         for mut run in runs {
@@ -1107,6 +1119,16 @@ impl Tx<'_> {
         Ok(())
     }
 
+    pub(crate) fn set_background_work(&mut self, thread: &ThreadId, running: bool) -> Result<()> {
+        if let Some(mut saved) = read::thread(self, thread)?
+            && saved.background_work != running
+        {
+            saved.background_work = running;
+            self.save_thread(saved)?;
+        }
+        Ok(())
+    }
+
     fn set_parked(&mut self, thread: &ThreadId, until: Option<Timestamp>) -> Result<()> {
         if let Some(mut saved) = read::thread(self, thread)?
             && saved.parked_until != until
@@ -1171,6 +1193,7 @@ impl Tx<'_> {
             self.save_item(item, Some(old))?;
             changed += 1;
         }
+        self.set_background_work(thread, false)?;
         Ok(changed)
     }
 

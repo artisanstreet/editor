@@ -12,6 +12,7 @@ doctest = false
 test-support = []
 
 [dependencies]
+web-time = "1"
 aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-protocol = { workspace = true }
@@ -28,10 +29,9 @@ diagnostics.workspace = true
 editor-assets.workspace = true
 editor-audio.workspace = true
 palette.workspace = true
-futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
 url.workspace = true
 color.workspace = true
 base64.workspace = true
@@ -40,6 +40,29 @@ tokio-util.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 pulldown-cmark.workspace = true
 whatlang.workspace = true
+thiserror.workspace = true
+mermaid-rs-renderer.workspace = true
+skrifa = "0.46.2"
+usvg = { version = "0.48.1", default-features = false, features = ["text"] }
+vte.workspace = true
+unicode-bidi.workspace = true
+unicode-width.workspace = true
+icu_normalizer.workspace = true
+icu_calendar.workspace = true
+icu_datetime.workspace = true
+icu_decimal.workspace = true
+icu_locale_core.workspace = true
+stl_io.workspace = true
+ply-rs-bw.workspace = true
+gltf.workspace = true
+glam.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+data-url.workspace = true
+editor-core.workspace = true
+tracing.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ufbx.workspace = true
 tree-sitter.workspace = true
 tree-sitter-highlight.workspace = true
 tree-sitter-language.workspace = true
@@ -67,27 +90,7 @@ tree-sitter-toml-ng.workspace = true
 tree-sitter-typescript.workspace = true
 tree-sitter-yaml.workspace = true
 tree-sitter-zig.workspace = true
-thiserror.workspace = true
-mermaid-rs-renderer.workspace = true
-skrifa = "0.46.2"
-usvg = { version = "0.48.1", default-features = false, features = ["text"] }
-vte.workspace = true
-unicode-bidi.workspace = true
-unicode-width.workspace = true
-icu_normalizer.workspace = true
-icu_calendar.workspace = true
-icu_datetime.workspace = true
-icu_decimal.workspace = true
-icu_locale_core.workspace = true
-ufbx.workspace = true
-stl_io.workspace = true
-ply-rs-bw.workspace = true
-gltf.workspace = true
-glam.workspace = true
-chrono = { workspace = true, features = ["clock"] }
-data-url.workspace = true
-editor-core.workspace = true
-tracing.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"

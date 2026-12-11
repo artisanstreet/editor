@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 mod blobs;
 mod bubbles;
 mod builder;
@@ -70,6 +70,7 @@ struct SnapshotRow {
 pub enum BlobAction {
     Load {
         hash: artisan_api::BlobHash,
+        edge: artisan_api::Edge,
         retry: bool,
     },
     Open {
@@ -81,6 +82,7 @@ pub enum BlobAction {
 
 struct BlobResources {
     images: editor_core::host::BlobImages,
+    scale: f32,
     emit: Rc<dyn Fn(artisan_api::ItemId, u64, BlobAction)>,
 }
 
@@ -101,6 +103,7 @@ pub struct RowServiceParts {
     pub on_source: Rc<dyn Fn(super::row_sources::RowSourceAction)>,
     pub stored: Rc<RefCell<crate::conversation::stored::StoredConversation>>,
     pub images: editor_core::host::BlobImages,
+    pub scale: f32,
     pub on_blob: Rc<dyn Fn(artisan_api::ItemId, u64, BlobAction)>,
 }
 
@@ -133,6 +136,7 @@ impl RowServices {
             on_source,
             stored,
             images,
+            scale,
             on_blob,
         } = parts;
         if !(provider.is_available()
@@ -154,6 +158,7 @@ impl RowServices {
             },
             images: BlobResources {
                 images,
+                scale,
                 emit: on_blob,
             },
         })

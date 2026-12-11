@@ -1,4 +1,4 @@
-use crate::core::Screen;
+use crate::core::{Badge, Screen};
 use crate::shell::host::Shell;
 use crate::shell::notifications::parse_tag;
 use crate::shell::workspace::NotificationEffects;
@@ -143,17 +143,15 @@ impl NativeNotifications {
             }
         }
         if let Some(attention) = effects.badge {
-            let theme = shell.preferences.theme();
-            let color = if attention.waiting > 0 {
-                theme.colors.needs_answer
-            } else {
-                theme.colors.red.solid
-            };
-            let count = u32::try_from(attention.waiting.saturating_add(attention.stopped))
-                .unwrap_or(u32::MAX);
+            let colors = &shell.preferences.theme().colors;
+            let badge = attention.badge().map(|badge| match badge {
+                Badge::Questions(count) => (count, colors.needs_answer),
+                Badge::Stopped(count) => (count, colors.red.solid),
+            });
+            let count = badge.map_or(0, |(count, _)| u32::try_from(count).unwrap_or(u32::MAX));
             ctx.request_window(WindowRequest::SetBadge(
                 window,
-                (count > 0).then(|| TaskbarBadge {
+                badge.map(|(_, color)| TaskbarBadge {
                     count,
                     color: color.to_paint(),
                 }),

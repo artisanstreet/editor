@@ -1,4 +1,4 @@
-use editor_aqua::core::client::ForgeFault;
+use editor_aqua::core::client::{ForgeFault, Outdated};
 use editor_aqua::core::{
     ConnectionStatus, Core, DraggedThread, HostConfig, HostId, HostKind, Problem, Screen,
 };
@@ -51,7 +51,7 @@ fn a_greyed_machine_is_headed_by_what_actually_keeps_it_away() {
         ),
         (
             "10.255.255.1:47900",
-            ForgeFault::Incompatible,
+            ForgeFault::Incompatible(Outdated::Unclear),
             "Studio needs an update",
         ),
         (

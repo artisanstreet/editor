@@ -171,5 +171,6 @@ pub(super) fn test_app() -> crate::routes::App {
         icons: Arc::default(),
         pair_limiter: Arc::default(),
         browsers,
+        updates: Arc::new(crate::update::Updates::new(crate::update::Detached)),
     }
 }

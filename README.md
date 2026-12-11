@@ -25,4 +25,4 @@ We welcome you to open issues for bugs and feature requests. Pull requests are c
 accept them from anyone but Artisan Street staff. AI written or assisted issues are welcome.
 
 #### About licensing
-Artisan Editor is licensed under [BSD-3-Clause](LICENSE.md). If your company builds on it, we'd appreciate you reaching out to us first; we're happy to work out an arrangement.
+Artisan Editor is licensed under [BSD-3-Clause](LICENSE.md). Forks may not use the Artisan Street names or logos ([trademark policy](TRADEMARKS.md)) and may not connect to Artisan Street's services ([notice for forks](TERMS.md), [Terms of Service](https://artisan.st/terms), [Privacy Policy](https://artisan.st/privacy)). You are welcome to study, decompile and reverse engineer anything we publish, but not to attack or disrupt it. If your company builds on it, we'd appreciate you reaching out to us first; we're happy to work out an arrangement.

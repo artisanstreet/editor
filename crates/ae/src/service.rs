@@ -24,7 +24,7 @@ pub(crate) enum AddressError {
     Read {
         data: PathBuf,
         #[source]
-        source: forge_http::ConfiguredListenError,
+        source: artisan_paths::ForgeListenError,
     },
     #[cfg(unix)]
     #[error("read which port the running Forge's gateway bound")]
@@ -250,8 +250,8 @@ fn data() -> Result<PathBuf, LocateError> {
 
 pub(crate) fn address() -> Result<SocketAddr, AddressError> {
     let data = data()?;
-    let configured = forge_http::configured_listen(&data)
-        .map_err(|source| AddressError::Read { data, source })?;
+    let configured =
+        artisan_paths::forge_listen(&data).map_err(|source| AddressError::Read { data, source })?;
     #[cfg(unix)]
     if configured.port() == 0 {
         return bound_address(configured);

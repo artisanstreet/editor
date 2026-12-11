@@ -1,5 +1,6 @@
 use editor_ui::motion::MotionCurve;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const COMPACTION_OPEN: Duration = Duration::from_millis(250);
 const COMPACTION_DRAW_DELAY: Duration = Duration::from_millis(150);

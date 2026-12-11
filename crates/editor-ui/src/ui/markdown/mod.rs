@@ -16,6 +16,7 @@ use thiserror::Error;
 
 mod diagram;
 mod fence;
+#[cfg(not(target_arch = "wasm32"))]
 mod highlight;
 mod language;
 mod list;
@@ -362,6 +363,10 @@ impl MarkdownEngine {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+const fn highlight_fence(_fence: &mut CodeFence, _memo: &mut dyn FenceTokenMemo) {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn highlight_fence(fence: &mut CodeFence, memo: &mut dyn FenceTokenMemo) {
     let Some(language) = fence.language.as_deref() else {
         return;
@@ -427,6 +432,7 @@ impl FenceTokenMemo for NoFenceTokenMemo {
     fn remember(&mut self, _language: &str, _source: &str, _tokens: Arc<[CodeToken]>) {}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn merge_token(tokens: &mut Vec<CodeToken>, token: CodeToken) {
     if let Some(last) = tokens.last_mut()
         && last.kind == token.kind

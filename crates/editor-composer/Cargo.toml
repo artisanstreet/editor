@@ -12,6 +12,7 @@ doctest = false
 test-support = ["editor-ui/test-support"]
 
 [dependencies]
+web-time = "1"
 aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-media = { workspace = true }
@@ -23,17 +24,23 @@ editor-assets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
 tracing.workspace = true
 tokio-util.workspace = true
 diagnostics.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
-webp.workspace = true
 editor-core.workspace = true
 editor-ui.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+webp.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+base64.workspace = true
 
 [dev-dependencies]
 artisan-account.workspace = true

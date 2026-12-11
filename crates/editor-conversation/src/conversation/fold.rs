@@ -2,8 +2,8 @@ use super::activity;
 use super::phase::{self, Phase};
 use super::thread::ThreadView;
 use artisan_api::{
-    Item, ItemId, ItemKind, LiveTarget, NoticeKind, Phase as TextPhase, Run, RunId, RunOutcome,
-    Seq, Status, Timestamp,
+    Item, ItemId, ItemKind, LiveTarget, NoticeKind, Phase as TextPhase, Run, RunId, Seq, Status,
+    Timestamp,
 };
 use editor_ui::text::slice::slice;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,6 +44,7 @@ pub enum Row {
     Compaction(ItemId),
     Image(ItemId),
     Gap,
+    Unread,
     Status(RunId),
     AgentResult(ItemId),
     AgentStatus(ItemId, Option<String>),
@@ -446,6 +447,7 @@ pub enum RowKey {
     EarlierWork(Seq),
     LooseSpan(Seq),
     Gap,
+    Unread,
     Status(RunId),
     AgentTask(ItemId),
     AgentResult(ItemId),
@@ -474,6 +476,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
             | Self::AgentStatus(..) => self,
@@ -492,6 +495,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
             | Self::AgentStatus(..) => None,
@@ -510,6 +514,7 @@ impl Row {
             Self::Chain { ids, .. } => Some(ids.first()),
             Self::WorkHeader(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentStatus(..)
             | Self::EarlierWork { .. } => None,
@@ -529,6 +534,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
             | Self::AgentStatus(..)) => row.anchor(),
@@ -547,6 +553,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
             | Self::AgentStatus(..)) => row.anchor(),
@@ -597,6 +604,7 @@ impl Row {
             } => members.loose_key(),
             Self::EarlierWork { first, .. } => RowKey::EarlierWork(*first),
             Self::Gap => RowKey::Gap,
+            Self::Unread => RowKey::Unread,
             Self::Status(run) => RowKey::Status(run.clone()),
             Self::AgentStatus(id, _) => RowKey::AgentStatus(id.clone()),
         }
@@ -619,6 +627,7 @@ impl Row {
             | Self::Compaction(_)
             | Self::Image(_)
             | Self::Gap
+            | Self::Unread
             | Self::AgentResult(_)
             | Self::AgentStatus(..) => None,
         }
@@ -1063,13 +1072,71 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
         }
     } else if view.window().gap.is_some() {
         rows.push(Row::Gap);
-    } else if let Some(run) = latest.filter(|run| run.status().is_live()) {
+    } else if let Some(run) = latest.filter(|run| still_running(view, run)) {
         rows.push(Row::Status(run.id.clone()));
     }
     if scope.is_none() {
         rows = head_every_run(rows, view, &shown, &run_starts, latest, &turns);
     }
     Folded { rows, runs, turns }
+}
+
+pub(crate) fn row_ids(row: &Row) -> impl Iterator<Item = &ItemId> {
+    let (chain, anchor) = match row {
+        Row::Work { .. } | Row::WorkHeader(_) => (None, None),
+        Row::Chain { ids, .. } => (Some(ids.as_slice()), None),
+        other @ (Row::Projected { .. }
+        | Row::EarlierWork { .. }
+        | Row::WorkEntry { .. }
+        | Row::Text { .. }
+        | Row::Prompt(_)
+        | Row::Compaction(_)
+        | Row::Image(_)
+        | Row::Gap
+        | Row::Unread
+        | Row::Status(_)
+        | Row::AgentResult(_)
+        | Row::AgentStatus(..)) => (None, other.anchor()),
+    };
+    chain.into_iter().flatten().chain(anchor)
+}
+
+pub(crate) fn mark_unread(
+    mut rows: Vec<(Row, u64)>,
+    view: &ThreadView,
+    turns: &Turns,
+    after: Seq,
+) -> Vec<(Row, u64)> {
+    let first = {
+        let own: HashSet<&ItemId> = rows.iter().flat_map(|(row, _)| row_ids(row)).collect();
+        let unseen = |id: &ItemId| view.item(id).is_some_and(|item| item.seq > after);
+        let Some(first) = rows.iter().position(|(row, _)| row_ids(row).any(unseen)) else {
+            return rows;
+        };
+        let new_work = |members: &WorkMembers| {
+            let mut hidden = members
+                .entries()
+                .iter()
+                .filter(|id| !own.contains(id))
+                .peekable();
+            hidden.peek().is_none() || hidden.any(unseen)
+        };
+        let turn = row_turn(&rows[first].0, view, turns);
+        let heads_first = |previous: &Row| {
+            turn.is_some()
+                && row_turn(previous, view, turns) == turn
+                && (matches!(previous, Row::WorkHeader(_))
+                    || matches!(previous, Row::Work { members, .. } if new_work(members)))
+        };
+        match first.checked_sub(1) {
+            Some(header) if heads_first(&rows[header].0) => header,
+            _ => first,
+        }
+    };
+    if first > 0 {
+        rows.insert(first, (Row::Unread, 0));
+    }
+    rows
 }
 
 #[expect(
@@ -1105,6 +1172,7 @@ fn head_every_run(
             | Row::Compaction(_)
             | Row::Image(_)
             | Row::Gap
+            | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => {}
@@ -1208,7 +1276,7 @@ fn head_every_run(
             }));
         }
     }
-    if let Some(run) = latest.filter(|run| run.status().is_live()) {
+    if let Some(run) = latest.filter(|run| still_running(view, run)) {
         let id = turns.of(&run.id);
         if !first_work.contains_key(&id) && !inserted.contains(&id) {
             let status = headed_rows
@@ -1350,6 +1418,7 @@ pub fn expanded(
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Gap
+            | Row::Unread
             | Row::Status(_)
             | Row::AgentStatus(..)) => emit(other),
         }
@@ -1560,14 +1629,20 @@ fn summaries(
                         run.ended_at(),
                     )
                 });
+            let phase =
+                if matches!(phase, Phase::Settled(_)) && parked_with_work(view, run_id, latest) {
+                    Phase::Background
+                } else {
+                    phase
+                };
             let live = !matches!(phase, Phase::Unknown | Phase::Settled(_));
-            let open = if live {
+            let open = if live && !phase.answered() {
                 true
             } else {
                 view.work_open
                     .get(run_id)
                     .copied()
-                    .unwrap_or_else(|| phase != Phase::Settled(RunOutcome::Done))
+                    .unwrap_or_else(|| !phase.answered())
             };
             (
                 run_id.clone(),
@@ -1613,16 +1688,14 @@ fn summaries(
             &summaries[&members[members.len() - 1]],
         );
         let live = last.live();
-        let any_done = members
-            .iter()
-            .any(|run| summaries[run].phase == Phase::Settled(RunOutcome::Done));
+        let any_done = members.iter().any(|run| summaries[run].phase.answered());
         let open = if live && !any_done {
             true
         } else {
             view.work_open
                 .get(&root)
                 .copied()
-                .unwrap_or_else(|| !any_done && last.phase != Phase::Settled(RunOutcome::Done))
+                .unwrap_or_else(|| !any_done && !last.phase.answered())
         };
         let started_at = latest
             .filter(|run| run.id == root)
@@ -1645,6 +1718,14 @@ fn summaries(
         }
     }
     summaries
+}
+
+fn parked_with_work(view: &ThreadView, run: &RunId, latest: Option<&Run>) -> bool {
+    view.background_work && latest.is_some_and(|latest| latest.id == *run)
+}
+
+fn still_running(view: &ThreadView, run: &Run) -> bool {
+    run.status().is_live() || view.background_work
 }
 
 const PAD_TOP: f32 = 40.0;
@@ -1673,6 +1754,7 @@ fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
         | Row::Compaction(_)
         | Row::Image(_)
         | Row::Gap
+        | Row::Unread
         | Row::AgentResult(_)
         | Row::AgentStatus(..)) => other
             .anchor()
@@ -1816,7 +1898,8 @@ fn version(
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Image(_)
-        | Row::Gap => row.anchor().into_iter().collect(),
+        | Row::Gap
+        | Row::Unread => row.anchor().into_iter().collect(),
     };
     while let Some(id) = stack.pop() {
         if let Some(item) = view.item(id) {

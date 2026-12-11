@@ -1,0 +1,84 @@
+use super::super::relay_tests::{
+    ADMITTED_CLIENT, FORGE_SECRET, PeerCheck, b64u, public_key, stub_core,
+};
+use super::super::tests::{ACCOUNT, MACHINE, test_app};
+use artisan_account::relay_client::RelayClient;
+use artisan_account::{CoreSessionClient, MachineAccount, MachineKeypair, RelayHop, SessionToken};
+
+const OTHER_MACHINE: &str = "mch_22222222222222222222222222";
+
+struct LocalForge {
+    address: std::net::SocketAddr,
+    core: test_support::http::StubServer,
+    _data: tempfile::TempDir,
+    _serve: tokio_util::task::AbortOnDropHandle<()>,
+}
+
+async fn enrolled_forge() -> LocalForge {
+    let data = tempfile::tempdir().unwrap();
+    let account = MachineAccount::Enrolled {
+        key: MachineKeypair::from_secret(FORGE_SECRET).unwrap(),
+        machine_id: MACHINE.into(),
+        account_id: ACCOUNT.into(),
+    };
+    std::fs::write(data.path().join("ast_account.json"), account.encode()).unwrap();
+    let core = stub_core(PeerCheck::Answers).await;
+    let router = super::router(
+        test_app(),
+        data.path().to_owned(),
+        crate::core::CoreClient::new(core.url()).unwrap(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let serve = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    LocalForge {
+        address,
+        core,
+        _data: data,
+        _serve: tokio_util::task::AbortOnDropHandle::new(serve),
+    }
+}
+
+async fn connect(forge: &LocalForge, machine: &str) -> Result<RelayClient, String> {
+    Box::pin(RelayClient::connect(
+        &format!("ws://{}", forge.address),
+        ACCOUNT,
+        machine,
+        "rtk_unchecked_locally",
+        &ADMITTED_CLIENT,
+        &b64u(&public_key(&FORGE_SECRET)),
+        CoreSessionClient::new(forge.core.url()).unwrap(),
+        SessionToken::new("session".into()),
+    ))
+    .await
+    .map_err(|error| diagnostics::chain(&error))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_editor_on_the_same_machine_reaches_forge_without_the_hosted_relay() {
+    let forge = enrolled_forge().await;
+    let client = Box::pin(connect(&forge, MACHINE))
+        .await
+        .expect("the local route admits a client Core vouches for");
+    assert_eq!(
+        client.hop(),
+        RelayHop::Local,
+        "the Editor labels this connection direct, not ADR"
+    );
+    let engines = client
+        .raw_bytes("GET", "/engines", None, 1 << 20)
+        .await
+        .expect("a call over the local route reaches Forge");
+    let engines: serde_json::Value =
+        serde_json::from_slice(&engines).expect("Forge answers /engines with JSON");
+    assert!(engines.is_array(), "{engines:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_route_to_another_machine_is_refused_so_the_bridge_uses_the_hosted_relay() {
+    let forge = enrolled_forge().await;
+    let refused = Box::pin(connect(&forge, OTHER_MACHINE))
+        .await
+        .expect_err("this Forge only answers for its own machine");
+    assert!(refused.contains("404"), "{refused}");
+}

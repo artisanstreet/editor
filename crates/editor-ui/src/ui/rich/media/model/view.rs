@@ -249,7 +249,7 @@ impl ModelState {
                 }
             };
             let raster_stop = task_stop.clone();
-            let rendered = tokio::task::spawn_blocking(move || {
+            let rendered = runtime::spawn_blocking(move || {
                 let _permit = permit;
                 let Geometry::Software(mesh) = &model.geometry else {
                     unreachable!("invariant: software frames render software geometry");
@@ -268,8 +268,17 @@ impl ModelState {
             let frame = match rendered {
                 Ok(Ok(frame)) => frame,
                 Ok(Err(Cancelled)) => return,
+                #[cfg(not(target_arch = "wasm32"))]
                 Err(error) if error.is_cancelled() => return,
+                #[cfg(not(target_arch = "wasm32"))]
                 Err(error) => std::panic::resume_unwind(error.into_panic()),
+                #[cfg(target_arch = "wasm32")]
+                Err(runtime::JoinError::Cancelled(_)) => return,
+                #[cfg(target_arch = "wasm32")]
+                Err(error @ runtime::JoinError::Stopped(_)) => {
+                    tracing::error!(%error, "the model renderer stopped");
+                    return;
+                }
             };
             sender
                 .offer(Completion {
@@ -621,6 +630,7 @@ impl ModelBlock {
     ) -> Element {
         let element = drawing
             .with_key(format!("{id}-frame"))
+            .debug_selector(crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT)
             .focusable(true)
             .focus_visible_style(services.focus_ring.clone())
             .aria_label(self.display_name())

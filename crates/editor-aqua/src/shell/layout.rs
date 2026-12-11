@@ -54,7 +54,11 @@ pub struct EntryLayout {
 
 const CONTROL_WIDTH: f32 = crate::ui::kit::control::caption::WIDTH;
 const CONTROL_GLYPH: f32 = crate::ui::kit::IconSize::Md.px();
-const CONTROLS_WIDTH: f32 = CONTROL_WIDTH * 3.0;
+const CONTROLS_WIDTH: f32 = if cfg!(target_os = "macos") {
+    0.0
+} else {
+    CONTROL_WIDTH * 3.0
+};
 pub(crate) const CONTROL_INSET_X: f32 = (CONTROL_WIDTH - CONTROL_GLYPH) / 2.0;
 pub(crate) const CONTROL_INK_INSET: f32 = CONTROL_GLYPH * 5.0 / 24.0;
 

@@ -67,19 +67,19 @@ impl Fixture {
         server::handle(&self.mcp,&forge_runs::GatewayCaller { thread: self.threads[who].clone(), ended: tokio_util::sync::CancellationToken::new(), acting: forge_runs::Acting::Run { stopped: tokio_util::sync::CancellationToken::new() } },json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap()["result"].clone()
     }
 
-    async fn claim(&self, who: usize, path: &str) -> Value {
-        let result=self.call(who,"claim_resources",json!({"resources":[{"kind":"path","worktree":"/repo","path":path}],"purpose":"edit this module"})).await;
+    async fn publish(&self, who: usize, path: &str) -> Value {
+        let result=self.call(who,"publish_work",json!({"objective":"edit this module","worktree":"/repo","state":"running","resources":[{"kind":"path","worktree":"/repo","path":path}]})).await;
         assert_eq!(result["isError"], false, "{result}");
         result["structuredContent"]["record"].clone()
     }
 }
 
 #[tokio::test]
-async fn relevant_workers_use_claims_instead_of_misleading_titles_and_paginate_after_ranking() {
+async fn relevant_workers_rank_by_declared_scope_over_titles_and_paginate_after_ranking() {
     let fixture = Fixture::new().await;
-    fixture.claim(0, "src/diagram.rs").await;
-    fixture.claim(1, "src/diagram.rs").await;
-    fixture.claim(2, "src/unrelated.rs").await;
+    fixture.publish(0, "src/diagram.rs").await;
+    fixture.publish(1, "src/diagram.rs").await;
+    fixture.publish(2, "src/unrelated.rs").await;
     let first = fixture
         .call(0, "list_relevant_agents", json!({"limit":1}))
         .await;
@@ -88,7 +88,7 @@ async fn relevant_workers_use_claims_instead_of_misleading_titles_and_paginate_a
     assert_eq!(page["workers"][0]["thread"], json!(fixture.threads[1]));
     assert_eq!(
         page["workers"][0]["relevance"]["reasons"][0]["kind"],
-        "overlapping_claim"
+        "overlapping_declared_scope"
     );
     let second = fixture
         .call(
@@ -112,28 +112,22 @@ async fn relevant_workers_use_claims_instead_of_misleading_titles_and_paginate_a
 }
 
 #[tokio::test]
-async fn claims_warn_without_rejecting_overlap_and_stale_updates_return_recovery_information() {
+async fn stale_work_updates_return_the_current_revision() {
     let fixture = Fixture::new().await;
-    let first = fixture.claim(0, "src/diagram.rs").await;
-    let second=fixture.call(1,"claim_resources",json!({"resources":[{"kind":"path","worktree":"/repo","path":"src/diagram.rs"}],"purpose":"overlapping work"})).await;
-    assert_eq!(second["isError"], false);
-    assert_eq!(
-        second["structuredContent"]["overlaps"][0]["id"],
-        first["id"]
-    );
+    let first = fixture.publish(0, "src/diagram.rs").await;
     let updated = fixture
         .call(
             0,
-            "renew_resource_claim",
-            json!({"id":first["id"],"revision":first["revision"],"lifetime_seconds":120}),
+            "publish_work",
+            json!({"objective":"edit this module","worktree":"/repo","state":"waiting","revision":first["revision"]}),
         )
         .await;
-    assert_eq!(updated["isError"], false);
+    assert_eq!(updated["isError"], false, "{updated}");
     let stale = fixture
         .call(
             0,
-            "release_resources",
-            json!({"id":first["id"],"revision":first["revision"]}),
+            "publish_work",
+            json!({"objective":"edit this module","worktree":"/repo","state":"completed","revision":first["revision"]}),
         )
         .await;
     assert_eq!(stale["isError"], true);
@@ -145,14 +139,6 @@ async fn claims_warn_without_rejecting_overlap_and_stale_updates_return_recovery
         stale["structuredContent"]["error"]["current_revision"],
         updated["structuredContent"]["record"]["revision"]
     );
-    let unauthorized = fixture
-        .call(
-            1,
-            "release_resources",
-            json!({"id":first["id"],"revision":updated["structuredContent"]["record"]["revision"]}),
-        )
-        .await;
-    assert_eq!(unauthorized["isError"], true);
 }
 
 #[tokio::test]
@@ -183,26 +169,21 @@ async fn legacy_agent_scope_stays_parent_only_while_new_discovery_includes_peers
 }
 
 #[tokio::test]
-async fn malformed_resource_shapes_and_unknown_arguments_fail_before_persisting_claims() {
+async fn malformed_resource_shapes_and_unknown_arguments_fail_before_publishing_work() {
     let fixture = Fixture::new().await;
     for args in [
-        json!({"resources":[{"kind":"path","path":"src/a.rs"}],"purpose":"missing worktree"}),
-        json!({"resources":[{"kind":"named","namespace":"build","key":"windows"}],"purpose":"valid","unexpected":true}),
+        json!({"objective":"edit","worktree":"/repo","state":"running","resources":[{"kind":"path","path":"src/a.rs"}]}),
+        json!({"objective":"edit","worktree":"/repo","state":"running","resources":[{"kind":"named","namespace":"build","key":"windows"}],"unexpected":true}),
     ] {
-        let response = fixture.call(0, "claim_resources", args).await;
+        let response = fixture.call(0, "publish_work", args).await;
         assert_eq!(response["isError"], true);
         assert_eq!(
             response["structuredContent"]["error"]["code"],
             "invalid_arguments"
         );
     }
-    let claims = fixture.call(0, "list_resource_claims", json!({})).await;
-    assert!(
-        claims["structuredContent"]["records"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let work = fixture.call(0, "get_work", json!({})).await;
+    assert_eq!(work["structuredContent"]["published"], false, "{work}");
 }
 
 #[tokio::test]

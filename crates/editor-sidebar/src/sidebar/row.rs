@@ -278,38 +278,33 @@ pub(crate) fn visual_factory(
 }
 
 #[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "a thread row is built from its data, owning host instance, drag payload, visuals, layout, theme and emitter; the row wires pointer, drag, keyboard menu and context menu input on one element"
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "grouped thread rows indent their body past the project guide rail; the kit has no one-sided inset"
 )]
-pub(crate) fn build(
+fn thread_item(
     data: &RowData,
-    host: HostId,
-    instance: editor_core::HostInstance,
-    drag: Option<DraggedThread>,
     visuals: RowVisuals,
     layout: super::geometry::ThreadLayout,
     theme: &editor_ui::theme::ArtisanTheme,
-    emit: &std::rc::Rc<dyn Fn(super::view::ViewAction)>,
-) -> aqua_ui::element::Element {
-    use super::view::ViewAction;
-    use aqua_core::{InputEvent, PointerButton};
+) -> editor_ui::kit::RowItem {
     use aqua_ui::{
         AlignItems,
         element::Container,
-        input::{
-            CaptureRequest, DragPayload, DragRequest, EventPhase, InputKind, InputResponse,
-            RoutedInput,
-        },
         style::{Length, Style},
     };
     use editor_ui::kit::{RowItem, Space, Spaced};
 
-    let open_host = host.clone();
-    let open_thread = data.id.clone();
-    let open = std::rc::Rc::clone(emit);
+    let grouped = matches!(layout, super::geometry::ThreadLayout::Grouped);
+    let mut body_style = Style::new().flex_grow(1.0).min_width(Length::Pct(0.0));
+    if grouped {
+        body_style = body_style.padding_insets(aqua_core::Insets {
+            left: 16.0,
+            ..aqua_core::Insets::default()
+        });
+    }
     let body = Container::column()
-        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
+        .style(body_style)
         .child(visuals.title)
         .children(match layout {
             super::geometry::ThreadLayout::Grouped => None,
@@ -329,18 +324,45 @@ pub(crate) fn build(
         });
     let key = format!("sidebar-thread-{}", data.id);
     let row = layout.row();
-    let mut item = RowItem::new(key, *theme, row, super::geometry::LIST, data.title.clone())
-        .body(body.build())
-        .on_activate(move || {
-            open(ViewAction::OpenThread {
-                host: open_host.clone(),
-                instance,
-                thread: open_thread.clone(),
-            });
-        });
-    if let Some(dot) = visuals.dot {
-        item = item.trailing(dot);
+    let item = RowItem::new(key, *theme, row, super::geometry::LIST, data.title.clone())
+        .body(body.build());
+    match visuals.dot {
+        Some(dot) => item.trailing(dot),
+        None => item,
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "a thread row is built from its data, owning host instance, drag payload, visuals, layout, theme and emitter; the row wires pointer, drag, keyboard menu and context menu input on one element"
+)]
+pub(crate) fn build(
+    data: &RowData,
+    host: HostId,
+    instance: editor_core::HostInstance,
+    drag: Option<DraggedThread>,
+    visuals: RowVisuals,
+    layout: super::geometry::ThreadLayout,
+    theme: &editor_ui::theme::ArtisanTheme,
+    emit: &std::rc::Rc<dyn Fn(super::view::ViewAction)>,
+) -> aqua_ui::element::Element {
+    use super::view::ViewAction;
+    use aqua_core::{InputEvent, PointerButton};
+    use aqua_ui::input::{
+        CaptureRequest, DragPayload, DragRequest, EventPhase, InputKind, InputResponse, RoutedInput,
+    };
+
+    let open_host = host.clone();
+    let open_thread = data.id.clone();
+    let open = std::rc::Rc::clone(emit);
+    let item = thread_item(data, visuals, layout, theme).on_activate(move || {
+        open(ViewAction::OpenThread {
+            host: open_host.clone(),
+            instance,
+            thread: open_thread.clone(),
+        });
+    });
     let pointer_host = host.clone();
     let pointer_thread = data.id.clone();
     let pointer_emit = std::rc::Rc::clone(emit);

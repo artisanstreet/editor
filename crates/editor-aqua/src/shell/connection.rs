@@ -1,7 +1,8 @@
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{DisplayItem, Rect, Role};
 use aqua_ui::element::{Canvas, Element};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const MARK_DELAY: Duration = Duration::from_millis(500);
 const MARK_FADE: Duration = Duration::from_millis(200);

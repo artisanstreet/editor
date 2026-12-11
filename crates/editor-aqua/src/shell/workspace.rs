@@ -18,11 +18,23 @@ pub struct NotificationEffects {
 #[derive(Debug)]
 pub enum SettingsPlatformEffect {
     OpenUrl(String),
+    #[cfg(target_arch = "wasm32")]
+    BrowserSignIn(String),
     ExportDiagnostics,
     CopyText(String),
 }
 
 impl SettingsPlatformEffect {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) const fn sign_in(url: String) -> Self {
+        Self::BrowserSignIn(url)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const fn sign_in(url: String) -> Self {
+        Self::OpenUrl(url)
+    }
+
     pub(crate) fn of(action: &crate::settings::view::ViewAction) -> Option<Self> {
         use crate::settings::view::ViewAction;
         match action {
@@ -92,9 +104,9 @@ impl SettingsPlatformEffect {
             | ViewAction::SetShowAllModels(_)
             | ViewAction::SetHideBadModelOptions(_)
             | ViewAction::SetHighContrast(_)
-            | ViewAction::TextSizeMenu(_)
+            | ViewAction::ZoomMenu(_)
             | ViewAction::ContrastMenu(_)
-            | ViewAction::SetTextScale(_)
+            | ViewAction::SetZoom(_)
             | ViewAction::StreamingMenu(_)
             | ViewAction::SetStreaming(_)
             | ViewAction::SetFrameRate(_)
@@ -607,7 +619,7 @@ impl Workspace {
         &mut self,
         ui: &mut aqua::UiApp,
         theme: &crate::ui::theme::ArtisanTheme,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> bool {
         use crate::composer::view::PopupKind;
         let Some(owner) = &self.composer else {
@@ -745,7 +757,7 @@ impl Workspace {
         &mut self,
         ctx: &mut aqua::AppCtx<'_>,
         window: aqua::prelude::AquaWindowId,
-        deadline: std::time::Instant,
+        deadline: web_time::Instant,
     ) {
         let delay = deadline.saturating_duration_since(self.clock.now());
         let at = ctx.now() + delay;
@@ -1613,7 +1625,7 @@ impl Workspace {
         theme: &crate::ui::theme::ArtisanTheme,
         viewport: aqua_core::Size,
         reduced_motion: bool,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> aqua_ui::element::Element {
         let navigation = crate::sidebar::view::build(
             &self.settings_sidebar,
@@ -1819,8 +1831,7 @@ impl Workspace {
                 core.wake();
             }
             if core.workspace_screen().thread() == Some(&thread) {
-                self.conversation
-                    .jump(core, crate::conversation::viewport::Jump::Latest);
+                self.conversation.follow_sent(core);
             }
         }
         self.sync_question_pages(core);

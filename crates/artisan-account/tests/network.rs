@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use artisan_account::network::{AccountProfile, CoreSessionClient, PlanTier, SessionToken};
+use artisan_account::network::{
+    AccountProfile, CoreSessionClient, CountryCode, PlanTier, SessionToken,
+};
 use axum::http::{HeaderMap, StatusCode, Uri, header::AUTHORIZATION};
 use axum::routing::get;
 use std::sync::{Arc, Mutex};
@@ -91,6 +93,67 @@ async fn an_unavailable_profile_does_not_discard_a_valid_account() {
     let profile = read_profile(404, "{}").await;
     assert_eq!(profile.account_id, "account");
     assert_eq!(profile.username, None);
+}
+
+#[tokio::test]
+async fn account_country_comes_from_this_session_not_other_devices() {
+    let router = axum::Router::new()
+        .route(
+            "/v1/me",
+            get(|| async {
+                serde_json::json!({"account_id":"account", "email":"test@example.invalid", "display_name":"Sander", "totp_enrolled":false}).to_string()
+            }),
+        )
+        .route(
+            "/v1/sessions",
+            get(|headers: HeaderMap| async move {
+                assert!(authorized(&headers), "the session list carries the session token");
+                serde_json::json!({"sessions": [
+                    {"id": "phone", "is_current": false, "country_code": "SE"},
+                    {"id": "editor", "is_current": true, "country_code": "NO"},
+                ]})
+                .to_string()
+            }),
+        );
+    let server = StubServer::serve(router).await;
+    let profile = CoreSessionClient::new(server.url())
+        .unwrap()
+        .me(&SessionToken::new("session".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        profile.country.as_ref().map(CountryCode::as_str),
+        Some("NO")
+    );
+    let cached = serde_json::to_value(&profile).unwrap();
+    assert_eq!(cached["country"], "NO");
+    let restored: AccountProfile = serde_json::from_value(cached).unwrap();
+    assert_eq!(restored.country, profile.country);
+}
+
+#[tokio::test]
+async fn an_unknown_session_country_leaves_the_account_without_one() {
+    let router = axum::Router::new()
+        .route(
+            "/v1/me",
+            get(|| async {
+                serde_json::json!({"account_id":"account", "email":"test@example.invalid", "display_name":"Sander", "totp_enrolled":false}).to_string()
+            }),
+        )
+        .route(
+            "/v1/sessions",
+            get(|| async {
+                serde_json::json!({"sessions": [{"id": "editor", "is_current": true, "country_code": "XX"}]}).to_string()
+            }),
+        );
+    let server = StubServer::serve(router).await;
+    let profile = CoreSessionClient::new(server.url())
+        .unwrap()
+        .me(&SessionToken::new("session".into()))
+        .await
+        .unwrap();
+    assert_eq!(profile.account_id, "account");
+    assert_eq!(profile.country, None);
 }
 
 #[test]

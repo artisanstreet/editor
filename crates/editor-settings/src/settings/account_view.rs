@@ -247,7 +247,7 @@ fn machine_row(
     let id = machine.id;
     let live = core.machine_live(&id);
     let connecting = core.machine_connecting(&id);
-    let connection = if live && core.machine_uses_relay(&id) {
+    let connection = if live && core.machine_uses_hosted_relay(&id) {
         "Connected via ADR"
     } else if live {
         "Connected directly"

@@ -61,14 +61,11 @@ fn picker_tooltip_surface(
 }
 
 impl ComposerOwner {
-    pub fn tooltip_deadline(&self) -> Option<std::time::Instant> {
+    pub fn tooltip_deadline(&self) -> Option<web_time::Instant> {
         self.tooltip.borrow().deadline()
     }
 
-    pub fn attachment_waiting_deadline(
-        &self,
-        now: std::time::Instant,
-    ) -> Option<std::time::Instant> {
+    pub fn attachment_waiting_deadline(&self, now: web_time::Instant) -> Option<web_time::Instant> {
         self.controller
             .borrow()
             .attachments
@@ -76,7 +73,7 @@ impl ComposerOwner {
             .and_then(|attachments| attachments.waiting_deadline(now))
     }
 
-    pub fn advance_tooltip(&self, now: std::time::Instant) -> bool {
+    pub fn advance_tooltip(&self, now: web_time::Instant) -> bool {
         self.tooltip.borrow_mut().show_due(now)
     }
 

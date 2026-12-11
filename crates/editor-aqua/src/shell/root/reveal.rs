@@ -9,7 +9,8 @@ use aqua_ui::tree::NodeKind;
 use icu_casemap::CaseMapper;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const PATIENCE: Duration = Duration::from_secs(8);
 const DEEPEN_AFTER: Duration = Duration::from_millis(600);

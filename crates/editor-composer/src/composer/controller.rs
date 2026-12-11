@@ -153,8 +153,8 @@ pub struct Composer {
     held_images: Vec<(Source, String)>,
     pub files: Vec<DraftFile>,
     next_file_key: u64,
-    pub file_shake: Option<(u64, std::time::Instant)>,
-    pub(crate) cleared: Option<std::time::Instant>,
+    pub file_shake: Option<(u64, web_time::Instant)>,
+    pub(crate) cleared: Option<web_time::Instant>,
     parked: Vec<DraftBody>,
     pub notice: Option<editor_core::Problem>,
     pub(crate) switch_prompt: Option<SwitchPrompt>,
@@ -748,7 +748,7 @@ impl Composer {
                     }
                 };
                 if let Some(existing) = self.files.iter().find(|file| file.path == path) {
-                    self.file_shake = Some((existing.key, std::time::Instant::now()));
+                    self.file_shake = Some((existing.key, web_time::Instant::now()));
                     continue;
                 }
                 if self.files.len() >= 32 {
@@ -1231,7 +1231,7 @@ impl Composer {
             (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
                 "Interrupt and steer"
             }
-            (ComposerTarget::Thread { thread, .. }, false, _) if host.is_working(thread) => {
+            (ComposerTarget::Thread { thread, .. }, false, _) if host.has_live_run(thread) => {
                 "Steer the run"
             }
             (ComposerTarget::Thread { .. }, false, _) => "Reply",
@@ -1476,7 +1476,7 @@ impl Composer {
         )?;
         let sent = local_send(&accepted, attempt);
         self.clear_input();
-        self.cleared = Some(std::time::Instant::now());
+        self.cleared = Some(web_time::Instant::now());
         Ok(sent)
     }
 

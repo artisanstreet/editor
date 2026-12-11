@@ -574,6 +574,7 @@ fn the_context_meter_respects_the_configured_compaction_window() {
                 parent_thread_id: None,
                 spawned_by: None,
                 parked_until: None,
+                background_work: false,
             },
         );
         host.runs.insert(
@@ -779,7 +780,7 @@ fn a_wheel_notch_on_the_transcript_glides_by_the_frame_clock() {
     };
     let frame = aqua::Instant::from_nanos(5_000_000_000);
     assert_eq!(
-        root.pre_input(&shell, &mut resources.ui, &notch, frame),
+        root.pre_input(&mut shell, &mut resources.ui, &notch, frame),
         Some(true)
     );
     assert!(root.glide_active());
@@ -888,6 +889,7 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
             parent_thread_id: None,
             spawned_by: None,
             parked_until: None,
+            background_work: false,
         },
     );
     host.runs.insert(

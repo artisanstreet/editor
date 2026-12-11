@@ -1,6 +1,6 @@
 use artisan_api::Timestamp;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 pub trait TimeSource: Send + Sync {
     fn instant(&self) -> Instant;

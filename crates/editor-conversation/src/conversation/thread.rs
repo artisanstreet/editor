@@ -38,7 +38,7 @@ impl LiveText {
 #[derive(Clone, Debug, Default, Hash)]
 pub struct ItemUi {
     pub expanded: Option<bool>,
-    pub arrived: Option<std::time::Instant>,
+    pub arrived: Option<web_time::Instant>,
     pub chain_open: Option<bool>,
 }
 
@@ -71,7 +71,7 @@ pub(crate) enum ItemAnswer {
     Sending {
         request: AnswerRequest,
         asked: Option<Seq>,
-        _task: Arc<tokio_util::task::AbortOnDropHandle<()>>,
+        _task: Arc<editor_core::runtime::AbortOnDropHandle<()>>,
     },
     Answered {
         at: Seq,
@@ -87,7 +87,7 @@ impl ItemAnswer {
 }
 
 impl ItemUi {
-    pub(crate) fn fresh(&self, now: std::time::Instant) -> bool {
+    pub(crate) fn fresh(&self, now: web_time::Instant) -> bool {
         self.arrived
             .is_some_and(|arrived| now.saturating_duration_since(arrived) < FRESH_FOR)
     }
@@ -109,6 +109,7 @@ pub struct ThreadView {
     pub(crate) work_open: Shared<HashMap<RunId, bool>>,
     pub runs: Shared<HashMap<RunId, Run>>,
     streamed_while_loading: Shared<HashSet<ItemId>>,
+    pub(crate) background_work: bool,
 }
 
 impl ThreadView {
@@ -128,6 +129,7 @@ impl ThreadView {
             work_open: Shared::default(),
             runs: Shared::default(),
             streamed_while_loading: Shared::default(),
+            background_work: false,
         };
         let effects = view.handle(&Input::Open);
         (view, effects)
@@ -263,6 +265,10 @@ impl ThreadView {
             + self.runs.capacity() * size_of::<(RunId, Run)>()
     }
 
+    pub(crate) fn set_background_work(&mut self, running: bool) {
+        self.background_work = running;
+    }
+
     pub(crate) fn remember_run(&mut self, run: Run) {
         if run.thread_id == self.thread
             && self.runs.get(&run.id).is_none_or(|old| old.seq < run.seq)
@@ -289,14 +295,30 @@ impl ThreadView {
             .chain(local.map(Arc::as_ref))
     }
 
-    pub(crate) fn sync_local<'a>(&mut self, pending: impl Iterator<Item = &'a Arc<Item>>) {
+    pub(crate) fn sync_local<'a>(
+        &mut self,
+        pending: impl Iterator<Item = &'a Arc<Item>>,
+        shown_at: Option<std::time::Instant>,
+    ) {
         let local: BTreeMap<Seq, Arc<Item>> = pending
             .filter(|item| item.thread_id == self.thread && !self.positions.contains_key(&item.id))
             .map(|item| (item.position, Arc::clone(item)))
             .collect();
-        if *self.local != local {
-            self.local = Shared::new(local);
+        if *self.local == local {
+            return;
         }
+        if let Some(at) = shown_at {
+            let appeared: Vec<ItemId> = local
+                .values()
+                .filter(|item| self.local_item(&item.id).is_none())
+                .map(|item| item.id.clone())
+                .collect();
+            let ui = self.ui.make_mut();
+            for id in appeared {
+                ui.entry(id).or_default().arrived.get_or_insert(at);
+            }
+        }
+        self.local = Shared::new(local);
     }
 
     fn local_item(&self, id: &ItemId) -> Option<&Arc<Item>> {
@@ -362,7 +384,7 @@ impl ThreadView {
     pub fn apply_item(
         &mut self,
         item: impl Into<Arc<Item>>,
-        watched_at: Option<std::time::Instant>,
+        watched_at: Option<web_time::Instant>,
     ) -> bool {
         let item = item.into();
         if item.thread_id != self.thread {
@@ -397,7 +419,12 @@ impl ThreadView {
             self.streamed_while_loading.make_mut().insert(id.clone());
         }
         if let Some(at) = arrived {
-            self.ui.make_mut().entry(id).or_default().arrived = Some(at);
+            self.ui
+                .make_mut()
+                .entry(id)
+                .or_default()
+                .arrived
+                .get_or_insert(at);
         }
         self.trim_window(None);
         true
@@ -536,7 +563,9 @@ impl ThreadView {
         self.positions
             .retain(|id, position| survives(id, *position));
         self.resident_bytes = self.items.values().map(|item| item.resident_bytes()).sum();
-        self.ui.retain(|id, _| self.positions.contains_key(id));
+        self.ui.retain(|id, _| {
+            self.positions.contains_key(id) || self.local.values().any(|item| &item.id == id)
+        });
     }
 
     pub(crate) fn page_failed(&mut self) -> Vec<Effect> {

@@ -4,6 +4,7 @@ use image::{
     imageops::FilterType,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 const QUALITY: f32 = 85.0;
 const LONG_EDGE: u32 = 2576;
 pub(crate) const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
@@ -13,6 +14,12 @@ const MAX_ANIMATION_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EncodeError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("encode the image as WebP")]
+    BrowserStill(#[source] image::ImageError),
+    #[cfg(target_arch = "wasm32")]
+    #[error("Animated GIF conversion requires the desktop Editor")]
+    BrowserAnimation,
     #[error("Images must be at most 32 MiB")]
     TooLarge { bytes: usize },
     #[error(
@@ -41,14 +48,17 @@ pub enum EncodeError {
     Media(#[source] aqua_media::decode::MediaError),
     #[error("decode the image: {width}×{height} pixels do not fill an image")]
     Pixels { width: u32, height: u32 },
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("initialise the WebP encoder")]
     Encoder,
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("encode a {width}×{height} WebP: {failure:?}")]
     Still {
         width: u32,
         height: u32,
         failure: webp::WebPEncodingError,
     },
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("encode an animated {width}×{height} WebP: {failure:?}")]
     Animation {
         width: u32,
@@ -193,6 +203,7 @@ fn resize(image: DynamicImage) -> DynamicImage {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn lossy() -> Result<webp::WebPConfig, EncodeError> {
     let mut config = webp::WebPConfig::new().map_err(|()| EncodeError::Encoder)?;
     config.quality = QUALITY;
@@ -200,6 +211,7 @@ fn lossy() -> Result<webp::WebPConfig, EncodeError> {
     Ok(config)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn lossless() -> Result<webp::WebPConfig, EncodeError> {
     let mut config = webp::WebPConfig::new().map_err(|()| EncodeError::Encoder)?;
     config.lossless = 1;
@@ -208,6 +220,7 @@ fn lossless() -> Result<webp::WebPConfig, EncodeError> {
     Ok(config)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn encode(image: &DynamicImage) -> Result<Vec<u8>, EncodeError> {
     let (width, height) = image.dimensions();
     let pixels;
@@ -249,6 +262,7 @@ fn encode(image: &DynamicImage) -> Result<Vec<u8>, EncodeError> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn encode_animation(frames: Vec<image::Frame>) -> Result<Vec<u8>, EncodeError> {
     let mut timestamp = 0_i32;
     let frames: Vec<(image::RgbaImage, i32)> = frames
@@ -293,3 +307,24 @@ fn encode_animation(frames: Vec<image::Frame>) -> Result<Vec<u8>, EncodeError> {
 #[cfg(test)]
 #[path = "../../tests/composer/encode.rs"]
 mod tests;
+
+#[cfg(target_arch = "wasm32")]
+fn encode(image: &DynamicImage) -> Result<Vec<u8>, EncodeError> {
+    let (width, height) = image.dimensions();
+    let mut bytes = Vec::new();
+    let pixels = image.to_rgba8();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+        .encode(
+            pixels.as_raw(),
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(EncodeError::BrowserStill)?;
+    Ok(bytes)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn encode_animation(_frames: Vec<image::Frame>) -> Result<Vec<u8>, EncodeError> {
+    Err(EncodeError::BrowserAnimation)
+}

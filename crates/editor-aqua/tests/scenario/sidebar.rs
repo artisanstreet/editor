@@ -22,7 +22,7 @@ fn a_search_that_matches_nothing_leaves_no_thread_rows_behind() {
     }
     editor.click(Role::TextInput, "Search threads");
     editor.type_text("zzqxv");
-    let settled = editor.shows("No threads match “zzqxv”.");
+    let settled = editor.shows("No search results found.");
     for title in TITLES {
         assert!(
             !settled.contains(title),

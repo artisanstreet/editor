@@ -233,6 +233,18 @@ impl std::fmt::Debug for MediaServices {
     }
 }
 
+impl MediaServices {
+    const TALLEST_FRAME: f32 = 480.0;
+
+    #[must_use]
+    fn shown_size(&self) -> artisan_api::ImageSize {
+        artisan_api::ImageSize::Fit(artisan_api::Edge::covering(
+            self.width.max(Self::TALLEST_FRAME),
+            self.scale,
+        ))
+    }
+}
+
 pub struct HeatmapServices {
     empty: Rc<dyn Fn(&str) -> Element>,
     readout: Rc<HeatmapReadout>,

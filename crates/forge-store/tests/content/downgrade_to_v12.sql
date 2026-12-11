@@ -1,3 +1,4 @@
+DROP TABLE memories;
 DROP TABLE resource_capture;
 ALTER TABLE pair_codes DROP COLUMN redeemed_by;
 DROP TRIGGER item_content_owner_delete;

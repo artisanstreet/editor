@@ -19,7 +19,8 @@ use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{rc::Rc, sync::Arc};
+use web_time::Instant;
 
 pub(crate) const WIDTH: f32 = 400.0;
 const CARD: Surface = Surface::Card;

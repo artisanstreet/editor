@@ -2358,6 +2358,7 @@ fn known_thread(id: &artisan_api::ThreadId) -> artisan_api::Thread {
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     }
 }
 

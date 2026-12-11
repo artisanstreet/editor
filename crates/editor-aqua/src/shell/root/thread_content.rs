@@ -18,7 +18,7 @@ pub(super) struct ContentPass {
     pub(super) width: f32,
     pub(super) reduced_motion: bool,
     pub(super) swift: bool,
-    pub(super) now: std::time::Instant,
+    pub(super) now: web_time::Instant,
     pub(super) transcript_only: bool,
 }
 
@@ -105,6 +105,7 @@ impl RootViews {
                                 &request.path,
                                 request.from_home,
                                 request.item.as_deref(),
+                                request.size,
                             )
                             .await
                             .map(std::sync::Arc::<[u8]>::from)
@@ -233,6 +234,7 @@ impl RootViews {
                 }),
                 stored: Rc::clone(&self.transcript.stored),
                 images: blob_images,
+                scale: media_resources.scale,
                 on_blob: Rc::new(move |item, revision, action| {
                     blob_actions
                         .borrow_mut()

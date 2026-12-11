@@ -2,9 +2,9 @@ use super::{HostCompletion, HostData, HostEvent, HostMessage};
 use crate::core::Problem;
 use crate::core::client::CallError;
 use crate::core::hosts::{self, HostKind};
+use crate::core::runtime::AbortOnDropHandle;
 use artisan_api::{BrowserId, BrowserPairCode, Browsers, ExtensionFailure, Failure};
 use std::collections::{BTreeMap, BTreeSet};
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Default)]
 enum Pairing {
@@ -206,7 +206,9 @@ impl HostData {
                 let wait = std::time::Duration::from_millis(remaining.max(0).unsigned_abs());
                 let sender = self.delivery.sender().map(HostMessage::completion);
                 let expiry = crate::core::runtime::runtime().spawn(async move {
-                    tokio::time::sleep(wait).await;
+                    artisan_runtime::sleep(wait)
+                        .await
+                        .expect("invariant: Editor timers remain available");
                     sender
                         .offer(HostCompletion::BrowserPairCodeExpired(generation))
                         .await;

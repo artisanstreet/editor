@@ -1,0 +1,141 @@
+#![cfg(test)]
+
+use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, ThreadId};
+use forge_engines::Engines;
+use forge_mcp::{ArtisanMcp, server};
+use forge_runs::Hub;
+use forge_store::Store;
+use serde_json::{Value, json};
+
+struct Fixture {
+    _directory: tempfile::TempDir,
+    hub: Hub,
+    mcp: ArtisanMcp,
+    threads: Vec<ThreadId>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.hub.shutdown();
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("store")).unwrap();
+        let (editor, game) = (ProjectId::new(), ProjectId::new());
+        for (project, path) in [(&editor, "/editor"), (&game, "/game")] {
+            store
+                .create_project(CreateProject {
+                    id: project.clone(),
+                    path: path.into(),
+                    name: None,
+                })
+                .await
+                .unwrap();
+        }
+        let mut threads = Vec::new();
+        for (project, engine) in [
+            (&editor, EngineId::Claude),
+            (&editor, EngineId::Codex),
+            (&game, EngineId::OpenCode),
+        ] {
+            let id = ThreadId::new();
+            store
+                .create_thread(CreateThread {
+                    id: id.clone(),
+                    project_id: project.clone(),
+                    config: EngineConfig::new(engine),
+                    title: None,
+                    parent_thread_id: None,
+                    spawned_by: None,
+                })
+                .await
+                .unwrap();
+            threads.push(id);
+        }
+        let hub = Hub::new(
+            store,
+            Engines::new(directory.path()),
+            directory.path().to_path_buf(),
+        );
+        let mcp = ArtisanMcp::new(hub.clone());
+        Self {
+            _directory: directory,
+            hub,
+            mcp,
+            threads,
+        }
+    }
+
+    async fn call(&self, who: usize, name: &str, args: Value) -> (bool, String) {
+        let caller = forge_runs::GatewayCaller {
+            thread: self.threads[who].clone(),
+            ended: tokio_util::sync::CancellationToken::new(),
+            acting: forge_runs::Acting::Run {
+                stopped: tokio_util::sync::CancellationToken::new(),
+            },
+        };
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+        let result = server::handle(&self.mcp, &caller, request).await.unwrap()["result"].clone();
+        (
+            result["isError"].as_bool().unwrap(),
+            result["content"][0]["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    async fn ok(&self, who: usize, name: &str, args: Value) -> String {
+        let (failed, text) = self.call(who, name, args).await;
+        assert!(!failed, "{name} failed: {text}");
+        text
+    }
+}
+
+#[tokio::test]
+async fn memories_follow_the_callers_project_across_harnesses() {
+    let fixture = Fixture::new().await;
+    let (claude_in_editor, codex_in_editor, opencode_in_game) = (0, 1, 2);
+    fixture
+        .ok(claude_in_editor, "remember", json!({"name":"pnpm-only","kind":"project","description":"The editor uses pnpm","body":"Use pnpm."}))
+        .await;
+    fixture
+        .ok(claude_in_editor, "remember", json!({"name":"terse","kind":"feedback","description":"Short replies","body":"Keep replies short.","scope":"global"}))
+        .await;
+
+    let editor = fixture.ok(codex_in_editor, "recall", json!({})).await;
+    assert_eq!(
+        editor,
+        "- terse (global, feedback): Short replies\n- pnpm-only (project, project): The editor uses pnpm\n",
+        "another harness in the same project sees the same memories"
+    );
+    let game = fixture.ok(opencode_in_game, "recall", json!({})).await;
+    assert_eq!(game, "- terse (global, feedback): Short replies\n");
+
+    let read = fixture
+        .ok(
+            opencode_in_game,
+            "recall",
+            json!({"names":["terse","pnpm-only"]}),
+        )
+        .await;
+    assert!(read.contains("Keep replies short."), "{read}");
+    assert!(read.ends_with("No memory named pnpm-only.\n"), "{read}");
+
+    let (failed, text) = fixture
+        .call(
+            codex_in_editor,
+            "remember",
+            json!({"name":"Bad Name","kind":"user","description":"d","body":"b"}),
+        )
+        .await;
+    assert!(failed && text.contains("lowercase letters"), "{text}");
+
+    fixture
+        .ok(codex_in_editor, "forget", json!({"name":"pnpm-only"}))
+        .await;
+    assert_eq!(
+        fixture.ok(claude_in_editor, "recall", json!({})).await,
+        "- terse (global, feedback): Short replies\n"
+    );
+}

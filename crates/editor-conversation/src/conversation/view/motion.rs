@@ -10,7 +10,7 @@ use editor_ui::theme::ArtisanTheme;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 const RISE: editor_ui::kit::Space = editor_ui::kit::Space::S4;
 

@@ -1,6 +1,7 @@
 use artisan_account::{
     AuthenticateFrame, ChannelCtx, ChannelId, Frame, FrameKind, HelloFrame, InitiatorConfirm,
-    NoiseChannel, NoiseError, PROTOCOL_VERSION, Phase, RelayErrorCode, ServerFrame,
+    NoiseChannel, NoiseError, PROTOCOL_VERSION, Phase, RelayErrorCode, RelayHop, RelayRole,
+    ServerFrame,
 };
 use artisan_api::Reassembly;
 use futures::{SinkExt as _, StreamExt as _};
@@ -9,12 +10,19 @@ use std::io::Write as _;
 use std::sync::Arc;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
+pub(crate) mod local;
+
 type WsError = tokio_tungstenite::tungstenite::Error;
 
-type WsSink = futures::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    Ws,
->;
+type WsSink = std::pin::Pin<Box<dyn futures::Sink<Ws, Error = WsError> + Send>>;
+
+type WsSource = std::pin::Pin<Box<dyn futures::Stream<Item = Result<Ws, WsError>> + Send>>;
+
+#[derive(Clone, Copy)]
+enum Peer {
+    Relay,
+    LocalClient,
+}
 
 const QUEUED_BYTES: usize = 64 * 1024 * 1024;
 const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -58,6 +66,14 @@ pub(crate) enum ServeChannelError {
     Read(#[source] Box<WsError>),
     #[error("read a Relay control frame")]
     Control(#[source] serde_json::Error),
+    #[error("the local client sent a binary frame before its hello")]
+    LocalHelloMissing,
+    #[error("read the local client's hello")]
+    LocalHello(#[source] serde_json::Error),
+    #[error("the local client speaks Relay protocol {version}, not {PROTOCOL_VERSION}")]
+    LocalVersion { version: u32 },
+    #[error("the local client sent a control frame after its hello")]
+    LocalControl,
     #[error("decode a binary Relay frame")]
     Decode(#[source] artisan_account::FrameError),
     #[error("Relay refused the tunnel: {code:?} {message}")]
@@ -277,7 +293,8 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
         url: tunnel.ws_url.clone(),
         source: Box::new(source),
     })?;
-    let (mut sink, mut source) = stream.split();
+    let (sink, source) = stream.split();
+    let mut sink: WsSink = Box::pin(sink);
     send_control(
         &mut sink,
         "hello",
@@ -287,6 +304,84 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
         },
     )
     .await?;
+    serve_frames(
+        Peer::Relay,
+        sink,
+        Box::pin(source),
+        Endpoint {
+            machine_secret: tunnel.machine_secret,
+            account: tunnel.account,
+            machine: tunnel.machine,
+            core: tunnel.core,
+            app: tunnel.app,
+        },
+    )
+    .await
+}
+
+struct Endpoint {
+    machine_secret: [u8; 32],
+    account: String,
+    machine: String,
+    core: crate::core::CoreClient,
+    app: crate::routes::App,
+}
+
+async fn serve_local<Socket>(
+    socket: tokio_tungstenite::WebSocketStream<Socket>,
+    endpoint: Endpoint,
+) -> Result<(), ServeChannelError>
+where
+    Socket: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (sink, mut source) = socket.split();
+    let mut sink: WsSink = Box::pin(sink);
+    let hello = loop {
+        match source.next().await {
+            None => return Ok(()),
+            Some(message) => {
+                match message.map_err(|source| ServeChannelError::Read(Box::new(source)))? {
+                    Ws::Text(text) => break text,
+                    Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_) => {}
+                    Ws::Close(_) => return Ok(()),
+                    Ws::Binary(_) => return Err(ServeChannelError::LocalHelloMissing),
+                }
+            }
+        }
+    };
+    let hello: HelloFrame = serde_json::from_str(&hello).map_err(ServeChannelError::LocalHello)?;
+    if hello.v != PROTOCOL_VERSION {
+        return Err(ServeChannelError::LocalVersion { version: hello.v });
+    }
+    send_control(
+        &mut sink,
+        "ready",
+        &ServerFrame::Ready {
+            role: RelayRole::Client,
+            forge_online: true,
+            quota_remaining_bytes: u64::MAX,
+            hop: RelayHop::Local,
+        },
+    )
+    .await?;
+    serve_frames(Peer::LocalClient, sink, Box::pin(source), endpoint).await
+}
+
+async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
+    match pings {
+        Some(pings) => {
+            pings.tick().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+async fn serve_frames(
+    peer: Peer,
+    mut sink: WsSink,
+    mut source: WsSource,
+    endpoint: Endpoint,
+) -> Result<(), ServeChannelError> {
     let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<(ChannelId, StreamMsg)>(256);
     let mut connection = Connection {
         channels: HashMap::new(),
@@ -296,23 +391,38 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
             tx: stream_tx,
             budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
         },
-        machine_secret: tunnel.machine_secret,
-        account: tunnel.account,
-        machine: tunnel.machine,
-        core: tunnel.core,
-        app: tunnel.app,
+        machine_secret: endpoint.machine_secret,
+        account: endpoint.account,
+        machine: endpoint.machine,
+        core: endpoint.core,
+        app: endpoint.app,
     };
-    let mut pings = tokio::time::interval(RELAY_PING_INTERVAL);
-    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    pings.tick().await;
+    let mut pings = match peer {
+        Peer::Relay => {
+            let mut pings = tokio::time::interval(RELAY_PING_INTERVAL);
+            pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            pings.tick().await;
+            Some(pings)
+        }
+        Peer::LocalClient => None,
+    };
 
     loop {
         tokio::select! {
             message = source.next() => {
                 let Some(message) = message else { break };
                 match message.map_err(|source| ServeChannelError::Read(Box::new(source)))? {
-                    Ws::Text(text) if text.as_str() == RELAY_PONG => {}
-                    Ws::Text(text) => handle_control(&text, &mut sink, &connection).await?,
+                    Ws::Text(text) => match peer {
+                        Peer::Relay if text.as_str() == RELAY_PONG => {}
+                        Peer::Relay => handle_control(&text, &mut sink, &connection).await?,
+                        Peer::LocalClient if text.as_str() == RELAY_PING => {
+                            sink.send(Ws::Text(RELAY_PONG.into())).await.map_err(|source| ServeChannelError::Send {
+                                frame: "pong",
+                                source: Box::new(source),
+                            })?;
+                        }
+                        Peer::LocalClient => return Err(ServeChannelError::LocalControl),
+                    },
                     Ws::Binary(bytes) => {
                         let frame = Frame::decode(&bytes).map_err(ServeChannelError::Decode)?;
                         handle_frame(frame, &mut sink, &mut connection).await?;
@@ -327,7 +437,7 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
                     Ws::Pong(_) | Ws::Frame(_) => {}
                 }
             }
-            _ = pings.tick() => {
+            () = next_ping(&mut pings) => {
                 sink.send(Ws::Text(RELAY_PING.into())).await.map_err(|source| ServeChannelError::Send {
                     frame: "ping",
                     source: Box::new(source),

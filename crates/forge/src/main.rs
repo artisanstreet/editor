@@ -129,7 +129,7 @@ fn report(error: std::fmt::Arguments<'_>) {
 #[derive(Debug, thiserror::Error)]
 enum RunError {
     #[error(transparent)]
-    Listen(#[from] forge_http::ConfiguredListenError),
+    Listen(#[from] artisan_paths::ForgeListenError),
     #[error("start the async runtime")]
     Runtime(#[source] std::io::Error),
     #[cfg(feature = "dhat-heap")]
@@ -204,7 +204,7 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
     let data_dir = paths.data().to_owned();
     let listen = match cli.listen {
         Some(listen) => listen,
-        None => forge_http::configured_listen(&data_dir)?,
+        None => artisan_paths::forge_listen(&data_dir)?,
     };
     tracing::info!(version = LONG_VERSION, data = %data_dir.display(), %listen, "starting Forge");
     for outcome in forge_isolation::protect_forge() {
@@ -263,7 +263,7 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
                     })?;
                 let public = match cli.public {
                     Some(public) => public,
-                    None => forge_http::configured_listen(&config.data_dir)?,
+                    None => artisan_paths::forge_listen(&config.data_dir)?,
                 };
                 let server = forge_http::start_generation(config, registry, public).await?;
                 let ready = cli

@@ -13,17 +13,20 @@ doctest = false
 test-support = ["editor-ui/test-support"]
 
 [dependencies]
+web-time = "1"
 diagnostics.workspace = true
 aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-ui = { workspace = true }
+artisan-account.workspace = true
 artisan-api = { workspace = true, features = ["tls"] }
 artisan-payload.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-tokio-util.workspace = true
+editor-assets.workspace = true
 editor-core.workspace = true
+editor-speech.workspace = true
 editor-ui.workspace = true
 
 [lints]

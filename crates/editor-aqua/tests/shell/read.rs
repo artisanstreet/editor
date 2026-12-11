@@ -33,6 +33,7 @@ fn summary(thread: &ThreadId, read_seq: Seq, seq: Seq) -> Thread {
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     }
 }
 

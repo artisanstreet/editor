@@ -36,6 +36,7 @@ pub enum PhraseFit {
     Cut {
         words: usize,
         at: f32,
+        end: f32,
     },
 }
 
@@ -46,9 +47,11 @@ fn phrase_fit(edges: &[f32], available: f32, ellipsis: f32) -> PhraseFit {
                 .iter()
                 .take_while(|edge| **edge + ellipsis <= available)
                 .count();
+            let at = words.checked_sub(1).map_or(0.0, |last| edges[last]);
             PhraseFit::Cut {
                 words,
-                at: words.checked_sub(1).map_or(0.0, |last| edges[last]),
+                at,
+                end: at + ellipsis,
             }
         }
         _ => PhraseFit::Whole,
@@ -214,13 +217,15 @@ pub fn retained_phrase_or_text(
         tag: *b"tnum",
         value: 1,
     }];
-    let (shown, ellipsis_at) = match overflow.fit.get() {
-        PhraseFit::Whole => (words.len(), None),
-        PhraseFit::Cut { words, at } => (words, Some(at)),
+    let (shown, ellipsis_at, row_style) = match overflow.fit.get() {
+        PhraseFit::Whole => (words.len(), None, Style::new()),
+        PhraseFit::Cut { words, at, end } => {
+            (words, Some(at), Style::new().max_width(Length::Px(end)))
+        }
     };
     let mut row = Container::new()
         .style(
-            Style::new()
+            row_style
                 .axis(Axis::Row)
                 .align(AlignItems::CENTER)
                 .min_width(Length::Px(0.0)),
@@ -310,7 +315,19 @@ fn fitting_mask(count: usize, overflow: PhraseOverflow) -> Element {
             let (Some(edges), Some(ellipsis)) = (edges, rect(2 * count)) else {
                 return;
             };
-            let fit = phrase_fit(&edges, bounds.w, ellipsis.w);
+            let slack = record
+                .parent
+                .and_then(|line| Some((tree.rect(line)?, tree.get(line)?)))
+                .map_or(0.0, |(line, siblings)| {
+                    let used = siblings
+                        .children
+                        .iter()
+                        .filter_map(|child| tree.rect(*child))
+                        .map(|rect| rect.x + rect.w)
+                        .fold(line.x, f32::max);
+                    (line.x + line.w - used).max(0.0)
+                });
+            let fit = phrase_fit(&edges, bounds.w + slack, ellipsis.w);
             if overflow.fit.replace(fit) != fit
                 && let Some(refit) = &overflow.refit
             {

@@ -301,6 +301,7 @@ impl Lodging {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResidentNews {
     Woke {
+        engine: EngineId,
         thread: ThreadId,
         lodging: Lodging,
     },
@@ -372,6 +373,25 @@ impl RunIo {
     pub async fn emit(&self, event: EngineEvent) {
         let _run_ended = self.events.send(event).await;
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoalClear {
+    Protocol,
+    SlashCommand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasoningControl {
+    Effort,
+    Variant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub goal_clear: GoalClear,
+    pub early_title_on_session: bool,
+    pub reasoning: ReasoningControl,
 }
 
 pub trait Harness: Send + Sync {

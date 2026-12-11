@@ -11,6 +11,7 @@ pub mod row_sources;
 pub mod source_actions;
 pub mod status;
 pub mod transcript;
+mod unread;
 pub(crate) mod work;
 
 use crate::conversation::adapter::{Action, RowModel};
@@ -52,6 +53,16 @@ fn spacer(height: f32) -> Element {
         .width(Length::Pct(100.0))
         .height(height)
         .style(Style::new().flex_shrink(0.0))
+        .build()
+}
+
+fn wrapped(text: aqua_ui::element::Text) -> Element {
+    text.wrap(true)
+        .style(
+            Style::new()
+                .width(Length::Pct(100.0))
+                .min_width(Length::Pct(0.0)),
+        )
         .build()
 }
 
@@ -100,6 +111,7 @@ fn load_row(row: &Row, theme: &ArtisanTheme, dispatch: Dispatch) -> Option<Eleme
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Image(_)
+        | Row::Unread
         | Row::Status(_)
         | Row::AgentResult(_)
         | Row::AgentStatus(..) => return None,
@@ -154,6 +166,7 @@ fn row_frame_with_body_observer(
         | Row::Compaction(_)
         | Row::Image(_)
         | Row::Gap
+        | Row::Unread
         | Row::Status(_)
         | Row::AgentResult(_)
         | Row::AgentStatus(..) => false,

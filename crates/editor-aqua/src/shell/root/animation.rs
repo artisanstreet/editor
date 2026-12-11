@@ -11,7 +11,7 @@ impl RootViews {
         shell: &Shell,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> bool {
         let working = match shell.core.screen() {
             Screen::Thread { host, thread } => shell.core.host(host).is_some_and(|host| {
@@ -114,6 +114,11 @@ impl RootViews {
         let clock = self.tick_work_clock(shell, ctx, window, now);
         let cache_expired = self.tick_cache_expiry(shell, ctx, window);
         let sidebar_moved = self.sidebar_views.sidebar.tick(now, reduced);
+        if self.sidebar_views.search_motion.borrow().moving()
+            && self.refresh_search_indicator(shell, ui)
+        {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
         let sidebar = match (sidebar_resizing, self.sidebar_views.sidebar.resizing()) {
             (true, false) => Cause::SidebarSettled,
             (true | false, true) => Cause::SidebarResize,

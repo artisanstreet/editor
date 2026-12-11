@@ -10,7 +10,7 @@ impl ComposerOwner {
             || self
                 .primary_swap
                 .get()
-                .is_animating(std::time::Instant::now())
+                .is_animating(web_time::Instant::now())
             || self.controller.borrow().cleared.is_some()
             || self.note_ticker.borrow().is_animating()
             || (self.controller.borrow().picker.menu == Some(super::super::picker::Menu::Model)
@@ -36,7 +36,7 @@ impl ComposerOwner {
         app: &mut aqua::UiApp,
         theme: &ArtisanTheme,
         reduced: bool,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> bool {
         let prompt = self.prompt_edges(theme).advance(app, reduced, now);
         prompt | self.advance_picker_edges(app, theme, reduced, now)
@@ -57,7 +57,7 @@ impl ComposerOwner {
         app: &mut aqua::UiApp,
         theme: &ArtisanTheme,
         reduced: bool,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> bool {
         let controller = self.controller.borrow();
         let picker = &controller.picker;
@@ -89,7 +89,7 @@ impl ComposerOwner {
         }
     }
 
-    pub fn advance_primary(&self, app: &mut aqua::UiApp, now: std::time::Instant) {
+    pub fn advance_primary(&self, app: &mut aqua::UiApp, now: web_time::Instant) {
         let mut swap = self.primary_swap.get();
         let solar = swap.solar_level(now);
         if swap.is_animating(now) {

@@ -6,9 +6,10 @@ Group "Artisan Editor" [focused]
   Button "Hide sidebar"
   TextInput "Search threads"
   Button "New thread"
-  Label "No threads yet."
-  Button "New thread"
-    Label "New thread"
+  Group "Working threads"
+    Label "No threads yet."
+    Button "New thread"
+      Label "New thread"
   Button "Test" [collapsed]
     Label "Test"
   Button "Minimize window"

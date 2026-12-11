@@ -1,4 +1,5 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use aqua_core::Transform2D;
 use aqua_ui::element::{Container, Element};

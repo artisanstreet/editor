@@ -38,6 +38,6 @@ Never collapse a failure with `.ok()`, `unwrap_or_default()`, `map_err(|_| …)`
 ## Working in this checkout
 
 - There is one checkout and no worktrees or clones. Parallel agents work on disjoint files in it; the coordinating agent makes the commits and pull requests.
-- Before editing, publish your work and claim your files through the Artisan coordination tools, and check for overlapping claims.
-- Builds stall the disks while the Editor is in use. Check `/proc/pressure/io` (`some avg10` under 20) before building, build one crate at a time with `-j2`, never `--workspace`, and use `CARGO_TARGET_DIR=target/integration`. At most two agents build at once.
+- Before editing, publish your work and its scope through the Artisan coordination tools, and check for overlapping work.
+- Build with `CARGO_TARGET_DIR=target/integration`.
 - One logical change per commit and per pull request. Pull requests land only on green CI.

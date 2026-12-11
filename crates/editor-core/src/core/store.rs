@@ -1,12 +1,12 @@
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{
     ForgeClient,
     access::{self, EntryGate},
     account::{Account, AccountEvent, LocalForge},
-    client::NewClientError,
     config_file::{ReadConfigError, UpdateConfigError},
     delivery::{AdmissionOrder, Delivery},
     host::{HostData, HostEvent, HostInstance},
-    hosts::{self, EditorFiles, HostConfig, HostId, HostKind, HostsFile, IdentityError},
+    hosts::{EditorFiles, HostConfig, HostId, HostKind, HostsFile},
     mcp_sign_in::{McpEvent, McpSignIn, McpSignIns},
     runtime::runtime,
     screen::{Screen, SettingsPage},
@@ -14,13 +14,19 @@ use crate::core::{
     settings::{SetSettingError, Settings},
     settings_writer::{SettingsSave, SettingsSaves},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::{
+    client::NewClientError,
+    hosts::{self, IdentityError},
+};
 use aqua::mailbox::SendError;
+#[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use std::{
     collections::{HashMap, VecDeque},
     num::NonZeroUsize,
+    time::Duration,
 };
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Clone, Debug)]
 pub enum CoreEvent {
@@ -35,21 +41,39 @@ pub enum CoreEvent {
 }
 
 enum Dial {
-    Opening { _task: AbortOnDropHandle<()> },
-    Failed,
+    Opening {
+        failures: u32,
+        _task: AbortOnDropHandle<()>,
+    },
+    Waiting {
+        failures: u32,
+        _timer: AbortOnDropHandle<()>,
+    },
+    Refused,
 }
 struct Opened {
     id: HostId,
     generation: u64,
-    result: Result<(HostConfig, ForgeClient), DialError>,
+    outcome: DialOutcome,
+}
+enum DialOutcome {
+    Finished(Result<(HostConfig, ForgeClient), DialError>),
+    Due,
+}
+
+fn redial_delay(failures: u32) -> Duration {
+    Duration::from_secs(2 * 2_u64.saturating_pow(failures.min(5))).min(Duration::from_secs(60))
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("this device has no identity to pair with {host}")]
     NoIdentity { host: HostId },
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("pair with this machine's Forge")]
     Pair(#[source] hosts::PairThisMachineError),
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("connect to this machine's Forge {host}")]
     Client {
         host: HostId,
@@ -73,12 +97,40 @@ pub enum DialError {
     },
 }
 
+impl DialError {
+    const fn retryable(&self) -> bool {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::NoIdentity { .. } | Self::Client { .. } => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Pair(_) => true,
+            Self::SignedOut { .. } => false,
+            Self::Relay { source, .. } => !matches!(**source, services::OpenRelayError::Off { .. }),
+            Self::Save { .. } => true,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("forget the pairing with {host}")]
 pub struct RemoveHostError {
     host: HostId,
     #[source]
     source: UpdateConfigError,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("forget the rejected pairing with {host} before pairing again")]
+pub struct PairAgainError {
+    host: HostId,
+    #[source]
+    source: Box<UpdateConfigError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairAgain {
+    Pairing,
+    NeedsInvitation,
 }
 
 pub(crate) enum Effect {
@@ -129,6 +181,7 @@ impl Effects {
 
 pub struct Core {
     files: EditorFiles,
+    #[cfg(not(target_arch = "wasm32"))]
     identity: Option<Identity>,
     pub(crate) settings: Settings,
     device_name: String,
@@ -175,6 +228,7 @@ impl StartupPrefetch {
         Self::default()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn start(files: EditorFiles) -> Self {
         let hosts = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
@@ -237,6 +291,7 @@ impl StartupPrefetch {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn take(&self, id: &HostId, address: &str, fingerprint: &str) -> Option<ForgeClient> {
         let mut guard = self
             .hosts
@@ -296,6 +351,7 @@ impl Drop for DrainGuard {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenCoreError {
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("open this device's identity")]
     Identity(#[source] IdentityError),
     #[error("read the paired Forges")]
@@ -306,6 +362,7 @@ impl Core {
     pub fn clock(&self) -> &crate::core::clock::Clock {
         &self.account.services().clock
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_services(files: EditorFiles, services: Services) -> Result<Self, OpenCoreError> {
         let identity = files.identity().map_err(OpenCoreError::Identity)?;
         let hosts_file = files.hosts().map_err(OpenCoreError::Hosts)?;
@@ -317,6 +374,7 @@ impl Core {
             StartupPrefetch::empty(),
         ))
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn init_with_prefetch(
         files: EditorFiles,
         prefetched: StartupPrefetch,
@@ -350,10 +408,22 @@ impl Core {
             failures,
         )
     }
+    #[cfg(target_arch = "wasm32")]
+    pub fn init(files: EditorFiles) -> (Self, Vec<OpenCoreError>) {
+        (
+            Self::assemble(
+                files,
+                Services::installed(),
+                HostsFile::default(),
+                StartupPrefetch::empty(),
+            ),
+            Vec::new(),
+        )
+    }
     fn assemble(
         files: EditorFiles,
         services: Services,
-        identity: Option<Identity>,
+        #[cfg(not(target_arch = "wasm32"))] identity: Option<Identity>,
         hosts_file: HostsFile,
         prefetched: StartupPrefetch,
     ) -> Self {
@@ -385,6 +455,7 @@ impl Core {
         let saves = SettingsSaves::new(files.clone(), wake.sender(), admission.clone(), &settings);
         let mut core = Self {
             files,
+            #[cfg(not(target_arch = "wasm32"))]
             identity,
             settings,
             device_name: device_name(),
@@ -443,6 +514,7 @@ impl Core {
     pub const fn files(&self) -> &EditorFiles {
         &self.files
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub const fn identity(&self) -> Option<&Identity> {
         self.identity.as_ref()
     }
@@ -505,6 +577,12 @@ impl Core {
     ) -> Option<&mut HostData> {
         self.host_mut(id).filter(|host| host.instance() == instance)
     }
+    #[cfg(target_arch = "wasm32")]
+    pub fn opening_forge(&self) -> bool {
+        self.dials
+            .values()
+            .any(|dial| matches!(dial, Dial::Opening { .. }))
+    }
     pub fn machine_live(&self, machine_id: &str) -> bool {
         self.hosts
             .get(&HostId(machine_id.to_owned()))
@@ -522,9 +600,9 @@ impl Core {
             })
     }
 
-    pub fn machine_uses_relay(&self, machine_id: &str) -> bool {
-        self.relay_configs
-            .contains_key(&HostId(machine_id.to_owned()))
+    pub fn machine_uses_hosted_relay(&self, machine_id: &str) -> bool {
+        self.host(&HostId(machine_id.to_owned()))
+            .is_some_and(|host| host.client.uses_hosted_relay())
     }
 
     fn is_paired(&self, id: &HostId) -> bool {
@@ -742,6 +820,33 @@ impl Core {
         self.events.push(CoreEvent::HostsChanged);
         Ok(())
     }
+    pub fn pair_again(&mut self, id: &HostId) -> Result<PairAgain, PairAgainError> {
+        let on_account = self
+            .account
+            .profile()
+            .is_some_and(|profile| access::live_machine(profile, &id.0).is_some());
+        if !on_account {
+            return Ok(PairAgain::NeedsInvitation);
+        }
+        if self.hosts_file.hosts.iter().any(|known| &known.id == id) {
+            self.hosts_file = self
+                .files
+                .update_hosts(|file| file.hosts.retain(|known| &known.id != id))
+                .map_err(|source| PairAgainError {
+                    host: id.clone(),
+                    source: Box::new(source),
+                })?;
+        }
+        self.relay_configs.remove(id);
+        self.mcp_sign_ins.end_host(id);
+        if let Some(host) = self.hosts.remove(id) {
+            host.close();
+        }
+        self.dials.remove(id);
+        self.dial(id);
+        self.events.push(CoreEvent::HostsChanged);
+        Ok(PairAgain::Pairing)
+    }
     pub fn mcp_sign_in(&self, host: &HostId, server: &str) -> Option<&McpSignIn> {
         let instance = self.host_any(host)?.instance();
         self.mcp_sign_ins.get(host, instance, server)
@@ -782,6 +887,27 @@ impl Core {
         }
     }
 
+    pub fn update_editor(&self) -> Result<(), crate::core::AeError> {
+        self.account.services().ae.detach(&["update", "--yes"])
+    }
+    pub fn reconnect_now(&mut self) {
+        self.hosts
+            .values()
+            .filter(|host| !host.is_live())
+            .for_each(HostData::retry_now);
+        let waiting: Vec<(HostId, u32)> = self
+            .dials
+            .iter()
+            .filter_map(|(id, dial)| match dial {
+                Dial::Waiting { failures, .. } => Some((id.clone(), *failures)),
+                Dial::Opening { .. } | Dial::Refused => None,
+            })
+            .collect();
+        for (id, failures) in waiting {
+            self.dials.remove(&id);
+            self.dial_after(&id, failures);
+        }
+    }
     pub fn connect_machine(&mut self, machine_id: &str) {
         let id = HostId(machine_id.to_owned());
         if let Some(host) = self.hosts.get(&id) {
@@ -792,6 +918,9 @@ impl Core {
         self.dial(&id);
     }
     fn dial(&mut self, id: &HostId) {
+        self.dial_after(id, 0);
+    }
+    fn dial_after(&mut self, id: &HostId, failures: u32) {
         if self.hosts.contains_key(id) || self.dials.contains_key(id) {
             return;
         }
@@ -801,6 +930,7 @@ impl Core {
         let Some(machine) = access::live_machine(profile, &id.0).cloned() else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let saved = self
             .hosts_file
             .hosts
@@ -821,69 +951,59 @@ impl Core {
                 .account
                 .pin_machine_key(&machine.id, &machine.public_key.x)
         {
-            self.dials.insert(id.clone(), Dial::Failed);
+            self.dials.insert(id.clone(), Dial::Refused);
             self.account.report(
                 "Refused to connect: this computer's key changed since you first connected.",
                 &error,
             );
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if direct && let Some(config) = saved {
             self.dial_saved_direct(&config);
             return;
         }
-        let generation = self.dial_generations.entry(id.clone()).or_default();
-        *generation += 1;
-        let generation = *generation;
+        let generation = self.next_dial_generation(id);
         let id = id.clone();
         let task_id = id.clone();
         let sender = self.opened.sender();
+        #[cfg(not(target_arch = "wasm32"))]
         let identity = self.identity.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let ae = self.account.services().ae.clone();
         let route = self.account.services().relay.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let device_name = self.device_name.clone();
         let http = self.account.http().clone();
         let session = self.account.session();
         let task = runtime().spawn(async move {
+            #[cfg(not(target_arch = "wasm32"))]
             let result = if direct {
-                async {
-                    let identity = identity.ok_or_else(|| DialError::NoIdentity {
-                        host: task_id.clone(),
-                    })?;
-                    let config = match saved {
-                        Some(config) => config,
-                        None => hosts::pair_this_machine(
-                            &ae,
-                            &identity,
-                            &device_name,
-                            task_id.clone(),
-                            machine.label,
-                        )
-                        .await
-                        .map_err(DialError::Pair)?,
-                    };
-                    let client = ForgeClient::new(&config.address, &config.fingerprint, &identity)
-                        .map_err(|source| DialError::Client {
-                            host: task_id.clone(),
-                            source,
-                        })?;
-                    Ok((config, client))
-                }
-                .await
+                let pairing = Pairing {
+                    identity,
+                    ae,
+                    device_name,
+                };
+                pairing.open(saved, task_id.clone(), machine.label).await
             } else {
                 open_through_relay(task_id.clone(), machine, account_id, session, route, http).await
             };
+            #[cfg(target_arch = "wasm32")]
+            let result =
+                open_through_relay(task_id.clone(), machine, account_id, session, route, http)
+                    .await;
             sender
                 .offer(Opened {
                     id: task_id,
                     generation,
-                    result,
+                    outcome: DialOutcome::Finished(result),
                 })
                 .await;
         });
         self.dials.insert(
             id,
             Dial::Opening {
+                failures,
                 _task: AbortOnDropHandle::new(task),
             },
         );
@@ -894,12 +1014,39 @@ impl Core {
         {
             return;
         }
-        let (config, client) = match opened.result {
+        let failures = match self.dials.get(&opened.id) {
+            Some(Dial::Opening { failures, .. } | Dial::Waiting { failures, .. }) => *failures,
+            Some(Dial::Refused) | None => 0,
+        };
+        let result = match opened.outcome {
+            DialOutcome::Due => {
+                if matches!(self.dials.get(&opened.id), Some(Dial::Waiting { .. })) {
+                    self.dials.remove(&opened.id);
+                    self.dial_after(&opened.id, failures);
+                }
+                return;
+            }
+            DialOutcome::Finished(result) => result,
+        };
+        let (config, client) = match result {
             Ok(opened) => opened,
             Err(error) => {
-                self.dials.insert(opened.id, Dial::Failed);
-                self.account
-                    .report("Couldn't connect to this Forge.", &error);
+                if failures == 0 {
+                    self.account
+                        .report("Couldn't connect to this Forge.", &error);
+                }
+                tracing::warn!(
+                    host = %opened.id,
+                    failures,
+                    error = %::diagnostics::chain(&error),
+                    "couldn't open the connection to Forge"
+                );
+                let dial = if error.retryable() {
+                    self.wait_to_redial(opened.id.clone(), opened.generation, failures)
+                } else {
+                    Dial::Refused
+                };
+                self.dials.insert(opened.id, dial);
                 return;
             }
         };
@@ -922,7 +1069,7 @@ impl Core {
                         error = %::diagnostics::chain(&error),
                         "couldn't save the pairing with this machine's Forge"
                     );
-                    self.dials.insert(opened.id, Dial::Failed);
+                    self.dials.insert(opened.id, Dial::Refused);
                     self.account.report(
                         "Couldn't save the pairing with this machine's Forge.",
                         &error,
@@ -934,6 +1081,7 @@ impl Core {
         self.dials.remove(&opened.id);
         self.attach_host(&config, client);
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn dial_saved_direct(&mut self, config: &HostConfig) {
         let result = match self.identity.as_ref() {
             Some(identity) => {
@@ -956,7 +1104,7 @@ impl Core {
         match result {
             Ok(client) => self.attach_host(config, client),
             Err(error) => {
-                self.dials.insert(config.id.clone(), Dial::Failed);
+                self.dials.insert(config.id.clone(), Dial::Refused);
                 self.account
                     .report("Couldn't connect to this Forge.", &error);
             }
@@ -1007,11 +1155,41 @@ impl Core {
             );
         }
     }
+    fn next_dial_generation(&mut self, id: &HostId) -> u64 {
+        let generation = self.dial_generations.entry(id.clone()).or_default();
+        *generation += 1;
+        *generation
+    }
+    fn wait_to_redial(&self, id: HostId, generation: u64, failures: u32) -> Dial {
+        let sender = self.opened.sender();
+        let delay = redial_delay(failures);
+        let timer = runtime().spawn(async move {
+            artisan_runtime::sleep(delay)
+                .await
+                .expect("invariant: Editor timers remain available");
+            sender
+                .offer(Opened {
+                    id,
+                    generation,
+                    outcome: DialOutcome::Due,
+                })
+                .await;
+        });
+        Dial::Waiting {
+            failures: failures.saturating_add(1),
+            _timer: AbortOnDropHandle::new(timer),
+        }
+    }
     fn paired_directly(&self, id: &HostId) -> bool {
         self.hosts_file.hosts.iter().any(|config| {
             config.id == *id && matches!(config.kind, HostKind::Local | HostKind::Wsl { .. })
         })
     }
+    #[cfg(target_arch = "wasm32")]
+    const fn dials_directly(&self, _id: &HostId) -> bool {
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     fn dials_directly(&self, id: &HostId) -> bool {
         matches!(self.account.local_forge(), LocalForge::Enrolled { machine_id } if machine_id == id.0)
             || (self.account.reading_local_forge() && self.paired_directly(id))
@@ -1216,7 +1394,8 @@ impl Core {
                 Effect::Core(event) => receive(self, event),
                 Effect::Account(event) => {
                     if event == AccountEvent::Synced {
-                        self.dials.retain(|_, dial| !matches!(dial, Dial::Failed));
+                        self.dials
+                            .retain(|_, dial| matches!(dial, Dial::Opening { .. }));
                     }
                     self.reconcile();
                     receive(self, CoreEvent::Account(event));
@@ -1318,6 +1497,42 @@ enum Source {
     Opened,
     Saved,
     Host(HostId),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Pairing {
+    identity: Option<Identity>,
+    ae: crate::core::ae::Ae,
+    device_name: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Pairing {
+    async fn open(
+        self,
+        saved: Option<HostConfig>,
+        host: HostId,
+        label: String,
+    ) -> Result<(HostConfig, ForgeClient), DialError> {
+        let identity = self
+            .identity
+            .ok_or_else(|| DialError::NoIdentity { host: host.clone() })?;
+        let config = match saved {
+            Some(config) => config,
+            None => hosts::pair_this_machine(
+                &self.ae,
+                &identity,
+                &self.device_name,
+                host.clone(),
+                label,
+            )
+            .await
+            .map_err(DialError::Pair)?,
+        };
+        let client = ForgeClient::new(&config.address, &config.fingerprint, &identity)
+            .map_err(|source| DialError::Client { host, source })?;
+        Ok((config, client))
+    }
 }
 
 async fn open_through_relay(

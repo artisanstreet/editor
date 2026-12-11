@@ -738,13 +738,13 @@ type AttachmentMark = (
     Option<String>,
     bool,
     bool,
-    Option<std::time::Instant>,
+    Option<web_time::Instant>,
     bool,
 );
 
 type AttachmentsMark = (
     Vec<AttachmentMark>,
-    Option<(u64, std::time::Instant)>,
+    Option<(u64, web_time::Instant)>,
     Option<editor_core::Problem>,
 );
 
@@ -758,7 +758,7 @@ struct ComposerRest {
     project: Option<artisan_api::ProjectId>,
     attachments: Option<AttachmentsMark>,
     files: Vec<(u64, std::path::PathBuf, bool)>,
-    file_shake: Option<(u64, std::time::Instant)>,
+    file_shake: Option<(u64, web_time::Instant)>,
     notice: Option<editor_core::Problem>,
     refused: Option<super::controller::SendRefusal>,
     session: Option<(bool, bool, Option<editor_core::Problem>, bool)>,
@@ -826,7 +826,7 @@ impl ComposerVisible {
 
 impl ComposerRest {
     fn capture(composer: &super::controller::Composer) -> Self {
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let mut picker = composer.picker.clone();
         picker.axis_cursor = picker
             .axis_cursor
@@ -1040,7 +1040,7 @@ fn attachment_problem(image: &super::attachment::Attachment) -> Option<editor_co
 pub fn attachments(
     theme: &ArtisanTheme,
     controller: &super::controller::Composer,
-    now: std::time::Instant,
+    now: web_time::Instant,
     reduced_motion: bool,
     dispatch: &Dispatch,
 ) -> Option<Element> {

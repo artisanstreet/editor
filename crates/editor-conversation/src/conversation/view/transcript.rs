@@ -213,6 +213,7 @@ impl TranscriptObservations {
                 | Row::Compaction(_)
                 | Row::Image(_)
                 | Row::Gap
+                | Row::Unread
                 | Row::Status(_)
                 | Row::AgentResult(_)
                 | Row::AgentStatus(..) => None,
@@ -872,6 +873,7 @@ pub fn observer(
             | Row::Compaction(_)
             | Row::Image(_)
             | Row::Gap
+            | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => None,

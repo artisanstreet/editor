@@ -1,6 +1,6 @@
 use editor_aqua::frame::overview::{
-    AGENTS_EDGE_BOTTOM, AGENTS_EDGE_TOP, AGENTS_KEY, BackgroundShell, Overview, OverviewPanel,
-    ShellKind, Subagent, agents_edge_color, background_shells, card,
+    AGENTS_EDGE_BOTTOM, AGENTS_EDGE_TOP, AGENTS_KEY, BackgroundShell, GOAL_KEY, Overview,
+    OverviewPanel, ShellKind, Subagent, agents_edge_color, background_shells, card,
 };
 use editor_aqua::inspector::agent_card;
 use editor_aqua::ui::scroll_edge::{EdgePaint, EdgeSurface, ScrollEdges};
@@ -35,6 +35,7 @@ fn overview_of(count: usize) -> Overview {
         machine: Some("DESKTOP".into()),
         branch: Some("master".into()),
         context: None,
+        goal: None,
         agents,
         shells: Vec::new(),
     }
@@ -202,6 +203,7 @@ fn a_thread_with_only_background_shells_still_shows_the_overview() {
         machine: None,
         branch: None,
         context: None,
+        goal: None,
         agents: Vec::new(),
         shells: vec![shell("shell-0", "pnpm dev")],
     };
@@ -253,6 +255,7 @@ fn only_background_terminals_list_and_clicking_one_opens_its_terminal() {
         machine: None,
         branch: None,
         context: None,
+        goal: None,
         agents: Vec::new(),
         shells,
     };
@@ -270,4 +273,51 @@ fn only_background_terminals_list_and_clicking_one_opens_its_terminal() {
         )],
         "clicking a background shell opens its terminal"
     );
+}
+
+#[test]
+fn an_active_goal_appears_between_the_facts_and_the_agents() {
+    let mut overview = overview_of(1);
+    overview.goal = Some(artisan_api::ThreadGoal {
+        objective: artisan_api::TextContent::Inline(
+            "Shrink app load and live SSE payloads below wire targets".into(),
+        ),
+        summary: "Shrink app load and live SSE payloads below wire targets".into(),
+        state: artisan_api::ThreadGoalState::Active,
+    });
+    let edges = ScrollEdges::default();
+    let app = mounted_card(&overview, &edges, 400.0, 600.0);
+    node_with_key(&app, GOAL_KEY);
+    let texts = test_support::editor::ui::painted_texts(&app);
+    let branch = position(&texts, "master");
+    let goal = position(
+        &texts,
+        "Shrink app load and live SSE payloads below wire targets",
+    );
+    let agent = position(&texts, "Agent 0");
+    assert!(
+        branch < goal && goal < agent,
+        "facts, then goal, then agents in order: {texts:?}"
+    );
+}
+
+#[test]
+fn a_thread_with_only_a_goal_still_shows_the_overview() {
+    let overview = Overview {
+        project: None,
+        machine: None,
+        branch: None,
+        context: None,
+        goal: Some(artisan_api::ThreadGoal {
+            objective: artisan_api::TextContent::Inline("Ship the goal row".into()),
+            summary: "Ship the goal row".into(),
+            state: artisan_api::ThreadGoalState::Active,
+        }),
+        agents: Vec::new(),
+        shells: Vec::new(),
+    };
+    let edges = ScrollEdges::default();
+    let app = mounted_card(&overview, &edges, 400.0, 600.0);
+    let texts = test_support::editor::ui::painted_texts(&app);
+    position(&texts, "Ship the goal row");
 }

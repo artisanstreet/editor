@@ -176,6 +176,17 @@ impl RootViews {
                 paint: crate::ui::scroll_edge::EdgePaint::Gradient,
             }
             .advance(ui, reduced, now);
+            let well = crate::ui::carved::Carve::of(&theme).well;
+            moving |= EdgeSurface {
+                edges: &workspace.settings.prompt_edges,
+                scroller: "global-prompt-scroll",
+                top: crate::settings::ui::PROMPT_EDGE_TOP,
+                bottom: crate::settings::ui::PROMPT_EDGE_BOTTOM,
+                top_color: well,
+                bottom_color: well,
+                paint: crate::ui::scroll_edge::EdgePaint::Gradient,
+            }
+            .advance(ui, reduced, now);
         }
         if let Some(composer) = &workspace.composer {
             moving |= composer.advance_edges(ui, &theme, reduced, now);

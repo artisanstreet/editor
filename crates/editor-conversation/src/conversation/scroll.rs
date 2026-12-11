@@ -3,7 +3,8 @@ use super::controller::Conversation;
 use super::fold::Row;
 use super::viewport::Input;
 use aqua_ui::collection::{CollectionRevealAlignment, FollowMode, FollowState};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Debug, Default)]
 pub struct SmoothScroll {

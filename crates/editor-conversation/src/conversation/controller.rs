@@ -4,6 +4,7 @@ use super::shared::Shared;
 use super::thread::{self, AnswerRequest, ItemAnswer, ThreadView};
 use super::viewport::{Effect, Fetch, Input, Jump};
 use artisan_api::{Answer, Item, ItemId, ItemKind, ItemsPage, RunId, Seq, ThreadId, Timestamp};
+use editor_core::runtime::AbortOnDropHandle;
 use editor_core::{
     Core, CoreEvent, HostEvent, HostId, HostInstance, Problem, Screen, client::CallError,
     delivery::Delivery, runtime::runtime,
@@ -13,8 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
-use tokio_util::task::AbortOnDropHandle;
+use web_time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Origin {
@@ -180,6 +180,7 @@ pub struct Conversation {
     pub row_heights: HashMap<RowKey, f32>,
     pub load_error: Option<LoadFailure>,
     pub landing: Option<Landing>,
+    unread_after: Option<Seq>,
     landed_at: Option<Instant>,
     away: bool,
     scroll_frame: Option<Instant>,
@@ -203,6 +204,14 @@ impl std::fmt::Debug for Conversation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Conversation").finish_non_exhaustive()
     }
+}
+
+fn unread_after(core: &Core, host: &HostId, thread: &ThreadId) -> Option<Seq> {
+    core.host(host)?
+        .threads
+        .get(thread)
+        .filter(|summary| summary.is_unread())
+        .map(|summary| summary.read_seq)
 }
 
 fn next_rows_epoch() -> u64 {
@@ -266,6 +275,7 @@ impl Conversation {
             row_heights: HashMap::new(),
             load_error: None,
             landing: None,
+            unread_after: None,
             landed_at: None,
             away: false,
             scroll_frame: None,
@@ -301,6 +311,7 @@ impl Conversation {
                 {
                     let switched_back = self.pending.take().is_some();
                     if std::mem::take(&mut self.away) | switched_back {
+                        self.unread_after = unread_after(core, &host, &thread);
                         self.land_at_latest(core, Vec::new());
                     }
                 } else if !self.pending.as_ref().is_some_and(|pending| {
@@ -361,6 +372,7 @@ impl Conversation {
         mut view: ThreadView,
         landing: Option<Landing>,
     ) {
+        self.unread_after = unread_after(core, &host, &thread);
         let Some(host_data) = core.host_mut_if_instance(&host, instance) else {
             return;
         };
@@ -408,7 +420,19 @@ impl Conversation {
         if self.landing.is_none() {
             self.landed_at = Some(self.clock.now());
         }
-        for effect in effects.into_iter().chain(jump) {
+        self.pin_to_end(core, effects.into_iter().chain(jump));
+    }
+
+    pub fn follow_sent(&mut self, core: &Core) {
+        let Some(view) = &mut self.view else {
+            return;
+        };
+        let effects = view.jump(Jump::Latest);
+        self.pin_to_end(core, effects);
+    }
+
+    fn pin_to_end(&mut self, core: &Core, effects: impl IntoIterator<Item = Effect>) {
+        for effect in effects {
             match effect {
                 Effect::ScrollToEnd => self.scroll.push(ScrollAction::Tail),
                 effect @ (Effect::Fetch(_) | Effect::ScrollTo(_)) => {
@@ -728,11 +752,13 @@ impl Conversation {
         if let (Some(view), Some(run)) = (&mut self.view, &run) {
             view.remember_run(run.clone());
         }
+        let shown_at = self.landing.is_none().then(|| self.clock.now());
         if let (Some(view), Some((host, thread)), Some(instance)) =
             (&mut self.view, &self.open, self.host_instance)
             && let Some(host) = core.host_if_instance(host, instance)
         {
-            view.sync_local(host.local_messages(thread));
+            view.sync_local(host.local_messages(thread), shown_at);
+            view.set_background_work(host.has_background_work(thread));
         }
         if let Some(view) = &mut self.view {
             view.prune_answers();
@@ -749,6 +775,10 @@ impl Conversation {
             let fold_time = fold_started.elapsed();
             let expand_started = Instant::now();
             let expanded = fold::expanded(view, folded.rows, &folded.runs);
+            let expanded = match self.unread_after.filter(|_| self.agent.is_none()) {
+                Some(after) => fold::mark_unread(expanded, view, &folded.turns, after),
+                None => expanded,
+            };
             let expand_time = expand_started.elapsed();
             let project_started = Instant::now();
             self.body_versions.clear();
@@ -1361,6 +1391,7 @@ impl Conversation {
                     | Row::Compaction(_)
                     | Row::Image(_)
                     | Row::Gap
+                    | Row::Unread
                     | Row::Status(_)
                     | Row::AgentResult(_)
                     | Row::AgentStatus(..) => None,
