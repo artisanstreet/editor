@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -73,8 +74,18 @@ class Release(unittest.TestCase):
         (root / "scripts/install.sh").write_text(installer)
         (root / "bin/ae").write_bytes(FIXTURE_AE)
         (root / "bin/editor-aqua.exe").write_bytes(b"native fixture editor")
+        (root / "bin/editor-aqua").write_bytes(b"mac fixture editor")
+        for asset in release.MAC_ASSETS:
+            (root / asset).parent.mkdir(parents=True, exist_ok=True)
+            (root / asset).write_bytes(f"fixture {asset}".encode())
+        app = release.bundle(root, root / "bin", root / "bin", version)
+        self.seal(app)
         for crate in release.SBOMS:
             write_sbom(root, crate, version)
+
+    def seal(self, app):
+        (app / release.SEAL).parent.mkdir(parents=True, exist_ok=True)
+        (app / release.SEAL).write_text("fixture seal")
 
     def signed_release(self, root):
         key, public = throwaway_key()
@@ -118,8 +129,8 @@ class Release(unittest.TestCase):
                 release.assemble(root, root / "input", root / "unpinned", "1.2.3", "a" * 40, public)
             release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
             manifest = json.loads((root / "dist/release.json").read_text())
-            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64"])
-            self.assertEqual(len((root / "dist/release.json").read_text().splitlines()), 9)
+            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-macos-aarch64.tar.gz", "Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64"])
+            self.assertEqual(len((root / "dist/release.json").read_text().splitlines()), 10)
             self.assertIn(release.LATEST, (root / "dist/install.sh").read_text())
             with self.assertRaisesRegex(ValueError, "trust anchor"):
                 release.sign(root / "dist", key, "00" * 32)
@@ -146,9 +157,10 @@ class Release(unittest.TestCase):
             listed = dict(line.rsplit("#", 1) for line in release.assets(root / "dist"))
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-x86_64.exe")], "Artisan Editor for Windows (x86_64)")
             self.assertEqual(listed[str(root / "dist/ae-macos-aarch64")], "ae CLI for macOS (Apple Silicon)")
+            self.assertEqual(listed[str(root / "dist/Artisan-Editor-macos-aarch64.tar.gz")], "Artisan Editor for macOS (Apple Silicon)")
             self.assertEqual(listed[str(root / "dist/ae-linux-x86_64")], "ae CLI for Linux (x86_64)")
             self.assertEqual(listed[str(root / "dist/editor-aqua.cdx.json")], "Software bill of materials for Artisan Editor (CycloneDX)")
-            self.assertEqual(len(listed), 10)
+            self.assertEqual(len(listed), 11)
             for path in listed:
                 self.assertTrue(path.endswith((".sig", ".sshsig")) or Path(path).is_file(), path)
             installer = (root / "dist/install.sh").read_text()
@@ -178,6 +190,36 @@ class Release(unittest.TestCase):
             (root / "dist/editor-aqua.cdx.json").write_text("{}")
             with self.assertRaisesRegex(ValueError, "SBOM changed"):
                 release.verify(root / "dist", public, "a" * 40)
+
+    def test_the_mac_editor_ships_as_a_signed_app_that_opens_the_editor(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.fixture(root, version="0.0.0-nightly.20261211000000+aaaaaaaaaaaa")
+            (root / "bin" / release.BUNDLE / release.SEAL).unlink()
+            with self.assertRaisesRegex(ValueError, "not signed"):
+                release.package(root / "bin", root / "input", "editor", "macos", "aarch64")
+            self.seal(root / "bin" / release.BUNDLE)
+            entry = release.package(root / "bin", root / "input", "editor", "macos", "aarch64")
+            self.assertEqual(entry["file"], "Artisan-Editor-macos-aarch64.tar.gz")
+            with tarfile.open(root / "input" / entry["file"]) as tar:
+                members = {member.name: member for member in tar.getmembers()}
+                self.assertEqual(sorted(name for name, member in members.items() if member.isfile()), [
+                    "Artisan Editor.app/Contents/Info.plist",
+                    "Artisan Editor.app/Contents/MacOS/artisan-editor",
+                    "Artisan Editor.app/Contents/Resources/Assets.car",
+                    "Artisan Editor.app/Contents/Resources/artisan-editor.icns",
+                    "Artisan Editor.app/Contents/_CodeSignature/CodeResources",
+                ])
+                self.assertEqual({(member.uid, member.gid, member.uname) for member in members.values()}, {(0, 0, "")})
+                program = members["Artisan Editor.app/Contents/MacOS/artisan-editor"]
+                self.assertEqual(program.mode & 0o777, 0o755)
+                self.assertEqual(tar.extractfile(program).read(), b"mac fixture editor")
+                info = release.plistlib.loads(tar.extractfile("Artisan Editor.app/Contents/Info.plist").read())
+            self.assertEqual(info["CFBundleExecutable"], "artisan-editor")
+            self.assertEqual(info["CFBundleIdentifier"], "com.artisanstreet.editor")
+            self.assertEqual(info["CFBundleShortVersionString"], "0.0.0-nightly.20261211000000+aaaaaaaaaaaa")
+            self.assertEqual(info["CFBundleIconFile"], "artisan-editor")
+            self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["artisan"])
 
     def test_assembly_rejects_missing_and_duplicate_platforms(self):
         with tempfile.TemporaryDirectory() as temporary:

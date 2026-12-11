@@ -108,7 +108,7 @@ jobs:
             arch: aarch64
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os == 'linux' && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || fromJSON(vars.MAC_RUNNER || '"macos-15"') }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -119,6 +119,8 @@ jobs:
       RELEASE_TARGET: ${{ matrix.target }}
       RELEASE_OS: ${{ matrix.os }}
       RELEASE_ARCH: ${{ matrix.arch }}
+      LUNARG_SDK: 1.4.363.1
+      CARGO_BUILD_JOBS: ${{ matrix.os == 'macos' && 6 || 2 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -129,6 +131,19 @@ jobs:
           target: ${{ matrix.target }}
       - name: Package ae
         run: python3 src/release.py package --binaries "target/$RELEASE_TARGET/release" --output dist --app ae --os "$RELEASE_OS" --arch "$RELEASE_ARCH"
+      - name: Build the Editor carrying ae
+        if: matrix.os == 'macos'
+        run: |
+          export AQUA_DXC_SPIRV="$HOME/VulkanSDK/$LUNARG_SDK/macOS/bin/dxc"
+          export ARTISAN_AE_PAYLOAD="$PWD/target/$RELEASE_TARGET/release/ae"
+          cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
+      - name: Package the Editor as a signed app
+        if: matrix.os == 'macos'
+        run: |
+          python3 src/release.py bundle --binaries "target/$RELEASE_TARGET/release" --output app --version "$RELEASE_VERSION"
+          codesign --force --sign - --timestamp=none "app/Artisan Editor.app"
+          codesign --verify --strict --verbose=2 "app/Artisan Editor.app"
+          python3 src/release.py package --binaries app --output dist --app editor --os "$RELEASE_OS" --arch "$RELEASE_ARCH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-${{ matrix.os }}-${{ matrix.arch }}
