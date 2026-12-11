@@ -31,11 +31,11 @@ pub use content::{
     TextContent,
 };
 pub use engine::{
-    ContextWindow, EffortNote, EngineConfig, EngineId, EngineStatus, ForecastBasis, ForecastLatest,
-    HARNESS_CONFIGS_KEY, InstallState, Integrity, LAST_PROJECT_KEY, MODEL_CONFIGS_KEY,
-    MODEL_GROUPS_KEY, Model, Permissions, PublishedVersion, SignInState, SlashCommand, Speed,
-    SpendLine, UsageCadence, UsageForecast, UsageLimits, UsageSpend, UsageWindow, Variant,
-    model_config_key, saved_model_config,
+    Capacity, ContextWindow, EffortNote, EngineConfig, EngineId, EngineStatus, ForecastBasis,
+    ForecastLatest, HARNESS_CONFIGS_KEY, InstallState, Integrity, LAST_PROJECT_KEY,
+    MODEL_CONFIGS_KEY, MODEL_GROUPS_KEY, Model, Permissions, Plan, PlanReading, PublishedVersion,
+    SignInState, SlashCommand, Speed, SpendLine, UsageCadence, UsageForecast, UsageLimits,
+    UsageSpend, UsageWindow, Variant, model_config_key, saved_model_config,
 };
 pub use event::{Envelope, Event, LiveCoverage, LiveTarget};
 pub use extensions::{

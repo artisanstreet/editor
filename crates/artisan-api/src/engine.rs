@@ -313,11 +313,114 @@ pub enum SignInState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        plan: Option<String>,
+        plan: Option<PlanReading>,
     },
     Failed {
         message: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlanReading {
+    Known { plan: Plan },
+    Unrecognised { raw: String },
+}
+
+impl PlanReading {
+    #[must_use]
+    pub fn label(&self) -> Option<&'static str> {
+        match self {
+            Self::Known { plan } => Some(plan.label()),
+            Self::Unrecognised { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Plan {
+    ApiKey,
+    ClaudeFree,
+    ClaudePro,
+    ClaudeMax,
+    ClaudeUltra,
+    ClaudeTeam,
+    ClaudeEnterprise,
+    ChatgptFree,
+    ChatgptGo,
+    ChatgptPlus,
+    ChatgptPro100,
+    ChatgptPro200,
+    ChatgptPro500,
+    ChatgptBusiness,
+    ChatgptBusinessPremium,
+    ChatgptEnterprise,
+    ChatgptEdu,
+    GoogleFree,
+    GooglePro,
+    GoogleUltra,
+    OpencodeGo,
+    OpencodeZen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capacity {
+    Credits(u32),
+    Unpooled,
+}
+
+impl Plan {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ApiKey => "API Key",
+            Self::ClaudeFree | Self::ChatgptFree | Self::GoogleFree => "Free Plan",
+            Self::ClaudePro => "Claude Pro",
+            Self::ClaudeMax => "Claude Max",
+            Self::ClaudeUltra => "Claude Ultra",
+            Self::ClaudeTeam => "Claude Team",
+            Self::ClaudeEnterprise => "Claude Enterprise",
+            Self::ChatgptGo => "ChatGPT Go",
+            Self::ChatgptPlus => "ChatGPT Plus",
+            Self::ChatgptPro100 => "ChatGPT Pro 100",
+            Self::ChatgptPro200 => "ChatGPT Pro 200",
+            Self::ChatgptPro500 => "ChatGPT Pro 500",
+            Self::ChatgptBusiness => "ChatGPT Business",
+            Self::ChatgptBusinessPremium => "ChatGPT Business Premium",
+            Self::ChatgptEnterprise => "ChatGPT Enterprise",
+            Self::ChatgptEdu => "ChatGPT Edu",
+            Self::GooglePro => "Google AI Pro",
+            Self::GoogleUltra => "Google AI Ultra",
+            Self::OpencodeGo => "OpenCode Go",
+            Self::OpencodeZen => "OpenCode Zen",
+        }
+    }
+
+    #[must_use]
+    pub const fn capacity(self) -> Capacity {
+        match self {
+            Self::ClaudePro | Self::ChatgptPlus => Capacity::Credits(20),
+            Self::ClaudeMax | Self::ChatgptPro100 => Capacity::Credits(100),
+            Self::ClaudeUltra | Self::ChatgptPro200 => Capacity::Credits(400),
+            Self::ApiKey
+            | Self::ClaudeFree
+            | Self::ClaudeTeam
+            | Self::ClaudeEnterprise
+            | Self::ChatgptFree
+            | Self::ChatgptGo
+            | Self::ChatgptPro500
+            | Self::ChatgptBusiness
+            | Self::ChatgptBusinessPremium
+            | Self::ChatgptEnterprise
+            | Self::ChatgptEdu
+            | Self::GoogleFree
+            | Self::GooglePro
+            | Self::GoogleUltra
+            | Self::OpencodeGo
+            | Self::OpencodeZen => Capacity::Unpooled,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -940,13 +940,13 @@ mod install_resolved;
 
 fn with_plan(
     sign_in: artisan_api::SignInState,
-    plan: Option<&'static str>,
+    plan: Option<artisan_api::PlanReading>,
 ) -> artisan_api::SignInState {
     match (sign_in, plan) {
         (artisan_api::SignInState::SignedIn { account, .. }, Some(plan)) => {
             artisan_api::SignInState::SignedIn {
                 account,
-                plan: Some(plan.to_owned()),
+                plan: Some(plan),
             }
         }
         (sign_in, _) => sign_in,

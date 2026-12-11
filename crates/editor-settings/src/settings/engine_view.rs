@@ -4,7 +4,7 @@ use super::{
     view::ViewAction,
 };
 use aqua_ui::element::Element;
-use artisan_api::{EngineCommand, EngineId, EngineStatus, InstallState, SignInState};
+use artisan_api::{EngineCommand, EngineId, EngineStatus, InstallState, PlanReading, SignInState};
 use editor_core::{HostData, Problem, SettingsPage, SettingsSection};
 use editor_ui::{
     carved::{
@@ -268,11 +268,11 @@ fn account_row(
         SignInState::SignedIn {
             account: Some(account),
             plan,
-        } => (account.clone(), plan.clone()),
+        } => (account.clone(), plan_label(plan.as_ref())),
         SignInState::SignedIn {
             account: None,
             plan,
-        } => ("Signed in".to_owned(), plan.clone()),
+        } => ("Signed in".to_owned(), plan_label(plan.as_ref())),
         SignInState::Unknown
         | SignInState::SignedOut
         | SignInState::LoggingIn { .. }
@@ -581,4 +581,8 @@ pub(crate) fn page(
         content = content.child(ui::problem(theme, "engine-error", problem).build());
     }
     content.build()
+}
+
+fn plan_label(plan: Option<&PlanReading>) -> Option<String> {
+    plan.and_then(PlanReading::label).map(str::to_owned)
 }
