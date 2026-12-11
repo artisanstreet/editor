@@ -23,6 +23,11 @@ pub(crate) fn launch_size(visible: Option<Size>) -> Size {
 }
 
 const SETTINGS_MARGIN: f32 = 20.0;
+const SETTINGS_BLOCK_MARGIN: f32 = if cfg!(target_arch = "wasm32") {
+    SETTINGS_MARGIN
+} else {
+    TITLEBAR_HEIGHT + SETTINGS_MARGIN / 2.0
+};
 const SETTINGS_RAIL_WIDTH: f32 = 276.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,7 +42,7 @@ pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
             .mul_add(-SETTINGS_MARGIN, window.width)
             .clamp(1.0, 1320.0),
         height: 2.0f32
-            .mul_add(-SETTINGS_MARGIN, window.height)
+            .mul_add(-SETTINGS_BLOCK_MARGIN, window.height)
             .clamp(1.0, 880.0),
     };
     SettingsLayout {
