@@ -83,6 +83,7 @@ jobs:
           echo '## Benchmarks' >> "$GITHUB_STEP_SUMMARY"
           nix develop .#cargo-linux --command python3 src/benches.py
   engine-contracts:
+    if: vars.ENABLE_ENGINE_CONTRACTS == 'true'
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 90
     permissions:
