@@ -46,7 +46,6 @@ fn the_engine_bar_switches_when_the_scaled_section_heading_reaches_the_top() {
     let theme = Preferences {
         theme: ThemeMode::Dark,
         fonts: FontSet::Spline,
-        outline_text: true,
         reduced_motion: None,
         high_contrast: None,
         zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,

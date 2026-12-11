@@ -10019,7 +10019,7 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- rfd 0.17.2 <https://github.com/PolyMeilex/rfd>
+- rfd 0.18.0 <https://github.com/PolyMeilex/rfd>
 
 MIT License
 

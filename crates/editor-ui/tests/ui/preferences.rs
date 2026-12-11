@@ -6,7 +6,6 @@ fn preferences(system: SystemAccess) -> Preferences {
     Preferences {
         theme: ThemeMode::Light,
         fonts: FontSet::Spline,
-        outline_text: true,
         reduced_motion: None,
         high_contrast: None,
         zoom: Zoom::ACTUAL,

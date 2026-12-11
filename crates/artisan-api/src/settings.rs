@@ -363,15 +363,6 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
-        key: "outline_text",
-        owner: SettingOwner::Editor,
-        kind: SettingKind::Bool,
-        default: "false",
-        label: "Outline text rendering",
-        description: "Rasterize glyphs from their unhinted outlines with grayscale antialiasing and blend them without gamma or contrast correction; off uses hinted, subpixel-antialiased glyphs.",
-        needs_approval: false,
-    },
-    SettingDecl {
         key: "streaming_mode",
         owner: SettingOwner::Editor,
         kind: SettingKind::Options {

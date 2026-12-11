@@ -371,7 +371,6 @@ fn largest_text() -> ArtisanTheme {
     editor_ui::preferences::Preferences {
         theme: editor_ui::theme::ThemeMode::Dark,
         fonts: editor_ui::theme::FontSet::Spline,
-        outline_text: true,
         reduced_motion: None,
         high_contrast: None,
         zoom: editor_ui::preferences::Zoom::ACTUAL,

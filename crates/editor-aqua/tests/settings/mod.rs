@@ -1328,10 +1328,7 @@ fn general_settings_choose_the_scaling_and_high_contrast_or_follow_the_system() 
         for action in actions.take() {
             assert!(matches!(
                 action,
-                ViewAction::SetZoom(_)
-                    | ViewAction::SetHighContrast(_)
-                    | ViewAction::ZoomMenu(_)
-                    | ViewAction::ContrastMenu(_)
+                ViewAction::SetZoom(_) | ViewAction::SetHighContrast(_) | ViewAction::ZoomMenu(_)
             ));
             dispatch(&mut settings, &mut core, action);
         }
