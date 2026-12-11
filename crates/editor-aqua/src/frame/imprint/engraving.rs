@@ -26,7 +26,7 @@ pub struct Picture {
 
 impl Picture {
     #[must_use]
-    pub fn of(artwork: Artwork) -> Self {
+    pub(crate) fn of(artwork: Artwork) -> Self {
         let luma = image::load_from_memory(crate::ui::artwork::files(artwork).picture)
             .unwrap_or_else(|error| {
                 unreachable!("invariant: the bundled {artwork:?} picture decodes: {error}")
@@ -97,7 +97,7 @@ pub struct Canvas {
 
 impl Canvas {
     #[must_use]
-    pub fn of_panel(width: f32, height: f32, scale: f32) -> Option<Self> {
+    pub(crate) fn of_panel(width: f32, height: f32, scale: f32) -> Option<Self> {
         let device = |logical: f32| saturate((logical * scale).round());
         let (width, height) = (device(width), device(height));
         (width > 0 && height > 0).then(|| Self {
@@ -119,7 +119,6 @@ impl Canvas {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dots {
     columns: u32,
-    rows: u32,
     inked: Vec<bool>,
 }
 
@@ -127,16 +126,6 @@ impl Dots {
     #[must_use]
     pub fn inked(&self, column: u32, row: u32) -> bool {
         self.inked[pixels(row * self.columns + column)]
-    }
-
-    #[must_use]
-    pub const fn columns(&self) -> u32 {
-        self.columns
-    }
-
-    #[must_use]
-    pub const fn rows(&self) -> u32 {
-        self.rows
     }
 }
 
@@ -160,11 +149,7 @@ pub fn dots(picture: &Picture, canvas: Canvas, mode: ThemeMode) -> Dots {
             inked.push(ink >= 1.0 || ink > screen(exact(column), exact(row)));
         }
     }
-    Dots {
-        columns,
-        rows,
-        inked,
-    }
+    Dots { columns, inked }
 }
 
 #[must_use]

@@ -12,9 +12,9 @@ use std::sync::{Arc, mpsc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wanted {
-    pub artwork: Artwork,
-    pub canvas: Canvas,
-    pub mode: ThemeMode,
+    pub(crate) artwork: Artwork,
+    pub(crate) canvas: Canvas,
+    pub(crate) mode: ThemeMode,
 }
 
 struct Rendered {
@@ -88,16 +88,16 @@ impl Default for Imprint {
 
 impl Imprint {
     #[must_use]
-    pub fn image(&self) -> Option<Arc<ImageHandle>> {
+    pub(crate) fn image(&self) -> Option<Arc<ImageHandle>> {
         self.shown.as_ref().map(|shown| Arc::clone(&shown.image))
     }
 
     #[must_use]
-    pub const fn rendering(&self) -> bool {
+    pub(crate) const fn rendering(&self) -> bool {
         matches!(self.work, Work::Rendering(_))
     }
 
-    pub fn want(&mut self, wanted: Option<Wanted>) -> Result<bool, ImprintError> {
+    pub(crate) fn want(&mut self, wanted: Option<Wanted>) -> Result<bool, ImprintError> {
         self.wanted = wanted;
         let Some(wanted) = wanted else {
             return Ok(self.shown.take().is_some());
@@ -114,7 +114,7 @@ impl Imprint {
         Ok(false)
     }
 
-    pub fn poll(&mut self, assets: &ImageAssets) -> Result<bool, ImprintError> {
+    pub(crate) fn poll(&mut self, assets: &ImageAssets) -> Result<bool, ImprintError> {
         let Work::Rendering(done) = &self.work else {
             return Ok(false);
         };
@@ -212,7 +212,7 @@ impl Imprint {
 }
 
 #[must_use]
-pub fn layer(image: &Arc<ImageHandle>) -> Element {
+pub(crate) fn layer(image: &Arc<ImageHandle>) -> Element {
     let lease: Arc<dyn std::any::Any + Send + Sync> = Arc::<ImageHandle>::clone(image);
     Container::new()
         .style(
@@ -243,7 +243,7 @@ impl std::fmt::Debug for Thumbnails {
 }
 
 impl Thumbnails {
-    pub fn load(assets: &ImageAssets) -> Result<Self, ImprintError> {
+    pub(crate) fn load(assets: &ImageAssets) -> Result<Self, ImprintError> {
         Artwork::ALL
             .into_iter()
             .map(|artwork| {
@@ -267,7 +267,7 @@ impl Thumbnails {
     }
 
     #[must_use]
-    pub fn picture(&self, artwork: Artwork) -> Option<ImageRef> {
+    pub(crate) fn picture(&self, artwork: Artwork) -> Option<ImageRef> {
         self.0
             .iter()
             .find(|(shown, _)| *shown == artwork)

@@ -128,7 +128,7 @@ impl MediaFrame {
     }
 
     #[must_use]
-    pub fn column_tilt(index: usize, edge: f32) -> Transform2D {
+    pub(crate) fn column_tilt(index: usize, edge: f32) -> Transform2D {
         let degrees = if index.is_multiple_of(2) {
             PAIR_TILT
         } else {

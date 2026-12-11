@@ -87,7 +87,7 @@ impl Artwork {
         Self::CathedralRock,
     ];
 
-    pub const fn key(self) -> &'static str {
+    const fn key(self) -> &'static str {
         match self {
             Self::BridalProcession => "bridal_procession",
             Self::Stalheim => "stalheim",

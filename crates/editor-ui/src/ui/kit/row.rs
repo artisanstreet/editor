@@ -229,7 +229,7 @@ impl RowItem {
     }
 
     #[must_use]
-    pub fn picture(mut self, element: Element) -> Self {
+    pub(crate) fn picture(mut self, element: Element) -> Self {
         self.leading = Some(Leading::Picture(element));
         self
     }
