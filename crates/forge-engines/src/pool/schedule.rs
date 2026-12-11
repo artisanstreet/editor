@@ -1,7 +1,7 @@
 use artisan_api::{Seat, Timestamp};
 
-pub const CACHE_STAYS_WARM: Timestamp = 60 * 60 * 1000;
-pub const RESET_MARGIN: Timestamp = 60 * 60 * 1000;
+const CACHE_STAYS_WARM: Timestamp = 60 * 60 * 1000;
+const RESET_MARGIN: Timestamp = 60 * 60 * 1000;
 const SESSION_HEADROOM: f64 = 95.0;
 const SPENT: f64 = 100.0;
 
@@ -13,10 +13,10 @@ pub enum Week {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
-    pub seat: Seat,
-    pub week: Week,
-    pub session_used: f64,
-    pub resting_until: Option<Timestamp>,
+    pub(crate) seat: Seat,
+    pub(crate) week: Week,
+    pub(crate) session_used: f64,
+    pub(crate) resting_until: Option<Timestamp>,
 }
 
 impl Candidate {

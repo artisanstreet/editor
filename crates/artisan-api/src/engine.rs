@@ -285,7 +285,7 @@ pub enum Seat {
 
 impl Seat {
     #[must_use]
-    pub const fn is_primary(&self) -> bool {
+    pub(crate) const fn is_primary(&self) -> bool {
         matches!(self, Self::Primary)
     }
 }
