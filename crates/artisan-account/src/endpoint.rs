@@ -16,4 +16,3 @@ pub struct Endpoint {
     pub address: IpAddr,
     pub port: u16,
 }
-

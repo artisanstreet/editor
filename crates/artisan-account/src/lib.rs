@@ -1,6 +1,6 @@
 pub mod browser;
-mod enrollment;
 pub mod endpoint;
+mod enrollment;
 mod frames;
 mod ids;
 mod machine_file;
