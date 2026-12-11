@@ -409,6 +409,7 @@ impl RootViews {
                 &workspace.inspector_emit(),
                 &crate::frame::overview::OverviewPanel::in_window(
                     viewport.height,
+                    window.zoom,
                     &self.scroll.overview_edges,
                 ),
             ),
@@ -418,7 +419,7 @@ impl RootViews {
                         &shell.core,
                         ui,
                         &theme,
-                        crate::frame::overview::panel_height(viewport.height),
+                        crate::frame::overview::panel_height(viewport.height, window.zoom),
                         reduced,
                         self.ui_now,
                     )

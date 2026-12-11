@@ -985,3 +985,54 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
         }
     );
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
+    let close_at = |percent: u16| {
+        let mut opened = ThreadShell::open("zoom-host", "zoom-thread", Motion::Reduced);
+        let zoom = f32::from(percent) / 100.0;
+        let mut window = opened.window("zoom");
+        window.inner_size.width = f64::from(1400.0 / zoom);
+        window.inner_size.height = f64::from(700.0 / zoom);
+        window.scale_factor = f64::from(zoom);
+        window.zoom = f64::from(zoom);
+        let ThreadShell {
+            mut shell,
+            mut resources,
+            ..
+        } = opened;
+        resources.ui.set_viewport(1400.0 / zoom, 700.0 / zoom, zoom);
+        let mut root = RootViews::default();
+        let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
+        resources.ui.mount(|_| element).unwrap();
+        resources.ui.layout().unwrap();
+        let close = keyed(&resources.ui, "artisan-desktop-titlebar-close").unwrap();
+        let center = aqua_core::Point::new(close.x + close.w / 2.0, close.y + close.h / 2.0);
+        let close_node = resources
+            .ui
+            .tree()
+            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+                "artisan-desktop-titlebar-close",
+            )));
+        let mut hit = aqua_ui::events::hit_test(resources.ui.tree(), center);
+        while hit.is_some() && hit != close_node {
+            hit = hit.and_then(|node| resources.ui.tree().get(node)?.parent);
+        }
+        assert!(
+            hit.is_some(),
+            "the close button takes a click at {percent}% where it is painted"
+        );
+        [close.w * zoom, close.h * zoom, close.right() * zoom]
+    };
+    let actual = close_at(100);
+    for percent in [67, 150, 200] {
+        let zoomed = close_at(percent);
+        for (axis, (left, right)) in actual.iter().zip(zoomed).enumerate() {
+            assert!(
+                (left - right).abs() < 0.5,
+                "close button axis {axis}: {left} px at 100%, {right} px at {percent}%"
+            );
+        }
+    }
+}

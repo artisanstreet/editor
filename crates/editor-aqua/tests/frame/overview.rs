@@ -57,7 +57,7 @@ fn mounted_card_emitting(
         overview,
         true,
         emit,
-        &OverviewPanel::in_window(height, edges),
+        &OverviewPanel::in_window(height, 1.0, edges),
     )
     .expect("the overview shows");
     test_support::editor::ui::mounted(

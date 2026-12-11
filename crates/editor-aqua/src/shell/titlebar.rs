@@ -4,6 +4,7 @@ use crate::ui::kit::pane::split;
 use crate::ui::kit::{Caption, CaptionButton};
 use crate::ui::theme::ArtisanTheme;
 use aqua::prelude::{CaptionControl, CaptionRegion, DragRegions, ObservedWindowState};
+use aqua_core::Transform2D;
 #[cfg(not(target_os = "macos"))]
 use aqua_ui::tree::ActivationSource;
 use aqua_ui::{
@@ -54,7 +55,7 @@ impl Titlebar {
             .child(drag(DRAG))
             .children(self.controls(theme, window))
             .build();
-        self.measured(content, false, false, TITLEBAR_HEIGHT)
+        self.measured(content, false, false, TITLEBAR_HEIGHT, window.zoom)
     }
 
     pub(crate) fn workspace(
@@ -130,14 +131,33 @@ impl Titlebar {
             true,
             has_meter,
             crate::frame::strip::bar_height(theme),
+            window.zoom,
         )
     }
 
-    fn measured(&self, content: Element, lead: bool, meter: bool, height: f32) -> Element {
+    fn measured(
+        &self,
+        content: Element,
+        lead: bool,
+        meter: bool,
+        height: f32,
+        zoom: f64,
+    ) -> Element {
         let regions = Rc::clone(&self.regions);
+        let factor = crate::measure::narrow(zoom);
+        let native = Container::new()
+            .width(Length::Pct(100.0 * factor))
+            .height(height)
+            .style(
+                Style::new()
+                    .absolute_at(Some(0.0), Some(0.0), None, None)
+                    .transform(Transform2D::scale(1.0 / factor, 1.0 / factor)),
+            )
+            .child(content)
+            .build();
         Canvas::new()
             .width(Length::Pct(100.0))
-            .height(height)
+            .height(pinned_height(height, zoom))
             .style(Style::new().flex_shrink(0.0))
             .on_prepaint(move |tree, _| {
                 let bounds = |selector: &str| {
@@ -182,7 +202,7 @@ impl Titlebar {
                 })();
                 *regions.borrow_mut() = measured;
             })
-            .child(content)
+            .child(native)
             .build()
     }
 
@@ -201,7 +221,7 @@ impl Titlebar {
         reason = "macOS draws its own traffic lights, so its build has no controls to return"
     )]
     fn controls(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Option<Element> {
-        let stroke = crate::measure::narrow(1.0 / window.scale_factor);
+        let stroke = crate::measure::narrow(window.zoom / window.scale_factor);
         Some(
             Container::row()
                 .height(Length::Pct(100.0))
@@ -259,4 +279,9 @@ fn drag(selector: &'static str) -> Element {
         .style(Style::new().flex_grow(1.0))
         .build()
         .debug_selector(selector)
+}
+
+#[must_use]
+pub(crate) fn pinned_height(height: f32, zoom: f64) -> f32 {
+    height / crate::measure::narrow(zoom)
 }
