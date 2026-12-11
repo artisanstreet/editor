@@ -7,7 +7,21 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Keep the release build in the runner's own release target directory
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      run: |
+        dir="$RUNNER_WORKSPACE/release-target"
+        mkdir -p "$dir"
+        rm -rf target
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          cmd //c mklink //J target "$dir"
+        else
+          ln -sfn "$dir" target
+        fi
+        echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      if: runner.environment != 'self-hosted'
       with:
         path: |
           ~/.cargo/registry
