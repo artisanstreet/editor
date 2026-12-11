@@ -10,7 +10,9 @@ expression: results
                 "user@example.com",
             ),
             plan: Some(
-                "Claude Ultra",
+                Known {
+                    plan: ClaudeUltra,
+                },
             ),
         },
     ),

@@ -169,6 +169,8 @@ fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() 
         versions: Vec::new().into(),
         partial_models: false,
         partial_commands: false,
+        accounts: Vec::new(),
+        primary_pooling: artisan_api::Pooling::Included,
     };
     let installed = || InstallState::Installed {
         version: "1.0.0".into(),
@@ -244,6 +246,7 @@ fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,
         vsync: true,
+        artwork: editor_core::DisplayedArtwork::None,
         system: SystemAccess {
             text_scale: 2.25,
             ..SystemAccess::default()
@@ -300,6 +303,8 @@ fn every_setting_engine() -> artisan_api::EngineStatus {
         versions: Vec::new().into(),
         partial_models: false,
         partial_commands: false,
+        accounts: Vec::new(),
+        primary_pooling: artisan_api::Pooling::Included,
     }
 }
 

@@ -61,6 +61,12 @@ pub enum NetworkError {
         #[source]
         source: tokio::task::JoinError,
     },
+    #[error("{action}: sign the request as this machine")]
+    Proof {
+        action: &'static str,
+        #[source]
+        source: crate::ProofHeadersError,
+    },
     #[error("{action}: Core refused the call: {code} (request {request_id})")]
     Core {
         action: &'static str,
@@ -85,6 +91,7 @@ impl NetworkError {
             | Self::UnexpectedStatus { .. }
             | Self::Decode { .. }
             | Self::NoSession { .. }
+            | Self::Proof { .. }
             | Self::Stopped { .. } => None,
         }
     }
@@ -592,4 +599,143 @@ impl CoreSessionClient {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimedEnrollment {
     enrollment_id: String,
+}
+
+pub struct MachineCredential {
+    account_id: String,
+    machine_id: String,
+    secret: zeroize::Zeroizing<[u8; 32]>,
+}
+
+impl MachineCredential {
+    #[must_use]
+    pub fn new(account_id: String, machine_id: String, secret: [u8; 32]) -> Self {
+        Self {
+            account_id,
+            machine_id,
+            secret: zeroize::Zeroizing::new(secret),
+        }
+    }
+}
+
+impl std::fmt::Debug for MachineCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MachineCredential")
+            .field("account_id", &self.account_id)
+            .field("machine_id", &self.machine_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReachableMachine {
+    pub id: String,
+    pub label: String,
+    pub key_x: String,
+}
+
+#[derive(Deserialize)]
+struct MachineList {
+    machines: Vec<MachineEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CoreMachineClient {
+    core: CoreSessionClient,
+    credential: std::sync::Arc<MachineCredential>,
+}
+
+impl CoreMachineClient {
+    pub fn new(base_url: &str, credential: MachineCredential) -> Result<Self, NetworkError> {
+        Ok(Self {
+            core: CoreSessionClient::new(base_url)?,
+            credential: std::sync::Arc::new(credential),
+        })
+    }
+
+    #[must_use]
+    pub fn account_id(&self) -> &str {
+        &self.credential.account_id
+    }
+
+    #[must_use]
+    pub fn machine_id(&self) -> &str {
+        &self.credential.machine_id
+    }
+
+    fn signed(
+        &self,
+        request: reqwest::RequestBuilder,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        action: &'static str,
+    ) -> Result<reqwest::RequestBuilder, NetworkError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+            });
+        let headers = crate::machine_proof_headers(
+            &self.credential.machine_id,
+            &self.credential.secret,
+            method,
+            path,
+            body,
+            now,
+        )
+        .map_err(|source| NetworkError::Proof { action, source })?;
+        Ok(request.headers(headers))
+    }
+
+    pub async fn reachable_machines(&self) -> Result<Vec<ReachableMachine>, NetworkError> {
+        let action = "list the account's machines";
+        let path = "/v1/machines";
+        let request = self.signed(
+            self.core.http.get(self.core.url(path)),
+            "GET",
+            path,
+            b"",
+            action,
+        )?;
+        let list: MachineList =
+            CoreSessionClient::read(CoreSessionClient::send(request, action).await?, action)
+                .await?;
+        Ok(list
+            .machines
+            .into_iter()
+            .filter(|machine| machine.revoked_at.is_none())
+            .map(|machine| ReachableMachine {
+                id: machine.id,
+                label: machine.label,
+                key_x: machine.public_key.x,
+            })
+            .collect())
+    }
+
+    pub(crate) async fn dial_ticket(
+        &self,
+        target_machine_id: &str,
+        cnf_x_b64u: &str,
+    ) -> Result<RelayTicket, NetworkError> {
+        let action = "issue a Relay ticket to reach another machine";
+        let path = "/v1/relay/ticket";
+        let body = serde_json::to_vec(&RelayTicketRequest {
+            machine_id: target_machine_id.to_owned(),
+            cnf_pub_x: cnf_x_b64u.to_owned(),
+        })
+        .expect("invariant: a relay ticket request always encodes as JSON");
+        let request = self.signed(
+            self.core
+                .http
+                .post(self.core.url(path))
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.clone()),
+            "POST",
+            path,
+            &body,
+            action,
+        )?;
+        CoreSessionClient::read(CoreSessionClient::send(request, action).await?, action).await
+    }
 }

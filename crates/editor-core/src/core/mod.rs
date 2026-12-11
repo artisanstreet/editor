@@ -26,6 +26,7 @@ pub mod wsl;
 pub use access::EntryGate;
 pub use account::{
     AUTH_ORIGIN, Account, AccountEvent, AccountLink, AccountMachine, AccountPhase, LocalForge,
+    sign_in_destination,
 };
 pub use ae::{Ae, AeError, RunAe};
 pub use client::ForgeClient;
@@ -52,8 +53,8 @@ pub use resident::ResidentBytes;
 pub use screen::{DeepLinkError, DraggedThread, Screen, SettingsPage, SettingsSection};
 pub use services::{DialRelay, RelayDialRequest, RelayRoute, Services};
 pub use settings::{
-    Browser, EditorPreferences, Fonts, SetSettingError, Settings, StoredSettingError, Streaming,
-    ThemePreference,
+    Artwork, Browser, DisplayedArtwork, EditorPreferences, Fonts, SetSettingError, Settings,
+    StoredSettingError, Streaming, ThemePreference,
 };
 pub use settings_writer::{SettingsSave, SettingsShutdown, drain_settings};
 pub use store::{Core, CoreEvent, OpenCoreError, StartupPrefetch};

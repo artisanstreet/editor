@@ -1068,6 +1068,7 @@ async fn the_starting_state_fits_the_editor_with_every_collection_full() {
             input_cutoff: 0,
             started_at: 0,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         })
     }))
     .await
@@ -1750,7 +1751,7 @@ impl forge_engines::Harness for McpScripted {
                     &http,
                     &url,
                     "agent_spawn",
-                    serde_json::json!({ "task": "echo", "prompt": "say hi", "harness": "codex" }),
+                    serde_json::json!({ "host": "here", "task": "echo", "prompt": "say hi", "harness": "codex" }),
                 )
                 .await;
                 let waited = tool(
@@ -1773,7 +1774,7 @@ impl forge_engines::Harness for McpScripted {
                     &reqwest::Client::new(),
                     &url,
                     "agent_spawn",
-                    serde_json::json!({ "task": "echo later", "prompt": "later", "harness": "codex", "background": true }),
+                    serde_json::json!({ "host": "here", "task": "echo later", "prompt": "later", "harness": "codex", "background": true }),
                 )
                 .await
             } else {
@@ -2254,6 +2255,7 @@ fn finished_run(
         seq: 0,
         started_at: 100,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

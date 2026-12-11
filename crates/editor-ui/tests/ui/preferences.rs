@@ -13,6 +13,7 @@ fn preferences(system: SystemAccess) -> Preferences {
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,
         vsync: true,
+        artwork: editor_core::DisplayedArtwork::None,
         system,
     }
 }
@@ -117,7 +118,7 @@ fn label(theme: &ArtisanTheme) -> aqua_ui::element::Element {
 
 fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
     use editor_ui::chrome::account::{Account, Identity, Sheet, menu};
-    use editor_ui::chrome::limits::{EngineLimits, Gauge, Limit};
+    use editor_ui::chrome::limits::{Accounts, EngineLimits, Gauge, Limit};
     let account = Account {
         identity: Identity::of("Ada Lovelace", "ada@example.com", None),
         avatar: None,
@@ -130,6 +131,7 @@ fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
                 used_percent: 40.0,
                 resets_at: None,
                 forecast: None,
+                accounts: Accounts::One,
             }]),
         }],
     };

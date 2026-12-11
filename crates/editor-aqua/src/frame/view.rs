@@ -40,6 +40,10 @@ pub(crate) struct Sidebar {
 }
 
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the frame body places the titlebar, sidebar, overlay, content, seam and artwork the root built"
+)]
 pub(crate) fn body(
     theme: &ArtisanTheme,
     titlebar: Element,
@@ -47,10 +51,12 @@ pub(crate) fn body(
     overlay: Element,
     content: Vec<Element>,
     seam: crate::frame::seam::Seam,
+    artwork: Option<&std::sync::Arc<aqua::images::ImageHandle>>,
     reduced: bool,
 ) -> Element {
     let sheet = Container::column()
         .style(grow())
+        .children(artwork.map(crate::frame::imprint::layer))
         .children(content)
         .build()
         .debug_selector(crate::frame::seam::SHEET);

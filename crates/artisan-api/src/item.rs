@@ -7,6 +7,14 @@ pub struct Sender {
     pub engine: EngineId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<SenderMachine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SenderMachine {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +130,8 @@ pub enum ItemKind {
         engine: Option<EngineId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<ThreadId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<SenderMachine>,
     },
     Question {
         blocking: bool,

@@ -3,7 +3,7 @@ use crate::runtime::{PeerError, RegistryFileError};
 use artisan_api::{EngineId, ItemId, ThreadId};
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum InputError {
+pub enum InputError {
     #[error(transparent)]
     Text(#[from] forge_store::ResolveTextError),
     #[error(transparent)]

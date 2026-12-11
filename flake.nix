@@ -1,5 +1,5 @@
 {
-  description = "Artisan: Forge and ae for Linux and Windows, the native Windows Aqua Editor, releases and development tools";
+  description = "Artisan: Forge and ae for Linux, macOS and Windows, the native Aqua Editor for Windows and macOS, releases and development tools";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     rust-overlay.url = "github:oxalica/rust-overlay";
@@ -20,6 +20,7 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
+        "aarch64-darwin"
       ];
       perSystem = nixpkgs.lib.genAttrs systems (
         system:

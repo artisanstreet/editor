@@ -533,6 +533,7 @@ fn opening_a_thread_adopts_its_done_run_into_the_host_and_tracks_skill_mention_n
         seq: 10,
         started_at: 100,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     });
     let origin = current(&conversation);
     deliver(

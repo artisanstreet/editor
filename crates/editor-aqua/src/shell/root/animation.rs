@@ -5,7 +5,68 @@ use crate::shell::refresh::Cause;
 use aqua::prelude::AquaWindowId;
 use aqua::{AppCtx, UiApp};
 
+const IMPRINT_POLL: std::time::Duration = std::time::Duration::from_millis(16);
+
 impl RootViews {
+    pub(super) fn sync_imprint(
+        &mut self,
+        shell: &Shell,
+        ui: &UiApp,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+    ) {
+        let wanted = match shell.preferences.artwork {
+            editor_core::DisplayedArtwork::None => Some(None),
+            editor_core::DisplayedArtwork::Shown(artwork) => ui
+                .find_debug_selector(crate::frame::seam::SHEET)
+                .and_then(|node| ui.tree().rect(node))
+                .and_then(|sheet| {
+                    crate::frame::imprint::engraving::Canvas::of_panel(
+                        sheet.w,
+                        sheet.h,
+                        self.imprint_scale,
+                    )
+                })
+                .map(|canvas| {
+                    Some(crate::frame::imprint::Wanted {
+                        artwork,
+                        canvas,
+                        mode: shell.preferences.theme,
+                    })
+                }),
+        };
+        let Some(wanted) = wanted else {
+            return;
+        };
+        match self.imprint.want(wanted) {
+            Ok(changed) => self.imprint_dirty |= changed,
+            Err(error) => {
+                tracing::warn!(error = %diagnostics::chain(&error), "could not engrave the displayed artwork");
+            }
+        }
+        self.schedule_imprint(ctx, window);
+    }
+
+    fn poll_imprint(&mut self, shell: &Shell, ctx: &mut AppCtx<'_>, window: AquaWindowId) -> bool {
+        match self.imprint.poll(shell.images()) {
+            Ok(changed) => self.imprint_dirty |= changed,
+            Err(error) => {
+                tracing::warn!(error = %diagnostics::chain(&error), "could not show the displayed artwork");
+            }
+        }
+        self.schedule_imprint(ctx, window);
+        std::mem::take(&mut self.imprint_dirty)
+    }
+
+    fn schedule_imprint(&self, ctx: &mut AppCtx<'_>, window: AquaWindowId) {
+        if self.imprint_dirty {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
+        if self.imprint.rendering() {
+            ctx.request_animation_deadline(window, ctx.now() + IMPRINT_POLL);
+        }
+    }
+
     pub(super) fn tick_work_clock(
         &mut self,
         shell: &Shell,
@@ -98,6 +159,7 @@ impl RootViews {
         );
         let signing =
             (signing_in && shell.entry.sign_in.tick(now)) | std::mem::take(&mut self.sign_in_dirty);
+        let imprinted = self.poll_imprint(shell, ctx, window);
         if signing_in && shell.entry.sign_in.animating() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
@@ -131,6 +193,7 @@ impl RootViews {
             (Cause::CacheExpiry, cache_expired),
             (sidebar, sidebar_moved),
             (Cause::Signing, signing),
+            (Cause::Artwork, imprinted),
         ];
         let mut changed = false;
         for (cause, fired) in causes {

@@ -39,6 +39,121 @@ pub enum Streaming {
     Swift,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Artwork {
+    BridalProcession,
+    Stalheim,
+    DresdenByMoonlight,
+    Shipwreck,
+    SognefjordWinter,
+    Labrofossen,
+    Grindelwald,
+    Nordkapp,
+    Lighthouse,
+    DyingForest,
+    Moonlight,
+    Wanderer,
+    MonkByTheSea,
+    SeaOfIce,
+    NinthWave,
+    Tyssedal,
+    Sorfjorden,
+    GreatWave,
+    Tetons,
+    CathedralRock,
+}
+
+impl Artwork {
+    pub const ALL: [Self; 20] = [
+        Self::BridalProcession,
+        Self::Stalheim,
+        Self::DresdenByMoonlight,
+        Self::Shipwreck,
+        Self::SognefjordWinter,
+        Self::Labrofossen,
+        Self::Grindelwald,
+        Self::Nordkapp,
+        Self::Lighthouse,
+        Self::DyingForest,
+        Self::Moonlight,
+        Self::Wanderer,
+        Self::MonkByTheSea,
+        Self::SeaOfIce,
+        Self::NinthWave,
+        Self::Tyssedal,
+        Self::Sorfjorden,
+        Self::GreatWave,
+        Self::Tetons,
+        Self::CathedralRock,
+    ];
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::BridalProcession => "bridal_procession",
+            Self::Stalheim => "stalheim",
+            Self::DresdenByMoonlight => "dresden_by_moonlight",
+            Self::Shipwreck => "shipwreck",
+            Self::SognefjordWinter => "sognefjord_winter",
+            Self::Labrofossen => "labrofossen",
+            Self::Grindelwald => "grindelwald",
+            Self::Nordkapp => "nordkapp",
+            Self::Lighthouse => "lighthouse",
+            Self::DyingForest => "dying_forest",
+            Self::Moonlight => "moonlight",
+            Self::Wanderer => "wanderer",
+            Self::MonkByTheSea => "monk_by_the_sea",
+            Self::SeaOfIce => "sea_of_ice",
+            Self::NinthWave => "ninth_wave",
+            Self::Tyssedal => "tyssedal",
+            Self::Sorfjorden => "sorfjorden",
+            Self::GreatWave => "great_wave",
+            Self::Tetons => "tetons",
+            Self::CathedralRock => "cathedral_rock",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::BridalProcession => "Brudeferden i Hardanger",
+            Self::Stalheim => "Utsikt fra Stalheim",
+            Self::DresdenByMoonlight => "Dresden by Moonlight",
+            Self::Shipwreck => "Skipbrudd ved den norske kyst",
+            Self::SognefjordWinter => "Vinter ved Sognefjorden",
+            Self::Labrofossen => "Labrofossen",
+            Self::Grindelwald => "Grindelwaldbreen",
+            Self::Nordkapp => "Nordkapp",
+            Self::Lighthouse => "Fyr på den norske kyst",
+            Self::DyingForest => "Utdøende urskog",
+            Self::Moonlight => "Måneskinn",
+            Self::Wanderer => "Wanderer above the Sea of Fog",
+            Self::MonkByTheSea => "Monk by the Sea",
+            Self::SeaOfIce => "The Sea of Ice",
+            Self::NinthWave => "The Ninth Wave",
+            Self::Tyssedal => "Tyssedal",
+            Self::Sorfjorden => "Sørfjorden",
+            Self::GreatWave => "The Great Wave, Sète",
+            Self::Tetons => "The Tetons and the Snake River",
+            Self::CathedralRock => "Cathedral Rock",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplayedArtwork {
+    #[default]
+    None,
+    Shown(Artwork),
+}
+
+impl DisplayedArtwork {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Shown(artwork) => artwork.key(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Browser {
     SystemDefault,
@@ -81,6 +196,7 @@ pub struct EditorPreferences {
     pub zoom_percent: u32,
     pub fonts: Fonts,
     pub streaming: Streaming,
+    pub displayed_artwork: DisplayedArtwork,
     pub browser: Browser,
 }
 
@@ -154,6 +270,13 @@ impl EditorPreferences {
                 "smooth" => Streaming::Smooth,
                 "swift" => Streaming::Swift,
                 _ => accepted("streaming_mode"),
+            },
+            displayed_artwork: match text("displayed_artwork").as_str() {
+                "none" => DisplayedArtwork::None,
+                key => Artwork::ALL
+                    .into_iter()
+                    .find(|artwork| artwork.key() == key)
+                    .map_or_else(|| accepted("displayed_artwork"), DisplayedArtwork::Shown),
             },
             browser: match text("browser").trim() {
                 "" => Browser::SystemDefault,

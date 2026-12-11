@@ -135,6 +135,9 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/inspector", get(inspector))
         .route("/threads/{id}/resource", get(resource))
         .route("/threads/{id}/messages", post(send_message))
+        .route("/threads/{id}/peer-messages", post(send_from_peer))
+        .route("/threads/{id}/read", post(read_for_peer))
+        .route("/threads/{id}/agent-watch", post(watch_for_peer))
         .route("/threads/{id}/cancel", post(cancel))
         .route("/threads/{id}/continue", post(continue_turn))
         .route("/threads/{id}/goal/clear", post(clear_goal))
@@ -543,6 +546,54 @@ fn submit_code(error: &forge_engines::SubmitCodeError) -> artisan_api::Failure {
     }
 }
 
+fn unknown_account(error: &forge_engines::UnknownAccount) -> artisan_api::Failure {
+    artisan_api::Failure::Engine(artisan_api::EngineFailure::UnknownAccount {
+        engine: error.engine,
+        account: error.account.clone(),
+    })
+}
+
+fn add_account_failure(error: &forge_engines::AddAccountError) -> artisan_api::Failure {
+    use forge_engines::AddAccountError as Add;
+    match error {
+        Add::Unpooled { engine } => {
+            artisan_api::Failure::Engine(artisan_api::EngineFailure::AccountsUnpooled {
+                engine: *engine,
+            })
+        }
+        Add::NotInstalled(missing) => engines_failure(missing.engine, EngineKind::NotInstalled),
+        Add::Create(cause) => {
+            artisan_api::Failure::Engine(artisan_api::EngineFailure::AccountSetup {
+                engine: cause.engine(),
+                detail: diagnostics::chain(cause),
+            })
+        }
+    }
+}
+
+fn pooled_login_code_failure(error: &forge_engines::PooledLoginCodeError) -> artisan_api::Failure {
+    use forge_engines::PooledLoginCodeError as Code;
+    match error {
+        Code::Unknown(unknown) => unknown_account(unknown),
+        Code::Submit { source, .. } => submit_code(source),
+    }
+}
+
+fn set_pooling_failure(error: &forge_engines::SetPoolingError) -> artisan_api::Failure {
+    match error {
+        forge_engines::SetPoolingError::Unknown(unknown) => unknown_account(unknown),
+        forge_engines::SetPoolingError::Mark(_) => artisan_api::Failure::Internal,
+    }
+}
+
+fn remove_account_failure(error: &forge_engines::RemoveAccountError) -> artisan_api::Failure {
+    use forge_engines::RemoveAccountError as Remove;
+    match error {
+        Remove::Unknown(unknown) => unknown_account(unknown),
+        Remove::Retire(_) => artisan_api::Failure::Internal,
+    }
+}
+
 fn list_versions(error: &forge_engines::ListVersionsError) -> artisan_api::Failure {
     use forge_engines::ListVersionsError as List;
     match error {
@@ -647,6 +698,9 @@ route_errors! {
     McpSignInStart(forge_runs::McpSignInStartError) => forge_runs::McpSignInStartError::wire,
     McpSignInFinish(forge_runs::McpSignInFinishError) => forge_runs::McpSignInFinishError::wire,
     Send(forge_runs::SendError) => forge_runs::SendError::wire,
+    SendFromPeer(forge_runs::SendFromPeerError) => forge_runs::SendFromPeerError::wire,
+    ReadForPeer(forge_mcp::CallToolError) => internal,
+    WatchForPeer(forge_runs::WatchThreadError) => forge_runs::WatchThreadError::wire,
     Answer(forge_runs::AnswerError) => forge_runs::AnswerError::wire,
     Continue(forge_runs::ContinueError) => forge_runs::ContinueError::wire,
     Update(forge_runs::UpdateError) => forge_runs::UpdateError::wire,
@@ -656,6 +710,11 @@ route_errors! {
     ValidateVersion(VersionError) => |error| validate_version(&error.source, error.engine),
     NotInstalled(forge_engines::NotInstalled) => |error| engines_failure(error.engine, EngineKind::NotInstalled),
     SubmitCode(forge_engines::SubmitCodeError) => submit_code,
+    AddAccount(forge_engines::AddAccountError) => add_account_failure,
+    PooledLoginCode(forge_engines::PooledLoginCodeError) => pooled_login_code_failure,
+    UnknownAccount(forge_engines::UnknownAccount) => unknown_account,
+    RemoveAccount(forge_engines::RemoveAccountError) => remove_account_failure,
+    SetPooling(forge_engines::SetPoolingError) => set_pooling_failure,
     ListVersions(forge_engines::ListVersionsError) => list_versions,
     PairBrowser(forge_browser::PairCodeError) => internal,
     RemoveBrowser(forge_browser::RemoveBrowserError) => remove_browser_failure,
@@ -1334,6 +1393,36 @@ async fn send_message(
     Ok(Json(app.hub.send_message(&ThreadId(id), message).await?))
 }
 
+async fn send_from_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+    Json(message): Json<artisan_api::PeerMessage>,
+) -> Result<Json<Item>> {
+    Ok(Json(app.hub.send_from_peer(&ThreadId(id), message).await?))
+}
+
+async fn read_for_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+    Json(arguments): Json<serde_json::Value>,
+) -> Result<Json<artisan_api::PeerRead>> {
+    let thread = ThreadId(id);
+    if app.hub.store().thread(&thread).await?.is_none() {
+        return Err(Missing::Thread(thread).into());
+    }
+    Ok(Json(artisan_api::PeerRead {
+        text: forge_mcp::read_for_peer(&app.hub, &thread, arguments).await?,
+    }))
+}
+
+async fn watch_for_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+    Json(watch): Json<artisan_api::PeerWatch>,
+) -> Result<Json<artisan_api::PeerAgent>> {
+    Ok(Json(app.hub.watch_thread(&ThreadId(id), watch).await?))
+}
+
 async fn cancel(AppState(app): AppState<App>, Path(id): Path<String>) -> Result<StatusCode> {
     app.hub.cancel(&ThreadId(id)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -1591,7 +1680,12 @@ async fn engine_action(
                         | Command::CancelLogin { .. }
                         | Command::Logout { .. }
                         | Command::Refresh { .. }
-                        | Command::Versions { .. } => {
+                        | Command::Versions { .. }
+                        | Command::AddAccount { .. }
+                        | Command::AccountLoginCode { .. }
+                        | Command::CancelAccountLogin { .. }
+                        | Command::RemoveAccount { .. }
+                        | Command::SetPooling { .. } => {
                             unreachable!("only installation commands spawn a worker")
                         }
                     } } => result,
@@ -1629,6 +1723,15 @@ async fn engine_action(
         Command::LoginCode { code } => engines.submit_login_code(engine, &code).await?,
         Command::CancelLogin {} => engines.cancel_login(engine),
         Command::Logout {} => engines.logout(engine)?,
+        Command::AddAccount {} => {
+            engines.add_account(engine)?;
+        }
+        Command::AccountLoginCode { account, code } => {
+            engines.pooled_login_code(engine, &account, &code).await?;
+        }
+        Command::CancelAccountLogin { account } => engines.cancel_pooled_login(engine, &account)?,
+        Command::RemoveAccount { account } => engines.remove_account(engine, &account)?,
+        Command::SetPooling { seat, pooling } => engines.set_pooling(engine, &seat, pooling)?,
         Command::Refresh {} => engines.refresh(engine).await,
         Command::Versions {} => {
             engines.list_versions(engine).await?;

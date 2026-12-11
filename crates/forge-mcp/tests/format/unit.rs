@@ -13,6 +13,7 @@ fn opencode_agent_reports_variant_even_with_legacy_effort() {
         result: None,
         error: None,
         warnings: Vec::new(),
+        machine: None,
     };
     let output = super::agent(&info);
     assert!(output.contains("opencode-go/muse, xhigh"));

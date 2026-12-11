@@ -1,8 +1,8 @@
 use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE, voice_glyph};
 use super::{
     CardParts, ComposerAction, ComposerFailure, ComposerOwner, MODEL_LIST_HEIGHT, ModelMenuFrame,
-    PROMPT_NAME, TUNING_AXES, composer_card, draft_error, goal_label, model_menu, model_trigger,
-    primary, project_tab,
+    PROMPT_NAME, TUNING_AXES, composer_card, draft_error, goal_label, host_tab, model_menu,
+    model_trigger, primary, project_tab,
 };
 use aqua_core::{BackgroundPaint, Role};
 use aqua_ui::{
@@ -83,7 +83,7 @@ fn composer_shell(
     theme: &ArtisanTheme,
     geometry: Rc<RefCell<GeometryCache>>,
     model: Element,
-    project: Option<Element>,
+    places: Vec<Element>,
     body: Element,
     strip: Option<TabCardStrip>,
     outer_fill: Option<Oklch>,
@@ -100,7 +100,7 @@ fn composer_shell(
         .child(body)
         .child(Carve::of(theme).outline().layer(FACE_RADIUS))
         .build();
-    tabbed_card(model, project, text_card, strip).build_with_fill(
+    tabbed_card(model, places, text_card, strip).build_with_fill(
         *theme,
         geometry,
         outer_fill,
@@ -110,7 +110,7 @@ fn composer_shell(
 
 fn tabbed_card(
     model: Element,
-    project: Option<Element>,
+    places: Vec<Element>,
     body: Element,
     strip: Option<TabCardStrip>,
 ) -> TabCard {
@@ -119,7 +119,7 @@ fn tabbed_card(
         .spaced(Space::S16)
         .style(Style::new().align(AlignItems::CENTER))
         .child(model)
-        .children(project)
+        .children(places)
         .build();
     TabCard {
         id: "composer-tab-card".into(),
@@ -246,6 +246,7 @@ impl ComposerOwner {
         &self,
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
+        hosts: &[crate::composer::hosts::HostChoice],
         placeholder: &str,
         questionnaires: Option<Element>,
         attachments: Option<Element>,
@@ -268,7 +269,7 @@ impl ComposerOwner {
             }
         };
         self.editor.set_suggestion(suggestion);
-        let (model, project, strip) = {
+        let (model, places, strip) = {
             let mut controller = self.controller.borrow_mut();
             let project = match &controller.target {
                 super::super::controller::ComposerTarget::NewThread { .. } => {
@@ -276,6 +277,7 @@ impl ComposerOwner {
                 }
                 super::super::controller::ComposerTarget::Thread { .. } => None,
             };
+            let machine = host_tab(theme, &controller, hosts, Rc::clone(&self.dispatch));
             let model = self.model(theme, &controller, host);
             let strip = if let Some(frame) = controller.strip.motion.frame(now, self.reduced_motion)
             {
@@ -299,7 +301,7 @@ impl ComposerOwner {
                 self.strip_moving.set(false);
                 None
             };
-            (model, project, strip)
+            (model, project.into_iter().chain(machine).collect(), strip)
         };
         let card = self.card(
             theme,
@@ -315,7 +317,7 @@ impl ComposerOwner {
             theme,
             Rc::clone(&self.tab_geometry),
             model,
-            project,
+            places,
             card,
             strip,
             Some(Surfaces::of(theme).bg),

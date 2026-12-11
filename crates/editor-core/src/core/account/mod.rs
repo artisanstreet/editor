@@ -23,6 +23,27 @@ const CORE_URL_OVERRIDE: &str = "AST_CORE_BASE_URL";
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(10);
 pub const AUTH_ORIGIN: &str = "https://artisan.st/auth";
 
+#[must_use]
+pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {
+    let mut back = page.clone();
+    let kept: Vec<(String, String)> = page
+        .query_pairs()
+        .filter(|(key, _)| key != "oauth")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    back.set_fragment(None);
+    back.set_query(None);
+    if !kept.is_empty() {
+        back.query_pairs_mut().extend_pairs(kept);
+    }
+    let mut destination = url::Url::parse(auth_origin)
+        .expect("invariant: the Editor's sign-in origin is a valid URL");
+    destination
+        .query_pairs_mut()
+        .append_pair("return_to", back.as_str());
+    destination.into()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccountLink {
     Dashboard,
@@ -708,13 +729,10 @@ impl Account {
         if let Some(origin) = loopback_origin() {
             return Some(format!("{origin}/oauth/start/{provider}"));
         }
-        let path = location_part("pathname", web_sys::Location::pathname)?;
-        let mut destination = url::Url::parse(auth_origin)
-            .expect("invariant: the Editor's sign-in origin is a valid URL");
-        destination
-            .query_pairs_mut()
-            .append_pair("return_to", &path);
-        Some(destination.into())
+        let page = location_part("href", web_sys::Location::href)?;
+        let page =
+            url::Url::parse(&page).expect("invariant: the browser's page address is a valid URL");
+        Some(sign_in_destination(auth_origin, &page))
     }
 
     pub fn finish_sign_in(&mut self, factor: Option<SecondFactor>) {

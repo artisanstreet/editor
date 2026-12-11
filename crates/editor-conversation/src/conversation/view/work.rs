@@ -180,7 +180,13 @@ pub(crate) fn agent(
     truncate: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
     dispatch: Dispatch,
 ) -> Option<Element> {
-    let ItemKind::Agent { description, .. } = &item.kind else {
+    let ItemKind::Agent {
+        description,
+        thread,
+        machine,
+        ..
+    } = &item.kind
+    else {
         return None;
     };
     let task = match description {
@@ -188,7 +194,7 @@ pub(crate) fn agent(
         TextContent::Stored(_) => "Stored task. Open the agent to read it.".to_owned(),
     };
     let id = item.id.clone();
-    let content = Container::row()
+    let mut content = Container::row()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(
@@ -205,14 +211,28 @@ pub(crate) fn agent(
         .child(truncate(
             task,
             theme.colors.text_muted.to_reference_text_color(),
-        ))
-        .build();
+        ));
+    let open = match machine.as_ref().zip(thread.as_ref()) {
+        Some((machine, thread)) => {
+            content = content.child(label(
+                format!("on {}", machine.label),
+                theme,
+                theme.colors.text_muted.to_reference_text_color(),
+                false,
+            ));
+            Action::OpenThread {
+                host: editor_core::HostId(machine.id.clone()),
+                thread: thread.clone(),
+            }
+        }
+        None => Action::OpenAgent(id.clone()),
+    };
     Some(activator(
         theme,
         format!("work-agent-{id}"),
         "Open agent",
-        content,
-        move || dispatch(Action::OpenAgent(id.clone())),
+        content.build(),
+        move || dispatch(open.clone()),
     ))
 }
 

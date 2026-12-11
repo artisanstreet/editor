@@ -368,15 +368,25 @@ fn limit_row(
             let limit = limit.clone();
             move || {
                 let now = chrono::Utc::now().timestamp_millis();
-                let outlook = crate::ui::chrome::limits::outlook(&limit, now);
+                let phrases = match &limit.accounts {
+                    crate::ui::chrome::limits::Accounts::One => {
+                        crate::ui::chrome::limits::explanation(
+                            &limit,
+                            crate::ui::chrome::limits::outlook(&limit, now),
+                            crate::ui::local_time::occasion,
+                        )
+                    }
+                    crate::ui::chrome::limits::Accounts::Pooled(pool) => {
+                        crate::ui::chrome::limits::pool_explanation(
+                            pool,
+                            crate::ui::local_time::occasion,
+                        )
+                    }
+                };
                 crate::ui::hint_card::hint_card(
                     &theme,
                     &crate::ui::chrome::limits::title(engine, &limit),
-                    &crate::ui::chrome::limits::explanation(
-                        &limit,
-                        outlook,
-                        crate::ui::local_time::occasion,
-                    ),
+                    &phrases,
                 )
             }
         })

@@ -2,7 +2,7 @@ use super::super::relay_tests::{
     ADMITTED_CLIENT, FORGE_SECRET, PeerCheck, b64u, public_key, stub_core,
 };
 use super::super::tests::{ACCOUNT, MACHINE, test_app};
-use artisan_account::relay_client::RelayClient;
+use artisan_account::relay_client::{RelayClient, TicketIssuer};
 use artisan_account::{CoreSessionClient, MachineAccount, MachineKeypair, RelayHop, SessionToken};
 
 const OTHER_MACHINE: &str = "mch_22222222222222222222222222";
@@ -47,8 +47,10 @@ async fn connect(forge: &LocalForge, machine: &str) -> Result<RelayClient, Strin
         "rtk_unchecked_locally",
         &ADMITTED_CLIENT,
         &b64u(&public_key(&FORGE_SECRET)),
-        CoreSessionClient::new(forge.core.url()).unwrap(),
-        SessionToken::new("session".into()),
+        TicketIssuer::Person {
+            core: CoreSessionClient::new(forge.core.url()).unwrap(),
+            session: SessionToken::new("session".into()),
+        },
     ))
     .await
     .map_err(|error| diagnostics::chain(&error))

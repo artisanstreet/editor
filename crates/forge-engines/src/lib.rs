@@ -21,6 +21,7 @@ mod mentions;
 mod native;
 pub mod opencode;
 mod plan;
+pub mod pool;
 pub mod process;
 mod provider;
 mod question;
@@ -56,8 +57,11 @@ pub use harness::{
     LiveKind, Lodging, Outcome, ReasoningControl, Residency, ResidentNews, Retry, RunIo,
     SetTitleError, SideQueryError, SideReply, SideUsage, Turn, UserInput,
 };
+pub use manager::{
+    AddAccountError, InstallError, ListVersionsError, NoBuild, NotInstalled, PooledLoginCodeError,
+    RemoveAccountError, SetPoolingError, UnknownAccount, ValidateVersionError,
+};
 pub use manager::{BinaryLease, EngineChange, Engines};
-pub use manager::{InstallError, ListVersionsError, NoBuild, NotInstalled, ValidateVersionError};
 pub use marketplace::{
     FetchSkillError, SKILLS_SH_URL, SearchSkillsError, fetch_skill, search_skills,
 };

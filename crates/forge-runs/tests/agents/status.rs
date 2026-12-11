@@ -33,6 +33,7 @@ async fn described_agent(
                     label: None,
                     engine: Some(EngineId::Claude),
                     thread: Some(child.clone()),
+                    machine: None,
                 },
             },
             CreateThread {
@@ -74,6 +75,7 @@ async fn an_agent_whose_run_failed_before_taking_its_prompt_reports_failed() {
             seq: 0,
             started_at: artisan_api::now(),
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         })
         .await
         .unwrap();

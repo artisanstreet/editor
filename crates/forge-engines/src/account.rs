@@ -1,4 +1,4 @@
-use artisan_api::{EngineId, SignInState};
+use artisan_api::{EngineId, Plan, PlanReading, SignInState};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -92,9 +92,10 @@ async fn check(engine: EngineId, binary: &Path, home: &Path) -> SignInState {
     };
     match run_short(engine, binary, home, args, CHECK_TIMEOUT).await {
         Ok((success, stdout, stderr)) => {
-            let tier = (engine == EngineId::Claude)
-                .then(|| claude_tier(home))
-                .flatten();
+            let tier = match engine {
+                EngineId::Claude => claude_tier(home).await,
+                EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => None,
+            };
             let state = parse_status(engine, success, &stdout, &stderr, tier.as_deref());
             if engine == EngineId::Codex
                 && matches!(state, SignInState::SignedIn { account: None, .. })
@@ -155,7 +156,7 @@ enum CodexClaimsError {
 
 struct Identity {
     email: String,
-    plan: Option<String>,
+    plan: Option<PlanReading>,
 }
 
 fn identity(id_token: &str) -> Result<Identity, CodexClaimsError> {
@@ -174,8 +175,7 @@ fn identity(id_token: &str) -> Result<Identity, CodexClaimsError> {
         .ok_or(CodexClaimsError::NoEmail)?;
     let plan = claims["https://api.openai.com/auth"]["chatgpt_plan_type"]
         .as_str()
-        .and_then(crate::plan::chatgpt)
-        .map(str::to_owned);
+        .map(crate::plan::chatgpt);
     Ok(Identity { email, plan })
 }
 
@@ -230,24 +230,110 @@ enum ClaudeTierError {
         #[source]
         source: serde_json::Error,
     },
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only macOS keeps Claude's login in the Keychain")
+    )]
+    #[error("read the Keychain item {service}")]
+    Keychain {
+        service: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only macOS keeps Claude's login in the Keychain")
+    )]
+    #[error("the Keychain refused the item {service} with {status}")]
+    KeychainRefused {
+        service: String,
+        status: std::process::ExitStatus,
+    },
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only macOS keeps Claude's login in the Keychain")
+    )]
+    #[error("parse the Keychain item {service}")]
+    KeychainParse {
+        service: String,
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
-fn read_claude_tier(home: &Path) -> Result<Option<String>, ClaudeTierError> {
+fn rate_limit_tier(credentials: &serde_json::Value) -> Option<String> {
+    credentials["claudeAiOauth"]["rateLimitTier"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only macOS keeps Claude's login in the Keychain")
+)]
+fn keychain_service(config_dir: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(config_dir.as_bytes());
+    format!("Claude Code-credentials-{}", hex::encode(&digest[..4]))
+}
+
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
+
+#[cfg(target_os = "macos")]
+async fn keychain_tier(home: &Path) -> Result<Option<String>, ClaudeTierError> {
+    let service = keychain_service(&home.join(".claude").display().to_string());
+    let user = std::env::var("USER").unwrap_or_else(|_| "claude-code-user".to_owned());
+    let output = Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-a", &user, "-w", "-s", &service])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|source| ClaudeTierError::Keychain {
+            service: service.clone(),
+            source,
+        })?;
+    match output.status.code() {
+        Some(0) => {}
+        Some(KEYCHAIN_ITEM_NOT_FOUND) => return Ok(None),
+        Some(_) | None => {
+            return Err(ClaudeTierError::KeychainRefused {
+                service,
+                status: output.status,
+            });
+        }
+    }
+    let credentials: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|source| ClaudeTierError::KeychainParse { service, source })?;
+    Ok(rate_limit_tier(&credentials))
+}
+
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::unused_async,
+    reason = "matches the macOS reader, which waits on the Keychain"
+)]
+async fn keychain_tier(_home: &Path) -> Result<Option<String>, ClaudeTierError> {
+    Ok(None)
+}
+
+async fn read_claude_tier(home: &Path) -> Result<Option<String>, ClaudeTierError> {
     let path = home.join(".claude").join(".credentials.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            return keychain_tier(home).await;
+        }
         Err(source) => return Err(ClaudeTierError::Read { path, source }),
     };
     let credentials: serde_json::Value =
         serde_json::from_str(&text).map_err(|source| ClaudeTierError::Parse { path, source })?;
-    Ok(credentials["claudeAiOauth"]["rateLimitTier"]
-        .as_str()
-        .map(str::to_owned))
+    Ok(rate_limit_tier(&credentials))
 }
 
-fn claude_tier(home: &Path) -> Option<String> {
-    read_claude_tier(home).unwrap_or_else(|error| {
+async fn claude_tier(home: &Path) -> Option<String> {
+    read_claude_tier(home).await.unwrap_or_else(|error| {
         tracing::warn!(
             home = %home.display(),
             error = %diagnostics::chain(&error),
@@ -277,8 +363,7 @@ fn parse_status(
                 let account = json["email"].as_str().map(str::to_owned);
                 let plan = json["subscriptionType"]
                     .as_str()
-                    .and_then(|kind| crate::plan::claude(kind, claude_tier))
-                    .map(str::to_owned);
+                    .map(|kind| crate::plan::claude(kind, claude_tier));
                 SignInState::SignedIn { account, plan }
             } else {
                 SignInState::SignedOut
@@ -473,7 +558,7 @@ fn provider_sign_in(credentials: &[Credential], integrations: &[Integration]) ->
         .all(|credential| credential.login == Login::Key);
     SignInState::SignedIn {
         account: Some(names.join(", ")),
-        plan: keys_only.then(|| "API Key".to_owned()),
+        plan: keys_only.then_some(PlanReading::Known { plan: Plan::ApiKey }),
     }
 }
 
@@ -692,7 +777,7 @@ enum State {
     SignedOut {},
     SignedIn {
         account: Option<String>,
-        plan: Option<String>,
+        plan: Option<PlanReading>,
     },
     Failed {
         message: String,

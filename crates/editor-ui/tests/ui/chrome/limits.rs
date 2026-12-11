@@ -1,5 +1,5 @@
 use artisan_api::{EngineId, SpendLine, UsageCadence, UsageLimits, UsageSpend, UsageWindow};
-use editor_ui::chrome::limits::{Gauge, resolve, spend_explanation};
+use editor_ui::chrome::limits::{Gauge, Refill, pool, resolve, spend_explanation};
 use editor_ui::hint_card::Phrase;
 
 fn line(label: &str, cost_usd: f64) -> SpendLine {
@@ -139,4 +139,138 @@ fn claude_keeps_one_row_per_model_limit() {
             .collect::<Vec<_>>(),
         ["Session", "Fable"]
     );
+}
+
+fn signed_in(plan: artisan_api::PlanReading) -> artisan_api::SignInState {
+    artisan_api::SignInState::SignedIn {
+        account: None,
+        plan: Some(plan),
+    }
+}
+
+fn plan(plan: artisan_api::Plan) -> artisan_api::SignInState {
+    signed_in(artisan_api::PlanReading::Known { plan })
+}
+
+fn weekly(used_percent: f64, resets_at: i64) -> UsageLimits {
+    UsageLimits {
+        windows: vec![
+            UsageWindow {
+                label: "Session".into(),
+                cadence: UsageCadence::Session,
+                scope: None,
+                used_percent: 99.0,
+                resets_at: None,
+                forecast: None,
+            },
+            UsageWindow {
+                label: "Week".into(),
+                cadence: UsageCadence::Week,
+                scope: None,
+                used_percent,
+                resets_at: Some(resets_at),
+                forecast: None,
+            },
+        ],
+        spend: None,
+        read_at: 0,
+    }
+}
+
+#[test]
+fn a_pro_beside_an_ultra_weighs_a_twentieth_of_it_in_the_pooled_week() {
+    use artisan_api::Plan::{ClaudePro, ClaudeUltra};
+    let (ultra, pro) = (plan(ClaudeUltra), plan(ClaudePro));
+    let (ultra_week, pro_week) = (weekly(30.0, 7_000), weekly(80.0, 2_000));
+    let mixed = pool([(&ultra, Some(&ultra_week)), (&pro, Some(&pro_week))]).unwrap();
+    assert_eq!((mixed.counted, mixed.total_credits), (2, 420));
+    assert!((mixed.used_credits - 136.0).abs() < 1e-9);
+    assert!((mixed.used_percent() - 13_600.0 / 420.0).abs() < 1e-9);
+    assert_eq!(
+        mixed
+            .refills
+            .iter()
+            .map(|refill| refill.at)
+            .collect::<Vec<_>>(),
+        [2_000, 7_000],
+        "the soonest reset comes first"
+    );
+    let Refill { percent, .. } = mixed.refills[0];
+    assert!((percent - 1_600.0 / 420.0).abs() < 1e-9);
+
+    let twin = plan(ClaudeUltra);
+    let twins = pool([(&ultra, Some(&ultra_week)), (&twin, Some(&pro_week))]).unwrap();
+    assert_eq!(twins.total_credits, 800);
+    assert!((twins.used_percent() - 55.0).abs() < 1e-9);
+}
+
+#[test]
+fn an_account_without_a_weighted_plan_is_never_counted_in_the_pool() {
+    use artisan_api::Plan::{ClaudePro, ClaudeTeam, ClaudeUltra};
+    let (ultra, pro) = (plan(ClaudeUltra), plan(ClaudePro));
+    let tierless = signed_in(artisan_api::PlanReading::Unrecognised {
+        raw: "max/no tier".into(),
+    });
+    let team = plan(ClaudeTeam);
+    let week = weekly(50.0, 1_000);
+    let pooled = pool([
+        (&ultra, Some(&week)),
+        (&pro, Some(&week)),
+        (&tierless, Some(&week)),
+        (&team, Some(&week)),
+    ])
+    .unwrap();
+    assert_eq!(
+        (pooled.counted, pooled.uncounted, pooled.total_credits),
+        (2, 2, 420)
+    );
+    assert!(
+        pool([(&ultra, Some(&week)), (&tierless, Some(&week))]).is_none(),
+        "one weighed account and one unknown never form a pool"
+    );
+    assert!(pool([(&ultra, Some(&week))]).is_none());
+}
+
+#[test]
+fn an_account_switched_out_of_the_pool_leaves_the_accumulated_bar() {
+    use artisan_api::Plan::{ClaudeMax, ClaudePro, ClaudeUltra};
+    use artisan_api::{AccountId, AccountStatus, EngineId, EngineStatus, InstallState, Pooling};
+    use editor_ui::chrome::limits::{Accounts, account_view};
+    let pooled = |id: &str, sign_in, used| AccountStatus {
+        id: AccountId::new(id.to_owned()),
+        sign_in,
+        usage: Some(weekly(used, 5_000)),
+        pooling: Pooling::Included,
+    };
+    let mut status = EngineStatus {
+        discovery: artisan_api::DiscoveryState::default(),
+        engine: EngineId::Claude,
+        install: InstallState::Absent,
+        sign_in: plan(ClaudeUltra),
+        models: std::sync::Arc::from([]),
+        default_model: None,
+        commands: std::sync::Arc::from([]),
+        usage: Some(weekly(30.0, 7_000)),
+        integrity: None,
+        versions: std::sync::Arc::from([]),
+        partial_models: false,
+        partial_commands: false,
+        accounts: vec![
+            pooled("pro", plan(ClaudePro), 80.0),
+            pooled("max", plan(ClaudeMax), 50.0),
+        ],
+        primary_pooling: Pooling::Included,
+    };
+    let counted = |status: &EngineStatus| match &account_view([status])[0].gauge {
+        Gauge::Meters(meters) => match &meters[0].accounts {
+            Accounts::Pooled(pool) => Some((pool.counted, pool.uncounted, pool.total_credits)),
+            Accounts::One => None,
+        },
+        Gauge::Spend { .. } => panic!("Claude has limits"),
+    };
+    assert_eq!(counted(&status), Some((3, 0, 520)));
+    status.accounts[1].pooling = Pooling::Excluded;
+    assert_eq!(counted(&status), Some((2, 0, 420)));
+    status.primary_pooling = Pooling::Excluded;
+    assert_eq!(counted(&status), None, "one account left is no pool");
 }

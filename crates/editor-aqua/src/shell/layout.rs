@@ -23,6 +23,11 @@ pub(crate) fn launch_size(visible: Option<Size>) -> Size {
 }
 
 const SETTINGS_MARGIN: f32 = 20.0;
+const SETTINGS_BLOCK_MARGIN: f32 = if cfg!(target_arch = "wasm32") {
+    SETTINGS_MARGIN
+} else {
+    TITLEBAR_HEIGHT + SETTINGS_MARGIN / 2.0
+};
 const SETTINGS_RAIL_WIDTH: f32 = 276.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,7 +42,7 @@ pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
             .mul_add(-SETTINGS_MARGIN, window.width)
             .clamp(1.0, 1320.0),
         height: 2.0f32
-            .mul_add(-SETTINGS_MARGIN, window.height)
+            .mul_add(-SETTINGS_BLOCK_MARGIN, window.height)
             .clamp(1.0, 880.0),
     };
     SettingsLayout {
@@ -61,6 +66,17 @@ const CONTROLS_WIDTH: f32 = if cfg!(target_os = "macos") {
 };
 pub(crate) const CONTROL_INSET_X: f32 = (CONTROL_WIDTH - CONTROL_GLYPH) / 2.0;
 pub(crate) const CONTROL_INK_INSET: f32 = CONTROL_GLYPH * 5.0 / 24.0;
+
+pub(crate) fn caption_controls(theme: &crate::ui::theme::ArtisanTheme) -> aqua_core::Size {
+    if cfg!(any(target_arch = "wasm32", target_os = "macos")) {
+        aqua_core::Size { w: 0.0, h: 0.0 }
+    } else {
+        aqua_core::Size {
+            w: CONTROL_WIDTH * 3.0,
+            h: crate::frame::strip::bar_height(theme),
+        }
+    }
+}
 
 pub(crate) fn meter_right(inspector: Option<f32>) -> f32 {
     inspector.unwrap_or(0.0).max(CONTROLS_WIDTH) + crate::ui::kit::Space::S12.px()

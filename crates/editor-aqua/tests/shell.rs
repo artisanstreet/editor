@@ -46,6 +46,8 @@ mod root;
 mod scale;
 #[path = "shell/scroll_edge.rs"]
 mod scroll_edge;
+#[path = "shell/settings_frame.rs"]
+mod settings_frame;
 #[path = "shell/settings_scroll.rs"]
 mod settings_scroll;
 #[path = "shell/stopwatch.rs"]

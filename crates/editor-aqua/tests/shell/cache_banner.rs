@@ -28,6 +28,7 @@ fn run(
         seq: 1,
         started_at: 1_000_000,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

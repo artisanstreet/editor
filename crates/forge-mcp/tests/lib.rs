@@ -22,7 +22,7 @@ async fn an_address_issued_to_a_removed_thread_reaches_no_tool() {
         Engines::new(directory.path()),
         directory.path().to_path_buf(),
     );
-    let mcp = ArtisanMcp::new(hub.clone());
+    let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
     let reply = server::handle(
         &mcp,
         &forge_runs::GatewayCaller { thread: ThreadId::new(), ended: tokio_util::sync::CancellationToken::new(), acting: forge_runs::Acting::Run { stopped: tokio_util::sync::CancellationToken::new() } },

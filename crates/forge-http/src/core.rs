@@ -1,7 +1,4 @@
-use artisan_account::{
-    body_hash_hex, canonical_request, enrollment_confirm_body, enrollment_request_body,
-    sign_enrollment_proof, sign_proof,
-};
+use artisan_account::{enrollment_confirm_body, enrollment_request_body, sign_enrollment_proof};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,17 +27,7 @@ pub(crate) fn now_sec() -> i64 {
 #[error("build the Core HTTP client")]
 pub struct BuildCoreClientError(#[source] reqwest::Error);
 
-#[derive(Debug, thiserror::Error)]
-pub enum ProofHeadersError {
-    #[error("draw the nonce of a machine proof")]
-    Nonce(#[source] getrandom::Error),
-    #[error("put the machine proof's {header} header on a request")]
-    Header {
-        header: &'static str,
-        #[source]
-        source: reqwest::header::InvalidHeaderValue,
-    },
-}
+pub use artisan_account::ProofHeadersError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreCallError {
@@ -83,21 +70,6 @@ pub enum CoreCallError {
     },
 }
 
-fn nonce_b64u() -> Result<String, ProofHeadersError> {
-    let mut raw = [0_u8; 16];
-    getrandom::fill(&mut raw).map_err(ProofHeadersError::Nonce)?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
-}
-
-fn header(
-    header: &'static str,
-    value: &str,
-) -> Result<reqwest::header::HeaderValue, ProofHeadersError> {
-    value
-        .parse()
-        .map_err(|source| ProofHeadersError::Header { header, source })
-}
-
 #[derive(Clone, Debug)]
 pub struct CoreClient {
     http: reqwest::Client,
@@ -127,26 +99,7 @@ impl CoreClient {
         body: &[u8],
         now: i64,
     ) -> Result<reqwest::header::HeaderMap, ProofHeadersError> {
-        let nonce = nonce_b64u()?;
-        let canonical =
-            canonical_request(now, &nonce, method, path_and_query, &body_hash_hex(body));
-        let signature = sign_proof(secret, &canonical);
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert("X-AST-Machine", header("X-AST-Machine", subject)?);
-        headers.insert(
-            "X-AST-Timestamp",
-            header("X-AST-Timestamp", &now.to_string())?,
-        );
-        headers.insert("X-AST-Nonce", header("X-AST-Nonce", &nonce)?);
-        let authorization = format!(
-            "AST-Machine {}",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature)
-        );
-        headers.insert(
-            reqwest::header::AUTHORIZATION,
-            header("Authorization", &authorization)?,
-        );
-        Ok(headers)
+        artisan_account::machine_proof_headers(subject, secret, method, path_and_query, body, now)
     }
 
     async fn answer<T: serde::de::DeserializeOwned>(

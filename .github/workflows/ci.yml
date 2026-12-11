@@ -55,11 +55,20 @@ jobs:
       - name: Select the crates and jobs this change affects
         id: affected
         run: python3 src/affected.py ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '--everything' }}
-  checks:
+  linux:
     needs: changes
-    if: needs.changes.outputs.checks == 'true' || needs.changes.outputs.everything == 'true'
+    if: github.event_name != 'push' && (needs.changes.outputs.checks == 'true' || needs.changes.outputs.everything == 'true')
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 120
+    env:
+      CARGO_SHELL: cargo-linux
+      CARGO_COMMAND: nix develop .#cargo-linux --command cargo
+      FILTER: ${{ needs.changes.outputs.filter }}
+      TARGET: x86_64-unknown-linux-gnu
+      HAWK_VERSION: 0.1.18
+      HAWK_SHA256: 84e2b65a8571d0aaa84fe1fea154abdbf88effff64e59a890abfb1d554ad78a1
+      HAWK_TOOLCHAIN: 1.100.0
+      RUST: ${{ needs.changes.outputs.rust }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -78,6 +87,14 @@ jobs:
       - run: rustup show
       - name: Formatting
         run: cargo fmt -- --check
+      - name: Repository rules
+        run: python3 src/rules.py
+      - name: Tooling tests
+        run: |
+          for test in release benches rules affected mtimes; do python3 "tests/$test.py"; done
+      - name: Vendored provenance
+        run: |
+          python3 vendor/mermaid-rs-renderer/verify.py
       - name: Dependency advisories, licences and bans
         run: nix shell --inputs-from . nixpkgs#cargo-deny --command cargo deny --locked check advisories licenses bans
       - name: Unused dependencies
@@ -93,11 +110,6 @@ jobs:
             about -m crates/editor-aqua/Cargo.toml --target x86_64-pc-windows-msvc --target aarch64-pc-windows-msvc -o notices/editor.txt
           '
           git diff --exit-code -- notices
-      - name: Tooling tests
-        run: |
-          for test in release benches rules affected mtimes; do python3 "tests/$test.py"; done
-      - name: Repository rules
-        run: python3 src/rules.py
       - name: Present a WSL interop registration to the dev launcher
         if: runner.environment != 'self-hosted'
         shell: bash
@@ -110,112 +122,60 @@ jobs:
         run: |
           python3 tests/nix/dev.py 2>&1 | tee dev.log
           if grep -q 'skipped' dev.log; then echo 'dev launcher tests were skipped' >&2; exit 1; fi
-      - name: Vendored provenance
-        run: |
-          python3 vendor/mermaid-rs-renderer/verify.py
-  lint:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - os: linux
-            shell: cargo-linux
-            target: x86_64-unknown-linux-gnu
-            features: qualification
-          - os: windows
-            shell: cargo-windows
-            target: x86_64-pc-windows-gnu
-            features: capture
-    name: clippy (${{ matrix.os }})
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    env:
-      CARGO: nix develop .#${{ matrix.shell }} --command cargo
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Keep the build in the runner's warm target directory
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+        if: env.RUST == 'true'
         with:
           version: v0.19.0
       - name: Compile through sccache
-        if: env.AWS_ACCESS_KEY_ID != '' && runner.environment != 'self-hosted'
+        if: env.RUST == 'true' && env.AWS_ACCESS_KEY_ID != '' && runner.environment != 'self-hosted'
         shell: bash
         run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
-      - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
-        if: runner.environment != 'self-hosted'
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-      - name: Enter the toolchain shell
-        run: $CARGO --version
-      - uses: ./.github/actions/target-cache
-        if: runner.environment != 'self-hosted'
-        with:
-          action: restore
-          name: clippy-${{ matrix.os }}
-      - name: Clippy
-        run: $CARGO clippy --locked --target "$TARGET" --workspace --exclude editor-aqua --all-targets
-      - name: Clippy for the Editor with test features
-        run: $CARGO clippy --locked --target "$TARGET" -p editor-aqua --all-targets --features ${{ matrix.features }}
-      - name: Clippy for the shipped binaries without test features
-        if: matrix.os == 'windows'
-        run: $CARGO clippy --locked --target "$TARGET" -p ae -p forge -p editor-aqua --bins
-      - if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
-        uses: ./.github/actions/target-cache
-        with:
-          action: save
-          name: clippy-${{ matrix.os }}
-  linux:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
-    timeout-minutes: 60
-    env:
-      CARGO_COMMAND: nix develop .#cargo-linux --command cargo
-      FILTER: ${{ needs.changes.outputs.filter }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Keep the build in the runner's warm target directory
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        run: ln -sfn "$CARGO_TARGET_DIR" target
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: v0.19.0
-      - name: Compile through sccache
-        if: env.AWS_ACCESS_KEY_ID != '' && runner.environment != 'self-hosted'
-        shell: bash
-        run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
-      - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
-        if: runner.environment != 'self-hosted'
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
-        if: runner.environment != 'self-hosted'
+        if: env.RUST == 'true' && runner.environment != 'self-hosted'
         with:
           tool: cargo-nextest@0.9.152
       - name: Enter the toolchain shell
+        if: env.RUST == 'true'
         run: $CARGO_COMMAND --version
+      - &install-hawk
+        name: Install Hawk
+        if: env.RUST == 'true'
+        shell: bash
+        run: |
+          rustup toolchain install "$HAWK_TOOLCHAIN" --profile minimal --target "$TARGET"
+          archive="$RUNNER_TEMP/cargo-hawk.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$archive" \
+            "https://github.com/astral-sh/hawk/releases/download/$HAWK_VERSION/cargo-hawk-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$HAWK_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/hawk"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/hawk" --strip-components=1
+          echo "$RUNNER_TEMP/hawk" >> "$GITHUB_PATH"
       - uses: ./.github/actions/target-cache
-        if: runner.environment != 'self-hosted'
+        if: env.RUST == 'true' && runner.environment != 'self-hosted'
         with:
           action: restore
           name: linux
+      - name: Refuse a stale lockfile
+        if: env.RUST == 'true'
+        run: |
+          nix develop .#cargo-linux --command bash -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" cargo +$HAWK_TOOLCHAIN metadata --locked --format-version 1 > /dev/null"
+      - name: Clippy
+        if: env.RUST == 'true'
+        run: $CARGO_COMMAND clippy --locked --target "$TARGET" --workspace --exclude editor-aqua --all-targets
+      - name: Clippy for the Editor with test features
+        if: env.RUST == 'true'
+        run: $CARGO_COMMAND clippy --locked --target "$TARGET" -p editor-aqua --all-targets --features qualification
+      - &hawk-check
+        name: Unnecessary public items
+        if: env.RUST == 'true'
+        run: |
+          nix develop ".#$CARGO_SHELL" --command bash -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" cargo +$HAWK_TOOLCHAIN hawk check \
+            --target $TARGET --target-dir target/hawk -D warnings"
       - name: Tests
+        if: env.RUST == 'true'
         run: $CARGO_COMMAND nextest run --locked --workspace --exclude editor-aqua --no-fail-fast --no-tests=pass -E "($FILTER) and not binary(contract)"
       - name: Cgroup tests as the main process of a delegated service
-        if: runner.os == 'Linux' && needs.changes.outputs.cgroup == 'true'
+        if: env.RUST == 'true' && runner.os == 'Linux' && needs.changes.outputs.cgroup == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -237,130 +197,30 @@ jobs:
               "$executable" "${filters[@]}" --test-threads=1
           done < "$RUNNER_TEMP/cgroup-tests.tsv"
       - name: Editor tests with qualification scenarios and budgets
-        if: needs.changes.outputs.aqua == 'true'
+        if: env.RUST == 'true' && needs.changes.outputs.aqua == 'true'
         run: |
           $CARGO_COMMAND nextest run --locked -p editor-aqua --features qualification --no-fail-fast -E 'not binary(budgets)'
           $CARGO_COMMAND nextest run --locked -p editor-aqua --features qualification --no-fail-fast -E 'binary(budgets)'
       - name: Benchmarks against the checked-in baseline
-        if: github.event_name != 'pull_request'
+        if: env.RUST == 'true' && github.event_name != 'pull_request'
         run: |
           echo '## Benchmarks' >> "$GITHUB_STEP_SUMMARY"
           nix develop .#cargo-linux --command python3 src/benches.py
       - name: Keep the test timings
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.RUST == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: junit-${{ github.job }}-${{ strategy.job-index }}
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
-      - if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
+      - if: ${{ success() && env.RUST == 'true' && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
         uses: ./.github/actions/target-cache
         with:
           action: save
           name: linux
-  extension:
-    needs: changes
-    if: needs.changes.outputs.extension == 'true'
-    name: browser extension
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: extension
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          version: 11.29.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: extension/pnpm-lock.yaml
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Install Chromium for the end-to-end test
-        run: pnpm exec playwright-core install --with-deps chromium
-      - name: Typecheck
-        run: pnpm typecheck
-      - name: Build
-        run: pnpm build
-      - name: Tests
-        run: pnpm test
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: artisan-browser-extension
-          path: extension/dist/artisan-extension.zip
-  hawk:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - os: linux
-            shell: cargo-linux
-            target: x86_64-unknown-linux-gnu
-          - os: windows
-            shell: cargo-windows
-            target: x86_64-pc-windows-gnu
-    name: hawk (${{ matrix.os }})
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
-    timeout-minutes: 45
-    env:
-      HAWK_VERSION: 0.1.18
-      HAWK_SHA256: 84e2b65a8571d0aaa84fe1fea154abdbf88effff64e59a890abfb1d554ad78a1
-      HAWK_TOOLCHAIN: 1.100.0
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Keep the build in the runner's warm target directory
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        run: ln -sfn "$CARGO_TARGET_DIR" target
-      - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
-        if: runner.environment != 'self-hosted'
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-      - name: Install Hawk
-        shell: bash
-        run: |
-          rustup toolchain install "$HAWK_TOOLCHAIN" --profile minimal --target "$TARGET"
-          archive="$RUNNER_TEMP/cargo-hawk.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSL -o "$archive" \
-            "https://github.com/astral-sh/hawk/releases/download/$HAWK_VERSION/cargo-hawk-x86_64-unknown-linux-gnu.tar.gz"
-          echo "$HAWK_SHA256  $archive" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/hawk"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/hawk" --strip-components=1
-          echo "$RUNNER_TEMP/hawk" >> "$GITHUB_PATH"
-      - uses: ./.github/actions/target-cache
-        if: runner.environment != 'self-hosted'
-        with:
-          action: restore
-          name: hawk-${{ matrix.os }}-${{ env.HAWK_VERSION }}-${{ env.HAWK_TOOLCHAIN }}
-          target: target/hawk
-      - name: Refuse a stale lockfile
-        if: matrix.os == 'linux'
-        run: |
-          nix develop .#cargo-linux --command bash -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" cargo +$HAWK_TOOLCHAIN metadata --locked --format-version 1 > /dev/null"
-      - name: Unnecessary public items
-        run: |
-          nix develop .#${{ matrix.shell }} --command bash -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" cargo +$HAWK_TOOLCHAIN hawk check \
-            --target $TARGET --target-dir target/hawk -D warnings"
-      - if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
-        uses: ./.github/actions/target-cache
-        with:
-          action: save
-          name: hawk-${{ matrix.os }}-${{ env.HAWK_VERSION }}-${{ env.HAWK_TOOLCHAIN }}
-          target: target/hawk
   windows-build:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name != 'push' && needs.changes.outputs.rust == 'true'
     name: windows (build)
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 40
@@ -426,10 +286,99 @@ jobs:
         with:
           action: save
           name: windows
+  windows-lint:
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.rust == 'true'
+    name: windows (lint)
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    env:
+      CARGO_SHELL: cargo-windows
+      CARGO_COMMAND: nix develop .#cargo-windows --command cargo
+      TARGET: x86_64-pc-windows-gnu
+      HAWK_VERSION: 0.1.18
+      HAWK_SHA256: 84e2b65a8571d0aaa84fe1fea154abdbf88effff64e59a890abfb1d554ad78a1
+      HAWK_TOOLCHAIN: 1.100.0
+      RUST: ${{ needs.changes.outputs.rust }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: ln -sfn "$CARGO_TARGET_DIR" target
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+        with:
+          version: v0.19.0
+      - name: Compile through sccache
+        if: env.AWS_ACCESS_KEY_ID != '' && runner.environment != 'self-hosted'
+        shell: bash
+        run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
+      - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: runner.environment != 'self-hosted'
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Enter the toolchain shell
+        run: $CARGO_COMMAND --version
+      - *install-hawk
+      - uses: ./.github/actions/target-cache
+        if: runner.environment != 'self-hosted'
+        with:
+          action: restore
+          name: clippy-windows
+      - name: Clippy
+        run: $CARGO_COMMAND clippy --locked --target "$TARGET" --workspace --exclude editor-aqua --all-targets
+      - name: Clippy for the Editor with test features
+        run: $CARGO_COMMAND clippy --locked --target "$TARGET" -p editor-aqua --all-targets --features capture
+      - name: Clippy for the shipped binaries without test features
+        run: $CARGO_COMMAND clippy --locked --target "$TARGET" -p ae -p forge -p editor-aqua --bins
+      - *hawk-check
+      - if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' }}
+        uses: ./.github/actions/target-cache
+        with:
+          action: save
+          name: clippy-windows
+  extension:
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.extension == 'true'
+    name: browser extension
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.29.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: extension/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium for the end-to-end test
+        run: pnpm exec playwright-core install ${{ runner.environment != 'self-hosted' && '--with-deps' || '' }} chromium
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build
+        run: pnpm build
+      - name: Tests
+        run: pnpm test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: artisan-browser-extension
+          path: extension/dist/artisan-extension.zip
   windows:
     needs: [changes, windows-build]
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - shard: 1/3
@@ -441,7 +390,7 @@ jobs:
           - shard: editor
             archive: aqua
     name: windows (${{ matrix.shard }})
-    runs-on: ${{ matrix.archive == 'workspace' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.WINDOWS_RUNNER || '"windows-2025"') || 'windows-2025' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.WINDOWS_RUNNER || '"windows-2025"') || 'windows-2025' }}
     timeout-minutes: 30
     defaults:
       run:
@@ -514,7 +463,7 @@ jobs:
           if-no-files-found: ignore
   macos:
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
+    if: github.event_name != 'push' && needs.changes.outputs.macos == 'true'
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER || '"macos-15"') || 'macos-15' }}
     timeout-minutes: 60
     env:
@@ -621,7 +570,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    runs-on: windows-2025
+    runs-on: ${{ fromJSON(vars.WINDOWS_RUNNER || '"windows-2025"') }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -653,7 +602,7 @@ jobs:
   nix-packages:
     needs: changes
     if: needs.changes.outputs.nix == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -671,7 +620,7 @@ jobs:
   check:
     name: Check
     if: always()
-    needs: [changes, checks, lint, linux, hawk, windows-build, windows, macos, shipping, nix-packages, extension]
+    needs: [changes, linux, windows-build, windows-lint, windows, macos, shipping, nix-packages, extension]
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:

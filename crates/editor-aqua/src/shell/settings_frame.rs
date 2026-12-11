@@ -29,7 +29,7 @@ pub fn settings_dialog(
     let panel = settings_panel(theme, viewport, sidebar, page, &dismiss);
     crate::ui::dialog::Dialog::new("settings-dialog", *theme, "Settings", panel)
         .bare()
-        .soft_backdrop()
+        .soft_backdrop(layout::caption_controls(theme))
         .max_width(dimensions.size.width)
         .on_dismiss(move |_| dismiss())
 }

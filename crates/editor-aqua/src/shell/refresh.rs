@@ -71,6 +71,7 @@ pub enum Cause {
     SidebarResize,
     SidebarSettled,
     Signing,
+    Artwork,
     AfterLayout,
     LayoutMotion,
     ComposerHeight,
@@ -144,6 +145,7 @@ impl Cause {
             Self::SidebarResize => "anim_sidebar_resize",
             Self::SidebarSettled => "anim_sidebar_settled",
             Self::Signing => "anim_signing",
+            Self::Artwork => "anim_artwork",
             Self::AfterLayout => "after_layout",
             Self::LayoutMotion => "layout_motion",
             Self::ComposerHeight => "composer_height",
@@ -205,6 +207,7 @@ impl Cause {
             | Self::SidebarEvents
             | Self::SidebarSettled
             | Self::Signing
+            | Self::Artwork
             | Self::ComposerHeight
             | Self::ConnectionAnimation
             | Self::ImagePreview

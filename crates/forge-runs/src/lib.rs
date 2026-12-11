@@ -21,12 +21,15 @@ mod retention;
 mod run;
 pub mod runtime;
 mod scratch;
+mod seat;
 mod side;
 mod turns;
 
 pub use agents::{
-    AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError, CancelAgentError,
-    MessageAgentError, SendAsAgentError, SpawnAgent, SpawnAgentError, StartThreadError,
+    AgentChild, AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError,
+    CancelAgentError, MessageAgentError, RemoteAgent, RemoteAgentMovedError, SendAsAgentError,
+    SendFromPeerError, SettleAgentError, SpawnAgent, SpawnAgentError, StartThreadError,
+    TrackRemoteAgentError, WatchThreadError, WatchedAgent,
 };
 pub use approvals::ApprovalError;
 pub use claude_memories::{ImportClaudeMemoriesError, Imported};
@@ -45,7 +48,7 @@ pub use mcp_auth::{
     Mcp, McpAuthError, McpSignInFinishError, McpSignInStartError, McpStoreError,
     ReadMcpServersError,
 };
-pub(crate) use operation::InputError;
+pub use operation::InputError;
 pub use operation::{
     AnswerError, AnswerRefusal, CancelError, ClearGoalError, ClearGoalRefusal, ContinueError,
     ContinueRefusal, SendError, StopFailure, UpdateError,
@@ -569,8 +572,8 @@ impl Hub {
                 &member,
                 &runtime::Command::Accept {
                     thread: thread_id.clone(),
-                    message,
-                    acceptance,
+                    message: Box::new(message),
+                    acceptance: Box::new(acceptance),
                 },
             )
             .await
@@ -1050,6 +1053,7 @@ impl Hub {
             &launch,
             forge_engines::UserInput::default(),
             lease.as_ref().map(|lease| lease.path().to_path_buf()),
+            &seat::kept(self.engines(), thread, latest.as_ref()),
         )
         .await
         .map_err(prepare_failed)?;
@@ -1172,6 +1176,10 @@ impl Hub {
 
     pub fn shutdown_on_drop(&self) -> tokio_util::sync::DropGuard {
         self.inner.shutdown.clone().drop_guard()
+    }
+
+    pub async fn stopped(&self) {
+        self.inner.shutdown.cancelled().await;
     }
 
     pub fn shutdown(&self) {
@@ -1754,10 +1762,16 @@ fn sender_line(sender: &artisan_api::Sender) -> String {
         .as_deref()
         .map(|title| format!(" \"{title}\""))
         .unwrap_or_default();
+    let thread = match &sender.machine {
+        None => format!("thread{title} ({})", sender.thread),
+        Some(machine) => format!(
+            "thread{title} on {} (artisan://thread/{}/{})",
+            machine.label, machine.id, sender.thread
+        ),
+    };
     format!(
-        "[A {} agent in the Artisan thread{title} ({}) sent this message, not the user.]",
+        "[A {} agent in the Artisan {thread} sent this message, not the user.]",
         sender.engine.display_name(),
-        sender.thread
     )
 }
 

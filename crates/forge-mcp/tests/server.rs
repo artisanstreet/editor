@@ -18,7 +18,7 @@ async fn replies(messages: Value) -> Option<Value> {
         directory.path().to_path_buf(),
     );
     let reply = server::handle(
-        &ArtisanMcp::new(hub.clone()),
+        &ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled),
         &GatewayCaller {
             thread: ThreadId::new(),
             ended: CancellationToken::new(),

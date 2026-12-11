@@ -54,7 +54,7 @@ impl Fixture {
             Engines::new(directory.path()),
             directory.path().to_path_buf(),
         );
-        let mcp = ArtisanMcp::new(hub.clone());
+        let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
         Self {
             _directory: directory,
             hub,

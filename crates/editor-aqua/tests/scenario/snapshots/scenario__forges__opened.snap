@@ -1,0 +1,45 @@
+---
+source: crates/editor-aqua/tests/scenario/forges.rs
+expression: "editor.settle(\"the agent's thread on the other machine\", |view|\n{\n    view.shows(\"From \\u{201c}Greeting\\u{201d} on Forge\") &&\n    view.shows(\"Port the parser to the new grammar\")\n})"
+---
+Group "Artisan Editor"
+  Button "Hide sidebar"
+  TextInput "Search threads"
+  Button "New thread"
+  Group "Working threads"
+    List
+      ListItem
+        Group "Project"
+          Label "Project"
+      ListItem
+        Button "Port the parser" [selected]
+          Label "Port the parser"
+  Group "Forge"
+    Label "Forge"
+  Button "Greeting"
+    Label "Greeting"
+    Label "Project"
+  Button "Test" [collapsed]
+    Label "Test"
+  Group "Project / Port the parser"
+    Group "Project / Port the parser"
+      Button "New thread in Project"
+        Label "Project"
+      Label "/"
+      Label "Port the parser"
+  Button "Minimize window"
+  Button "Maximize window"
+  Button "Close window"
+  List [focused]
+    ListItem
+      Group "Claude Code"
+        Label "From “Greeting” on Forge"
+        Label "Sent by Claude Code"
+        Label "Port the parser to the new grammar"
+  ComboBox "No model" [collapsed]
+    Label "No model"
+  ScrollView
+    TextInput "Message"
+  Group "Composer actions"
+    Button "Voice input" [disabled]
+    Button "Send message" [disabled]

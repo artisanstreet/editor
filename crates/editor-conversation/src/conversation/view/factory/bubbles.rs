@@ -65,6 +65,14 @@ pub(super) fn user_bubble(
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(aqua_ui::AlignItems::END));
+    if let Some(origin) = bubble_origin(item).filter(|_| index == 0) {
+        root = root.child(
+            editor_ui::kit::TextRole::Caption
+                .text(theme, origin)
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                .build(),
+        );
+    }
     if empty {
         return root.children(attachments).build();
     }
@@ -161,6 +169,21 @@ fn steer_badge(theme: &ArtisanTheme) -> aqua_ui::element::Element {
         )
         .role(aqua_core::Role::Image)
         .aria_label("Steered")
+}
+
+fn bubble_origin(item: &artisan_api::Item) -> Option<String> {
+    let ItemKind::UserMessage {
+        sender: Some(sender),
+        ..
+    } = &item.kind
+    else {
+        return None;
+    };
+    let machine = sender.machine.as_ref()?;
+    Some(match &sender.title {
+        Some(title) => format!("From \u{201c}{title}\u{201d} on {}", machine.label),
+        None => format!("From an agent on {}", machine.label),
+    })
 }
 
 pub(crate) fn message_author(

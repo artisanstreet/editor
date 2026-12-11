@@ -1,5 +1,6 @@
 use super::*;
 #[cfg(unix)]
+use artisan_api::Plan;
 use std::sync::Arc;
 
 const NOW: Timestamp = 1_791_709_200_000;
@@ -35,7 +36,17 @@ fn codex_rate_limits_name_the_chatgpt_plan_from_the_backend() {
     let unknown = json!({ "rateLimits": { "planType": "unknown" } });
     assert_eq!(
         [&pro, &bucketed, &unknown].map(parse_codex_plan),
-        [Some("ChatGPT Pro 100"), Some("ChatGPT Pro 500"), None]
+        [
+            Some(PlanReading::Known {
+                plan: Plan::ChatgptPro100
+            }),
+            Some(PlanReading::Known {
+                plan: Plan::ChatgptPro500
+            }),
+            Some(PlanReading::Unrecognised {
+                raw: "unknown".to_owned()
+            })
+        ]
     );
 }
 
@@ -292,11 +303,28 @@ fn antigravity_plan_is_the_paid_tier_over_the_free_one() {
     let ultra = br#"{"currentTier":{"id":"free-tier","name":"Antigravity"},"paidTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"}}"#;
     let free = br#"{"currentTier":{"id":"free-tier","name":"Antigravity"},"allowedTiers":[]}"#;
     let unknown = br#"{"currentTier":{"id":"standard-tier","name":"Antigravity"}}"#;
-    assert_eq!(antigravity::parse_plan(pro).unwrap(), Some("Google AI Pro"));
+    assert_eq!(
+        antigravity::parse_plan(pro).unwrap(),
+        Some(PlanReading::Known {
+            plan: Plan::GooglePro
+        })
+    );
     assert_eq!(
         antigravity::parse_plan(ultra).unwrap(),
-        Some("Google AI Ultra")
+        Some(PlanReading::Known {
+            plan: Plan::GoogleUltra
+        })
     );
-    assert_eq!(antigravity::parse_plan(free).unwrap(), Some("Free Plan"));
-    assert_eq!(antigravity::parse_plan(unknown).unwrap(), None);
+    assert_eq!(
+        antigravity::parse_plan(free).unwrap(),
+        Some(PlanReading::Known {
+            plan: Plan::GoogleFree
+        })
+    );
+    assert_eq!(
+        antigravity::parse_plan(unknown).unwrap(),
+        Some(PlanReading::Unrecognised {
+            raw: "standard-tier".to_owned()
+        })
+    );
 }

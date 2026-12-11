@@ -27,6 +27,7 @@ fn agent(name: &str, description: TextContent, prompt: Option<TextContent>) -> I
             label: None,
             engine: None,
             thread: None,
+            machine: None,
         },
     }
 }
@@ -283,6 +284,7 @@ fn run_with(
         seq: 1,
         started_at,
         continuation,
+        seat: artisan_api::Seat::Primary,
     }
 }
 
@@ -359,6 +361,7 @@ fn peer_message_in(run: &str, position: u64) -> Item {
                 thread: ThreadId("peer-thread".into()),
                 engine: EngineId::Claude,
                 title: Some("Peer".into()),
+                machine: None,
             }),
         },
         ..reply_in(run, position)

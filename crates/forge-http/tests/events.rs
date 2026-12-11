@@ -376,6 +376,7 @@ async fn publish_delta_workload(store: &forge_store::Store, ids: &DeltaIds) {
             seq: 0,
             started_at: 1,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         };
     let done = artisan_api::RunState::Finished {
         outcome: artisan_api::RunOutcome::Done,

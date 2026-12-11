@@ -102,6 +102,7 @@ fn run(thread: &ThreadId, status: RunStatus) -> Run {
         seq: 0,
         started_at: now(),
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 
@@ -709,6 +710,7 @@ async fn threads_are_refused_under_removed_projects_and_with_impossible_lineage(
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         })
         .await
@@ -1712,6 +1714,7 @@ async fn agents_get_unique_stable_names_across_harnesses_and_tool_promotions() {
                 background: false,
                 result: None,
                 label: None,
+                machine: None,
             };
             let named = store.upsert_item(agent.clone()).await.unwrap();
             let ItemKind::Agent {
@@ -1761,6 +1764,7 @@ async fn canonical_agent_message_appears_in_both_pages_without_another_row() {
         background: true,
         result: None,
         label: None,
+        machine: None,
     };
     let owner = store.upsert_item(agent).await.unwrap();
     let mut sent = message(&thread, "sent-message", "");
@@ -1820,6 +1824,7 @@ async fn inline_metadata_pages_enforce_byte_budget_without_cursor_gaps() {
             model: Some(label.clone()),
             background: false,
             label: Some(label.clone()),
+            machine: None,
         };
         positions.push(store.upsert_item(item).await.unwrap().position);
     }
@@ -1926,6 +1931,7 @@ async fn a_settled_agent_leaves_the_inspector_at_once() {
             background: true,
             result: None,
             label: Some(id.into()),
+            machine: None,
         };
         item
     };
@@ -1972,6 +1978,7 @@ async fn an_engine_subagent_shows_the_threads_settings_with_its_own_model() {
         background: true,
         result: None,
         label: Some("Solveig".into()),
+        machine: None,
     };
     store.upsert_item(item).await.unwrap();
     let summary = store.inspector(&thread).await.unwrap();
@@ -2182,6 +2189,7 @@ async fn an_agent_forge_started_keeps_working_through_a_restart() {
             label: None,
             engine: Some(EngineId::Codex),
             thread: Some(child.clone()),
+            machine: None,
         };
         store.upsert_item(agent).await.unwrap();
         live_run_with_session(&store, &child).await;
@@ -2310,5 +2318,58 @@ async fn dropping_the_store_closes_the_database_before_it_returns() {
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let mut parking = live_run_with_session(&store, &thread).await;
+    store.request_wake(thread.clone()).await.unwrap();
+    parking
+        .finish(artisan_api::RunOutcome::Done, None, now())
+        .unwrap();
+    store
+        .settle_run(forge_store::Settlement {
+            run: parking,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.take_continue(thread.clone()).await.unwrap(),
+        Some(artisan_api::Continuation::Background),
+        "Claude's new turn reaches the thread instead of running unseen"
+    );
+}
+
+#[tokio::test]
+async fn a_settled_run_drops_a_continue_asked_for_while_it_ran() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let mut running = live_run_with_session(&store, &thread).await;
+    store.request_continue(thread.clone()).await.unwrap();
+    running
+        .finish(artisan_api::RunOutcome::Done, None, now())
+        .unwrap();
+    store
+        .settle_run(forge_store::Settlement {
+            run: running,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+    assert!(
+        !store.continue_pending(&thread).await.unwrap(),
+        "the run that just ended already carried on, so no second run starts"
     );
 }
