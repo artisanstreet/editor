@@ -234,6 +234,23 @@ impl CoreClient {
         .await
     }
 
+    pub(crate) async fn publish_endpoints(
+        &self,
+        machine_id: &str,
+        secret: &[u8; 32],
+        endpoints: &[crate::endpoints::Endpoint],
+    ) -> Result<(), CoreCallError> {
+        self.machine_post::<serde::de::IgnoredAny>(
+            "machine endpoints",
+            "/v1/machines/self/endpoints",
+            machine_id,
+            secret,
+            &serde_json::json!({ "endpoints": endpoints }),
+        )
+        .await
+        .map(|_| ())
+    }
+
     async fn machine_post<T: serde::de::DeserializeOwned>(
         &self,
         call: &'static str,

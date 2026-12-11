@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod endpoint;
 mod enrollment;
 mod frames;
 mod ids;

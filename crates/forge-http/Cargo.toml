@@ -34,6 +34,7 @@ futures.workspace = true
 gethostname.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+if-addrs.workspace = true
 tempfile.workspace = true
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["server", "server-auto", "http1", "http2", "service", "tokio"] }
@@ -41,6 +42,7 @@ reqwest = { workspace = true, features = ["stream", "json"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+socket2.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "rt", "macros", "time", "fs", "io-util", "process"] }
 tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }

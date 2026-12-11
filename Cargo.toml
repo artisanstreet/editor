@@ -141,6 +141,7 @@ cpal = { version = "=0.18.2", default-features = false }
 fs2 = "=0.4.3"
 futures = { version = "=0.3.34", default-features = false, features = ["executor", "std"] }
 gethostname = "=1.1.0"
+if-addrs = "=0.16.0"
 getrandom = { version = "=0.4.3", default-features = false }
 hyper = { version = "=1.11.0", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "=0.1.20", default-features = false, features = ["tokio"] }
