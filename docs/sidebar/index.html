@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Artisan Editor · Sidebar studies</title>
+<title>Artisan Editor · Sidebar search</title>
 <style>
   @font-face {
     font-family: Spline;
@@ -21,14 +21,14 @@
     --blue: oklch(78% .115 255);
     --line: oklch(30% .004 260);
     margin: auto;
-    max-width: 1120px;
+    max-width: 828px;
     padding: 32px;
     color: var(--ink);
     background: var(--paper);
     font: 14px Spline, system-ui, sans-serif;
     letter-spacing: -.025em;
   }
-  header, label, h2, .row, footer, .controls, .top {
+  header, label, h2, .row, footer, button {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -36,8 +36,8 @@
   header { justify-content: space-between; margin-bottom: 22px }
   h1 { font: 400 34px/1.1 Sigurd, Georgia, serif; letter-spacing: -.045em; margin: 0 }
   label { cursor: pointer; min-height: 44px }
-  input { accent-color: var(--ink); width: 17px; height: 17px; margin: 0 }
-  main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px }
+  input[type=checkbox] { accent-color: var(--ink); width: 17px; height: 17px; margin: 0 }
+  main { display: grid; grid-template-columns: minmax(0, 336px) minmax(0, 404px); gap: 24px }
   section { min-width: 0 }
   h2 { font-size: 15px; font-weight: 500; margin: 0 0 12px }
   h2 span { font: 12px monospace; color: oklch(45% 0 0) }
@@ -75,69 +75,11 @@
     width: 16px;
     height: 16px;
   }
-  .usage, .search, .project { color: var(--muted) }
-  .field {
-    margin-top: 20px;
-    background: oklch(19% 0 0);
-    border: 1px solid oklch(25% 0 0);
-    border-radius: 7px;
-  }
-  .top { justify-content: space-between }
-  .controls { flex-wrap: wrap; column-gap: 20px; row-gap: 0 }
-  body:has(#baseline:checked) label:has(#future),
-  body:not(:has(#future:checked)) .future { display: none }
-  .draft .sidebar { height: clamp(710px, 80vh, 820px); overflow: auto }
-  .draft .sidebar > * { flex-shrink: 0 }
-  .draft .pen { color: var(--blue) }
-  .draft .dial { margin-inline: 1px }
-  .draft .row { font-size: 15px; gap: 12px }
-  .draft .project { font-size: 13px; gap: 7px }
-  .draft .usage, .stack .search { color: inherit }
-  .draft .field { font-size: 14px }
-  .draft .threads { flex: 1 0 158px; overflow: auto }
-  .draft ul { margin-bottom: 8px }
-  .stack .actions { margin-top: 24px; border-bottom: 1px solid var(--line); padding-bottom: 12px }
-  .stack .project { margin-top: 10px }
-  .lower .new {
-    margin-top: 22px;
-    border-radius: 7px;
-    background: oklch(25% .027 257);
-    border: 1px solid oklch(33% .04 257);
-  }
-  .lower .field { margin-top: 8px }
-  .lower details { border-top: 1px solid var(--line); padding-block: 6px }
-  summary {
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    gap: 9px;
-    font-size: 13px;
-    color: var(--muted);
-    padding-inline: 9px;
-    list-style: none;
-  }
-  summary::-webkit-details-marker { display: none }
-  summary::after {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-right: 1.5px solid;
-    border-bottom: 1.5px solid;
-    transform: rotate(-45deg);
-  }
-  details[open] summary::after { transform: translateY(-2px) rotate(45deg) }
-  summary:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px }
-  .grouped .new { gap: 8px }
-  .grouped details { margin-top: 10px }
-  .grouped .items { margin-left: 14px; border-left: 1px solid var(--line); padding-left: 6px }
-  .grouped .usage { margin-left: auto; font-size: 14px; gap: 8px }
-  .future small { margin-left: auto; font-size: 12px; color: var(--blue) }
   .project { margin-top: 16px; gap: 7px; padding-inline: 3px; font-size: 13px }
   .project img { width: 20px }
   ul { list-style: none; margin: 0 4px 32px 10px; padding-left: 15px; border-left: 1px solid var(--line) }
-  li { display: flex; align-items: center; gap: 10px; min-height: 38px; padding-block: 6px }
-  li::after {
+  li button { min-height: 38px; padding: 6px 4px }
+  li button::after {
     content: "";
     flex: none;
     width: 6px;
@@ -146,7 +88,7 @@
     background: var(--muted);
     margin-left: auto;
   }
-  li:first-child::after { background: var(--blue) }
+  li:first-child button::after { background: var(--blue) }
   footer { margin-top: auto; padding: 5px; min-height: 44px }
   .avatar {
     display: grid;
@@ -157,135 +99,196 @@
     font: 16px Sigurd, serif;
     background: oklch(35% .05 245);
   }
-  .current .compose {
-    background: linear-gradient(oklch(47% .135 260), oklch(51% .13 256));
-    border: 1px solid oklch(61% .13 255);
-    border-radius: 7px;
-    color: oklch(100% 0 0);
-    justify-content: center;
-    min-height: 42px;
+  .flyout[hidden], [hidden], body:not(:has(#future:checked)) .future { display: none }
+  .sidebar { height: clamp(660px, 80vh, 820px); position: relative }
+  .stage { background: oklch(18% 0 0); border-radius: 15px }
+  .rail .sidebar { width: 48px; padding-inline: 0; border-radius: 15px 0 0 15px }
+  .rail .mark { font-size: 23px; margin: 18px auto }
+  .rail footer { justify-content: center }
+  .actions { margin-top: 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line) }
+  .actions .row { font-size: 15px; gap: 12px }
+  .rail .actions { border: none }
+  .rail .row { justify-content: center; min-height: 48px }
+  .rail .icon, .rail .dial { width: 24px; height: 24px }
+  .rail .name, .rail .actions .search, .wide .trigger { display: none }
+  .pen { color: var(--blue) }
+  .project { margin-top: 10px; color: var(--muted) }
+  .results { min-height: 0; overflow: auto }
+  .results ul { margin-bottom: 10px; padding-left: 11px }
+  button, input[type=text] {
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: left;
+    padding: 0;
+    border: 0;
+    width: 100%;
+    min-width: 0;
   }
-  .current .field { padding-right: 0 }
-  .current .compose { width: 38px; margin-left: auto; display: grid; place-items: center; min-height: 36px }
-  .current, body:has(#baseline:checked) .draft { display: none }
-  body:has(#baseline:checked) .current { display: block }
-  @media (max-width: 1020px) {
-    body { padding: 18px }
-    main { grid-template-columns: repeat(auto-fit, minmax(min(100%, 304px), 1fr)); gap: 28px 16px }
-    section { width: 100%; max-width: 390px; justify-self: center }
+  button { cursor: pointer; border-radius: 6px }
+  button:hover, button:focus-visible, button.active { background: oklch(29% .012 260) }
+  button:focus-visible { outline: 1px solid var(--blue); outline-offset: -1px }
+  .trigger[aria-expanded=true], .search:focus-within .glass { color: var(--blue) }
+  .search { cursor: text; min-height: 38px }
+  .search .glass { flex-shrink: 0 }
+  .search input { outline: none; caret-color: var(--blue) }
+  .search input::placeholder { color: inherit; opacity: 1 }
+  .search input:focus::placeholder { color: var(--muted) }
+  .flyout {
+    position: absolute;
+    top: 134px;
+    left: 56px;
+    width: min(336px, var(--available));
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100% - 144px);
+    background: oklch(22% .003 260);
+    border: 1px solid oklch(32% .004 260);
+    border-radius: 12px;
+    padding: 0 12px 8px;
+    box-shadow: 0 12px 32px oklch(0% 0 0 / .26);
+  }
+  .rail { container-type: inline-size; --available: calc(100cqi - 64px) }
+  .flyout .search { justify-content: start; border-bottom: 1px solid var(--line); font-size: 15px }
+  .flyout .glass { height: 18px; width: 18px }
+  .flyout .project { justify-content: start; min-height: 34px; margin-top: 4px }
+  .empty { margin: 16px 8px; color: var(--muted) }
+  .selection { color: var(--ink); margin: 10px 0; overflow-wrap: anywhere }
+  @media (max-width: 755px) {
+    body { padding: 16px; max-width: 436px }
+    main { grid-template-columns: 1fr }
+    .wide { width: min(100%, 336px) }
     header { flex-wrap: wrap }
-    h1 { font-size: 27px }
-    .sidebar { min-height: 580px }
+    h1 { font-size: 28px }
   }
 </style>
 <header>
-  <h1>Sidebar studies</h1>
-  <div class="controls">
-    <label><input type="checkbox" id="future">Preview Bot mode</label>
-    <label><input type="checkbox" id="baseline">Show current layout</label>
-  </div>
+  <h1>Sidebar search</h1>
+  <label><input type="checkbox" id="future">Preview Bot mode</label>
 </header>
 <main>
-  <section class="current">
-    <h2>Current</h2>
-    <div class="sidebar">
-      <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
-      <div class="row search field"><i class="icon glass"></i>Search threads<span class="compose"><i class="icon pen"></i></span></div>
+  <section class="wide">
+    <h2>Expanded</h2>
+    <div class="stage"></div>
+    <p class="selection" role="status"></p>
+  </section>
+  <section class="rail">
+    <h2>Collapsed</h2>
+    <div class="stage"></div>
+    <p class="selection" role="status"></p>
+  </section>
+</main>
+<template>
+  <div class="sidebar">
+    <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
+    <div class="actions">
+      <button class="trigger row" aria-label="Search" aria-expanded="false" title="Search"><i class="icon glass"></i></button>
+      <label class="row search">
+        <i class="icon glass"></i>
+        <input type="text" placeholder="Search" aria-label="Search threads" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="row" title="New thread"><i class="icon pen"></i><span class="name">New thread</span></div>
+      <div class="row" title="Marketplace"><i class="icon market"></i><span class="name">Marketplace</span></div>
+      <div class="row" title="Usage"><i class="dial"></i><span class="name">Usage</span></div>
+      <div class="row future" title="Bot mode"><i class="icon bot"></i><span class="name">Bot mode</span></div>
+    </div>
+    <div class="results">
       <div class="row project">
         <img src="../../crates/editor-assets/app/artisan-editor.icon/Assets/wordmark.svg" alt="">
         artisanstreet/editor
       </div>
       <ul>
-        <li>Codex persistent mode in Artisan Editor</li>
-        <li>Resume CI run and merge changes</li>
-        <li>Restore scroll position</li>
-        <li>Review keyboard shortcuts</li>
+        <li><button>Codex persistent mode in Artisan Editor</button></li>
+        <li><button>Resume CI run and merge changes</button></li>
+        <li><button>Restore scroll position</button></li>
+        <li><button>Review keyboard shortcuts</button></li>
+        <li><button>Update the Editor marketplace</button></li>
+        <li><button>Editor sidebar navigation</button></li>
       </ul>
-      <footer><span class="avatar">S</span>Sander</footer>
+      <p class="empty" role="status" hidden>No matching threads</p>
     </div>
-  </section>
-  <section class="draft stack">
-    <h2><span>A</span>One list</h2>
-    <div class="sidebar">
-      <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
-      <div class="actions">
-        <div class="row new"><i class="icon pen"></i>New thread</div>
-        <div class="row search"><i class="icon glass"></i>Search</div>
-        <div class="row future"><i class="icon bot"></i>Bot mode<small>Preview</small></div>
-        <div class="row"><i class="icon market"></i>Marketplace</div>
-        <div class="row usage"><i class="dial"></i>Usage</div>
-      </div>
-      <div class="threads">
-        <div class="row project">
-          <img src="../../crates/editor-assets/app/artisan-editor.icon/Assets/wordmark.svg" alt="">
-          artisanstreet/editor
-        </div>
-        <ul>
-          <li>Codex persistent mode in Artisan Editor</li>
-          <li>Resume CI run and merge changes</li>
-          <li>Restore scroll position</li>
-          <li>Review keyboard shortcuts</li>
-        </ul>
-      </div>
-      <footer><span class="avatar">S</span>Sander</footer>
-    </div>
-  </section>
-  <section class="draft lower">
-    <h2><span>B</span>Threads first</h2>
-    <div class="sidebar">
-      <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
-      <div class="row new"><i class="icon pen"></i>New thread</div>
-      <div class="row search field"><i class="icon glass"></i>Search threads</div>
-      <div class="threads">
-        <div class="row project">
-          <img src="../../crates/editor-assets/app/artisan-editor.icon/Assets/wordmark.svg" alt="">
-          artisanstreet/editor
-        </div>
-        <ul>
-          <li>Codex persistent mode in Artisan Editor</li>
-          <li>Resume CI run and merge changes</li>
-          <li>Restore scroll position</li>
-          <li>Review keyboard shortcuts</li>
-        </ul>
-      </div>
-      <details open>
-        <summary>Workspace</summary>
-        <div class="row future"><i class="icon bot"></i>Bot mode<small>Preview</small></div>
-        <div class="row"><i class="icon market"></i>Marketplace</div>
-        <div class="row usage"><i class="dial"></i>Usage</div>
-      </details>
-      <footer><span class="avatar">S</span>Sander</footer>
-    </div>
-  </section>
-  <section class="draft grouped">
-    <h2><span>C</span>Grouped tools</h2>
-    <div class="sidebar">
-      <div class="top">
-        <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
-        <div class="row new"><i class="icon pen"></i>New thread</div>
-      </div>
-      <div class="row search field"><i class="icon glass"></i>Search threads</div>
-      <details open>
-        <summary>Tools</summary>
-        <div class="items">
-          <div class="row"><i class="icon market"></i>Marketplace</div>
-          <div class="row future"><i class="icon bot"></i>Bot mode<small>Preview</small></div>
-        </div>
-      </details>
-      <div class="threads">
-        <div class="row project">
-          <img src="../../crates/editor-assets/app/artisan-editor.icon/Assets/wordmark.svg" alt="">
-          artisanstreet/editor
-        </div>
-        <ul>
-          <li>Codex persistent mode in Artisan Editor</li>
-          <li>Resume CI run and merge changes</li>
-          <li>Restore scroll position</li>
-          <li>Review keyboard shortcuts</li>
-        </ul>
-      </div>
-      <footer><span class="avatar">S</span>Sander<div class="row usage"><i class="dial"></i>Usage</div></footer>
-    </div>
-  </section>
-</main>
+    <footer><span class="avatar">S</span><span class="name">Sander</span></footer>
+    <div class="flyout" hidden></div>
+  </div>
+</template>
+<script>
+  for (const section of document.querySelectorAll("section")) {
+    section.querySelector(".stage").append(document.querySelector("template").content.cloneNode(true))
+    const collapsed = section.matches(".rail")
+    const panel = section.querySelector(".flyout")
+    const trigger = section.querySelector(".trigger")
+    const input = section.querySelector("input")
+    const results = section.querySelector(".results")
+    const threads = Array.from(results.querySelectorAll("button"))
+    const selection = section.querySelector(".selection")
+    const matches = () => threads.filter(thread => !thread.parentElement.hidden)
+    const highlight = target => {
+      for (const thread of threads) thread.classList.toggle("active", thread === target)
+      target?.scrollIntoView({ block: "nearest" })
+    }
+    const filter = () => {
+      const query = input.value.trim().toLowerCase()
+      for (const thread of threads) thread.parentElement.hidden = !thread.textContent.toLowerCase().includes(query)
+      const visible = matches()
+      results.querySelector(".empty").hidden = visible.length > 0
+      results.querySelector(".project").hidden = visible.length === 0
+      results.querySelector("ul").hidden = visible.length === 0
+      highlight(query ? visible[0] : null)
+    }
+    const close = () => {
+      panel.hidden = true
+      trigger.setAttribute("aria-expanded", "false")
+      input.value = ""
+      filter()
+    }
+    if (collapsed) {
+      panel.append(input.parentElement, results)
+      trigger.onclick = () => {
+        if (!panel.hidden) return close()
+        panel.hidden = false
+        trigger.setAttribute("aria-expanded", "true")
+        input.focus()
+      }
+      document.addEventListener("pointerdown", event => {
+        if (!panel.hidden && !panel.contains(event.target) && !trigger.contains(event.target)) close()
+      })
+      section.addEventListener("focusout", event => {
+        if (event.relatedTarget && !section.contains(event.relatedTarget)) close()
+      })
+    }
+    input.onfocus = () => {
+      selection.textContent = ""
+      input.placeholder = "Search threads"
+    }
+    input.onblur = () => input.placeholder = "Search"
+    input.oninput = filter
+    for (const thread of threads) {
+      thread.onclick = () => {
+        selection.textContent = "Selected “" + thread.textContent + "”"
+        close()
+        if (collapsed) trigger.focus()
+        else thread.focus()
+      }
+    }
+    section.onkeydown = event => {
+      if (event.key === "Escape") {
+        close()
+        if (collapsed) trigger.focus()
+        else input.blur()
+      }
+      if (event.target !== input || event.isComposing) return
+      const visible = matches()
+      const current = visible.findIndex(thread => thread.classList.contains("active"))
+      if (event.key === "Enter") {
+        event.preventDefault()
+        visible[Math.max(current, 0)]?.click()
+      }
+      if (!visible.length || !["ArrowUp", "ArrowDown"].includes(event.key)) return
+      event.preventDefault()
+      const next = event.key === "ArrowDown" ? current + 1 : current < 0 ? -1 : current - 1
+      highlight(visible[(next + visible.length) % visible.length])
+    }
+  }
+</script>
 </html>
