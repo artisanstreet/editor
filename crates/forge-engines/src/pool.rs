@@ -9,7 +9,7 @@ pub(crate) use overlay::{OverlayError, sync as sync_overlay};
 const RETIRED_MARKER: &str = "retired";
 
 #[must_use]
-pub const fn pools(engine: EngineId) -> bool {
+pub(crate) const fn pools(engine: EngineId) -> bool {
     engine.pools_accounts()
 }
 

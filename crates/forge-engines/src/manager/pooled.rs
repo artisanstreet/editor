@@ -15,7 +15,7 @@ pub(super) struct Pooled {
 }
 
 impl Pooled {
-    pub(super) fn new(engine: EngineId, id: AccountId, home: PathBuf) -> Arc<Self> {
+    fn new(engine: EngineId, id: AccountId, home: PathBuf) -> Arc<Self> {
         let sign_in = crate::SignIn::new(engine, home.clone());
         Arc::new(Self {
             id,
