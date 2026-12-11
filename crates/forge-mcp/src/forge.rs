@@ -7,6 +7,10 @@ pub enum ForgeError {
     #[error(transparent)]
     AgentQuery(#[from] forge_runs::AgentQueryError),
     #[error(transparent)]
+    TrackRemoteAgent(#[from] forge_runs::TrackRemoteAgentError),
+    #[error(transparent)]
+    RemoteAgentMoved(#[from] forge_runs::RemoteAgentMovedError),
+    #[error(transparent)]
     Approval(#[from] forge_runs::ApprovalError),
     #[error(transparent)]
     CallEditor(#[from] forge_runs::CallEditorError),
@@ -132,7 +136,9 @@ impl ForgeError {
             | Self::RemoveProject(_)
             | Self::CoordinationChanges(_)
             | Self::DiscoverWorkers(_)
-            | Self::FileActivity(_) => ErrorClass::Internal,
+            | Self::FileActivity(_)
+            | Self::TrackRemoteAgent(_)
+            | Self::RemoteAgentMoved(_) => ErrorClass::Internal,
         }
     }
 
@@ -190,7 +196,9 @@ impl ForgeError {
             | Self::UpdateThread(_)
             | Self::CoordinationChanges(_)
             | Self::DiscoverWorkers(_)
-            | Self::FileActivity(_) => Failure::classified(self.class(), self),
+            | Self::FileActivity(_)
+            | Self::TrackRemoteAgent(_)
+            | Self::RemoteAgentMoved(_) => Failure::classified(self.class(), self),
         }
     }
 }

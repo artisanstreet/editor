@@ -1,11 +1,12 @@
+use crate::format;
 use crate::machines::{Machines, Target};
 use crate::tools::{CallToolError, args, editor_hosts};
 use artisan_account::ReachableMachine;
 use artisan_api::{
-    CreateThread, Item, ItemId, PeerMessage, PeerRead, Project, ProjectId, Sender, SenderMachine,
-    Thread, ThreadId,
+    AgentState, CreateThread, Item, ItemId, PeerAgent, PeerMessage, PeerRead, Project, ProjectId,
+    Sender, SenderMachine, Thread, ThreadId,
 };
-use forge_runs::{Hub, error::Refused};
+use forge_runs::{AgentChild, AgentInfo, Hub, RemoteAgent, WatchedAgent, error::Refused};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -63,6 +64,22 @@ pub(crate) async fn call(
                 }
             }
         }
+        "spawn_agent" => {
+            let host = take_string(arguments, "host").ok_or_else(|| {
+                Refused("Name the machine with `host`; list_hosts shows them.".to_owned())
+            })?;
+            match resolve(hub, machines, &host).await? {
+                Target::Here => Ok(None),
+                Target::There(machine) => {
+                    spawn_there(hub, machines, caller, &machine, arguments.take())
+                        .await
+                        .map(Some)
+                }
+            }
+        }
+        "message_agent" | "read_agent" | "cancel_agent" => {
+            agent_there(hub, machines, caller, name, arguments).await
+        }
         "message_thread" | "read_thread" => {
             let Some(ThreadRef::OnMachine { machine, thread }) = arguments
                 .get("thread")
@@ -90,6 +107,75 @@ pub(crate) async fn call(
             }
         }
         _ => Ok(None),
+    }
+}
+
+async fn agent_there(
+    hub: &Hub,
+    machines: &Machines,
+    caller: &ThreadId,
+    name: &str,
+    arguments: &mut Value,
+) -> Result<Option<String>> {
+    let Some(agent) = arguments.get("agent").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let (agent, child) =
+        hub.agent_child(caller, agent)
+            .await
+            .map_err(|source| CallToolError::Forge {
+                step: "find the agent",
+                source: Box::new(forge_runs::AgentQueryError::Lookup(source).into()),
+            })?;
+    let AgentChild::There { machine, thread } = child else {
+        return Ok(None);
+    };
+    let reachable = machines.reach(&machine.id).await?.ok_or_else(|| {
+        Refused(format!(
+            "{} is no longer on this Artisan account.",
+            machine.label
+        ))
+    })?;
+    let mut arguments = arguments.take();
+    if let Some(object) = arguments.as_object_mut() {
+        object.remove("agent");
+    }
+    match name {
+        "message_agent" => {
+            message_there(hub, machines, caller, &reachable, &thread, arguments).await?;
+            moved(hub, &agent, working()).await?;
+            machines.follow(
+                hub,
+                WatchedAgent {
+                    agent: agent.clone(),
+                    machine,
+                    thread,
+                    state: AgentState::Working,
+                },
+            );
+            Ok(Some(format!(
+                "Sent to {}",
+                format::agent(&agent_status(hub, caller, &agent).await?)
+            )))
+        }
+        "read_agent" => read_there(machines, &reachable, &thread, arguments)
+            .await
+            .map(Some),
+        _ => {
+            let () = machines
+                .call(
+                    &reachable,
+                    "POST",
+                    &format!("/threads/{thread}/cancel"),
+                    None,
+                )
+                .await?;
+            let now = machines.watch_agent(&reachable, &thread, None, 0).await?;
+            moved(hub, &agent, now).await?;
+            Ok(Some(format::agent(
+                &agent_status(hub, caller, &agent).await?,
+            )))
+        }
     }
 }
 
@@ -233,34 +319,7 @@ async fn create_there(
         ))
     })?;
     let from = caller_thread(hub, caller).await?;
-    let wanted = match &create.project {
-        Some(project) => project.clone(),
-        None => hub
-            .store()
-            .project(&from.project_id)
-            .await
-            .map_err(|source| CallToolError::Forge {
-                step: "load this thread's project",
-                source: Box::new(source.into()),
-            })?
-            .map_or_else(|| from.project_id.to_string(), |project| project.name),
-    };
-    let projects: Projects = machines
-        .call(machine, "GET", "/state?compact=true", None)
-        .await?;
-    let project = pick_project(&projects.projects, &wanted).ok_or_else(|| {
-        let names: Vec<&str> = projects
-            .projects
-            .iter()
-            .filter(|project| !project.removed)
-            .map(|project| project.name.as_str())
-            .collect();
-        Refused(format!(
-            "{} has no project {wanted}; it has {}. Name one with `project`.",
-            machine.label,
-            names.join(", ")
-        ))
-    })?;
+    let project = project_there(hub, machines, machine, &from, create.project.as_deref()).await?;
     let thread: Thread = machines
         .call(
             machine,
@@ -302,6 +361,171 @@ async fn create_there(
         machine.label,
         thread_link(&machine.id, &thread.id)
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpawnThere {
+    task: String,
+    prompt: String,
+    #[serde(default)]
+    background: bool,
+    project: Option<String>,
+}
+
+async fn spawn_there(
+    hub: &Hub,
+    machines: &Machines,
+    caller: &ThreadId,
+    machine: &ReachableMachine,
+    arguments: Value,
+) -> Result<String> {
+    let spawn: SpawnThere = serde_json::from_value(arguments).map_err(|error| {
+        Refused(format!(
+            "On {} the agent runs with this thread's engine, model and settings; give only task, prompt, background and project ({error}).",
+            machine.label
+        ))
+    })?;
+    if spawn.task.trim().is_empty() || spawn.prompt.trim().is_empty() {
+        return Err(Refused("An agent needs a task and a prompt.".to_owned()).into());
+    }
+    let from = caller_thread(hub, caller).await?;
+    let project = project_there(hub, machines, machine, &from, spawn.project.as_deref()).await?;
+    let thread: Thread = machines
+        .call(
+            machine,
+            "POST",
+            "/threads",
+            Some(
+                serde_json::to_value(CreateThread {
+                    id: ThreadId::new(),
+                    project_id: project,
+                    config: from.config.clone(),
+                    title: Some(spawn.task.clone()),
+                    parent_thread_id: None,
+                    spawned_by: None,
+                })
+                .expect("invariant: a new thread request always encodes as JSON"),
+            ),
+        )
+        .await?;
+    let sender = sender(hub, machines, caller).await?;
+    let _delivered: Item = machines
+        .call(
+            machine,
+            "POST",
+            &format!("/threads/{}/peer-messages", thread.id),
+            Some(
+                serde_json::to_value(PeerMessage {
+                    id: ItemId::new(),
+                    text: spawn.prompt.clone(),
+                    sender,
+                })
+                .expect("invariant: a peer message always encodes as JSON"),
+            ),
+        )
+        .await?;
+    let there = SenderMachine {
+        id: machine.id.clone(),
+        label: machine.label.clone(),
+    };
+    let info = hub
+        .track_remote_agent(
+            caller,
+            RemoteAgent {
+                machine: there.clone(),
+                thread: thread.id.clone(),
+                task: spawn.task,
+                prompt: spawn.prompt,
+                config: from.config,
+                background: spawn.background,
+            },
+        )
+        .await
+        .map_err(|source| CallToolError::Forge {
+            step: "record the agent on another machine",
+            source: Box::new(source.into()),
+        })?;
+    machines.follow(
+        hub,
+        WatchedAgent {
+            agent: info.agent.clone(),
+            machine: there,
+            thread: thread.id,
+            state: AgentState::Working,
+        },
+    );
+    let mut out = format!("Started {}", format::agent(&info));
+    out.push_str(if spawn.background {
+        "\nIts result arrives as a message when it finishes."
+    } else {
+        "\nWait for it with wait_for_agents."
+    });
+    Ok(out)
+}
+
+const fn working() -> PeerAgent {
+    PeerAgent {
+        state: AgentState::Working,
+        result: None,
+        error: None,
+    }
+}
+
+async fn moved(hub: &Hub, agent: &ItemId, peer: PeerAgent) -> Result<()> {
+    hub.remote_agent_moved(agent, peer)
+        .await
+        .map_err(|source| CallToolError::Forge {
+            step: "update the agent on another machine",
+            source: Box::new(source.into()),
+        })
+}
+
+async fn agent_status(hub: &Hub, caller: &ThreadId, agent: &ItemId) -> Result<AgentInfo> {
+    hub.agent_status(caller, agent.as_str())
+        .await
+        .map_err(|source| CallToolError::Forge {
+            step: "read the agent",
+            source: Box::new(source.into()),
+        })
+}
+
+async fn project_there(
+    hub: &Hub,
+    machines: &Machines,
+    machine: &ReachableMachine,
+    from: &Thread,
+    asked: Option<&str>,
+) -> Result<ProjectId> {
+    let wanted = match asked {
+        Some(project) => project.to_owned(),
+        None => hub
+            .store()
+            .project(&from.project_id)
+            .await
+            .map_err(|source| CallToolError::Forge {
+                step: "load this thread's project",
+                source: Box::new(source.into()),
+            })?
+            .map_or_else(|| from.project_id.to_string(), |project| project.name),
+    };
+    let projects: Projects = machines
+        .call(machine, "GET", "/state?compact=true", None)
+        .await?;
+    pick_project(&projects.projects, &wanted).ok_or_else(|| {
+        let names: Vec<&str> = projects
+            .projects
+            .iter()
+            .filter(|project| !project.removed)
+            .map(|project| project.name.as_str())
+            .collect();
+        Refused(format!(
+            "{} has no project {wanted}; it has {}. Name one with `project`.",
+            machine.label,
+            names.join(", ")
+        ))
+        .into()
+    })
 }
 
 pub(crate) fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {

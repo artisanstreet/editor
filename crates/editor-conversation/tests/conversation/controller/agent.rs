@@ -58,6 +58,7 @@ fn agent() -> Item {
             label: None,
             engine: None,
             thread: None,
+            machine: None,
         },
     )
 }

@@ -33,6 +33,7 @@ async fn described_agent(
                     label: None,
                     engine: Some(EngineId::Claude),
                     thread: Some(child.clone()),
+                    machine: None,
                 },
             },
             CreateThread {

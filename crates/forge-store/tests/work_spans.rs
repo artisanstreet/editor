@@ -54,6 +54,7 @@ fn kind(shape: Shape, dice: &mut Dice) -> ItemKind {
             label: Some("reviewer".into()),
             engine: Some(EngineId::Codex),
             thread: None,
+            machine: None,
         },
         Shape::Prompt => ItemKind::UserMessage {
             text: "next".into(),

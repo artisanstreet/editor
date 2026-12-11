@@ -32,6 +32,7 @@ expression: "(events, outcome)"
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         },
         Item {
@@ -58,6 +59,7 @@ expression: "(events, outcome)"
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         },
         Item {
@@ -138,6 +140,7 @@ expression: "(events, outcome)"
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         },
         Item {
@@ -221,6 +224,7 @@ expression: "(events, outcome)"
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         },
         Item {
@@ -337,6 +341,7 @@ expression: "(events, outcome)"
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         },
         Item {
@@ -480,6 +485,7 @@ expression: "(events, outcome)"
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         },
         Item {
@@ -547,6 +553,7 @@ expression: "(events, outcome)"
                 label: None,
                 engine: None,
                 thread: None,
+                machine: None,
             },
         },
         Item {

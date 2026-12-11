@@ -24,9 +24,10 @@ mod side;
 mod turns;
 
 pub use agents::{
-    AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError, CancelAgentError,
-    MessageAgentError, SendAsAgentError, SendFromPeerError, SpawnAgent, SpawnAgentError,
-    StartThreadError,
+    AgentChild, AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError,
+    CancelAgentError, MessageAgentError, RemoteAgent, RemoteAgentMovedError, SendAsAgentError,
+    SendFromPeerError, SettleAgentError, SpawnAgent, SpawnAgentError, StartThreadError,
+    TrackRemoteAgentError, WatchThreadError, WatchedAgent,
 };
 pub use approvals::ApprovalError;
 pub use coordination::DeliverMessageError;
@@ -44,7 +45,7 @@ pub use mcp_auth::{
     Mcp, McpAuthError, McpSignInFinishError, McpSignInStartError, McpStoreError,
     ReadMcpServersError,
 };
-pub(crate) use operation::InputError;
+pub use operation::InputError;
 pub use operation::{
     AnswerError, AnswerRefusal, CancelError, ClearGoalError, ClearGoalRefusal, ContinueError,
     ContinueRefusal, SendError, StopFailure, UpdateError,
@@ -1152,6 +1153,10 @@ impl Hub {
         self.inner.shutdown.clone().drop_guard()
     }
 
+    pub async fn stopped(&self) {
+        self.inner.shutdown.cancelled().await;
+    }
+
     pub fn shutdown(&self) {
         self.inner.shutdown.cancel();
         self.inner.tasks.close();
@@ -1732,10 +1737,16 @@ fn sender_line(sender: &artisan_api::Sender) -> String {
         .as_deref()
         .map(|title| format!(" \"{title}\""))
         .unwrap_or_default();
+    let thread = match &sender.machine {
+        None => format!("thread{title} ({})", sender.thread),
+        Some(machine) => format!(
+            "thread{title} on {} (artisan://thread/{}/{})",
+            machine.label, machine.id, sender.thread
+        ),
+    };
     format!(
-        "[A {} agent in the Artisan thread{title} ({}) sent this message, not the user.]",
+        "[A {} agent in the Artisan {thread} sent this message, not the user.]",
         sender.engine.display_name(),
-        sender.thread
     )
 }
 

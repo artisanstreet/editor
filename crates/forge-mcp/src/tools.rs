@@ -329,9 +329,10 @@ fn agent_tools() -> Vec<Tool> {
         },
         Tool {
             name: "spawn_agent",
-            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. Permissions never exceed this thread's. The user sees the agent with its harness in the Agents panel.",
+            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. Permissions never exceed this thread's. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
             properties: || {
                 json!({
+                    "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
                     "task": { "type": "string", "description": "A few words naming the work; the agent's label." },
                     "prompt": { "type": "string" },
                     "harness": { "type": "string", "description": HARNESS },
@@ -343,9 +344,10 @@ fn agent_tools() -> Vec<Tool> {
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window." },
                     "permissions": { "type": "string", "enum": ["auto", "full"] },
                     "background": { "type": "boolean" },
+                    "project": { "type": "string", "description": "On another machine, the project there; default this project's name." },
                 })
             },
-            required: &["task", "prompt"],
+            required: &["host", "task", "prompt"],
             output_schema: None,
             read_only: false,
             destructive: false,

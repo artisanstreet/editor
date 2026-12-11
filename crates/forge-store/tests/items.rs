@@ -103,6 +103,7 @@ fn agent(thread: &ThreadId, id: &str, status: Status, label: Option<String>) -> 
             label,
             engine: Some(EngineId::Claude),
             thread: None,
+            machine: None,
         },
     }
 }
@@ -259,6 +260,7 @@ async fn only_running_foreground_tools_and_agents_hold_the_turn() {
         label: None,
         engine: None,
         thread: None,
+        machine: None,
     };
     let workflow = ItemKind::Tool {
         tool: artisan_api::ToolKind::Workflow {

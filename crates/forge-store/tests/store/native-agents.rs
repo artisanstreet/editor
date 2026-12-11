@@ -36,6 +36,7 @@ async fn native_paths_remain_descriptions_without_listing_the_parent_as_a_worker
             background: false,
             result: None,
             label: None,
+            machine: None,
         };
         store.upsert_item(item).await.unwrap();
     }

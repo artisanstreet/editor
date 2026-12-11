@@ -65,11 +65,15 @@ pub(crate) fn item(kind: &mut ItemKind) {
             label,
             engine: _,
             thread: _,
+            machine,
         } => {
             optional(name);
             optional(agent_id);
             optional(model);
             optional(label);
+            if let Some(machine) = machine {
+                shorten(&mut machine.label, MAX_FIELD_BYTES);
+            }
         }
         ItemKind::Question {
             blocking: _,

@@ -135,6 +135,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/messages", post(send_message))
         .route("/threads/{id}/peer-messages", post(send_from_peer))
         .route("/threads/{id}/read", post(read_for_peer))
+        .route("/threads/{id}/agent-watch", post(watch_for_peer))
         .route("/threads/{id}/cancel", post(cancel))
         .route("/threads/{id}/continue", post(continue_turn))
         .route("/threads/{id}/goal/clear", post(clear_goal))
@@ -646,6 +647,7 @@ route_errors! {
     Send(forge_runs::SendError) => forge_runs::SendError::wire,
     SendFromPeer(forge_runs::SendFromPeerError) => forge_runs::SendFromPeerError::wire,
     ReadForPeer(forge_mcp::CallToolError) => internal,
+    WatchForPeer(forge_runs::WatchThreadError) => forge_runs::WatchThreadError::wire,
     Answer(forge_runs::AnswerError) => forge_runs::AnswerError::wire,
     Continue(forge_runs::ContinueError) => forge_runs::ContinueError::wire,
     Update(forge_runs::UpdateError) => forge_runs::UpdateError::wire,
@@ -1334,6 +1336,14 @@ async fn read_for_peer(
     Ok(Json(artisan_api::PeerRead {
         text: forge_mcp::read_for_peer(&app.hub, &thread, arguments).await?,
     }))
+}
+
+async fn watch_for_peer(
+    AppState(app): AppState<App>,
+    Path(id): Path<String>,
+    Json(watch): Json<artisan_api::PeerWatch>,
+) -> Result<Json<artisan_api::PeerAgent>> {
+    Ok(Json(app.hub.watch_thread(&ThreadId(id), watch).await?))
 }
 
 async fn cancel(AppState(app): AppState<App>, Path(id): Path<String>) -> Result<StatusCode> {

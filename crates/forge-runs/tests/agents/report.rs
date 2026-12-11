@@ -25,6 +25,7 @@ async fn background_agent(fixture: &Fixture, parent: &artisan_api::Thread) -> (I
                     label: None,
                     engine: Some(EngineId::Claude),
                     thread: Some(child.clone()),
+                    machine: None,
                 },
             },
             CreateThread {

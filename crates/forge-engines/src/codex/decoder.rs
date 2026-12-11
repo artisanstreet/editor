@@ -541,6 +541,7 @@ impl Decoder {
             background: false,
             result: None,
             label: None,
+            machine: None,
         };
         self.track(agent.clone(), parent_scope, Status::Running, kind);
         out.push(self.event(&agent));
@@ -1083,6 +1084,7 @@ impl Decoder {
                     background: false,
                     result: None,
                     label: None,
+                    machine: None,
                 },
             );
         }
@@ -1198,6 +1200,7 @@ impl Decoder {
                 background: false,
                 result: None,
                 label: None,
+                machine: None,
             };
             self.track(key.clone(), scope, Status::Running, kind);
             if call.receiver_thread_ids.is_empty() {

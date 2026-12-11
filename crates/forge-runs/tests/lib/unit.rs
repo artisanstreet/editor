@@ -1488,6 +1488,7 @@ async fn a_resumed_agents_report_reaches_its_first_item() {
                     background: true,
                     result: (!first).then(|| "Attachments now show on the gun.".into()),
                     label: None,
+                    machine: None,
                 },
             })
             .await;
@@ -1549,6 +1550,7 @@ async fn a_resumed_subagent_keeps_its_work_under_it() {
                         background: true,
                         result: None,
                         label: None,
+                        machine: None,
                     },
                 })
                 .await;
@@ -2704,6 +2706,7 @@ async fn a_message_to_an_agent_names_the_agents_item() {
                     background: true,
                     result: None,
                     label: None,
+                    machine: None,
                 },
             })
             .await;
@@ -4574,6 +4577,7 @@ async fn interrupted_agent(fixture: &Fixture) -> (ItemId, ThreadId) {
                 label: None,
                 engine: Some(EngineId::Claude),
                 thread: None,
+                machine: None,
             },
         })
         .await

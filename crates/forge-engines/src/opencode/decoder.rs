@@ -895,6 +895,7 @@ impl Decoder {
                 background: false,
                 result: None,
                 label: None,
+                machine: None,
             },
         });
         self.orphans.insert(session.to_owned(), key.clone());
@@ -929,6 +930,7 @@ impl Decoder {
                 background: input["background"].as_bool() == Some(true),
                 result: None,
                 label: None,
+                machine: None,
             }
         } else {
             let approval = match self.tools.get(call).map(|tool| &tool.kind) {
