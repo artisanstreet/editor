@@ -59,7 +59,7 @@ pub use harness::{
 };
 pub use manager::{
     AddAccountError, InstallError, ListVersionsError, NoBuild, NotInstalled, PooledLoginCodeError,
-    RemoveAccountError, UnknownAccount, ValidateVersionError,
+    RemoveAccountError, SetPoolingError, UnknownAccount, ValidateVersionError,
 };
 pub use manager::{BinaryLease, EngineChange, Engines};
 pub use marketplace::{

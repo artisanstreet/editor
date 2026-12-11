@@ -121,24 +121,29 @@ fn pooled_limit(pool: Pool) -> Limit {
 
 #[must_use]
 pub fn account_view<'a>(statuses: impl IntoIterator<Item = &'a EngineStatus>) -> Vec<EngineLimits> {
-    let mut quotas: Vec<EngineLimits> = statuses
-        .into_iter()
-        .filter_map(|status| {
-            let accounts = std::iter::once((&status.sign_in, status.usage.as_ref())).chain(
-                status
-                    .accounts
-                    .iter()
-                    .map(|account| (&account.sign_in, account.usage.as_ref())),
-            );
-            match pool(accounts) {
-                Some(pool) => Some(EngineLimits {
-                    engine: status.engine,
-                    gauge: Gauge::Meters(vec![pooled_limit(pool)]),
-                }),
-                None => quick_limit(status.engine, status.usage.as_ref()?),
-            }
-        })
-        .collect();
+    let mut quotas: Vec<EngineLimits> =
+        statuses
+            .into_iter()
+            .filter_map(|status| {
+                let accounts =
+                    std::iter::once((
+                        status.primary_pooling,
+                        (&status.sign_in, status.usage.as_ref()),
+                    ))
+                    .chain(status.accounts.iter().map(|account| {
+                        (account.pooling, (&account.sign_in, account.usage.as_ref()))
+                    }))
+                    .filter(|(pooling, _)| pooling.is_included())
+                    .map(|(_, account)| account);
+                match pool(accounts) {
+                    Some(pool) => Some(EngineLimits {
+                        engine: status.engine,
+                        gauge: Gauge::Meters(vec![pooled_limit(pool)]),
+                    }),
+                    None => quick_limit(status.engine, status.usage.as_ref()?),
+                }
+            })
+            .collect();
     quotas.sort_by_key(|entry| engine_order(entry.engine));
     quotas
 }

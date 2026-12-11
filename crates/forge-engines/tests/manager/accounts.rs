@@ -298,3 +298,52 @@ async fn an_added_account_signs_in_beside_the_first_and_both_keep_their_own_usag
         "first@example.test\n34\n"
     );
 }
+
+#[tokio::test]
+async fn an_account_switched_out_of_the_pool_never_takes_a_turn_until_switched_back() {
+    let (directory, engines) = claude_keeping_its_login_in_the_config_folder();
+    let engine = EngineId::Claude;
+    engines.check_sign_in(engine).await;
+    engines.refresh_usage(engine, true).await.unwrap();
+    let mut changes = engines.subscribe();
+    let added = engines.add_account(engine).unwrap();
+    within("both accounts to take turns", LIVENESS, async {
+        while engines.candidates(engine).len() < 2 {
+            changes.recv().await.unwrap();
+        }
+    })
+    .await;
+    let seats = |engines: &Engines| {
+        engines
+            .candidates(engine)
+            .into_iter()
+            .map(|candidate| candidate.seat)
+            .collect::<Vec<_>>()
+    };
+    let pooled = artisan_api::Seat::Pooled { account: added };
+
+    engines
+        .set_pooling(
+            engine,
+            &artisan_api::Seat::Primary,
+            artisan_api::Pooling::Excluded,
+        )
+        .unwrap();
+
+    assert_eq!(seats(&engines), vec![pooled.clone()]);
+    assert_eq!(
+        Engines::new(directory.path())
+            .status(engine)
+            .primary_pooling,
+        artisan_api::Pooling::Excluded,
+        "the switch survives a restart"
+    );
+    engines
+        .set_pooling(
+            engine,
+            &artisan_api::Seat::Primary,
+            artisan_api::Pooling::Included,
+        )
+        .unwrap();
+    assert_eq!(seats(&engines), vec![artisan_api::Seat::Primary, pooled]);
+}

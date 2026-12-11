@@ -64,6 +64,14 @@ pub enum PooledLoginCodeError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum SetPoolingError {
+    #[error(transparent)]
+    Unknown(UnknownAccount),
+    #[error(transparent)]
+    Mark(pool::MarkPoolingError),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum RemoveAccountError {
     #[error(transparent)]
     Unknown(UnknownAccount),
@@ -114,6 +122,7 @@ impl Engines {
         self.pooled_accounts(engine)
             .iter()
             .map(|pooled| AccountStatus {
+                pooling: pool::pooling(&pool::pooled_marker(&pooled.home)),
                 id: pooled.id.clone(),
                 sign_in: super::with_plan(pooled.sign_in.state(), pooled.usage.plan(engine)),
                 usage: pooled.usage.cached(engine),
@@ -186,6 +195,35 @@ impl Engines {
         pooled.sign_in.cancel_login();
         pool::retire(engine, account, &pooled.home).map_err(RemoveAccountError::Retire)?;
         lock(&self.slot(engine).pooled).retain(|kept| kept.id != *account);
+        self.publish(engine);
+        Ok(())
+    }
+
+    pub(super) fn pooling_marker(
+        &self,
+        engine: EngineId,
+        seat: &artisan_api::Seat,
+    ) -> Result<PathBuf, UnknownAccount> {
+        match seat {
+            artisan_api::Seat::Primary => Ok(pool::primary_marker(
+                &self.inner.layout.pooled_accounts(engine),
+            )),
+            artisan_api::Seat::Pooled { account } => self
+                .pooled_account(engine, account)
+                .map(|pooled| pool::pooled_marker(&pooled.home)),
+        }
+    }
+
+    pub fn set_pooling(
+        &self,
+        engine: EngineId,
+        seat: &artisan_api::Seat,
+        pooling: artisan_api::Pooling,
+    ) -> Result<(), SetPoolingError> {
+        let marker = self
+            .pooling_marker(engine, seat)
+            .map_err(SetPoolingError::Unknown)?;
+        pool::mark(&marker, pooling).map_err(SetPoolingError::Mark)?;
         self.publish(engine);
         Ok(())
     }

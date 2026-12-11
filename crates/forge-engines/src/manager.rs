@@ -15,7 +15,9 @@ mod pooled;
 mod seats;
 
 pub use accounts::NotInstalled;
-pub use pooled::{AddAccountError, PooledLoginCodeError, RemoveAccountError, UnknownAccount};
+pub use pooled::{
+    AddAccountError, PooledLoginCodeError, RemoveAccountError, SetPoolingError, UnknownAccount,
+};
 
 #[derive(Debug, Clone)]
 pub struct Engines {
@@ -357,6 +359,9 @@ impl Engines {
             partial_models: false,
             partial_commands: false,
             accounts: self.pooled_statuses(engine),
+            primary_pooling: crate::pool::pooling(&crate::pool::primary_marker(
+                &self.inner.layout.pooled_accounts(engine),
+            )),
         }
     }
 
