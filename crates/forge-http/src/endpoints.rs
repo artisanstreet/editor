@@ -21,6 +21,11 @@ const VIRTUAL_LINKS: [&str; 12] = [
     "vboxnet",
 ];
 const OVERLAY_LINKS: [&str; 6] = ["tailscale", "utun", "wg", "zt", "nebula", "wt0"];
+const LOOPBACK_LINKS: [&str; 2] = ["lo0", "loopback"];
+const WSL_INTEROP: [&str; 2] = [
+    "/proc/sys/fs/binfmt_misc/WSLInterop",
+    "/proc/sys/fs/binfmt_misc/WSLInterop-late",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Interface {
@@ -35,6 +40,19 @@ pub(crate) enum Stack {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Network {
+    Host,
+    WslNat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Listener {
+    stack: Stack,
+    network: Network,
+    port: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
     Virtual,
     Overlay,
@@ -42,19 +60,23 @@ enum Link {
 }
 
 #[must_use]
-fn classify(interfaces: &[Interface], stack: Stack, port: u16) -> Vec<Endpoint> {
+fn classify(interfaces: &[Interface], listener: Listener) -> Vec<Endpoint> {
     interfaces
         .iter()
         .filter_map(|interface| {
-            let kind = match (interface.address, stack) {
-                (IpAddr::V4(address), _) => v4_kind(link(&interface.name), address),
-                (IpAddr::V6(address), Stack::Dual) => v6_kind(link(&interface.name), address),
+            let link = match (link(&interface.name), listener.network) {
+                (Link::Physical, Network::WslNat) => Link::Virtual,
+                (link, _) => link,
+            };
+            let kind = match (interface.address, listener.stack) {
+                (IpAddr::V4(address), _) => v4_kind(link, address),
+                (IpAddr::V6(address), Stack::Dual) => v6_kind(link, address),
                 (IpAddr::V6(_), Stack::V4) => None,
             }?;
             Some(Endpoint {
                 kind,
                 address: interface.address,
-                port,
+                port: listener.port,
             })
         })
         .collect::<BTreeSet<_>>()
@@ -67,6 +89,7 @@ fn link(name: &str) -> Link {
     let name = name.to_ascii_lowercase();
     let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
     match () {
+        () if name == "lo" || starts(&LOOPBACK_LINKS) => Link::Virtual,
         () if starts(&VIRTUAL_LINKS) => Link::Virtual,
         () if starts(&OVERLAY_LINKS) => Link::Overlay,
         () => Link::Physical,
@@ -153,8 +176,49 @@ pub(crate) struct Publisher {
     pub(crate) port: u16,
 }
 
+#[must_use]
+fn wsl_network(networking_mode: &str) -> Network {
+    match networking_mode.trim() {
+        "mirrored" => Network::Host,
+        _ => Network::WslNat,
+    }
+}
+
+async fn detect_network(machine: &str) -> Network {
+    if !WSL_INTEROP
+        .iter()
+        .any(|path| std::path::Path::new(path).exists())
+    {
+        return Network::Host;
+    }
+    let mode = tokio::process::Command::new("wslinfo")
+        .arg("--networking-mode")
+        .output()
+        .await;
+    match mode {
+        Ok(output) if output.status.success() => {
+            let network = wsl_network(&String::from_utf8_lossy(&output.stdout));
+            tracing::info!(%machine, ?network, "detected WSL networking");
+            network
+        }
+        Ok(output) => {
+            tracing::warn!(%machine, status = %output.status, "wslinfo failed; treating WSL as NAT, so only overlay addresses are published");
+            Network::WslNat
+        }
+        Err(error) => {
+            tracing::warn!(%machine, %error, "wslinfo is missing; treating WSL as NAT, so only overlay addresses are published");
+            Network::WslNat
+        }
+    }
+}
+
 impl Publisher {
     pub(crate) async fn run(self, shutdown: tokio_util::sync::CancellationToken) {
+        let listener = Listener {
+            stack: self.stack,
+            network: detect_network(&self.machine).await,
+            port: self.port,
+        };
         let mut published: Option<Vec<Endpoint>> = None;
         let mut failing = false;
         let mut ticks = tokio::time::interval(SCAN_INTERVAL);
@@ -164,7 +228,7 @@ impl Publisher {
                 () = shutdown.cancelled() => return,
                 _ = ticks.tick() => {},
             }
-            match self.turn(published.as_deref()).await {
+            match self.turn(listener, published.as_deref()).await {
                 Ok(Some(endpoints)) => {
                     tracing::info!(
                         machine = %self.machine,
@@ -194,9 +258,10 @@ impl Publisher {
 
     async fn turn(
         &self,
+        listener: Listener,
         published: Option<&[Endpoint]>,
     ) -> Result<Option<Vec<Endpoint>>, PublishError> {
-        let endpoints = classify(&interfaces(&self.machine)?, self.stack, self.port);
+        let endpoints = classify(&interfaces(&self.machine)?, listener);
         if published == Some(endpoints.as_slice()) {
             return Ok(None);
         }
