@@ -26,6 +26,7 @@ pub mod wsl;
 pub use access::EntryGate;
 pub use account::{
     AUTH_ORIGIN, Account, AccountEvent, AccountLink, AccountMachine, AccountPhase, LocalForge,
+    sign_in_destination,
 };
 pub use ae::{Ae, AeError, RunAe};
 pub use client::ForgeClient;
