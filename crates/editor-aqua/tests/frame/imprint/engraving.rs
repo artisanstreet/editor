@@ -31,7 +31,8 @@ fn inked(dots: &Dots, columns: std::ops::Range<u32>, rows: std::ops::Range<u32>)
 
 fn density(dots: &Dots, columns: std::ops::Range<u32>, rows: std::ops::Range<u32>) -> f64 {
     let cells = columns.len() * rows.len();
-    let cells = u32::try_from(cells).expect("invariant: a test canvas has fewer cells than u32::MAX");
+    let cells =
+        u32::try_from(cells).expect("invariant: a test canvas has fewer cells than u32::MAX");
     f64::from(inked(dots, columns, rows)) / f64::from(cells)
 }
 
