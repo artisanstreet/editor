@@ -13,10 +13,9 @@ from zoneinfo import ZoneInfo
 ANCHOR = "400a4b35cffdfa088227b9824176affb37b807fb26eb3c59b48ae56fbf5e4d8b"
 SPKI = "302a300506032b6570032100"
 NAMESPACE = "artisan-release"
-EXPECTED = {("ae", "linux", "x86_64"), ("ae", "linux", "aarch64"), ("ae", "macos", "aarch64"), ("editor", "windows", "x86_64")}
-OPTIONAL = {("editor", "windows", "aarch64")}
+EXPECTED = {("ae", "linux", "x86_64"), ("ae", "macos", "aarch64"), ("editor", "windows", "x86_64")}
 SYSTEMS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
-CHIPS = {("macos", "aarch64"): "Apple Silicon", ("linux", "aarch64"): "ARM64", ("windows", "aarch64"): "ARM64"}
+CHIPS = {("macos", "aarch64"): "Apple Silicon"}
 SBOMS = {"ae": "ae CLI", "forge": "Forge", "editor-aqua": "Artisan Editor"}
 SUPPORT = {"install.sh": "Install script for Linux and macOS", "release.json.sig": "Release manifest signature", "release.json.sshsig": "Release manifest signature for ssh-keygen", "release.json": "Signed release manifest"}
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -144,7 +143,7 @@ def digest(path):
 
 
 def package(binaries, output, app, system, arch):
-    if (app, system, arch) not in EXPECTED | OPTIONAL:
+    if (app, system, arch) not in EXPECTED:
         raise ValueError("unsupported release artifact")
     output.mkdir(parents=True, exist_ok=True)
     binary = "editor-aqua" if app == "editor" else app
@@ -178,7 +177,7 @@ def assemble(root, source, output, version, sha, anchor):
     for metadata in sorted(source.rglob("*.json")):
         entry = json.loads(metadata.read_text(encoding="utf-8"))
         identity = (entry["app"], entry["os"], entry["arch"])
-        if identity not in EXPECTED | OPTIONAL or identity in seen:
+        if identity not in EXPECTED or identity in seen:
             raise ValueError("duplicate or unexpected release artifact")
         if entry["file"] != filename(*identity):
             raise ValueError("artifact name does not match the release")
@@ -216,7 +215,7 @@ def validate(output, sha=None):
     seen = set()
     for entry in manifest_data["artifacts"]:
         identity = (entry["app"], entry["os"], entry["arch"])
-        if identity not in EXPECTED | OPTIONAL or identity in seen or entry["file"] != filename(*identity):
+        if identity not in EXPECTED or identity in seen or entry["file"] != filename(*identity):
             raise ValueError("invalid signed artifact set")
         if digest(output / entry["file"]) != entry["sha256"]:
             raise ValueError("artifact changed before signing")
