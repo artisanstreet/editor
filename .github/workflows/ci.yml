@@ -481,7 +481,7 @@ jobs:
   macos:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER || '"macos-15"') || 'macos-15' }}
     timeout-minutes: 60
     env:
       LUNARG_SDK: 1.4.363.1
@@ -502,12 +502,13 @@ jobs:
           tool: cargo-nextest@0.9.152
       - name: Restore the pinned LunarG SDK
         id: lunarg
+        if: runner.environment != 'self-hosted'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/VulkanSDK/${{ env.LUNARG_SDK }}
           key: lunarg-macos-${{ env.LUNARG_SDK }}
       - name: Install the pinned LunarG SDK for Aqua's shader compiler
-        if: steps.lunarg.outputs.cache-hit != 'true'
+        if: runner.environment != 'self-hosted' && steps.lunarg.outputs.cache-hit != 'true'
         run: |
           curl -sSL -o "$RUNNER_TEMP/vulkansdk.zip" "https://sdk.lunarg.com/sdk/download/$LUNARG_SDK/mac/vulkansdk-macos-$LUNARG_SDK.zip"
           echo "$LUNARG_SDK_SHA256  $RUNNER_TEMP/vulkansdk.zip" | shasum -a 256 --check
@@ -516,7 +517,7 @@ jobs:
             --root "$HOME/VulkanSDK/$LUNARG_SDK" --accept-licenses --default-answer --confirm-command install copy_only=1
           sudo chown -R "$(id -u):$(id -g)" "$HOME/VulkanSDK"
       - name: Save the pinned LunarG SDK
-        if: steps.lunarg.outputs.cache-hit != 'true'
+        if: runner.environment != 'self-hosted' && steps.lunarg.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/VulkanSDK/${{ env.LUNARG_SDK }}
@@ -526,6 +527,7 @@ jobs:
       - &restore-actions-cache
         name: Restore the build cache
         id: target-cache
+        if: runner.environment != 'self-hosted'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -537,6 +539,7 @@ jobs:
             cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'src/mtimes.py') }}-
       - &backdate-sources
         name: Backdate the sources the cached build saw
+        if: runner.environment != 'self-hosted'
         shell: bash
         run: $(command -v python3 || command -v python) src/mtimes.py restore target
       - run: rustup show
@@ -546,11 +549,11 @@ jobs:
         run: cargo nextest run --locked --workspace --no-fail-fast
       - &save-actions-cache
         name: Record the sources of this build
-        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: $(command -v python3 || command -v python) src/mtimes.py record target
       - name: Save the build cache
-        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -560,7 +563,7 @@ jobs:
           key: ${{ steps.target-cache.outputs.cache-primary-key }}
       - &prune-target
         name: Keep only the newest build cache for this job
-        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -612,7 +615,7 @@ jobs:
       - *delegated-cgroup-tests
       - *save-actions-cache
       - name: Save the build cache
-        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
@@ -647,7 +650,7 @@ jobs:
         run: cargo build --locked -p ae -p forge -p editor-aqua --bins
       - *save-actions-cache
       - name: Save the build cache
-        if: ${{ success() && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && runner.environment != 'self-hosted' && env.SAVE_CACHE == 'true' && steps.target-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
