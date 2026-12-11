@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Artisan Editor · Sidebar studies</title>
+<style>
+  @font-face {
+    font-family: Spline;
+    src: url("../../crates/editor-assets/fonts/spline-sans-variable.ttf");
+    font-weight: 300 700;
+  }
+  @font-face {
+    font-family: Sigurd;
+    src: url("../../crates/editor-assets/fonts/sigurd-400.ttf");
+  }
+  * { box-sizing: border-box }
+  body {
+    --paper: oklch(94% .006 85);
+    --ink: oklch(20% .006 260);
+    --muted: oklch(72% .008 260);
+    --blue: oklch(78% .115 255);
+    --line: oklch(30% .004 260);
+    margin: auto;
+    max-width: 1120px;
+    padding: 32px;
+    color: var(--ink);
+    background: var(--paper);
+    font: 14px Spline, system-ui, sans-serif;
+    letter-spacing: -.025em;
+  }
+  header, label, h2, .row, footer, .tools, .top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  header { justify-content: space-between; margin-bottom: 22px }
+  h1 { font: 400 34px/1.1 Sigurd, Georgia, serif; letter-spacing: -.045em; margin: 0 }
+  label { cursor: pointer; min-height: 44px }
+  input { accent-color: var(--ink); width: 17px; height: 17px; margin: 0 }
+  main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px }
+  section { min-width: 0 }
+  h2 { font-size: 15px; font-weight: 500; margin: 0 0 12px }
+  h2 span { font: 12px monospace; color: oklch(45% 0 0) }
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    min-height: clamp(580px, 76vh, 820px);
+    padding: 24px 16px 16px;
+    border-radius: 15px;
+    background: oklch(14% 0 0);
+    color: oklch(97% 0 0);
+  }
+  .mark {
+    font: 34px/.72 Sigurd, "Times New Roman", serif;
+    letter-spacing: -.075em;
+    text-align: center;
+    width: fit-content;
+    margin: 6px;
+  }
+  .row { min-height: 38px; padding-inline: 9px }
+  .icon {
+    width: 18px;
+    height: 18px;
+    background: currentColor;
+    mask: var(--mask) center / contain no-repeat;
+  }
+  .pen { --mask: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%0A%09%3Cpath d=%22M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4%22/%3E%0A%09%3Cpath d=%22M13.5 6.5l4 4%22/%3E%0A%09%3Cpath d=%22M16 19h6%22/%3E%0A%09%3Cpath d=%22M19 16v6%22/%3E%0A%3C/svg%3E") }
+  .glass { --mask: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%0A%09%3Cpath d=%22M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0%22/%3E%0A%09%3Cpath d=%22M21 21l-6 -6%22/%3E%0A%3C/svg%3E") }
+  .dial {
+    border-radius: 50%;
+    background: conic-gradient(var(--blue) 38%, oklch(55% .02 260) 0);
+    mask: radial-gradient(closest-side, transparent 65%, oklch(0% 0 0) 70%);
+    width: 16px;
+    height: 16px;
+  }
+  .usage, .search, .project { color: var(--muted) }
+  .field {
+    margin-top: 20px;
+    background: oklch(19% 0 0);
+    border: 1px solid oklch(25% 0 0);
+    border-radius: 7px;
+  }
+  .top { justify-content: space-between }
+  .masthead .actions { width: 55%; border-left: 1px solid var(--line); padding-left: 12px }
+  .masthead .pen, .strip .pen { color: var(--blue) }
+  .strip .tools {
+    margin-top: 20px;
+    padding-block: 12px;
+    border-block: 1px solid var(--line);
+    gap: 0;
+  }
+  .strip .tools .row {
+    flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    padding: 3px 0;
+    font-size: 13px;
+    color: inherit;
+  }
+  .strip .dial { margin-block: 1px }
+  .strip .row + .row { border-left: 1px solid var(--line) }
+  .project { margin-top: 16px; gap: 7px; padding-inline: 3px; font-size: 13px }
+  .project img { width: 20px }
+  ul { list-style: none; margin: 0 4px 32px 10px; padding-left: 15px; border-left: 1px solid var(--line) }
+  li { display: flex; align-items: center; gap: 10px; min-height: 38px; padding-block: 6px }
+  li::after {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted);
+    margin-left: auto;
+  }
+  li:first-child::after { background: var(--blue) }
+  footer { margin-top: auto; padding: 5px; min-height: 44px }
+  .avatar {
+    display: grid;
+    place-items: center;
+    width: 23px;
+    height: 23px;
+    border-radius: 50%;
+    font: 16px Sigurd, serif;
+    background: oklch(35% .05 245);
+  }
+  .dock .new, .current .compose {
+    background: linear-gradient(oklch(47% .135 260), oklch(51% .13 256));
+    border: 1px solid oklch(61% .13 255);
+    border-radius: 7px;
+    color: oklch(100% 0 0);
+    justify-content: center;
+    min-height: 42px;
+  }
+  .dock .new { margin: auto 0 12px }
+  .dock footer { margin-top: 0 }
+  .current .field { padding-right: 0 }
+  .current .compose { width: 38px; margin-left: auto; display: grid; place-items: center; min-height: 36px }
+  .current, body:has(:checked) .draft { display: none }
+  body:has(:checked) .current { display: block }
+  @media (max-width: 1020px) {
+    body { padding: 18px }
+    main { grid-template-columns: repeat(auto-fit, minmax(min(100%, 304px), 1fr)); gap: 28px 16px }
+    section { width: 100%; max-width: 390px; justify-self: center }
+    header { flex-wrap: wrap }
+    h1 { font-size: 27px }
+    .sidebar { min-height: 580px }
+  }
+</style>
+<header>
+  <h1>Sidebar studies</h1>
+  <label><input type="checkbox">Show current layout</label>
+</header>
+<main>
+  <section class="current">
+    <h2>Current</h2>
+    <div class="sidebar">
+      <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
+      <div class="row search field"><i class="icon glass"></i>Search threads<span class="compose"><i class="icon pen"></i></span></div>
+      <div class="row project">
+        <img src="../../crates/editor-assets/app/artisan-editor.icon/Assets/wordmark.svg" alt="">
+        artisanstreet/editor
+      </div>
+      <ul>
+        <li>Codex persistent mode in Artisan Editor</li>
+        <li>Resume CI run and merge changes</li>
+        <li>Restore scroll position</li>
+        <li>Review keyboard shortcuts</li>
+      </ul>
+      <footer><span class="avatar">S</span>Sander</footer>
+    </div>
+  </section>
+  <section class="draft masthead">
+    <h2><span>A</span>Beside the mark</h2>
+    <div class="sidebar">
+      <div class="top">
+        <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
+        <div class="actions">
+          <div class="row new"><i class="icon pen"></i>New thread</div>
+          <div class="row usage"><i class="dial"></i>Usage</div>
+        </div>
+      </div>
+      <div class="row search field"><i class="icon glass"></i>Search threads</div>
+      <div class="row project">
+        <img src="../../crates/editor-assets/app/artisan-editor.icon/Assets/wordmark.svg" alt="">
+        artisanstreet/editor
+      </div>
+      <ul>
+        <li>Codex persistent mode in Artisan Editor</li>
+        <li>Resume CI run and merge changes</li>
+        <li>Restore scroll position</li>
+        <li>Review keyboard shortcuts</li>
+      </ul>
+      <footer><span class="avatar">S</span>Sander</footer>
+    </div>
+  </section>
+  <section class="draft strip">
+    <h2><span>B</span>Three across</h2>
+    <div class="sidebar">
+      <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
+      <div class="tools">
+        <div class="row new"><i class="icon pen"></i>New thread</div>
+        <div class="row search"><i class="icon glass"></i>Search</div>
+        <div class="row usage"><i class="dial"></i>Usage</div>
+      </div>
+      <div class="row project">
+        <img src="../../crates/editor-assets/app/artisan-editor.icon/Assets/wordmark.svg" alt="">
+        artisanstreet/editor
+      </div>
+      <ul>
+        <li>Codex persistent mode in Artisan Editor</li>
+        <li>Resume CI run and merge changes</li>
+        <li>Restore scroll position</li>
+        <li>Review keyboard shortcuts</li>
+      </ul>
+      <footer><span class="avatar">S</span>Sander</footer>
+    </div>
+  </section>
+  <section class="draft dock">
+    <h2><span>C</span>Compose at the bottom</h2>
+    <div class="sidebar">
+      <div class="top">
+        <div class="mark" aria-hidden="true">RR<br>AA<br>CL</div>
+        <div class="row usage"><i class="dial"></i>Usage</div>
+      </div>
+      <div class="row search field"><i class="icon glass"></i>Search threads</div>
+      <div class="row project">
+        <img src="../../crates/editor-assets/app/artisan-editor.icon/Assets/wordmark.svg" alt="">
+        artisanstreet/editor
+      </div>
+      <ul>
+        <li>Codex persistent mode in Artisan Editor</li>
+        <li>Resume CI run and merge changes</li>
+        <li>Restore scroll position</li>
+        <li>Review keyboard shortcuts</li>
+      </ul>
+      <div class="row new"><i class="icon pen"></i>New thread</div>
+      <footer><span class="avatar">S</span>Sander</footer>
+    </div>
+  </section>
+</main>
+</html>
