@@ -53,10 +53,10 @@ const RIGHT_PADDING: f32 = 10.0;
 const RIGHT_RADIUS: f32 = 10.0;
 const RIGHT_GAP: f32 = 10.0;
 const RIGHT_INNER_HEIGHT: f32 = LEFT_HEIGHT - 2.0 * RIGHT_PADDING;
-const TRACK_PADDING: f32 = 2.0;
-const TRACK_RADIUS: f32 = 8.0;
+const TRACK_PADDING: f32 = 4.0;
+const TRACK_RADIUS: f32 = THUMB_RADIUS + TRACK_PADDING;
 const THUMB_RADIUS: f32 = 6.0;
-const OPT_HEIGHT: f32 = 26.0;
+const OPT_HEIGHT: f32 = 28.0;
 const TRACK_INNER_WIDTH: f32 = RIGHT_WIDTH - 2.0 * RIGHT_PADDING - 2.0 * TRACK_PADDING;
 const CTRL_LABEL_HEIGHT: f32 = 15.0;
 const CTRL_GAP: f32 = 5.0;
@@ -975,9 +975,9 @@ fn vertical_track(
                     .width(Length::Pct(100.0))
                     .padding_insets(Insets {
                         top: 0.0,
-                        right: 9.0,
+                        right: 10.0,
                         bottom: 0.0,
-                        left: 9.0,
+                        left: 10.0,
                     })
                     .radius(Length::Px(THUMB_RADIUS))
                     .align(AlignItems::CENTER)

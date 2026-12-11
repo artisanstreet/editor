@@ -731,8 +731,15 @@ fn assert_tuning_controls_and_engine_pill(
     find("composer-engine-pill");
     let context_track = tree.rect(find("composer-tuning-Context")).unwrap();
     let context_opt = tree.rect(find("composer-tuning-Context-0")).unwrap();
+    let inset = context_opt.y - context_track.y;
     assert!(
-        (context_opt.w - (context_track.w - 4.0)).abs() < 1.0,
+        [
+            context_opt.x - context_track.x,
+            context_track.right() - context_opt.right(),
+            context_track.bottom() - context_opt.bottom(),
+        ]
+        .into_iter()
+        .all(|gap| (gap - inset).abs() < 1.0),
         "single-option context fills the horizontal track: {context_opt:?} in {context_track:?}"
     );
     find("composer-tuning-Thinking");
