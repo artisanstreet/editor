@@ -30,10 +30,10 @@ pub(crate) fn pooling(marker: &Path) -> artisan_api::Pooling {
 #[derive(Debug, thiserror::Error)]
 #[error("mark {} as {pooling:?} in the pool", marker.display())]
 pub struct MarkPoolingError {
-    pub marker: PathBuf,
-    pub pooling: artisan_api::Pooling,
+    marker: PathBuf,
+    pooling: artisan_api::Pooling,
     #[source]
-    pub source: io::Error,
+    source: io::Error,
 }
 
 pub(crate) fn mark(marker: &Path, pooling: artisan_api::Pooling) -> Result<(), MarkPoolingError> {
