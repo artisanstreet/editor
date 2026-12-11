@@ -385,7 +385,7 @@ pub(crate) fn title(engine: EngineId, limit: &Limit) -> String {
 }
 
 #[must_use]
-pub fn pool_explanation(pool: &Pool, when: impl Fn(Timestamp) -> String) -> Vec<Phrase> {
+pub(crate) fn pool_explanation(pool: &Pool, when: impl Fn(Timestamp) -> String) -> Vec<Phrase> {
     let muted = |words: String| Phrase::Muted(words);
     let mut phrases = vec![
         muted("You have used up ".to_owned()),
