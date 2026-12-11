@@ -153,7 +153,7 @@ async fn refused_direct_paths_hand_over_to_the_relay_at_once() {
         attempts,
         network.dial(start, |carrier| match carrier {
             Carrier::Direct { .. } => Outcome::Refuses(Duration::from_millis(5)),
-            Carrier::Relay { .. } => Outcome::Answers(Duration::from_millis(40)),
+            Carrier::Relay { .. } | Carrier::Punched { .. } => Outcome::Answers(Duration::from_millis(40)),
         }),
     )
     .await
@@ -183,7 +183,7 @@ async fn a_silent_lan_address_holds_the_relay_back_only_until_its_turn() {
         attempts,
         network.dial(start, |carrier| match carrier {
             Carrier::Direct { .. } => Outcome::Hangs,
-            Carrier::Relay { .. } => Outcome::Answers(Duration::from_millis(40)),
+            Carrier::Relay { .. } | Carrier::Punched { .. } => Outcome::Answers(Duration::from_millis(40)),
         }),
     )
     .await
@@ -203,7 +203,7 @@ async fn a_slow_lan_path_still_beats_the_relay_when_it_answers_first() {
         attempts,
         network.dial(start, |carrier| match carrier {
             Carrier::Direct { .. } => Outcome::Answers(Duration::from_millis(1_600)),
-            Carrier::Relay { .. } => Outcome::Answers(Duration::from_millis(400)),
+            Carrier::Relay { .. } | Carrier::Punched { .. } => Outcome::Answers(Duration::from_millis(400)),
         }),
     )
     .await

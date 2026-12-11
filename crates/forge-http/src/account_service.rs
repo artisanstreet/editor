@@ -144,6 +144,7 @@ async fn spawn_direct(
         machine: identity.machine_id.clone(),
         core,
         app: app.clone(),
+        stun_server: artisan_account::stun::CLOUDFLARE_STUN.to_owned(),
     };
     let machine = identity.machine_id.clone();
     let shutdown = shutdown.clone();
@@ -250,6 +251,7 @@ async fn relay_turn(
             machine: machine_id.to_owned(),
             core: client.clone(),
             app: app.clone(),
+            stun_server: artisan_account::stun::CLOUDFLARE_STUN.to_owned(),
         },
     })
     .await?;

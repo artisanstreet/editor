@@ -78,6 +78,48 @@ pub enum OpenFailure {
     Noise(#[source] NoiseError),
     #[error("shake hands with the Forge")]
     Handshake(#[source] ExchangeError),
+    #[error("open a stream on the punched path to {forge}")]
+    Punched {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: quinn::ConnectionError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PunchUpgradeError {
+    #[error("learn this computer's public UDP address")]
+    Reflect(#[source] crate::punch::ReflectError),
+    #[error("ask the Forge to punch a path")]
+    Ask(#[source] RelayCallError),
+    #[error("read the Forge's punch answer")]
+    Answer(#[source] serde_json::Error),
+    #[error("the Forge offered no address to punch toward")]
+    NoCandidate,
+    #[error(transparent)]
+    Punch(#[from] crate::punch::PunchError),
+    #[error(transparent)]
+    Quic(#[from] crate::punch::QuicConfigError),
+    #[error("start QUIC toward {forge}")]
+    Connect {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: quinn::ConnectError,
+    },
+    #[error("finish the QUIC handshake with {forge}")]
+    Handshake {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: quinn::ConnectionError,
+    },
+    #[error("the QUIC handshake with {forge} didn't finish in time")]
+    TimedOut { forge: std::net::SocketAddr },
+    #[error("open a channel over the punched path to {forge}")]
+    Open {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: Box<OpenChannelError>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -208,6 +250,10 @@ pub enum SocketError {
     Read(#[source] tungstenite::Error),
     #[error("the Relay closed the connection")]
     PeerClosed,
+    #[error("send on the punched path")]
+    PunchedWrite(#[source] quinn::WriteError),
+    #[error(transparent)]
+    PunchedRead(#[from] crate::punch::ReadFrameError),
 }
 
 #[derive(Clone, Debug)]
@@ -221,6 +267,7 @@ pub struct RelayDialContext {
 pub enum Carrier {
     Relay { base_url: String },
     Direct { endpoint: crate::endpoint::Endpoint },
+    Punched { path: PunchedPath },
 }
 
 impl std::fmt::Display for Carrier {
@@ -228,7 +275,48 @@ impl std::fmt::Display for Carrier {
         match self {
             Self::Relay { .. } => f.write_str("through the Relay"),
             Self::Direct { endpoint } => write!(f, "directly at {}", endpoint.socket()),
+            Self::Punched { path } => {
+                write!(f, "directly through a punched path to {}", path.forge)
+            }
         }
+    }
+}
+
+const PUNCH_HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
+const PUNCH_ANSWER_BYTES: usize = 16 * 1024;
+
+#[derive(Clone)]
+pub struct PunchedPath {
+    connection: quinn::Connection,
+    _endpoint: quinn::Endpoint,
+    forge: std::net::SocketAddr,
+}
+
+impl PunchedPath {
+    #[must_use]
+    pub const fn forge(&self) -> std::net::SocketAddr {
+        self.forge
+    }
+
+    fn alive(&self) -> bool {
+        self.connection.close_reason().is_none()
+    }
+}
+
+impl PartialEq for PunchedPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.connection.stable_id() == other.connection.stable_id()
+    }
+}
+
+impl Eq for PunchedPath {}
+
+impl std::fmt::Debug for PunchedPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PunchedPath")
+            .field("forge", &self.forge)
+            .field("connection", &self.connection.stable_id())
+            .finish_non_exhaustive()
     }
 }
 
@@ -262,6 +350,7 @@ impl RelayClient {
             .try_into()
             .map_err(|key: Vec<u8>| ConnectRelayError::ForgeKeyLength { bytes: key.len() })?;
         let route = Arc::new(Route {
+            punched: std::sync::Mutex::new(None),
             carrier,
             account: account_id.to_owned(),
             machine: machine_id.to_owned(),
@@ -287,8 +376,61 @@ impl RelayClient {
     }
 
     #[must_use]
-    pub fn carrier(&self) -> &Carrier {
-        &self.route.carrier
+    pub fn carrier(&self) -> Carrier {
+        self.route.current()
+    }
+
+    pub async fn punch(
+        &self,
+        stun_server: &str,
+    ) -> Result<std::net::SocketAddr, PunchUpgradeError> {
+        use crate::punch;
+        let socket = punch::bind().await.map_err(PunchUpgradeError::Reflect)?;
+        let mapped = punch::reflect(&socket, stun_server)
+            .await
+            .map_err(PunchUpgradeError::Reflect)?;
+        let offer = serde_json::to_value(punch::PunchOffer {
+            editor: vec![mapped],
+        })
+        .expect("invariant: a punch offer is plain JSON");
+        let answer = self
+            .raw_bytes(punch::METHOD, punch::PATH, Some(offer), PUNCH_ANSWER_BYTES)
+            .await
+            .map_err(PunchUpgradeError::Ask)?;
+        let answer: punch::PunchAnswer =
+            serde_json::from_slice(&answer).map_err(PunchUpgradeError::Answer)?;
+        let forge = *answer.forge.first().ok_or(PunchUpgradeError::NoCandidate)?;
+        punch::punch(&socket, &answer.forge).await?;
+        let endpoint = punch::endpoint(socket, None)?;
+        let connecting = endpoint
+            .connect_with(
+                punch::client_config(&answer.fingerprint)?,
+                forge,
+                punch::SERVER_NAME,
+            )
+            .map_err(|source| PunchUpgradeError::Connect { forge, source })?;
+        let connection = tokio::time::timeout(PUNCH_HANDSHAKE_DEADLINE, connecting)
+            .await
+            .map_err(|_elapsed| PunchUpgradeError::TimedOut { forge })?
+            .map_err(|source| PunchUpgradeError::Handshake { forge, source })?;
+        *self.route.punched_slot() = Some(PunchedPath {
+            connection,
+            _endpoint: endpoint,
+            forge,
+        });
+        match self.route.open("unary", &self.cancel).await {
+            Ok(conn) => {
+                *self.unary.lock().await = Some(conn);
+                Ok(forge)
+            }
+            Err(source) => {
+                *self.route.punched_slot() = None;
+                Err(PunchUpgradeError::Open {
+                    forge,
+                    source: Box::new(source),
+                })
+            }
+        }
     }
 
     pub async fn raw_bytes(
@@ -504,6 +646,7 @@ impl RelayEventStream {
 
 #[derive(Debug)]
 struct Route {
+    punched: std::sync::Mutex<Option<PunchedPath>>,
     carrier: Carrier,
     account: String,
     machine: String,
@@ -513,6 +656,19 @@ struct Route {
 }
 
 impl Route {
+    fn punched_slot(&self) -> std::sync::MutexGuard<'_, Option<PunchedPath>> {
+        self.punched
+            .lock()
+            .expect("invariant: nothing panics while holding the punched path")
+    }
+
+    fn current(&self) -> Carrier {
+        match self.punched_slot().as_ref() {
+            Some(path) if path.alive() => Carrier::Punched { path: path.clone() },
+            Some(_) | None => self.carrier.clone(),
+        }
+    }
+
     async fn open(
         &self,
         prefix: &'static str,
@@ -551,9 +707,9 @@ impl Route {
         parent: &CancellationToken,
     ) -> Result<Conn, OpenFailure> {
         let channel = fresh_channel()?;
-        let socket = match &self.carrier {
+        let socket = match self.current() {
             Carrier::Relay { base_url } => {
-                let url = ws_url(base_url, &self.account, &self.machine)?;
+                let url = ws_url(&base_url, &self.account, &self.machine)?;
                 let mut socket = connect_socket(&url, parent.child_token()).await?;
                 admit(
                     &mut socket,
@@ -568,6 +724,7 @@ impl Route {
             Carrier::Direct { endpoint } => {
                 connect_socket(&format!("ws://{}", endpoint.socket()), parent.child_token()).await?
             }
+            Carrier::Punched { path } => punched_socket(&path, parent.child_token()).await?,
         };
         socket
             .send_frame(&Frame {
@@ -845,6 +1002,76 @@ async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, O
         token,
         _pump: AbortOnDropHandle::new(pump),
     })
+}
+
+async fn punched_socket(
+    path: &PunchedPath,
+    token: CancellationToken,
+) -> Result<Socket, OpenFailure> {
+    let (send, recv) = path
+        .connection
+        .open_bi()
+        .await
+        .map_err(|source| OpenFailure::Punched {
+            forge: path.forge,
+            source,
+        })?;
+    let (out, outgoing) = mpsc::unbounded_channel();
+    let (incoming, frames) = mpsc::unbounded_channel();
+    let pump_token = token.clone();
+    let pump = tokio::spawn(async move {
+        let outcome = pump_token
+            .run_until_cancelled(run_punched_pump(send, recv, outgoing, &incoming))
+            .await;
+        pump_token.cancel();
+        if let Some(Err(error)) = outcome
+            && let Err(mpsc::error::SendError(Err(error))) = incoming.send(Err(error))
+        {
+            tracing::debug!(%error, "the punched path failed after its reader left");
+        }
+    });
+    Ok(Socket {
+        out,
+        frames,
+        token,
+        _pump: AbortOnDropHandle::new(pump),
+    })
+}
+
+async fn run_punched_pump(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    mut outgoing: mpsc::UnboundedReceiver<Outbound>,
+    frames: &mpsc::UnboundedSender<Result<Inbound, SocketError>>,
+) -> Result<(), SocketError> {
+    let writing = async {
+        while let Some(item) = outgoing.recv().await {
+            let Outbound::Binary(bytes) = item else {
+                unreachable!(
+                    "invariant: only Relay admission sends text, and a punched path skips it"
+                )
+            };
+            crate::punch::write_frame(&mut send, &bytes)
+                .await
+                .map_err(SocketError::PunchedWrite)?;
+        }
+        Ok(())
+    };
+    let reading = async {
+        loop {
+            let Some(bytes) = crate::punch::read_frame(&mut recv).await? else {
+                return Err(SocketError::PeerClosed);
+            };
+            let frame = Frame::decode(&bytes).map_err(SocketError::Frame)?;
+            if frames.send(Ok(Inbound::Frame(frame))).is_err() {
+                return Ok(());
+            }
+        }
+    };
+    tokio::select! {
+        written = writing => written,
+        read = reading => read,
+    }
 }
 
 async fn run_pump(

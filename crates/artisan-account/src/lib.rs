@@ -9,7 +9,9 @@ mod machine_proof;
 pub mod network;
 mod noise;
 mod pop;
+pub mod punch;
 pub mod relay_client;
+pub mod stun;
 mod signin;
 
 pub use enrollment::{

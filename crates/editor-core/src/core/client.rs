@@ -147,6 +147,7 @@ impl ForgeClient {
             Transport::Direct(_) => ForgePath::SameMachine,
             Transport::Relay(relay) => match relay.carrier() {
                 Carrier::Relay { .. } => ForgePath::Relay,
+                Carrier::Punched { .. } => ForgePath::Public,
                 Carrier::Direct { endpoint } => match endpoint.kind {
                     EndpointKind::Lan => ForgePath::Lan,
                     EndpointKind::Overlay => ForgePath::Overlay,
@@ -1241,9 +1242,32 @@ impl ForgeClient {
             });
         }
         let state: State = serde_json::from_slice(&bytes).map_err(RelayClientError::DecodeState)?;
+        let relay = Arc::new(relay);
+        if matches!(
+            carrier,
+            artisan_account::relay_client::Carrier::Relay { .. }
+        ) {
+            let upgrading = Arc::clone(&relay);
+            let machine = request.machine_id.clone();
+            runtime().spawn(async move {
+                match upgrading
+                    .punch(artisan_account::stun::CLOUDFLARE_STUN)
+                    .await
+                {
+                    Ok(forge) => {
+                        tracing::info!(%machine, %forge, "moved off the Relay onto a punched path");
+                    }
+                    Err(error) => tracing::info!(
+                        %machine,
+                        error = diagnostics::chain(&error),
+                        "no punched path; staying on the Relay"
+                    ),
+                }
+            });
+        }
         Ok(Self {
             http: reqwest::Client::new(),
-            transport: Transport::Relay(Arc::new(relay)),
+            transport: Transport::Relay(relay),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Ready(Box::new(state)))),
         })
     }

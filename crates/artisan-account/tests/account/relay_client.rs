@@ -111,6 +111,7 @@ async fn signing_out_during_subscribe_ends_it() {
     });
     let client = RelayClient {
         route: Arc::new(Route {
+            punched: std::sync::Mutex::new(None),
             carrier: Carrier::Relay {
                 base_url: "ws://127.0.0.1:1".to_owned(),
             },
@@ -197,6 +198,7 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
         }
     });
     let route = Route {
+        punched: std::sync::Mutex::new(None),
         carrier: Carrier::Relay { base_url: url },
         account: "acct_01".to_owned(),
         machine: "mch_01".to_owned(),
@@ -311,6 +313,7 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
     };
     let client = RelayClient {
         route: Arc::new(Route {
+            punched: std::sync::Mutex::new(None),
             carrier: Carrier::Relay {
                 base_url: "ws://127.0.0.1:1".to_owned(),
             },
