@@ -525,10 +525,13 @@ impl RootViews {
             let mut overlays = vec![
                 self.scroll
                     .transcript_edges
-                    .band(
+                    .contoured_top(
                         "conversation-edge-top",
-                        crate::ui::scroll_edge::Edge::Top,
-                        theme.colors.background,
+                        crate::frame::seam::fade(
+                            Rc::clone(&self.sidebar_views.seam),
+                            theme.colors.background.to_reference_paint(),
+                            reduced_motion,
+                        ),
                     )
                     .style(view::conversation_edge_style(
                         crate::ui::scroll_edge::Edge::Top,

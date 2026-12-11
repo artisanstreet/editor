@@ -22,6 +22,7 @@ pub enum Edge {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EdgePaint {
     Gradient,
+    ContouredTop,
     InsetShadow,
 }
 
@@ -149,7 +150,8 @@ fn inset_shadow(edge: Edge, color: Oklch, shown: f32) -> Style {
 
 fn edge_style(paint: EdgePaint, edge: Edge, color: Oklch, shown: f32) -> Style {
     match paint {
-        EdgePaint::Gradient => gradient(edge, color, shown),
+        EdgePaint::ContouredTop if edge == Edge::Top => Style::new().opacity(shown),
+        EdgePaint::Gradient | EdgePaint::ContouredTop => gradient(edge, color, shown),
         EdgePaint::InsetShadow => inset_shadow(edge, color, shown),
     }
 }
@@ -224,6 +226,17 @@ impl ScrollEdges {
             },
             moving,
         )
+    }
+
+    pub fn contoured_top(&self, key: impl Into<Key>, contour: Element) -> Element {
+        Container::new()
+            .height(SCROLL_EDGE_HEIGHT)
+            .opacity(self.fade(Edge::Top).shown())
+            .clip(true)
+            .child(contour)
+            .build()
+            .with_key(key)
+            .exclude_from_hit_testing()
     }
 
     pub fn band(&self, key: impl Into<Key>, edge: Edge, color: Oklch) -> Element {

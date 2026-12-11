@@ -97,3 +97,34 @@ pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Re
     top.extend_from_slice(&full[full.len() - 3..]);
     (top, Rect::from_edges(x0, cut - 1.0, x1, y1))
 }
+
+pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
+    if tab.h <= 0.0 || tab.w <= 0.0 {
+        return vec![bounds];
+    }
+    let radius = TAB.px().min(bounds.h * 0.5).min(tab.h * 0.5);
+    let shoulder = bounds.x + tab.right() - crate::ui::kit::Space::S2.px();
+    let start = (shoulder - radius).clamp(bounds.x, bounds.right());
+    let end = (shoulder + radius).clamp(bounds.x, bounds.right());
+    let mut bands = Vec::new();
+    let mut push = |left: f32, right: f32, lift: f32| {
+        if right > left {
+            bands.push(Rect::from_edges(
+                left,
+                bounds.y,
+                right,
+                bounds.bottom() - lift,
+            ));
+        }
+    };
+    push(bounds.x, start, radius);
+    let mut x = start;
+    while x < end {
+        let next = (x + 1.0).min(end);
+        let t = (x.midpoint(next) - shoulder + radius) / (2.0 * radius);
+        push(x, next, radius * (1.0 - t * t * (3.0 - 2.0 * t)));
+        x = next;
+    }
+    push(end, bounds.right(), 0.0);
+    bands
+}

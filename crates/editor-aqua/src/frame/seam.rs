@@ -103,15 +103,7 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                     paint: paint_shape,
                 }),
                 target,
-                transition: ShapeTransition {
-                    duration: std::time::Duration::from_millis(match (reduced, target.h > 0.001) {
-                        (true, _) => 0,
-                        (false, true) => 250,
-                        (false, false) => 150,
-                    }),
-                    easing: [0.22, 1.0, 0.36, 1.0],
-                    vertical_reveal: true,
-                },
+                transition: transition(reduced, target),
             }]
         })
         .build()
@@ -193,4 +185,74 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
             }),
     );
     items
+}
+
+fn transition(reduced: bool, target: Rect) -> ShapeTransition {
+    ShapeTransition {
+        duration: std::time::Duration::from_millis(match (reduced, target.h > 0.001) {
+            (true, _) => 0,
+            (false, true) => 250,
+            (false, false) => 150,
+        }),
+        easing: [0.22, 1.0, 0.36, 1.0],
+        vertical_reveal: true,
+    }
+}
+
+pub(crate) fn fade(motion: Rc<RefCell<motion::Motion>>, color: Hsla, reduced: bool) -> Element {
+    aqua::ui::Canvas::new()
+        .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))])
+        .on_paint(move |bounds| {
+            let target = motion
+                .borrow()
+                .destination()
+                .unwrap_or_else(|| Rect::from_edges(0.0, 0.0, 0.0, 0.0));
+            vec![DisplayItem::Shape {
+                bounds,
+                damage: bounds,
+                target,
+                transition: transition(reduced, target),
+                program: Arc::new(ShapeProgram {
+                    name: "artisan.thread-fade".into(),
+                    parameters: [color.h, color.s, color.l, color.a].into(),
+                    paint: paint_fade,
+                }),
+            }]
+        })
+        .build()
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "the contiguous gradient rectangles share a single outer clip"
+)]
+fn paint_fade(bounds: Rect, target: Rect, color: &[f32]) -> Vec<DisplayItem> {
+    let solid = Hsla {
+        h: color[0],
+        s: color[1],
+        l: color[2],
+        a: color[3],
+    };
+    let background = BackgroundPaint::LinearGradient {
+        angle: 180.0,
+        color_space: aqua_core::GradientColorSpace::Oklab,
+        stops: [
+            aqua_core::BackgroundStop {
+                percentage: 0.0,
+                color: solid,
+            },
+            aqua_core::BackgroundStop {
+                percentage: 1.0,
+                color: Hsla { a: 0.0, ..solid },
+            },
+        ],
+    };
+    outline::fade_profile(bounds, target)
+        .into_iter()
+        .map(|bounds| DisplayItem::BackgroundPaint {
+            bounds,
+            corners: aqua_core::CornerRadii::uniform(0.0),
+            background,
+        })
+        .collect()
 }
