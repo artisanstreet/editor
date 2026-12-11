@@ -213,6 +213,7 @@ pub(crate) fn offered_engines(host: &editor_core::HostData) -> Vec<&artisan_api:
 pub enum Menu {
     Model,
     Project,
+    Host,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AxisKey {

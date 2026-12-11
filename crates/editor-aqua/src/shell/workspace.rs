@@ -643,11 +643,16 @@ impl Workspace {
         self.retiring_tooltips.retain(|tooltip| tooltip.is_open(ui));
         let shown = owner.shown_tooltip();
         let node = shown.as_ref().and_then(|shown| {
-            [PopupKind::Model, PopupKind::Project, PopupKind::Mentions]
-                .into_iter()
-                .filter_map(|kind| owner.popup_root(kind, ui))
-                .find_map(|root| keyed_descendant(ui, root, shown.anchor.clone().into()))
-                .or_else(|| keyed_node(ui, shown.anchor.clone().into()))
+            [
+                PopupKind::Model,
+                PopupKind::Project,
+                PopupKind::Host,
+                PopupKind::Mentions,
+            ]
+            .into_iter()
+            .filter_map(|kind| owner.popup_root(kind, ui))
+            .find_map(|root| keyed_descendant(ui, root, shown.anchor.clone().into()))
+            .or_else(|| keyed_node(ui, shown.anchor.clone().into()))
         });
         if self
             .composer_tooltip
@@ -819,10 +824,16 @@ impl Workspace {
             let composer = owner.controller.borrow();
             (composer.picker.menu, !composer.mentions.rows.is_empty())
         };
-        for kind in [PopupKind::Model, PopupKind::Project, PopupKind::Mentions] {
+        for kind in [
+            PopupKind::Model,
+            PopupKind::Project,
+            PopupKind::Host,
+            PopupKind::Mentions,
+        ] {
             let desired = match kind {
                 PopupKind::Model => menu == Some(Menu::Model),
                 PopupKind::Project => menu == Some(Menu::Project),
+                PopupKind::Host => menu == Some(Menu::Host),
                 PopupKind::Mentions => mentions,
             };
             if !desired {
@@ -833,28 +844,9 @@ impl Workspace {
                 }
                 continue;
             }
-            let anchor_key = match kind {
-                PopupKind::Model => "composer-model".to_owned(),
-                PopupKind::Project => "composer-project".to_owned(),
-                PopupKind::Mentions => mention_anchor(ui).to_owned(),
-            };
+            let anchor_key = popup_anchor(kind, ui);
             let content = match kind {
-                PopupKind::Model => {
-                    match owner.model_menu(
-                        theme,
-                        host,
-                        viewport,
-                        crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
-                        assets,
-                        self.clock.now(),
-                    ) {
-                        Ok(content) => Some(content),
-                        Err(error) => {
-                            tracing::warn!(%error, "could not build composer model menu");
-                            None
-                        }
-                    }
-                }
+                PopupKind::Model => model_popup(owner, ui, theme, host, assets, self.clock.now()),
                 PopupKind::Project => {
                     let composer = owner.controller.borrow();
                     Some(view::project_menu(
@@ -866,6 +858,13 @@ impl Workspace {
                         &emit,
                     ))
                 }
+                PopupKind::Host => Some(view::host_menu(
+                    theme,
+                    &crate::composer::hosts::host_choices(core),
+                    &host_id,
+                    viewport,
+                    &emit,
+                )),
                 PopupKind::Mentions => {
                     let width = keyed_node(ui, aqua_ui::element::Key::from(mention_anchor(ui)))
                         .and_then(|node| ui.tree().rect(node))
@@ -2085,6 +2084,40 @@ fn keyed_descendant(
 }
 
 impl Workspace {}
+
+fn popup_anchor(kind: crate::composer::view::PopupKind, ui: &aqua::UiApp) -> &'static str {
+    use crate::composer::view::PopupKind;
+    match kind {
+        PopupKind::Model => "composer-model",
+        PopupKind::Project => "composer-project",
+        PopupKind::Host => "composer-host",
+        PopupKind::Mentions => mention_anchor(ui),
+    }
+}
+
+fn model_popup(
+    owner: &crate::composer::view::ComposerOwner,
+    ui: &aqua::UiApp,
+    theme: &crate::ui::theme::ArtisanTheme,
+    host: &editor_core::HostData,
+    assets: &aqua::images::ImageAssets,
+    now: std::time::Instant,
+) -> Option<aqua_ui::element::Element> {
+    match owner.model_menu(
+        theme,
+        host,
+        ui.viewport(),
+        crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
+        assets,
+        now,
+    ) {
+        Ok(content) => Some(content),
+        Err(error) => {
+            tracing::warn!(%error, "could not build composer model menu");
+            None
+        }
+    }
+}
 
 fn mention_anchor(ui: &aqua::UiApp) -> &'static str {
     match keyed_node(ui, "composer-tab-card-body".into()) {

@@ -211,6 +211,12 @@ impl ComposerOwner {
                     composer.open_picker(super::super::picker::Menu::Project, host);
                 }
             }
+            ComposerAction::ToggleHost => {
+                self.tooltip.borrow_mut().clear();
+                composer.picker.menu = (composer.picker.menu
+                    != Some(super::super::picker::Menu::Host))
+                .then_some(super::super::picker::Menu::Host);
+            }
             ComposerAction::ResolveSwitch(choice) => {
                 let config = composer.resolve_switch(host, choice);
                 if let Some(config) = config {
@@ -304,6 +310,15 @@ impl ComposerOwner {
             ComposerAction::NewProject => {
                 composer.picker.menu = None;
                 effects.push(ComposerEffect::NewProject);
+            }
+            ComposerAction::ChooseHost(id) => {
+                composer.picker.menu = None;
+                if &id != composer.target.host() {
+                    core.navigate(editor_core::Screen::NewThread {
+                        host: id,
+                        project: None,
+                    });
+                }
             }
             ComposerAction::HoverMention(index, inside) => composer.mentions.hover(index, inside),
             ComposerAction::SelectMention(index) => {
