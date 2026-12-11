@@ -10,7 +10,8 @@ fn the_model_picker_says_why_no_engine_can_run_and_offers_the_fix() {
     insta::assert_snapshot!(
         "claude",
         editor.settle_part("the picker to open", Role::Menu, None, |view| {
-            view.find(Role::Button, "Claude Code settings").is_some()
+            view.find(Role::Button, "Open settings for Claude Code")
+                .is_some()
         })
     );
     editor.click(Role::Button, "Codex");

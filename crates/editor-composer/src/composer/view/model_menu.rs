@@ -466,7 +466,7 @@ fn model_engine_bar(
 }
 
 pub(super) fn engine_reason(status: &artisan_api::EngineStatus) -> Option<String> {
-    super::super::picker::gate(status).map(|state| state.message(status.engine))
+    super::super::picker::gate(status).map(|state| state.message().to_owned())
 }
 
 pub(super) fn engine_tab(
@@ -528,16 +528,9 @@ pub(super) fn model_gate_row(
         .spaced(super::super::model_list::GATE_GAP)
         .style(Style::new().flex_shrink(0.0))
         .child(
-            picker_text(
-                theme,
-                gate.message(engine),
-                12.5,
-                17.0,
-                false,
-                palette.ink_dim,
-            )
-            .wrap(true)
-            .build(),
+            picker_text(theme, gate.message(), 12.5, 17.0, false, palette.ink_dim)
+                .wrap(true)
+                .build(),
         );
     if gate.offers_settings() {
         let action = Rc::clone(dispatch);
@@ -546,10 +539,11 @@ pub(super) fn model_gate_row(
                 format!("composer-engine-gate-{engine}"),
                 *theme,
                 LinkTone::Link,
-                format!("{} settings", engine.display_name()),
+                "Open settings",
             )
             .on_activate(move || action(ComposerAction::OpenEngineSettings(engine)))
-            .build(),
+            .build()
+            .aria_label(format!("Open settings for {}", engine.display_name())),
         );
     }
     body.build()

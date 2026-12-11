@@ -268,7 +268,7 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
     let mut mounted = Mounted::new(|dispatch| {
         model_gate_row(&theme, empty.engine, gate(&empty).unwrap(), &dispatch)
     });
-    assert!(mounted.said().iter().any(|text| text == "Codex settings"));
+    assert!(mounted.said().iter().any(|text| text == "Open settings"));
     assert_eq!(
         mounted.press("composer-engine-gate-codex"),
         [ComposerAction::OpenEngineSettings(
@@ -314,7 +314,7 @@ fn failed_discovery_explains_recovery_without_exposing_provider_output() {
         let message = super::model_menu::engine_reason(&failed).unwrap();
         assert!(said.contains(&message), "{discovery}: {said:?}");
         assert!(!message.contains("exited with status"));
-        assert!(message.contains("Retrying"));
+        assert!(message.contains("try again"));
         assert_eq!(
             mounted.press("composer-engine-gate-codex"),
             [ComposerAction::OpenEngineSettings(

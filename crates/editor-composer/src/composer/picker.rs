@@ -149,19 +149,18 @@ pub enum Gate {
 
 impl Gate {
     #[must_use]
-    pub(crate) fn message(self, engine: EngineId) -> String {
-        let name = engine.display_name();
+    pub(crate) const fn message(self) -> &'static str {
         match self {
-            Self::NotInstalled => format!("{name} isn’t installed."),
-            Self::Installing => format!("Installing {name}…"),
-            Self::InstallFailed => format!("Couldn’t install {name}."),
-            Self::SignIn => format!("Sign in to use {name}."),
-            Self::SignInFailed => format!("Couldn’t sign in to {name}."),
-            Self::SigningIn => format!("Signing in to {name}…"),
-            Self::Checking => format!("Checking sign-in for {name}…"),
-            Self::DiscoveringModels => format!("Loading models for {name}…"),
-            Self::DiscoveryRetrying => format!("Couldn’t load models for {name}. Retrying…"),
-            Self::NoModels => format!("No models are available for {name}."),
+            Self::NotInstalled => "Install this engine to see its models.",
+            Self::Installing => "Installing…",
+            Self::InstallFailed => "Installation didn’t finish. You can try again.",
+            Self::SignIn => "Sign in to see your models.",
+            Self::SignInFailed => "We couldn’t sign you in. Please try again.",
+            Self::SigningIn => "Signing you in…",
+            Self::Checking => "Checking if you’re signed in…",
+            Self::DiscoveringModels => "Loading models…",
+            Self::DiscoveryRetrying => "We couldn’t load the models. We’ll try again shortly.",
+            Self::NoModels => "No models are available yet.",
         }
     }
 
@@ -213,14 +212,16 @@ pub(crate) fn gate(status: &artisan_api::EngineStatus) -> Option<Gate> {
     }
 }
 
+fn engine_enabled(host: &editor_core::HostData, engine: EngineId) -> bool {
+    let key = engine.enabled_setting();
+    artisan_api::switch_decl(key).switch(host.setting(key)).on()
+}
+
 #[must_use]
 pub(crate) fn offered_engines(host: &editor_core::HostData) -> Vec<&artisan_api::EngineStatus> {
     host.engines
         .values()
-        .filter(|status| {
-            let key = status.engine.enabled_setting();
-            artisan_api::switch_decl(key).switch(host.setting(key)).on()
-        })
+        .filter(|status| engine_enabled(host, status.engine))
         .collect()
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,6 +479,9 @@ impl PickerState {
         current: Option<EngineConfig>,
     ) -> Option<EngineConfig> {
         let engine = current.as_ref()?.engine;
+        if !engine_enabled(host, engine) {
+            return None;
+        }
         let id = current
             .as_ref()
             .and_then(|config| config.model.as_deref())
