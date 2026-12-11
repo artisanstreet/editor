@@ -1,3 +1,5 @@
+#[path = "ui/dialog.rs"]
+mod dialog;
 #[path = "ui/chrome/card.rs"]
 mod card;
 #[path = "ui/chrome/limits.rs"]
