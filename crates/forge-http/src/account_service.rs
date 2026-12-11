@@ -7,6 +7,7 @@ const RELAY_BACKOFF_MAX: Duration = Duration::from_secs(60);
 const RELAY_HEALTHY_AFTER: Duration = Duration::from_secs(60);
 
 const DEFAULT_RELAY_URL: &str = "wss://relay.editor.artisan.st";
+const DIRECT_PORT: u16 = 47_910;
 
 fn relay_url() -> Option<String> {
     std::env::var("AST_RELAY_URL").map_or_else(
@@ -74,6 +75,7 @@ pub(crate) async fn run(
         shutdown.clone(),
         CONFIG_SYNC_INTERVAL,
     ));
+    spawn_direct(&identity, &app, &shutdown, &tasks).await;
     let Some(url) = relay_url() else {
         tracing::info!("AST_RELAY_URL is empty; the Relay connector stays off");
         return;
@@ -94,6 +96,60 @@ pub(crate) async fn run(
             "Relay connector off"
         );
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum DirectListenError {
+    #[error(transparent)]
+    Core(#[from] crate::core::BuildCoreClientError),
+    #[error("listen for direct connections on {address}")]
+    Bind {
+        address: std::net::SocketAddr,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+async fn spawn_direct(
+    identity: &crate::sync::MachineIdentity,
+    app: &crate::routes::App,
+    shutdown: &tokio_util::sync::CancellationToken,
+    tasks: &tokio_util::task::TaskTracker,
+) {
+    let address = std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, DIRECT_PORT));
+    let bound = async {
+        let core = crate::core::CoreClient::new(&crate::core::core_base_url(None))?;
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .map_err(|source| DirectListenError::Bind { address, source })?;
+        Ok::<_, DirectListenError>((core, listener))
+    };
+    let (core, listener) = match bound.await {
+        Ok(bound) => bound,
+        Err(error) => {
+            tracing::warn!(
+                machine = %identity.machine_id,
+                error = diagnostics::chain(&error),
+                "direct connections off"
+            );
+            return;
+        }
+    };
+    tracing::info!(machine = %identity.machine_id, %address, "listening for direct connections");
+    let peer = crate::relay::Peer {
+        machine_secret: identity.secret,
+        account: identity.account_id.clone(),
+        machine: identity.machine_id.clone(),
+        core,
+        app: app.clone(),
+    };
+    let machine = identity.machine_id.clone();
+    let shutdown = shutdown.clone();
+    tasks.spawn(async move {
+        if let Err(error) = crate::relay::serve_direct(listener, peer, shutdown).await {
+            tracing::warn!(%machine, error = diagnostics::chain(&error), "direct connections stopped");
+        }
+    });
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -186,11 +242,13 @@ async fn relay_turn(
     crate::relay::serve_channel(crate::relay::Tunnel {
         ws_url: ws_url.to_owned(),
         ticket: issued.ticket,
-        machine_secret: *secret,
-        account: account_id.to_owned(),
-        machine: machine_id.to_owned(),
-        core: client.clone(),
-        app: app.clone(),
+        peer: crate::relay::Peer {
+            machine_secret: *secret,
+            account: account_id.to_owned(),
+            machine: machine_id.to_owned(),
+            core: client.clone(),
+            app: app.clone(),
+        },
     })
     .await?;
     Ok(())

@@ -143,7 +143,7 @@ impl ForgeClient {
     pub(crate) fn uses_hosted_relay(&self) -> bool {
         matches!(
             &self.transport,
-            Transport::Relay(relay) if relay.hop() == artisan_account::RelayHop::Hosted
+            Transport::Relay(relay) if relay.hop() == Some(artisan_account::RelayHop::Hosted)
         )
     }
 
@@ -1241,7 +1241,9 @@ impl ForgeClient {
         ctx: &artisan_account::relay_client::RelayDialContext,
     ) -> Result<Self, RelayClientError> {
         let relay = artisan_account::relay_client::RelayClient::connect(
-            &ctx.relay_base_url,
+            artisan_account::relay_client::Carrier::Relay {
+                base_url: ctx.relay_base_url.clone(),
+            },
             &request.account_id,
             &request.machine_id,
             &request.ticket,

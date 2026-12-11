@@ -15,18 +15,13 @@ pub(crate) mod local;
 type WsError = tokio_tungstenite::tungstenite::Error;
 
 type WsSink = std::pin::Pin<Box<dyn futures::Sink<Ws, Error = WsError> + Send>>;
-
 type WsSource = std::pin::Pin<Box<dyn futures::Stream<Item = Result<Ws, WsError>> + Send>>;
-
-#[derive(Clone, Copy)]
-enum Peer {
-    Relay,
-    LocalClient,
-}
 
 const QUEUED_BYTES: usize = 64 * 1024 * 1024;
 const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
 const RELAY_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
+const DIRECT_CONNECTIONS: usize = 64;
+const DIRECT_UPGRADE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 const RELAY_PING: &str = "ping";
 const RELAY_PONG: &str = "pong";
 const CHANNEL_REQUESTS: usize = 16;
@@ -74,6 +69,8 @@ pub(crate) enum ServeChannelError {
     LocalVersion { version: u32 },
     #[error("the local client sent a control frame after its hello")]
     LocalControl,
+    #[error("a direct client sent a Relay control frame")]
+    DirectControl,
     #[error("decode a binary Relay frame")]
     Decode(#[source] artisan_account::FrameError),
     #[error("Relay refused the tunnel: {code:?} {message}")]
@@ -129,11 +126,29 @@ pub(crate) enum ChannelError {
 pub(crate) struct Tunnel {
     pub(crate) ws_url: String,
     pub(crate) ticket: String,
+    pub(crate) peer: Peer,
+}
+
+#[derive(Clone)]
+pub(crate) struct Peer {
     pub(crate) machine_secret: [u8; 32],
     pub(crate) account: String,
     pub(crate) machine: String,
     pub(crate) core: crate::core::CoreClient,
     pub(crate) app: crate::routes::App,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carrier {
+    Relay,
+    LocalClient,
+    Direct,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ServeDirectError {
+    #[error("accept a direct connection")]
+    Accept(#[source] std::io::Error),
 }
 
 enum Client {
@@ -304,32 +319,56 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
         },
     )
     .await?;
-    serve_frames(
-        Peer::Relay,
-        sink,
-        Box::pin(source),
-        Endpoint {
-            machine_secret: tunnel.machine_secret,
-            account: tunnel.account,
-            machine: tunnel.machine,
-            core: tunnel.core,
-            app: tunnel.app,
-        },
-    )
-    .await
+    serve_frames(sink, Box::pin(source), tunnel.peer, Carrier::Relay).await
 }
 
-struct Endpoint {
-    machine_secret: [u8; 32],
-    account: String,
-    machine: String,
-    core: crate::core::CoreClient,
-    app: crate::routes::App,
+pub(crate) async fn serve_direct(
+    listener: tokio::net::TcpListener,
+    peer: Peer,
+    shutdown: tokio_util::sync::CancellationToken,
+) -> Result<(), ServeDirectError> {
+    let slots = Arc::new(tokio::sync::Semaphore::new(DIRECT_CONNECTIONS));
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        let (stream, address) = tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+            accepted = listener.accept() => accepted.map_err(ServeDirectError::Accept)?,
+        };
+        let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+            tracing::warn!(%address, limit = DIRECT_CONNECTIONS, "refused a direct connection over the limit");
+            continue;
+        };
+        let peer = peer.clone();
+        connections.spawn(async move {
+            let _slot = slot;
+            let upgraded = tokio::time::timeout(
+                DIRECT_UPGRADE_DEADLINE,
+                tokio_tungstenite::accept_async(stream),
+            )
+            .await;
+            let stream = match upgraded {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(error)) => {
+                    tracing::debug!(%address, %error, "direct connection failed its WebSocket upgrade");
+                    return;
+                }
+                Err(_elapsed) => {
+                    tracing::debug!(%address, "direct connection did not upgrade in time");
+                    return;
+                }
+            };
+            let (sink, source) = stream.split();
+            if let Err(error) = serve_frames(Box::pin(sink), Box::pin(source), peer, Carrier::Direct).await {
+                tracing::debug!(%address, error = diagnostics::chain(&error), "direct connection ended");
+            }
+        });
+    }
 }
 
 async fn serve_local<Socket>(
     socket: tokio_tungstenite::WebSocketStream<Socket>,
-    endpoint: Endpoint,
+    peer: Peer,
 ) -> Result<(), ServeChannelError>
 where
     Socket: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -364,7 +403,7 @@ where
         },
     )
     .await?;
-    serve_frames(Peer::LocalClient, sink, Box::pin(source), endpoint).await
+    serve_frames(sink, Box::pin(source), peer, Carrier::LocalClient).await
 }
 
 async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
@@ -377,10 +416,10 @@ async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
 }
 
 async fn serve_frames(
-    peer: Peer,
     mut sink: WsSink,
     mut source: WsSource,
-    endpoint: Endpoint,
+    peer: Peer,
+    carrier: Carrier,
 ) -> Result<(), ServeChannelError> {
     let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<(ChannelId, StreamMsg)>(256);
     let mut connection = Connection {
@@ -391,20 +430,20 @@ async fn serve_frames(
             tx: stream_tx,
             budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
         },
-        machine_secret: endpoint.machine_secret,
-        account: endpoint.account,
-        machine: endpoint.machine,
-        core: endpoint.core,
-        app: endpoint.app,
+        machine_secret: peer.machine_secret,
+        account: peer.account,
+        machine: peer.machine,
+        core: peer.core,
+        app: peer.app,
     };
-    let mut pings = match peer {
-        Peer::Relay => {
+    let mut pings = match carrier {
+        Carrier::Relay | Carrier::Direct => {
             let mut pings = tokio::time::interval(RELAY_PING_INTERVAL);
             pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             pings.tick().await;
             Some(pings)
         }
-        Peer::LocalClient => None,
+        Carrier::LocalClient => None,
     };
 
     loop {
@@ -412,16 +451,17 @@ async fn serve_frames(
             message = source.next() => {
                 let Some(message) = message else { break };
                 match message.map_err(|source| ServeChannelError::Read(Box::new(source)))? {
-                    Ws::Text(text) => match peer {
-                        Peer::Relay if text.as_str() == RELAY_PONG => {}
-                        Peer::Relay => handle_control(&text, &mut sink, &connection).await?,
-                        Peer::LocalClient if text.as_str() == RELAY_PING => {
+                    Ws::Text(text) => match carrier {
+                        Carrier::Relay if text.as_str() == RELAY_PONG => {}
+                        Carrier::Relay => handle_control(&text, &mut sink, &connection).await?,
+                        Carrier::LocalClient if text.as_str() == RELAY_PING => {
                             sink.send(Ws::Text(RELAY_PONG.into())).await.map_err(|source| ServeChannelError::Send {
                                 frame: "pong",
                                 source: Box::new(source),
                             })?;
                         }
-                        Peer::LocalClient => return Err(ServeChannelError::LocalControl),
+                        Carrier::LocalClient => return Err(ServeChannelError::LocalControl),
+                        Carrier::Direct => return Err(ServeChannelError::DirectControl),
                     },
                     Ws::Binary(bytes) => {
                         let frame = Frame::decode(&bytes).map_err(ServeChannelError::Decode)?;
@@ -438,7 +478,11 @@ async fn serve_frames(
                 }
             }
             () = next_ping(&mut pings) => {
-                sink.send(Ws::Text(RELAY_PING.into())).await.map_err(|source| ServeChannelError::Send {
+                let ping = match carrier {
+                    Carrier::Relay | Carrier::LocalClient => Ws::Text(RELAY_PING.into()),
+                    Carrier::Direct => Ws::Ping(Vec::new().into()),
+                };
+                sink.send(ping).await.map_err(|source| ServeChannelError::Send {
                     frame: "ping",
                     source: Box::new(source),
                 })?;
