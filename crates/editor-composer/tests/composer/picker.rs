@@ -52,3 +52,48 @@ fn models_without_sections_list_without_gaps() {
         ["opus", "sonnet", "haiku"]
     );
 }
+
+#[test]
+fn codex_reasoning_has_one_selection_across_the_divider() {
+    let model = Model {
+        id: "astra".into(),
+        efforts: [
+            "max",
+            "medium",
+            "ultra",
+            "xhigh",
+            "persistent",
+            "low",
+            "high",
+        ]
+        .map(str::to_owned)
+        .into(),
+        ..Model::default()
+    };
+    let mut picker = PickerState::default();
+    picker.hide_bad_model_options = true;
+    let mut config = EngineConfig::new(EngineId::Codex);
+    config.effort = Some("xhigh".into());
+    let choices = picker.axis_options(Axis::Thinking, &config, Some(&model));
+    assert_eq!(
+        choices
+            .iter()
+            .map(|option| option.apply.effort.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "persistent",
+            "ultra",
+            "max"
+        ]
+    );
+    assert_eq!(choices.iter().position(|option| option.special), Some(4));
+    for index in [4, 5, 6, 3] {
+        let next = picker.axis_options(Axis::Thinking, &choices[index].apply, Some(&model));
+        assert_eq!(next.iter().position(|option| option.selected), Some(index));
+        assert_eq!(next.iter().filter(|option| option.selected).count(), 1);
+    }
+}

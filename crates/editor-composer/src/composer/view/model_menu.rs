@@ -430,9 +430,8 @@ fn picker_text(
         .hsl_color(to_text_color(color))
 }
 
-pub(super) const TUNING_AXES: [super::super::picker::Axis; 8] = [
+pub(super) const TUNING_AXES: [super::super::picker::Axis; 7] = [
     super::super::picker::Axis::Thinking,
-    super::super::picker::Axis::Special,
     super::super::picker::Axis::Context,
     super::super::picker::Axis::Speed,
     super::super::picker::Axis::Permission,
@@ -905,6 +904,38 @@ fn model_list_pane(
         .build()
 }
 
+const DIVIDER_HEIGHT: f32 = 9.0;
+
+fn divider_index(options: &[super::super::picker::AxisOption]) -> Option<usize> {
+    options
+        .iter()
+        .position(|option| option.special)
+        .filter(|index| *index > 0)
+}
+
+fn reasoning_divider(palette: PickerPalette) -> Element {
+    Container::column()
+        .height(DIVIDER_HEIGHT)
+        .style(
+            Style::new()
+                .justify(JustifyContent::CENTER)
+                .padding_insets(Insets {
+                    left: 9.0,
+                    right: 9.0,
+                    top: 0.0,
+                    bottom: 0.0,
+                }),
+        )
+        .child(
+            Container::new()
+                .height(1.0)
+                .style(Style::new().background(palette.ink.with_alpha(0.15)))
+                .build(),
+        )
+        .build()
+        .exclude_from_hit_testing()
+}
+
 fn vertical_track(
     theme: &ArtisanTheme,
     palette: PickerPalette,
@@ -923,13 +954,17 @@ fn vertical_track(
             .background(palette.well)
             .shadows(palette.inset_shadows()),
     );
+    let divider = divider_index(options);
     if let Some(position) = thumb_index {
+        let offset = divider.map_or(0.0, |index| {
+            (position - super::rows(index - 1)).clamp(0.0, 1.0) * DIVIDER_HEIGHT
+        });
         let thumb = Container::new()
             .style(
                 Style::new()
                     .absolute_at(
                         Some(TRACK_PADDING),
-                        Some(position.mul_add(OPT_HEIGHT, TRACK_PADDING)),
+                        Some(position.mul_add(OPT_HEIGHT, TRACK_PADDING + offset)),
                         Some(TRACK_PADDING),
                         None,
                     )
@@ -945,6 +980,9 @@ fn vertical_track(
         track = track.child(thumb);
     }
     for (index, option) in options.iter().enumerate() {
+        if divider == Some(index) {
+            track = track.child(reasoning_divider(palette));
+        }
         let emit = Rc::clone(dispatch);
         let color = if option.selected {
             palette.ink
@@ -1093,7 +1131,8 @@ impl TuningHeight {
         } else {
             1.0
         };
-        let track = rows.mul_add(OPT_HEIGHT, 2.0 * TRACK_PADDING);
+        let divider = divider_index(options).map_or(0.0, |_| DIVIDER_HEIGHT);
+        let track = rows.mul_add(OPT_HEIGHT, 2.0f32.mul_add(TRACK_PADDING, divider));
         self.0 += RIGHT_GAP + CTRL_LABEL_HEIGHT + CTRL_GAP + track;
     }
 

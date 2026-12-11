@@ -79,6 +79,20 @@ impl PickerTooltip {
     }
 }
 
+fn reasoning_order(choice: &artisan_api::ModelChoice) -> u8 {
+    use artisan_api::{ChoiceSemantic, ThinkingLevel};
+    match choice.semantic {
+        ChoiceSemantic::Special if choice.id == "persistent" => 1,
+        ChoiceSemantic::Special => 2,
+        ChoiceSemantic::Intensity(ThinkingLevel::Max) => 3,
+        ChoiceSemantic::Default
+        | ChoiceSemantic::Intensity(_)
+        | ChoiceSemantic::Native
+        | ChoiceSemantic::Activation(_)
+        | ChoiceSemantic::Speed(_) => 0,
+    }
+}
+
 #[derive(Debug)]
 pub struct AxisOption {
     pub label: String,
@@ -312,9 +326,16 @@ impl PickerState {
                 .find(|speed| speed.default)
                 .map(|speed| speed.id.clone())
         });
-        model
-            .specification(config.engine, &self.customizations)
-            .visible_choices(axis, &effective, self.hide_bad_model_options)
+        let spec = model.specification(config.engine, &self.customizations);
+        let full_reasoning =
+            config.engine == EngineId::Codex && model.efforts.iter().any(|id| id == "persistent");
+        let hide = self.hide_bad_model_options && !full_reasoning;
+        let mut choices = spec.visible_choices(axis, &effective, hide);
+        if axis == Axis::Thinking {
+            choices.extend(spec.visible_choices(Axis::Special, &effective, hide));
+            choices.sort_by_key(reasoning_order);
+        }
+        choices
             .into_iter()
             .filter(|choice| {
                 choice.semantic != artisan_api::ChoiceSemantic::Default
@@ -331,7 +352,7 @@ impl PickerState {
                 };
                 AxisOption {
                     label: choice.label.clone(),
-                    special: matches!(choice.semantic, artisan_api::ChoiceSemantic::Special),
+                    special: axis == Axis::Thinking && reasoning_order(&choice) > 0,
                     description,
                     advisory: choice.advisory.clone(),
                     selected: choice.binding.selected(&effective),

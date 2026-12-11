@@ -98,8 +98,7 @@ impl ModelAxis {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Activation => "Thinking",
-            Self::Thinking => "Reasoning",
-            Self::Special => "Special Reasoning",
+            Self::Thinking | Self::Special => "Reasoning",
             Self::Variant => "Variant",
             Self::Speed => "Speed",
             Self::Context => "Context Window",
