@@ -378,6 +378,7 @@ fn largest_text() -> ArtisanTheme {
         streaming: editor_ui::preferences::StreamingMode::Smooth,
         lower_frame_rate: false,
         vsync: true,
+        artwork: editor_core::DisplayedArtwork::None,
         system: editor_ui::preferences::SystemAccess {
             text_scale: 2.25,
             ..editor_ui::preferences::SystemAccess::default()

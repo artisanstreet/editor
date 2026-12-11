@@ -1,5 +1,7 @@
 use artisan_api::Switch;
-use editor_core::{Browser, Fonts, SetSettingError, StoredSettingError, Streaming};
+use editor_core::{
+    Artwork, Browser, DisplayedArtwork, Fonts, SetSettingError, StoredSettingError, Streaming,
+};
 use serde_json::json;
 
 #[test]
@@ -42,6 +44,58 @@ fn stored_editor_settings_read_as_typed_values_with_their_declared_defaults() {
         core.settings().rejected("fonts").map(|error| &**error),
         Some(StoredSettingError::Undeclared { .. })
     ));
+}
+
+#[test]
+fn the_displayed_artwork_reads_as_a_bundled_work_and_falls_back_to_none() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut core = test_support::editor::core::test_core(directory.path());
+    assert_eq!(
+        core.settings().preferences().displayed_artwork,
+        DisplayedArtwork::None,
+        "the panel stays plain until an artwork is chosen"
+    );
+
+    core.set_setting("displayed_artwork", json!("great_wave"))
+        .expect("a bundled artwork is a valid choice");
+    assert_eq!(
+        core.settings().preferences().displayed_artwork,
+        DisplayedArtwork::Shown(Artwork::GreatWave)
+    );
+
+    assert!(matches!(
+        core.set_setting("displayed_artwork", json!("mona_lisa")),
+        Err(SetSettingError::Invalid { .. })
+    ));
+    assert_eq!(
+        core.settings().preferences().displayed_artwork,
+        DisplayedArtwork::Shown(Artwork::GreatWave),
+        "a work the Editor doesn't bundle leaves the choice unchanged"
+    );
+}
+
+#[test]
+fn every_declared_artwork_choice_reads_back_as_the_same_choice() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let Some(artisan_api::SettingKind::Options { values }) =
+        artisan_api::setting_decl("displayed_artwork").map(|decl| decl.kind)
+    else {
+        unreachable!("invariant: displayed_artwork is declared with a fixed set of choices");
+    };
+    assert_eq!(
+        values.len(),
+        Artwork::ALL.len() + 1,
+        "None and every bundled work"
+    );
+    for value in values {
+        core.set_setting("displayed_artwork", json!(value))
+            .expect("a declared artwork choice is valid");
+        assert_eq!(
+            core.settings().preferences().displayed_artwork.key(),
+            *value
+        );
+    }
 }
 
 #[test]

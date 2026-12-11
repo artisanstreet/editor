@@ -109,6 +109,8 @@ impl SettingsPlatformEffect {
             | ViewAction::SetZoom(_)
             | ViewAction::StreamingMenu(_)
             | ViewAction::SetStreaming(_)
+            | ViewAction::ArtworkMenu(_)
+            | ViewAction::SetArtwork(_)
             | ViewAction::SetFrameRate(_)
             | ViewAction::SetVsync(_)
             | ViewAction::SetNotifications(_)

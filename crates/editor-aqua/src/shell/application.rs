@@ -180,6 +180,8 @@ pub struct ShellApplication<V> {
     pub mounted: bool,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub artwork_thumbnails: Option<crate::frame::imprint::Thumbnails>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub contrast_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -278,6 +280,7 @@ impl<V: SectionViews> ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.streaming_popup,
+            &mut self.artwork_popup,
             &mut self.zoom_popup,
             &mut self.contrast_popup,
             &mut self.retention_popup,
@@ -405,6 +408,8 @@ impl<V: SectionViews> ShellApplication<V> {
             mounted: false,
             font_popup: None,
             streaming_popup: None,
+            artwork_popup: None,
+            artwork_thumbnails: None,
             zoom_popup: None,
             contrast_popup: None,
             retention_popup: None,
@@ -792,6 +797,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let Some(workspace) = self.shell.entry.workspace() else {
             close_popup(self.ui.ui_mut(), &mut self.font_popup);
             close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
+            close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
             close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
             close_popup(self.ui.ui_mut(), &mut self.contrast_popup);
             close_popup(self.ui.ui_mut(), &mut self.retention_popup);
@@ -881,6 +887,46 @@ impl<V: SectionViews> ShellApplication<V> {
             sync_popup(ui, popup, key, content, now);
         }
         self.sync_settings_menus(settings_open, now);
+        self.sync_artwork_popup(settings_open, now);
+    }
+
+    fn sync_artwork_popup(&mut self, settings_open: bool, now: f64) {
+        let open = settings_open
+            && self
+                .shell
+                .entry
+                .workspace()
+                .is_some_and(|workspace| workspace.settings.artwork_select.borrow().is_open());
+        if open && self.artwork_thumbnails.is_none() {
+            match crate::frame::imprint::Thumbnails::load(self.shell.images()) {
+                Ok(thumbnails) => self.artwork_thumbnails = Some(thumbnails),
+                Err(error) => {
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not show the artwork thumbnails");
+                }
+            }
+        }
+        let Some(workspace) = self.shell.entry.workspace() else {
+            return;
+        };
+        let theme = self.shell.preferences.theme();
+        let thumbnails = self.artwork_thumbnails.as_ref();
+        let content = open.then(|| {
+            crate::settings::view::artwork_menu(
+                &workspace.settings,
+                &self.shell.core,
+                &theme,
+                workspace.settings_emit(),
+                &|artwork| thumbnails.and_then(|thumbnails| thumbnails.picture(artwork)),
+            )
+            .into_parts()
+        });
+        sync_popup(
+            self.ui.ui_mut(),
+            &mut self.artwork_popup,
+            "settings-displayed-artwork",
+            content,
+            now,
+        );
     }
 
     fn sync_settings_menus(&mut self, settings_open: bool, now: f64) {
@@ -1488,6 +1534,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.streaming_popup,
+            &mut self.artwork_popup,
             &mut self.zoom_popup,
             &mut self.contrast_popup,
             &mut self.retention_popup,

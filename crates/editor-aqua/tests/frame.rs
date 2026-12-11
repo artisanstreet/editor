@@ -1,5 +1,7 @@
 #[path = "frame/glide.rs"]
 mod glide;
+#[path = "frame/imprint/engraving.rs"]
+mod imprint_engraving;
 #[path = "frame/menu.rs"]
 mod menu;
 #[path = "frame/scramble.rs"]

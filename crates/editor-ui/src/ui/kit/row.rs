@@ -135,6 +135,11 @@ impl RowKind {
     }
 }
 
+enum Leading {
+    Icon(Element),
+    Picture(Element),
+}
+
 pub struct RowItem {
     key: Key,
     theme: ArtisanTheme,
@@ -142,7 +147,7 @@ pub struct RowItem {
     radius: f32,
     hover: Hover,
     face: Option<Element>,
-    leading: Option<Element>,
+    leading: Option<Leading>,
     title: String,
     detail: Option<String>,
     body: Option<Element>,
@@ -219,7 +224,13 @@ impl RowItem {
 
     #[must_use]
     pub fn leading(mut self, element: Element) -> Self {
-        self.leading = Some(element);
+        self.leading = Some(Leading::Icon(element));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn picture(mut self, element: Element) -> Self {
+        self.leading = Some(Leading::Picture(element));
         self
     }
 
@@ -314,14 +325,19 @@ impl RowItem {
         }
     }
 
-    fn leading_slot(leading: Element) -> Element {
-        let edge = IconSize::Md.px();
-        Container::new()
-            .width(edge)
-            .height(edge)
-            .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
-            .child(leading)
-            .build()
+    fn leading_slot(leading: Leading) -> Element {
+        match leading {
+            Leading::Icon(icon) => {
+                let edge = IconSize::Md.px();
+                Container::new()
+                    .width(edge)
+                    .height(edge)
+                    .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
+                    .child(icon)
+                    .build()
+            }
+            Leading::Picture(picture) => picture,
+        }
     }
 
     fn ink(&self) -> Oklch {

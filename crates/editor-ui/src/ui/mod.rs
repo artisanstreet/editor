@@ -1,3 +1,4 @@
+pub mod artwork;
 pub(crate) mod asset;
 pub mod attachment_tile;
 pub(crate) mod badge;

@@ -80,6 +80,7 @@ fn hierarchy_labels_grow_with_the_text_size() {
             streaming: editor_aqua::ui::preferences::StreamingMode::Smooth,
             lower_frame_rate: false,
             vsync: true,
+            artwork: editor_core::DisplayedArtwork::None,
             system: SystemAccess {
                 text_scale,
                 ..SystemAccess::default()
