@@ -22,19 +22,19 @@
     {
       "layers": [
         {
-          "glass": true,
+          "glass": false,
           "image-name": "wordmark.svg",
           "name": "Wordmark"
         }
       ],
       "shadow": {
-        "kind": "layer-color",
-        "opacity": 0.5
+        "kind": "neutral",
+        "opacity": 0.25
       },
-      "specular": true,
+      "specular": false,
       "translucency": {
-        "enabled": true,
-        "value": 0.4
+        "enabled": false,
+        "value": 0
       }
     },
     {
