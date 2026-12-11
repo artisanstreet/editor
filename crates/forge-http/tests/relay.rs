@@ -679,7 +679,7 @@ fn replaying_mini(
             .to_owned()
     };
     let reply = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        test_support::executable::package_dir()
             .join("../forge-engines/transcripts/replay/claude/reply.jsonl"),
     )
     .unwrap()
