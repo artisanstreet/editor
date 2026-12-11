@@ -1,4 +1,4 @@
-use crate::endpoints::Stack;
+use crate::endpoints::{DIRECT_PORT, Stack};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -8,7 +8,6 @@ const RELAY_BACKOFF_MAX: Duration = Duration::from_secs(60);
 const RELAY_HEALTHY_AFTER: Duration = Duration::from_secs(60);
 
 const DEFAULT_RELAY_URL: &str = "wss://relay.editor.artisan.st";
-const DIRECT_PORT: u16 = 47_910;
 
 fn relay_url() -> Option<String> {
     std::env::var("AST_RELAY_URL").map_or_else(
