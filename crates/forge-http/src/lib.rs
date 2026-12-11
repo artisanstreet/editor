@@ -12,6 +12,7 @@ mod repository;
 mod routes;
 pub mod sync;
 pub mod tls;
+mod update;
 #[cfg(unix)]
 pub mod upgrade;
 
@@ -32,59 +33,6 @@ use tower::Service;
 
 pub use tls::Identity;
 
-const DEFAULT_PORT: u16 = 47_900;
-
-#[derive(Debug, thiserror::Error)]
-pub enum ConfiguredListenError {
-    #[error("resolve Forge's configuration for {}", data.display())]
-    Paths {
-        data: PathBuf,
-        #[source]
-        source: Box<artisan_paths::RootError>,
-    },
-    #[error("read {}", path.display())]
-    Read {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("parse {}", path.display())]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-}
-
-pub fn configured_listen(data_dir: &Path) -> Result<SocketAddr, ConfiguredListenError> {
-    #[derive(Deserialize)]
-    struct Config {
-        listen: Option<SocketAddr>,
-    }
-    let paths = |source| ConfiguredListenError::Paths {
-        data: data_dir.to_owned(),
-        source: Box::new(source),
-    };
-    let path = artisan_paths::App::Forge
-        .paths_for(data_dir)
-        .map_err(paths)?
-        .config_file("config.json")
-        .map_err(|source| paths(source.into()))?;
-    let listen = match std::fs::read(&path) {
-        Ok(bytes) => {
-            serde_json::from_slice::<Config>(&bytes)
-                .map_err(|source| ConfiguredListenError::Parse {
-                    path: path.clone(),
-                    source,
-                })?
-                .listen
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(source) => return Err(ConfiguredListenError::Read { path, source }),
-    };
-    Ok(listen
-        .unwrap_or_else(|| SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), DEFAULT_PORT)))
-}
 const IDENTITY_KEY: &str = "forge_identity";
 const PAIR_CODE_LIFETIME_MS: Timestamp = 10 * 60 * 1000;
 
@@ -247,6 +195,8 @@ pub enum StartError {
     ScratchProject(#[source] Box<forge_runs::EnsureScratchProjectError>),
     #[error("build the repository observer's HTTP client")]
     Repositories(#[source] reqwest::Error),
+    #[error("build the Core client that admits local Relay clients")]
+    LocalRelay(#[source] core::BuildCoreClientError),
     #[error(transparent)]
     Gateway(#[from] gateway::StartGatewayError),
 }
@@ -483,6 +433,19 @@ async fn reconcile_startup(hub: &Hub) -> Result<(), StartError> {
     hub.ensure_scratch_project()
         .await
         .map_err(|error| StartError::ScratchProject(Box::new(error)))?;
+    match hub.import_claude_memories().await {
+        Ok(forge_runs::Imported::AlreadyDone) => {}
+        Ok(forge_runs::Imported::Done {
+            saved,
+            known,
+            unreadable,
+        }) => {
+            tracing::info!(saved, known, unreadable, "imported Claude's memories");
+        }
+        Err(error) => {
+            tracing::warn!(error = %diagnostics::chain(&error), "couldn't import Claude's memories; trying again at the next start");
+        }
+    }
     Ok(())
 }
 
@@ -500,8 +463,8 @@ fn refresh_engines(hub: &Hub, shutdown: &CancellationToken, tasks: &TaskTracker)
                     async move { engines.refresh(engine).await; }
                 }).await;
                 match &generation {
-                    None => engines.keep_usage_fresh().await,
-                    Some(generation) => generation::while_active(generation, || engines.keep_usage_fresh()).await,
+                    None => engines.keep_fresh().await,
+                    Some(generation) => generation::while_active(generation, || engines.keep_fresh()).await,
                 }
             } => {},
         }
@@ -526,8 +489,14 @@ async fn start_services(
         icons: Arc::default(),
         pair_limiter: Arc::default(),
         browsers: browsers.clone(),
+        updates: Arc::new(update::Updates::new(update::Detached)),
     };
-    let app = routes::router(routes_app.clone());
+    let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;
+    let app = routes::router(routes_app.clone()).merge(relay::local::router(
+        routes_app.clone(),
+        data_dir.to_path_buf(),
+        core,
+    ));
     gateway::start(hub, &browsers, shutdown.clone(), tasks).await?;
     tasks.spawn({
         let generation = hub.generation().cloned();
@@ -835,6 +804,12 @@ async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationT
             tracing::warn!(
                 error = diagnostics::chain(&error),
                 "collect resource snapshots of removed threads"
+            );
+        }
+        if let Err(error) = store.gc_image_variants().await {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "collect old image copies"
             );
         }
         tokio::select! {

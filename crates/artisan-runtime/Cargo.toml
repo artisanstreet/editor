@@ -1,0 +1,21 @@
+[package]
+name = "artisan-runtime"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "io-util"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window"] }
+
+[lints]
+workspace = true

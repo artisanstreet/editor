@@ -44,7 +44,7 @@ pub fn offline_line(host: &HostData) -> String {
     let name = &host.name;
     match host.outage() {
         Some(Outage::Unauthorized) => format!("{name} needs pairing again"),
-        Some(Outage::Incompatible) => format!("{name} needs an update"),
+        Some(Outage::Incompatible(_)) => format!("{name} needs an update"),
         Some(
             Outage::WslHung { .. }
             | Outage::WslStopped { .. }

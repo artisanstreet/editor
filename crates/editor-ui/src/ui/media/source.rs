@@ -1,7 +1,5 @@
 use std::collections::HashSet;
-use std::future::Future;
 use std::hash::{Hash, Hasher};
-use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use super::resource_cache::ResourceCache;
@@ -13,6 +11,7 @@ pub struct MediaRequest {
     pub path: String,
     pub from_home: bool,
     pub item: Option<Arc<str>>,
+    pub size: artisan_api::ImageSize,
 }
 
 pub type MediaCause = Arc<dyn std::error::Error + Send + Sync>;
@@ -73,7 +72,7 @@ impl From<editor_core::client::CallError> for MediaLoadError {
     }
 }
 
-pub type MediaFetch = Pin<Box<dyn Future<Output = Result<Arc<[u8]>, MediaLoadError>> + Send>>;
+pub type MediaFetch = editor_core::runtime::BoxFuture<'static, Result<Arc<[u8]>, MediaLoadError>>;
 
 static MEDIA_WORK: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
@@ -438,6 +437,7 @@ pub async fn load_image_bytes(
     source: &MediaSource,
     fetcher: Option<&MediaFetcher>,
     http: &editor_core::media_http::MediaHttpClient,
+    size: artisan_api::ImageSize,
 ) -> Result<MediaBytes, MediaLoadError> {
     let permit = MEDIA_WORK
         .clone()
@@ -467,6 +467,7 @@ pub async fn load_image_bytes(
                     path: path.clone(),
                     from_home: *from_home,
                     item: fetcher.item.clone(),
+                    size,
                 })
                 .await
                 .inspect_err(|failure| {

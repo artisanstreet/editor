@@ -65,6 +65,7 @@ fn thread(id: &ThreadId) -> Thread {
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     }
 }
 

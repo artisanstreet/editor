@@ -13,5 +13,6 @@ mod engine_view;
 pub mod engines;
 mod mcp_view;
 pub mod preferences;
+mod speech_view;
 pub mod ui;
 pub mod view;

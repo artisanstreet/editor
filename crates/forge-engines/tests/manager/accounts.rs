@@ -42,6 +42,64 @@ async fn a_failed_usage_read_is_retried_a_minute_later_without_waking_in_between
     refreshing.abort();
 }
 
+fn opencode_that_cannot_list_models() -> (tempfile::TempDir, Engines) {
+    let directory = tempfile::tempdir().unwrap();
+    let layout = Layout::new(directory.path());
+    let engine = EngineId::OpenCode;
+    std::fs::create_dir_all(layout.home(engine)).unwrap();
+    let binary = layout
+        .version_dir(engine, "1.0.0")
+        .join(host_spec(engine).artifact.unwrap().entry);
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, "").unwrap();
+    install::switch(&layout, engine, "1.0.0").unwrap();
+    let engines = Engines::new(directory.path());
+    (directory, engines)
+}
+
+async fn next_discovery_attempt(
+    changes: &mut broadcast::Receiver<crate::EngineChange>,
+) -> tokio::time::Instant {
+    within(
+        "a model discovery attempt",
+        Duration::from_mins(10),
+        async {
+            loop {
+                if let crate::EngineChange::Discovery {
+                    discovery: artisan_api::DiscoveryState::Refreshing { .. },
+                    ..
+                } = changes.recv().await.unwrap()
+                {
+                    return tokio::time::Instant::now();
+                }
+            }
+        },
+    )
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_model_discovery_keeps_retrying_and_backs_off() {
+    let (_directory, engines) = opencode_that_cannot_list_models();
+    let mut changes = engines.subscribe();
+    let retrier = engines.clone();
+    let retrying = tokio::spawn(async move { retrier.keep_models_discovered().await });
+
+    engines
+        .refresh_models(EngineId::OpenCode)
+        .await
+        .unwrap_err();
+    let first = next_discovery_attempt(&mut changes).await;
+    let second = next_discovery_attempt(&mut changes).await;
+    let third = next_discovery_attempt(&mut changes).await;
+    let fourth = next_discovery_attempt(&mut changes).await;
+
+    assert_eq!(second - first, Duration::from_secs(15));
+    assert_eq!(third - second, Duration::from_secs(30));
+    assert_eq!(fourth - third, Duration::from_mins(1));
+    retrying.abort();
+}
+
 fn claude_that_switches_accounts_on_login() -> (tempfile::TempDir, Engines, std::path::PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let layout = Layout::new(directory.path());

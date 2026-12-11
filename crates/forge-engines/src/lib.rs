@@ -25,6 +25,7 @@ pub mod process;
 mod provider;
 mod question;
 mod reasoning;
+mod resident;
 mod retained;
 mod rpc;
 mod safety;
@@ -51,9 +52,9 @@ pub use customise::{
 };
 pub use engines::host_entry;
 pub use harness::{
-    ClearGoalError, EngineEvent, Failure, Harness, Input, Launch, LiveKind, Lodging, Outcome,
-    Residency, ResidentNews, Retry, RunIo, SetTitleError, SideQueryError, SideReply, SideUsage,
-    Turn, UserInput,
+    Capabilities, ClearGoalError, EngineEvent, Failure, GoalClear, Harness, Input, Launch,
+    LiveKind, Lodging, Outcome, ReasoningControl, Residency, ResidentNews, Retry, RunIo,
+    SetTitleError, SideQueryError, SideReply, SideUsage, Turn, UserInput,
 };
 pub use manager::{BinaryLease, EngineChange, Engines};
 pub use manager::{InstallError, ListVersionsError, NoBuild, NotInstalled, ValidateVersionError};
@@ -66,6 +67,32 @@ pub(crate) use usage::has_usage_reader;
 
 use artisan_api::EngineId;
 use std::sync::Arc;
+
+#[must_use]
+pub const fn capabilities(engine: EngineId) -> Capabilities {
+    match engine {
+        EngineId::Claude => Capabilities {
+            goal_clear: GoalClear::SlashCommand,
+            early_title_on_session: false,
+            reasoning: ReasoningControl::Effort,
+        },
+        EngineId::Codex => Capabilities {
+            goal_clear: GoalClear::Protocol,
+            early_title_on_session: true,
+            reasoning: ReasoningControl::Effort,
+        },
+        EngineId::OpenCode => Capabilities {
+            goal_clear: GoalClear::Protocol,
+            early_title_on_session: false,
+            reasoning: ReasoningControl::Variant,
+        },
+        EngineId::Antigravity => Capabilities {
+            goal_clear: GoalClear::Protocol,
+            early_title_on_session: false,
+            reasoning: ReasoningControl::Effort,
+        },
+    }
+}
 
 #[must_use]
 pub fn harness(engine: EngineId) -> Arc<dyn Harness> {

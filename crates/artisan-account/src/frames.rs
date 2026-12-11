@@ -105,7 +105,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HelloFrame {
     pub v: u32,
@@ -119,20 +119,28 @@ pub struct AuthenticateFrame {
     pub sig: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RelayRole {
     Client,
     Forge,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RelayHop {
+    #[default]
+    Hosted,
+    Local,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayErrorCode {
     ForgeOffline,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum ServerFrame {
     Challenge {
@@ -142,6 +150,8 @@ pub enum ServerFrame {
         role: RelayRole,
         forge_online: bool,
         quota_remaining_bytes: u64,
+        #[serde(default)]
+        hop: RelayHop,
     },
     Presence {
         forge_online: bool,

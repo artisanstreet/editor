@@ -1,0 +1,166 @@
+use super::{LogLine, backfill, claude_line, codex_line};
+use crate::usage::history::{History, WindowKey};
+use artisan_api::{EngineId, UsageCadence};
+use std::io::Write;
+use std::time::SystemTime;
+
+const SONNET_TURN: &str = r#"{"type":"assistant","timestamp":"2026-12-10T11:54:18.562Z","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"input_tokens":1000000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}"#;
+
+fn claude_turn(id: &str, model: &str, stamp: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","timestamp":"{stamp}","message":{{"id":"{id}","model":"{model}","usage":{{"input_tokens":2,"cache_creation_input_tokens":28757,"cache_read_input_tokens":14655,"output_tokens":308,"cache_creation":{{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":28757}}}}}}}}"#
+    )
+}
+
+#[test]
+fn claude_turns_weigh_tokens_by_model_price() {
+    let LogLine::Turn { activity, readings } = claude_line(SONNET_TURN) else {
+        panic!("an assistant line with usage is a turn");
+    };
+    assert_eq!(activity.id, "msg_1");
+    assert_eq!(activity.at, 1_796_903_658_562);
+    assert!(
+        (activity.weight - 3.0).abs() < 1e-9,
+        "a million Sonnet input tokens weigh 3, got {}",
+        activity.weight
+    );
+    assert!(readings.is_empty(), "Claude logs carry no usage readings");
+
+    let LogLine::Turn { activity: opus, .. } = claude_line(&claude_turn(
+        "msg_2",
+        "claude-opus-5-5",
+        "2026-12-10T11:54:18Z",
+    )) else {
+        panic!("an Opus turn is a turn");
+    };
+    let expected = 0.302_607_5;
+    assert!(
+        (opus.weight - expected).abs() < 1e-9,
+        "1h cache writes cost double, got {}",
+        opus.weight
+    );
+
+    assert_eq!(
+        claude_line(r#"{"type":"user","message":{"content":"usage"}}"#),
+        LogLine::Other
+    );
+    assert_eq!(
+        claude_line(&claude_turn("msg_3", "<synthetic>", "2026-12-10T11:54:18Z")),
+        LogLine::Other
+    );
+}
+
+#[test]
+fn codex_token_counts_carry_real_usage_readings() {
+    let line = r#"{"timestamp":"2026-12-07T04:12:53.502Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":23654},"last_token_usage":{"input_tokens":23468,"cached_input_tokens":7296,"output_tokens":186}},"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":100.0,"window_minutes":300,"resets_at":1796624362},"secondary":{"used_percent":79.0,"window_minutes":10080,"resets_at":1796951615}}}}"#;
+    let LogLine::Turn { activity, readings } = codex_line(line) else {
+        panic!("a token count is a turn");
+    };
+    assert_eq!(activity.id, "2026-12-07T04:12:53.502Z:23654");
+    let expected = 0.018_389_6;
+    assert!(
+        (activity.weight - expected).abs() < 1e-12,
+        "cached input is cheap, got {}",
+        activity.weight
+    );
+    let seen: Vec<_> = readings
+        .iter()
+        .map(|keyed| {
+            (
+                keyed.key.clone(),
+                keyed.reading.used_percent,
+                keyed.reading.resets_at,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                WindowKey::new(UsageCadence::Session, None),
+                100.0,
+                Some(1_796_624_362_000)
+            ),
+            (
+                WindowKey::new(UsageCadence::Week, None),
+                79.0,
+                Some(1_796_951_615_000)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn backfill_resumes_where_it_stopped_and_counts_each_turn_once() {
+    let home = tempfile::tempdir().expect("temp home");
+    let projects = home.path().join(".claude").join("projects").join("repo");
+    std::fs::create_dir_all(&projects).expect("projects dir");
+    let history = History::open(&home.path().join("history.sqlite3")).expect("open history");
+    let since = SystemTime::UNIX_EPOCH;
+    let mut errors = Vec::new();
+    let mut run = |history: &History| {
+        backfill(
+            history,
+            EngineId::Claude,
+            home.path(),
+            since,
+            &mut |error| {
+                errors.push(error.to_string());
+            },
+        )
+        .expect("backfill stores")
+    };
+    let first = claude_turn("msg_a", "claude-opus-5-5", "2026-12-10T10:10:00Z");
+    let second = claude_turn("msg_b", "claude-opus-5-5", "2026-12-10T10:20:00Z");
+
+    let session = projects.join("one.jsonl");
+    let mut file = std::fs::File::create(&session).expect("session log");
+    writeln!(file, "{first}\n{first}").expect("write log");
+    file.write_all(&second.as_bytes()[..40])
+        .expect("write half a line");
+    file.flush().expect("flush");
+    assert_eq!(
+        run(&history).turns,
+        2,
+        "the half-written line waits for its newline"
+    );
+
+    file.write_all(&second.as_bytes()[40..])
+        .expect("finish the line");
+    writeln!(file).expect("end the line");
+    file.flush().expect("flush");
+    assert_eq!(
+        run(&history).turns,
+        1,
+        "only the finished line is read again"
+    );
+    assert_eq!(run(&history).files, 0, "an unchanged log is skipped");
+
+    std::fs::write(projects.join("fork.jsonl"), format!("{first}\n{second}\n"))
+        .expect("forked log");
+    run(&history);
+
+    let activity = history
+        .hourly_activity(EngineId::Claude, None, 0)
+        .expect("load activity");
+    let one_turn = match claude_line(&first) {
+        LogLine::Turn { activity, .. } => activity.weight,
+        LogLine::Other => panic!("the fixture is a turn"),
+    };
+    let hour = 1_796_897_400_000 / 3_600_000;
+    assert_eq!(activity.keys().copied().collect::<Vec<_>>(), [hour]);
+    assert!(
+        (activity[&hour] / one_turn - 2.0).abs() < 1e-9,
+        "two distinct turns, however many logs repeat them, got {}",
+        activity[&hour] / one_turn
+    );
+    assert_eq!(
+        history
+            .hourly_activity(EngineId::Claude, Some("Sonnet"), 0)
+            .expect("load scoped activity")
+            .len(),
+        0,
+        "a Sonnet-only limit ignores Opus turns"
+    );
+    assert!(errors.is_empty(), "no log was unreadable: {errors:?}");
+}

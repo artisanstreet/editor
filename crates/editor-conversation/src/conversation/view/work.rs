@@ -88,7 +88,7 @@ pub(crate) fn header(
         return None;
     }
     let summary = summary?;
-    let controlled = !summary.live() && run.is_some() && has_work;
+    let controlled = (summary.phase.answered() || !summary.live()) && run.is_some() && has_work;
     let mut near = Container::row()
         .spaced(Space::S4)
         .style(
@@ -302,10 +302,13 @@ pub(crate) fn activity_row<E>(
                         .width(Length::Pct(100.0))
                         .child(match error {
                             TextContent::Stored(_) => stored_failure()?,
-                            TextContent::Inline(error) => TextRole::Label
-                                .text(theme, error.trim().to_owned())
-                                .hsl_color(theme.colors.destructive_text.to_reference_text_color())
-                                .build(),
+                            TextContent::Inline(error) => super::wrapped(
+                                TextRole::Label
+                                    .text(theme, error.trim().to_owned())
+                                    .hsl_color(
+                                        theme.colors.destructive_text.to_reference_text_color(),
+                                    ),
+                            ),
                         })
                         .child(spacer(FAILURE_TAIL))
                         .build(),

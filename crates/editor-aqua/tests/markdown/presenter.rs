@@ -159,7 +159,14 @@ fn completed_image_invalidates_retained_loading_row() {
         || {
             images.drain(&assets);
             presenter.drain_media();
-            images.request(&fetcher, &source, "image-0", 99, Arc::new(|| {}))
+            images.request(
+                &fetcher,
+                &source,
+                "image-0",
+                artisan_api::ImageSize::Original,
+                99,
+                Arc::new(|| {}),
+            )
         },
     )
     .unwrap();

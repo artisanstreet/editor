@@ -14,6 +14,7 @@ const HISTORY_BYTES: usize = 1024 * 1024;
 pub enum Mode {
     Document,
     Source,
+    Code,
     SingleLine,
     Prompt,
 }
@@ -254,6 +255,9 @@ impl Editor {
         tokens
     }
     pub fn tokens(&self) -> Vec<TokenRange> {
+        if self.mode == Mode::Code {
+            return Vec::new();
+        }
         self.styled_tokens()
             .into_iter()
             .map(|token| TokenRange { range: token.range })
@@ -322,11 +326,92 @@ impl Editor {
         text: &str,
         selected_utf16: Option<Range<usize>>,
     ) -> EditOutcome {
+        let direct = range.is_none() && selected_utf16.is_none() && self.composition.is_none();
         match self.replacement_range(range) {
+            Some(range) if direct && self.mode == Mode::Code && !self.disabled => {
+                self.replace_source(range, text)
+            }
             Some(range) => self.replace_range(range, text, selected_utf16),
             None => EditOutcome::Unchanged,
         }
     }
+
+    fn replace_source(&mut self, range: Range<usize>, text: &str) -> EditOutcome {
+        let after = self.source_slice(range.end..self.text.len()).chars().next();
+        let before = self.source_slice(0..range.start).chars().next_back();
+        if range.is_empty()
+            && matches!(text, ")" | "]" | "}" | "\"" | "'")
+            && text.chars().next() == after
+            && before != Some('\\')
+        {
+            let end = range.end + text.len();
+            self.set_selection(end..end, false);
+            return EditOutcome::Unchanged;
+        }
+        let closing = match text {
+            "(" => ')',
+            "[" => ']',
+            "{" => '}',
+            "\"" if !before.is_some_and(char::is_alphanumeric) || !range.is_empty() => '"',
+            "'" if !before.is_some_and(char::is_alphanumeric) || !range.is_empty() => '\'',
+            _ => return self.replace_range(range, text, None),
+        };
+        if range.is_empty()
+            && after.is_some_and(|next| {
+                !next.is_whitespace() && !matches!(next, ')' | ']' | '}' | ',' | ';')
+            })
+        {
+            return self.replace_range(range, text, None);
+        }
+        let wrapped = format!("{text}{}{closing}", self.source_slice(range.clone()));
+        let inner = range.start + text.len()..range.end + text.len();
+        let reversed = self.reversed;
+        let outcome = self.replace_range(range, &wrapped, None);
+        if outcome == EditOutcome::Changed {
+            self.set_selection(inner, reversed);
+        }
+        outcome
+    }
+
+    fn source_slice(&self, range: Range<usize>) -> &str {
+        self.text
+            .get(range)
+            .expect("invariant: editor selections and replacement ranges sit on char boundaries")
+    }
+
+    fn source_newline(&mut self) -> EditOutcome {
+        let range = self.selection();
+        let prefix = self
+            .source_slice(0..range.start)
+            .rsplit('\n')
+            .next()
+            .unwrap_or("");
+        let indent: String = prefix
+            .chars()
+            .take_while(|ch| matches!(ch, ' ' | '\t'))
+            .collect();
+        let closing = match prefix.trim_end().chars().next_back() {
+            Some('(') => Some(')'),
+            Some('[') => Some(']'),
+            Some('{') => Some('}'),
+            _ => None,
+        };
+        let extra = if closing.is_some() { "    " } else { "" };
+        let mut text = format!("\n{indent}{extra}");
+        let caret = range.start + text.len();
+        if closing.is_some()
+            && self.source_slice(range.end..self.text.len()).chars().next() == closing
+        {
+            text.push('\n');
+            text.push_str(&indent);
+        }
+        let outcome = self.replace_range(range, &text, None);
+        if outcome == EditOutcome::Changed {
+            self.set_selection(caret..caret, false);
+        }
+        outcome
+    }
+
     pub fn replace(&mut self, range: Range<usize>, text: &str) -> EditOutcome {
         if range.start > range.end || self.text.get(range.clone()).is_none() {
             return EditOutcome::Unchanged;
@@ -602,7 +687,11 @@ impl Editor {
         let text = text.replace("\r\n", "\n");
         self.typing_group_end = None;
         self.vertical_goal_column = None;
-        PasteOutcome::Edit(self.replace_input(None, &text, None))
+        let outcome = match self.replacement_range(None) {
+            Some(range) => self.replace_range(range, &text, None),
+            None => EditOutcome::Unchanged,
+        };
+        PasteOutcome::Edit(outcome)
     }
     fn copy(&self) -> Option<&str> {
         (!self.selection.is_empty())
@@ -658,6 +747,7 @@ impl Editor {
             Mode::Document | Mode::Source => {
                 CommandOutcome::Edit(self.replace_input(None, "\n", None))
             }
+            Mode::Code => CommandOutcome::Edit(self.source_newline()),
             Mode::SingleLine | Mode::Prompt => CommandOutcome::Submitted,
         }
     }
@@ -675,6 +765,7 @@ impl Editor {
             Mode::Document | Mode::Source => {
                 CommandOutcome::Edit(self.replace_input(None, "  ", None))
             }
+            Mode::Code => CommandOutcome::Edit(self.replace_input(None, "    ", None)),
             Mode::SingleLine | Mode::Prompt => CommandOutcome::Propagate,
         }
     }

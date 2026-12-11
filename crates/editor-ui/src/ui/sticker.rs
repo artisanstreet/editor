@@ -14,8 +14,8 @@ use aqua_ui::style::{HslaShadowLayer, Style};
 use super::motion::MotionCurve;
 use super::theme::{ArtisanTheme, Oklch};
 
-pub const DURATION: Duration = Duration::from_millis(650);
-const APPROACH: f64 = 0.4;
+const DURATION: Duration = Duration::from_millis(780);
+const APPROACH: f64 = 0.22;
 const FADE: f64 = 0.18;
 const GLUE_START: f64 = 0.2;
 const GLUE: f64 = 0.55;
@@ -33,19 +33,19 @@ const LIFT_ALPHA: f32 = 0.22;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StickerFrame {
-    pub opacity: f32,
-    pub shift: Point,
-    pub scale: f32,
-    pub glue: f32,
-    pub curl: f32,
+    opacity: f32,
+    shift: Point,
+    scale: f32,
+    glue: f32,
+    curl: f32,
 }
 
 impl StickerFrame {
     #[must_use]
-    pub fn at(elapsed: Duration) -> Self {
+    fn at(elapsed: Duration) -> Self {
         let t = elapsed.as_secs_f64() / DURATION.as_secs_f64();
         let approach = MotionCurve::SmoothOut.sample_f32(t / APPROACH);
-        let glue = MotionCurve::EaseInOut.sample_f32((t - GLUE_START) / GLUE);
+        let glue = minimum_jerk(((t - GLUE_START) / GLUE).clamp(0.0, 1.0));
         let curl = 1.0 - MotionCurve::SmoothOut.sample_f32((t - CURL_START) / CURL);
         let press = ((t - PRESS_START) / (1.0 - PRESS_START)).clamp(0.0, 1.0);
         #[expect(clippy::cast_possible_truncation, reason = "a sine is in -1..=1")]
@@ -60,9 +60,18 @@ impl StickerFrame {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the normalized sweep is in 0..=1"
+)]
+fn minimum_jerk(progress: f64) -> f32 {
+    let t = progress.powf(0.84);
+    (t.powi(3) * (t.mul_add(t.mul_add(6.0, -15.0), 10.0))) as f32
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sticker {
-    pub elapsed: Duration,
+    elapsed: Duration,
 }
 
 const STEPS: u32 = 24;

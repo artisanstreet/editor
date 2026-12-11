@@ -1,8 +1,7 @@
 use super::stored_rows::StoredBlock;
 use super::{
     HeldByRow, Part, RealizeRowError, RealizedRow, RowFactory, RowSource, Staleness, authored,
-    bubble_sender, image_caption, message_author, plain_block, row_settles_statically, truncate,
-    user_bubble,
+    image_caption, message_author, plain_block, row_settles_statically, truncate, user_bubble,
 };
 use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::{self, NonEmpty, PlainSection, Row, RowKey, Slot};
@@ -179,6 +178,7 @@ impl RowFactory {
                 | Row::Compaction(_)
                 | Row::Image(_)
                 | Row::Gap
+                | Row::Unread
                 | Row::Status(_)
                 | Row::AgentResult(_)
                 | Row::AgentStatus(..) => (1, 0),
@@ -207,12 +207,7 @@ impl RowFactory {
                 run,
                 segment,
                 members,
-            } => self.work_header(
-                cx,
-                run.as_ref(),
-                *segment,
-                !members.entries().is_empty() || !members.spans().is_empty(),
-            ),
+            } => self.work_header(cx, run.as_ref(), *segment, members.has_work()),
             Row::WorkHeader(run) => self.work_header(cx, Some(run), 0, false),
             Row::Chain { ids, .. } => Ok(self.chain_row(cx, ids)),
             Row::WorkEntry { id, .. } => self.work_entry_row(cx, out, id),
@@ -245,6 +240,7 @@ impl RowFactory {
             Row::Prompt(id) => self.prompt_row(cx, out, id),
             Row::Image(id) => self.image_row(cx, id),
             Row::Compaction(id) => self.compaction_row(cx, id),
+            Row::Unread => Ok(Some(super::super::unread::divider(&self.theme))),
             Row::AgentResult(_) => Ok(None),
             Row::Status(run) => Ok(self.status_row(cx, run)),
             Row::AgentStatus(_, doing) => Ok(status::agent(
@@ -473,7 +469,6 @@ impl RowFactory {
     ) -> Result<Option<Element>, RealizeRowError> {
         let RowContext {
             row,
-            key,
             owner: row_owner,
             ..
         } = *cx;
@@ -507,11 +502,8 @@ impl RowFactory {
                         slot,
                     })
                     .unwrap_or(1);
-                let sticker = self.bubble_sticker(
-                    row_owner,
-                    key,
-                    row.model.ui.get(id).is_some_and(|ui| ui.fresh(self.now)),
-                );
+                let arrival =
+                    self.bubble_arrival(row_owner, row.model.ui.get(id).and_then(|ui| ui.arrived));
                 user_bubble(
                     element,
                     block,
@@ -522,9 +514,8 @@ impl RowFactory {
                     } else {
                         None
                     },
-                    bubble_sender(item, row.model.author),
-                    sticker,
-                    item.status == Status::Cancelled,
+                    item,
+                    arrival,
                     &self.theme,
                 )
             } else {
@@ -551,18 +542,13 @@ impl RowFactory {
                 .items
                 .get(id)
                 .ok_or(RealizeRowError::Unavailable(Part::Item))?;
-            let cancelled = item.status == Status::Cancelled;
-            let mut root = Container::column()
-                .width(Length::Pct(100.0))
-                .spaced(Space::S8)
-                .style(Style::new().align(aqua_ui::AlignItems::END));
-            if let Some(attachments) = self.user_attachments(row_owner, item) {
-                root = root.child(super::bubbles::dim_cancelled(attachments, cancelled));
-            }
-            if cancelled {
-                root = root.child(super::bubbles::cancelled_note(&self.theme));
-            }
-            Some(root.build())
+            Some(
+                Container::column()
+                    .width(Length::Pct(100.0))
+                    .style(Style::new().align(aqua_ui::AlignItems::END))
+                    .children(self.user_attachments(row_owner, item))
+                    .build(),
+            )
         })
     }
 
@@ -662,7 +648,12 @@ impl RowFactory {
             if width.is_nan() || width <= 0.0 {
                 return Err(RealizeRowError::Unmeasured);
             }
-            let image = self.blob_frame(row_owner, item, blob, None, width);
+            let image = self.blob_frame(
+                row_owner,
+                item,
+                blob,
+                super::blobs::Placement::Transcript { width },
+            );
             Some(
                 aqua_ui::element::Container::column()
                     .spaced(Space::S6)
@@ -743,7 +734,11 @@ impl RowFactory {
             };
             Some(match section {
                 PlainSection::ImageCaption => image_caption(text, &self.theme),
-                PlainSection::Error => aqua_ui::element::Text::new(text.to_owned()).build(),
+                PlainSection::Error => super::super::wrapped(
+                    editor_ui::kit::TextRole::Label
+                        .text(&self.theme, text.to_owned())
+                        .hsl_color(self.theme.colors.text.to_reference_text_color()),
+                ),
             })
         })
     }
@@ -815,6 +810,7 @@ impl RowFactory {
                     | Row::Text { .. }
                     | Row::Compaction(_)
                     | Row::Gap
+                    | Row::Unread
                     | Row::Status(_)
                     | Row::AgentStatus(..) => (None, false),
                 };
@@ -877,11 +873,7 @@ impl RowFactory {
             owner.fully_visible() && !owner.is_settling() && !owner.is_animating()
         });
         let quiescent = self.content_keyed.get() || row_settles_statically(&row.model, self.now);
-        let motionless = {
-            let motion = row_owner.motion.borrow();
-            let now = self.now;
-            !motion.animating() && !motion.sticking(now)
-        };
+        let motionless = !row_owner.motion.borrow().animating();
         let disclosure_rest = row.disclosure == RowDisclosure::default();
         let settled = !self.unsettled.get()
             && !work_settling
@@ -901,6 +893,7 @@ impl RowFactory {
             | Row::Compaction(_)
             | Row::Image(_)
             | Row::Gap
+            | Row::Unread
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => "rz_kind_other",
         });
@@ -1071,3 +1064,7 @@ fn has_empty_inline_text(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {
 #[cfg(test)]
 #[path = "../../../../tests/conversation/view/factory/harness.rs"]
 pub(super) mod harness;
+
+#[cfg(test)]
+#[path = "../../../../tests/conversation/view/factory/realize.rs"]
+mod tests;

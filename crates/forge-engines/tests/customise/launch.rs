@@ -56,3 +56,29 @@ fn an_unchanged_readable_mcp_file_is_made_private() {
         "an existing config keeps its credentials readable by other local users"
     );
 }
+
+#[test]
+fn engines_launch_with_their_own_memory_off_and_other_codex_features_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let claude = launch(EngineId::Claude, &root.path().join("claude"), &[]).unwrap();
+    assert!(
+        claude
+            .env
+            .iter()
+            .any(|(key, value)| key == "CLAUDE_CODE_DISABLE_AUTO_MEMORY" && value == "1"),
+        "Claude starts with its auto-memory on"
+    );
+
+    let home = root.path().join("codex");
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::write(
+        home.join(".codex/config.toml"),
+        "[features]\nmemories = true\nimage_generation = true\n",
+    )
+    .unwrap();
+    launch(EngineId::Codex, &home, &servers()).unwrap();
+    let config: toml::Table =
+        toml::from_str(&fs::read_to_string(home.join(".codex/config.toml")).unwrap()).unwrap();
+    assert_eq!(config["features"]["memories"].as_bool(), Some(false));
+    assert_eq!(config["features"]["image_generation"].as_bool(), Some(true));
+}

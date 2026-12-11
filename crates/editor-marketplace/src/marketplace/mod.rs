@@ -8,7 +8,8 @@ use editor_core::{
 };
 use presentation::{Item, ItemKey, Kind};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const REMOTE_SEARCH_DELAY: Duration = Duration::from_millis(250);
 

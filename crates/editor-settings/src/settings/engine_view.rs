@@ -162,7 +162,6 @@ fn installation(
         enabled,
         engine.display_name(),
     )
-    .recessed()
     .on_change(move |enabled| {
         toggle(ViewAction::SetHostSetting(
             host_id.clone(),
@@ -243,21 +242,6 @@ fn installation(
 }
 
 fn account_copy(status: &EngineStatus) -> String {
-    if status.engine == EngineId::OpenCode {
-        match &status.sign_in {
-            SignInState::SignedIn {
-                account: Some(gateways),
-                ..
-            } => return format!("Signed in to {gateways}."),
-            SignInState::SignedOut => {
-                return "No accounts connected".into();
-            }
-            SignInState::Unknown
-            | SignInState::LoggingIn { .. }
-            | SignInState::SignedIn { account: None, .. }
-            | SignInState::Failed { .. } => {}
-        }
-    }
     match &status.sign_in {
         SignInState::SignedIn {
             account: Some(account),
@@ -281,10 +265,6 @@ fn account_row(
             account: Some(account),
             ..
         } if account == "API Key" => ("API Key".to_owned(), Some("API Key".to_owned())),
-        SignInState::SignedIn {
-            account: Some(account),
-            ..
-        } if engine == EngineId::OpenCode => (account.clone(), Some("Providers".to_owned())),
         SignInState::SignedIn {
             account: Some(account),
             plan,
@@ -515,6 +495,16 @@ fn account(
             format!("settings-engine-account-error-{engine}"),
             account_copy(status),
             message,
+        )),
+        SignInState::SignedOut if engine == EngineId::OpenCode => blocks.push(ui::machine_row(
+            None,
+            ui::titled(
+                theme,
+                ui::label(theme, "Not signed in"),
+                Some("Free models only"),
+            ),
+            None,
+            true,
         )),
         SignInState::Unknown | SignInState::SignedOut | SignInState::LoggingIn { .. } => {
             if controller.engines.api_key.is_none() || engine != EngineId::Codex {

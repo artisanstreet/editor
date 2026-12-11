@@ -1,5 +1,5 @@
 ---
-source: crates/forge-engines/src/usage.rs
+source: crates/forge-engines/src/../tests/usage/unit.rs
 expression: "parse_claude_usage(result, NOW)"
 ---
 [
@@ -11,6 +11,7 @@ expression: "parse_claude_usage(result, NOW)"
         resets_at: Some(
             1791719340000,
         ),
+        forecast: None,
     },
     UsageWindow {
         label: "Week",
@@ -20,6 +21,7 @@ expression: "parse_claude_usage(result, NOW)"
         resets_at: Some(
             1791928740000,
         ),
+        forecast: None,
     },
     UsageWindow {
         label: "Week (Fable)",
@@ -31,5 +33,6 @@ expression: "parse_claude_usage(result, NOW)"
         resets_at: Some(
             1791928800000,
         ),
+        forecast: None,
     },
 ]

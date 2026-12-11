@@ -70,7 +70,7 @@ pub(crate) enum Menu {
     Font,
     Streaming,
     Retention,
-    TextSize,
+    Zoom,
     Contrast,
 }
 
@@ -94,7 +94,7 @@ pub struct SettingsController {
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
-    pub text_size_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
+    pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
     pub contrast_select: Rc<RefCell<editor_ui::select::SelectState<Option<bool>>>>,
     pub version_select: Rc<RefCell<editor_ui::select::SelectState<String>>>,
     pub(crate) gear: Option<Gear>,
@@ -107,6 +107,7 @@ pub struct SettingsController {
     pub prompt_editor: Rc<RefCell<Editor>>,
     pub(crate) search_editor: Rc<RefCell<Editor>>,
     pub scroll_edges: editor_ui::scroll_edge::ScrollEdges,
+    pub prompt_edges: editor_ui::scroll_edge::ScrollEdges,
     pub(crate) open_licence: Option<usize>,
     pub(crate) diagnostics_result: Option<Result<(), Problem>>,
     pub(crate) skill_pending: std::collections::HashSet<String>,
@@ -115,9 +116,10 @@ pub struct SettingsController {
     parked_prompts: HashMap<String, (PromptForm, String)>,
     setting_writes: SettingWrites,
     completion: OwnedDelivery<HostCompletion>,
-    tasks: Vec<tokio_util::task::AbortOnDropHandle<()>>,
+    tasks: Vec<runtime::AbortOnDropHandle<()>>,
     active_instance: Option<HostInstance>,
     pub display_rate: super::display::DisplayRate,
+    pub(crate) speech: super::speech_view::SpeechCache,
 }
 
 impl Default for SettingsController {
@@ -129,22 +131,22 @@ impl Default for SettingsController {
                 .map(|_| Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))))
                 .collect(),
             retention_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                std::time::Instant::now(),
+                web_time::Instant::now(),
             ))),
             font_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                std::time::Instant::now(),
+                web_time::Instant::now(),
             ))),
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                std::time::Instant::now(),
+                web_time::Instant::now(),
             ))),
-            text_size_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                std::time::Instant::now(),
+            zoom_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
+                web_time::Instant::now(),
             ))),
             contrast_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                std::time::Instant::now(),
+                web_time::Instant::now(),
             ))),
             version_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                std::time::Instant::now(),
+                web_time::Instant::now(),
             ))),
             gear: None,
             sign_in: super::sign_in::SignInForm::default(),
@@ -156,6 +158,7 @@ impl Default for SettingsController {
             prompt_editor: Rc::new(RefCell::new(Editor::new("", Mode::Source))),
             search_editor: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
             scroll_edges: editor_ui::scroll_edge::ScrollEdges::default(),
+            prompt_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             open_licence: None,
             diagnostics_result: None,
             skill_pending: std::collections::HashSet::new(),
@@ -170,6 +173,7 @@ impl Default for SettingsController {
             tasks: Vec::new(),
             active_instance: None,
             display_rate: super::display::DisplayRate::Unknown,
+            speech: super::speech_view::SpeechCache::default(),
         }
     }
 }
@@ -263,6 +267,11 @@ impl SettingsController {
                 return;
             }
         };
+        if !self.prompt.pending
+            && let Some(host) = host.as_ref().and_then(|id| core.host_mut(id))
+        {
+            host.load_prompt(false);
+        }
         if page.parent() != SettingsPage::Engine(EngineId::Codex) {
             self.engines.api_key = None;
         }
@@ -310,14 +319,14 @@ impl SettingsController {
                 None => self.prompt_editor.borrow_mut().set_text(""),
             }
         }
-        if let Some(host) = host.as_ref().and_then(|id| core.host_mut(id)) {
-            if let Some(prompt) = host.global_prompt.as_ref() {
-                let current_text = self.prompt_editor.borrow().text().to_owned();
-                if let Some(text) = self.prompt.load(prompt, &current_text, false) {
-                    self.prompt_editor.borrow_mut().set_text(&text);
-                }
-            } else if !self.prompt.pending {
-                host.load_prompt(false);
+        if let Some(prompt) = host
+            .as_ref()
+            .and_then(|id| core.host(id))
+            .and_then(|host| host.global_prompt.as_ref())
+        {
+            let current_text = self.prompt_editor.borrow().text().to_owned();
+            if let Some(text) = self.prompt.load(prompt, &current_text, false) {
+                self.prompt_editor.borrow_mut().set_text(&text);
             }
         }
         self.reported_prompt_dirty = self.prompt_editor.borrow().text() != self.prompt.saved;
@@ -474,25 +483,26 @@ impl SettingsController {
     fn send_setting(&mut self, client: editor_core::ForgeClient, request: SettingRequest) {
         let sender = self.completion.sender();
         self.tasks.retain(|task| !task.is_finished());
-        self.tasks.push(tokio_util::task::AbortOnDropHandle::new(
-            runtime::runtime().spawn(async move {
-                let result = client
-                    .set_setting(request.target.key, &request.value)
-                    .await
-                    .map_err(|source| SaveSettingError::Send {
-                        host: request.target.host.clone(),
-                        key: request.target.key,
-                        source,
-                    });
-                sender
-                    .offer(HostCompletion {
-                        host: request.target.host.clone(),
-                        instance: request.target.instance,
-                        result: Completion::Setting(request, result),
-                    })
-                    .await;
-            }),
-        ));
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = client
+                        .set_setting(request.target.key, &request.value)
+                        .await
+                        .map_err(|source| SaveSettingError::Send {
+                            host: request.target.host.clone(),
+                            key: request.target.key,
+                            source,
+                        });
+                    sender
+                        .offer(HostCompletion {
+                            host: request.target.host.clone(),
+                            instance: request.target.instance,
+                            result: Completion::Setting(request, result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     fn sync_mcp_form(&mut self, host: Option<(String, HostInstance)>) {
@@ -592,27 +602,28 @@ impl SettingsController {
             artisan_api::SkillAction::Disable
         };
         self.tasks.retain(|task| !task.is_finished());
-        self.tasks.push(tokio_util::task::AbortOnDropHandle::new(
-            runtime::runtime().spawn(async move {
-                let result = client.skill_action(&skill, action).await.map_err(|error| {
-                    Problem::calling_forge(
-                        &format!("Couldn't {} the skill.", action.as_str()),
-                        &error,
-                    )
-                });
-                sender
-                    .offer(HostCompletion {
-                        host: id,
-                        instance,
-                        result: Completion::Skill {
-                            skill,
-                            mark,
-                            result,
-                        },
-                    })
-                    .await;
-            }),
-        ));
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = client.skill_action(&skill, action).await.map_err(|error| {
+                        Problem::calling_forge(
+                            &format!("Couldn't {} the skill.", action.as_str()),
+                            &error,
+                        )
+                    });
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::Skill {
+                                skill,
+                                mark,
+                                result,
+                            },
+                        })
+                        .await;
+                },
+            )));
     }
 
     pub(crate) fn toggle_mcp(
@@ -672,25 +683,29 @@ impl SettingsController {
         let client = host.client.clone();
         let sender = self.completion.sender();
         self.tasks.retain(|task| !task.is_finished());
-        self.tasks.push(tokio_util::task::AbortOnDropHandle::new(
-            runtime::runtime().spawn(async move {
-                let result = client
-                    .mcp_sign_out(&artisan_api::McpSignOut {
-                        server: server.clone(),
-                    })
-                    .await
-                    .map_err(|error| {
-                        Problem::calling_forge(&format!("Couldn't sign out of {server}."), &error)
-                    });
-                sender
-                    .offer(HostCompletion {
-                        host: id,
-                        instance,
-                        result: Completion::McpSignOut(server, result),
-                    })
-                    .await;
-            }),
-        ));
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = client
+                        .mcp_sign_out(&artisan_api::McpSignOut {
+                            server: server.clone(),
+                        })
+                        .await
+                        .map_err(|error| {
+                            Problem::calling_forge(
+                                &format!("Couldn't sign out of {server}."),
+                                &error,
+                            )
+                        });
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::McpSignOut(server, result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     fn mutate_mcp(&mut self, core: &Core, request: MutationRequest) {
@@ -702,24 +717,25 @@ impl SettingsController {
         let id = host.id.clone();
         let sender = self.completion.sender();
         self.tasks.retain(|task| !task.is_finished());
-        self.tasks.push(tokio_util::task::AbortOnDropHandle::new(
-            runtime::runtime().spawn(async move {
-                let result = client
-                    .mutate_mcp(&request.mutation)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| {
-                        Problem::calling_forge("Couldn't save the MCP servers.", &error)
-                    });
-                sender
-                    .offer(HostCompletion {
-                        host: id,
-                        instance,
-                        result: Completion::Mcp(Box::new(request), result),
-                    })
-                    .await;
-            }),
-        ));
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = client
+                        .mutate_mcp(&request.mutation)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| {
+                            Problem::calling_forge("Couldn't save the MCP servers.", &error)
+                        });
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::Mcp(Box::new(request), result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     pub(crate) fn engine_action(&mut self, core: &Core, engine: EngineId, action: EngineCommand) {
@@ -753,27 +769,28 @@ impl SettingsController {
         let sender = self.completion.sender();
         let verb = engine_verb(&action);
         self.tasks.retain(|task| !task.is_finished());
-        self.tasks.push(tokio_util::task::AbortOnDropHandle::new(
-            runtime::runtime().spawn(async move {
-                let result = client
-                    .engine_action(engine, &action)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| {
-                        Problem::calling_forge(
-                            &format!("Couldn't {verb} {}.", engine.display_name()),
-                            &error,
-                        )
-                    });
-                sender
-                    .offer(HostCompletion {
-                        host: id,
-                        instance,
-                        result: Completion::Engine(request, result),
-                    })
-                    .await;
-            }),
-        ));
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = client
+                        .engine_action(engine, &action)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| {
+                            Problem::calling_forge(
+                                &format!("Couldn't {verb} {}.", engine.display_name()),
+                                &error,
+                            )
+                        });
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::Engine(request, result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     pub(crate) fn save_prompt(&mut self, core: &Core) {
@@ -801,24 +818,25 @@ impl SettingsController {
         let id = host.id.clone();
         let sender = self.completion.sender();
         self.tasks.retain(|task| !task.is_finished());
-        self.tasks.push(tokio_util::task::AbortOnDropHandle::new(
-            runtime::runtime().spawn(async move {
-                let result = match resolution {
-                    Some(resolution) => client.resolve_global_prompt(&resolution).await,
-                    None => client.save_global_prompt(&request.save).await,
-                }
-                .map_err(|error| {
-                    Problem::calling_forge("Couldn't save the global prompt.", &error)
-                });
-                sender
-                    .offer(HostCompletion {
-                        host: id,
-                        instance,
-                        result: Completion::Prompt(request, result),
-                    })
-                    .await;
-            }),
-        ));
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = match resolution {
+                        Some(resolution) => client.resolve_global_prompt(&resolution).await,
+                        None => client.save_global_prompt(&request.save).await,
+                    }
+                    .map_err(|error| {
+                        Problem::calling_forge("Couldn't save the global prompt.", &error)
+                    });
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::Prompt(request, result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     fn active_form_host(&self, core: &Core) -> bool {

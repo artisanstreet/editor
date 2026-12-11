@@ -124,10 +124,6 @@ impl RootViews {
         self.navigation_views
             .composer_glide
             .follow(route, lift, now, reduced);
-        let sky = view::Sky {
-            opacity: self.navigation_views.composer_glide.sky_opacity(now),
-            transform: self.navigation_views.composer_glide.sky_transform(now),
-        };
         let center = match &screen {
             Screen::Home => workspace.home_view(&shell.core, &theme),
             Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
@@ -182,15 +178,10 @@ impl RootViews {
                         measurement: Rc::clone(&self.composer_measurement),
                         above: None,
                     },
-                    reduced,
                     self.navigation_views
                         .composer_glide
                         .launched()
                         .then_some(card_width),
-                    self.navigation_views
-                        .composer_glide
-                        .sky_shown(now)
-                        .then_some(&sky),
                 )?
             }
             Screen::Settings(_) => {
@@ -198,16 +189,7 @@ impl RootViews {
             }
         };
         let center = match &screen {
-            Screen::Thread { .. } => view::under_setting_sky(
-                &theme,
-                Rc::clone(&self.composer_measurement),
-                reduced,
-                self.navigation_views
-                    .composer_glide
-                    .sky_setting(now)
-                    .then_some(&sky),
-                center,
-            ),
+            Screen::Thread { .. } => view::thread_workspace(center),
             Screen::Home
             | Screen::NewThread { .. }
             | Screen::Settings(_)
@@ -506,7 +488,7 @@ impl RootViews {
         dismissed: &Rc<std::cell::Cell<bool>>,
         viewport: layout::Size,
         reduced: bool,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> Option<(Element, f32)> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {

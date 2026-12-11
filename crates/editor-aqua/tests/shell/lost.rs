@@ -462,3 +462,108 @@ fn a_saved_snapshot_shows_the_workspace_on_frame_one_while_connecting_and_falls_
     );
     drop(listener);
 }
+
+fn outdated_forge(updates: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> TlsServer {
+    use axum::routing::{get, post};
+    let state = artisan_api::State {
+        protocol: artisan_api::PROTOCOL_VERSION - 1,
+        ..empty_state()
+    };
+    let router = axum::Router::new()
+        .route("/state", get(move || async move { axum::Json(state) }))
+        .route(
+            artisan_api::UPDATE_PATH,
+            post(move || async move {
+                updates.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                axum::http::StatusCode::ACCEPTED
+            }),
+        );
+    editor_aqua::core::runtime::runtime().block_on(TlsServer::serve(router))
+}
+
+fn explained_texts(
+    screen: &mut LostScreen,
+    opened: &ThreadShell,
+    clock: &editor_aqua::core::Clock,
+) -> (Vec<String>, aqua::UiApp) {
+    let theme = ArtisanTheme::resolved();
+    let now = clock.now();
+    screen.advance(&opened.shell.core, now, true);
+    let cover = screen.cover(
+        &opened.shell.core,
+        &Cover {
+            theme: &theme,
+            scale: 1.0,
+            now,
+            reduced: true,
+        },
+    );
+    let app = test_support::editor::ui::mounted(900.0, 700.0, cover);
+    (test_support::editor::ui::painted_texts(&app), app)
+}
+
+#[test]
+fn an_outdated_forge_is_asked_to_update_from_the_loading_screen() {
+    let updates = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let forge = outdated_forge(std::sync::Arc::clone(&updates));
+    let config = HostConfig {
+        id: HostId("studio".into()),
+        name: "Studio".into(),
+        address: forge.address().to_owned(),
+        fingerprint: forge.fingerprint().to_owned(),
+        kind: HostKind::Remote,
+    };
+    let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
+    let mut opened = ThreadShell::open_on_at(
+        config.clone(),
+        "outdated-thread",
+        Motion::Reduced,
+        manual.clock(),
+    );
+    test_support::wait::wait_until("the host goes offline", Duration::from_secs(10), || {
+        opened.shell.core.drain_with(|_, _| {});
+        matches!(
+            opened.shell.core.host(&config.id).map(|host| &host.status),
+            Some(ConnectionStatus::Offline { .. })
+        )
+    });
+    let clock = manual.clock();
+    let mut screen = LostScreen::default();
+    screen.advance(&opened.shell.core, clock.now(), true);
+    manual.advance(EXPLAIN_AFTER);
+    let (texts, mut app) = explained_texts(&mut screen, &opened, &clock);
+    for expected in [
+        "Studio is outdated.",
+        "Update it to reconnect.",
+        "Ask Studio to update",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "{expected:?} in {texts:?}"
+        );
+    }
+
+    test_support::editor::ui::click(&mut app, lost::FIX);
+    screen.dispatch(&mut opened.shell.core);
+    test_support::wait::wait_until("Forge accepts the update", Duration::from_secs(10), || {
+        opened.shell.core.drain_with(|_, _| {});
+        matches!(
+            opened
+                .shell
+                .core
+                .host(&config.id)
+                .map(editor_aqua::core::HostData::forge_update),
+            Some(editor_aqua::core::host::ForgeUpdate::Updating)
+        )
+    });
+    assert_eq!(updates.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let (texts, _) = explained_texts(&mut screen, &opened, &clock);
+    assert!(
+        texts.iter().any(|text| text == "Studio is updating."),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Ask Studio to update"),
+        "no second update while one runs: {texts:?}"
+    );
+}

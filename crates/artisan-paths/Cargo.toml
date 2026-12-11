@@ -10,6 +10,8 @@ description = "Where Artisan's apps (ae, Forge, the Editor) are installed and ke
 doctest = false
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 

@@ -1,7 +1,5 @@
 use super::realize::{RowContext, RowOutput};
-use super::{
-    Part, RealizeRowError, RowFactory, Staleness, bubble_sender, media_width, user_bubble,
-};
+use super::{Part, RealizeRowError, RowFactory, Staleness, media_width, user_bubble};
 use crate::conversation::fold::{self, Slot};
 use crate::conversation::live::LiveBinding;
 use crate::conversation::presentation::{
@@ -186,7 +184,6 @@ impl RowFactory {
     ) -> Element {
         let RowContext {
             row,
-            key,
             owner: row_owner,
             ..
         } = *cx;
@@ -195,11 +192,7 @@ impl RowFactory {
             .then(|| body.live.as_ref().and_then(LiveBinding::preview_notice))
             .flatten();
         if body.key.slot.is_bubble() {
-            let fresh = row
-                .model
-                .ui
-                .get(&item.id)
-                .is_some_and(|ui| ui.fresh(self.now));
+            let arrived = row.model.ui.get(&item.id).and_then(|ui| ui.arrived);
             user_bubble(
                 element,
                 block,
@@ -210,9 +203,8 @@ impl RowFactory {
                 } else {
                     None
                 },
-                bubble_sender(item, row.model.author),
-                self.bubble_sticker(row_owner, key, fresh),
-                item.status == Status::Cancelled,
+                item,
+                self.bubble_arrival(row_owner, arrived),
                 &self.theme,
             )
         } else if let Some(notice) = preview_notice {

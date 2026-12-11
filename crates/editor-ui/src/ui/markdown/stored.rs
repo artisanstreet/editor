@@ -128,8 +128,8 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use artisan_api::{SourceIndexHeader, SourceLeafDescriptor};
+use editor_core::runtime::AbortHandle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::task::AbortHandle;
 
 use super::{IndexedLeafContent, MarkdownEngine, normalize_record};
 use editor_core::{delivery::Delivery, host::ScopedSourceProvider, runtime};
@@ -153,9 +153,8 @@ impl StoredSource {
         &self,
         offset: u64,
         limit: u32,
-    ) -> Option<
-        futures::future::BoxFuture<'static, Result<ContentRange, editor_core::client::RangeError>>,
-    > {
+    ) -> Option<runtime::BoxFuture<'static, Result<ContentRange, editor_core::client::RangeError>>>
+    {
         if self.format() != SourceIndexFormat::Literal || limit == 0 || limit > RANGE_BYTES {
             return None;
         }
@@ -937,7 +936,7 @@ impl StoredOwner {
         owner: &str,
         revision: u64,
         offset: Option<u64>,
-        future: futures::future::BoxFuture<
+        future: runtime::BoxFuture<
             'static,
             Result<SourceIndexRange, editor_core::client::RangeError>,
         >,

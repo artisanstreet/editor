@@ -1,4 +1,7 @@
 use artisan_api::BlobHash;
+use web_time::Instant;
+
+const MAX_IMAGES: usize = 8;
 enum Input {
     Encoded,
     Uploaded(BlobHash),
@@ -55,7 +58,6 @@ use std::{
     num::NonZeroUsize,
     path::PathBuf,
     sync::{Arc, OnceLock},
-    time::Instant,
 };
 
 #[derive(Debug)]
@@ -89,7 +91,7 @@ pub enum ReadImageError {
 #[derive(Debug, thiserror::Error)]
 pub enum UploadImageError {
     #[error("the image conversion task stopped")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[source] editor_core::runtime::JoinError),
     #[error("convert the image")]
     Encode(#[source] super::encode::EncodeError),
     #[error("upload the image to Forge")]
@@ -155,7 +157,7 @@ pub struct Attachment {
     added: Instant,
     source: Option<(u64, usize)>,
     origin: Option<Arc<Source>>,
-    task: Option<tokio::task::AbortHandle>,
+    task: Option<editor_core::runtime::AbortHandle>,
 }
 
 #[derive(Clone, Debug)]
@@ -202,7 +204,7 @@ pub(crate) async fn upload_image(
     bytes: Arc<[u8]>,
     client: ForgeClient,
 ) -> Result<BlobHash, UploadImageError> {
-    let webp = tokio::task::spawn_blocking(move || super::encode::to_webp(&bytes))
+    let webp = editor_core::runtime::spawn_blocking(move || super::encode::to_webp(&bytes))
         .await
         .map_err(UploadImageError::Task)?
         .map_err(UploadImageError::Encode)?;
@@ -236,7 +238,7 @@ impl Drop for Attachment {
 #[derive(Debug, thiserror::Error)]
 enum LoadAttachmentError {
     #[error("the image read task stopped")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[source] editor_core::runtime::JoinError),
     #[error(transparent)]
     Read(ReadImageError),
 }
@@ -246,7 +248,7 @@ enum ConvertAttachmentError {
     #[error("the image conversion queue closed")]
     Queue(#[source] tokio::sync::AcquireError),
     #[error("the image conversion task stopped")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[source] editor_core::runtime::JoinError),
     #[error(transparent)]
     Encode(super::encode::EncodeError),
 }
@@ -309,7 +311,7 @@ impl Attachments {
             .collect()
     }
     pub fn add(&mut self, source: Source, name: String) -> bool {
-        if self.items.len() >= 8 {
+        if !self.has_room_for(1) {
             self.notice = Some(editor_core::Problem::new(
                 "A message can contain at most 8 images.",
             ));
@@ -338,7 +340,7 @@ impl Attachments {
         });
         let sender = self.delivery.sender();
         let task = runtime().spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+            let result = editor_core::runtime::spawn_blocking(move || {
                 source.read().map(|bytes| {
                     let placeholder = match super::encode::placeholder(&bytes) {
                         Ok(placeholder) => Some(placeholder),
@@ -364,8 +366,12 @@ impl Attachments {
         }
         true
     }
+    pub(crate) fn has_room_for(&self, count: usize) -> bool {
+        count <= MAX_IMAGES.saturating_sub(self.items.len())
+    }
+
     pub(crate) fn restore(&mut self, hash: BlobHash) {
-        if self.items.len() >= 8 {
+        if !self.has_room_for(1) {
             self.notice = Some(editor_core::Problem::new(
                 "This draft has more than 8 images, the most a message can contain.",
             ));
@@ -393,7 +399,7 @@ impl Attachments {
         let client = self.client.clone();
         let sender = self.delivery.sender();
         runtime().spawn(async move {
-            let result = client.blob(&hash).await;
+            let result = client.blob(&hash, artisan_api::ImageSize::Original).await;
             sender.offer(Completion::Restored(key, result)).await;
         });
     }
@@ -540,7 +546,7 @@ impl Attachments {
                             .acquire_owned()
                             .await;
                             let result = match permit {
-                                Ok(permit) => tokio::task::spawn_blocking(move || {
+                                Ok(permit) => editor_core::runtime::spawn_blocking(move || {
                                     let _permit = permit;
                                     super::encode::to_webp(&bytes)
                                 })

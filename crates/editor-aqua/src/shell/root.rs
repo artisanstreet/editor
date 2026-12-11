@@ -129,7 +129,7 @@ const MOTION_REBUILD_INTERVAL: std::time::Duration = std::time::Duration::from_m
 #[derive(Default)]
 pub struct RootViews {
     noted: Invalidation,
-    motion_rebuilt: Cell<Option<std::time::Instant>>,
+    motion_rebuilt: Cell<Option<web_time::Instant>>,
     #[cfg(feature = "qualification")]
     qualification_paint: crate::qualification::observation::PaintCollector,
     workspace_key: Option<u64>,
@@ -137,7 +137,7 @@ pub struct RootViews {
     retained_rows: Option<u64>,
     ui_now: aqua::Instant,
     sign_in_dirty: bool,
-    work_clock: Option<std::time::Instant>,
+    work_clock: Option<web_time::Instant>,
     cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
     context_reading: Option<crate::shell::context_meter::ContextReading>,
     lost: crate::shell::lost::LostScreen,
@@ -414,7 +414,7 @@ impl SectionViews for RootViews {
     }
     fn pre_input(
         &mut self,
-        shell: &Shell,
+        shell: &mut Shell,
         ui: &mut UiApp,
         input: &InputEvent,
         now: aqua::Instant,

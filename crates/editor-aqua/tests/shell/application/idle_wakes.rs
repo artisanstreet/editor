@@ -102,6 +102,7 @@ impl Harness {
                     fetcher,
                     &source,
                     "pixel",
+                    artisan_api::ImageSize::Original,
                     u64::from(shade),
                     Arc::clone(&wake),
                 )

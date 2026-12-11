@@ -75,7 +75,7 @@ pub fn dispatch(
 
 #[derive(Clone, Copy)]
 struct LoadingMark {
-    started: std::time::Instant,
+    started: web_time::Instant,
     reduced_motion: bool,
 }
 
@@ -909,7 +909,7 @@ fn tooltip(theme: &ArtisanTheme, text: &str) -> Element {
 
 pub const LOADING_KEY: &str = "marketplace-loading";
 
-fn wordmark(theme: &ArtisanTheme, started: std::time::Instant, reduced_motion: bool) -> Element {
+fn wordmark(theme: &ArtisanTheme, started: web_time::Instant, reduced_motion: bool) -> Element {
     use aqua_core::{DisplayItem, Rect, Role};
     use aqua_ui::element::Canvas;
     let height = 48.0 * 2.2515;

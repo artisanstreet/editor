@@ -31,6 +31,7 @@ fn engine_delta_events_round_trip_without_repeating_catalog_fields() {
                         scope: None,
                         used_percent: 42.0,
                         resets_at: None,
+                        forecast: None,
                     }],
                     spend: None,
                     read_at: 1000,

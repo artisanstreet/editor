@@ -1,8 +1,5 @@
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
+use web_time::Instant;
 
 use aqua_ui::{
     AlignItems, JustifyContent,

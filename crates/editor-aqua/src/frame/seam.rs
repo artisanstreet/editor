@@ -1,15 +1,15 @@
 pub mod motion;
 pub mod outline;
 
-use crate::ui::chrome::card::{Edge, rest_shadows};
+use crate::ui::carved::face::Outline;
+use crate::ui::chrome::card::rest_shadows;
 use crate::ui::kit::Radius;
-use crate::ui::theme::{ArtisanTheme, ThemeMode};
+use crate::ui::theme::{ArtisanTheme, Contrast, ThemeMode};
 use aqua::Style;
 use aqua_core::shape::{ShapeProgram, ShapeTransition};
 use aqua_core::vector::{FillRule, PathPaint, VectorPath};
-use aqua_core::{DisplayItem, GradientColorSpace, Hsla, Rect, Transform2D};
+use aqua_core::{BackgroundPaint, DisplayItem, Hsla, Rect, Transform2D};
 use aqua_ui::element::Element;
-use palette::FromColor;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,10 +22,6 @@ pub(crate) struct Seam {
 pub(crate) const ACTIVE: &str = "artisan-active-thread-tab";
 pub(crate) const SHEET: &str = "artisan-thread-sheet";
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one canvas whose prepaint measures, targets and paints the seam in a single pass"
-)]
 pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Element {
     let Seam { motion, clock } = seam;
     let theme = *theme;
@@ -87,20 +83,12 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                 .borrow()
                 .destination()
                 .unwrap_or_else(|| Rect::from_edges(local.x, local.y, local.x, local.y));
-            let edge = Edge::of(theme.colors.background, theme.colors.text);
-            let colors = [
-                edge.rim_top,
-                edge.rim_bottom,
-                edge.highlight_top,
-                edge.highlight_bottom,
-                theme.colors.background,
+            let fill = theme.colors.background.to_reference_paint();
+            let mut parameters = vec![
+                local.x, local.y, local.w, local.h, fill.h, fill.s, fill.l, fill.a,
             ];
-            let mut parameters = vec![local.x, local.y, local.w, local.h];
-            for color in colors {
-                let color = color.to_reference_paint();
-                parameters.extend([color.h, color.s, color.l, color.a]);
-            }
             parameters.push(f32::from(u8::from(theme.colors.mode.is_dark())));
+            parameters.push(f32::from(u8::from(theme.colors.contrast == Contrast::High)));
             vec![DisplayItem::Shape {
                 bounds,
                 damage: Rect::from_edges(
@@ -131,15 +119,12 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
         .exclude_from_hit_testing()
 }
 
-const DARK: usize = 24;
+const DARK: usize = 8;
+const HIGH_CONTRAST: usize = 9;
 
 #[expect(
     clippy::disallowed_types,
     reason = "the seam sheet is a path-traced silhouette painted layer by layer; no kit surface can draw it"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one shader parameter block laid out field by field in shader order"
 )]
 fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayItem> {
     let local = Rect {
@@ -150,40 +135,24 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
     };
     let sheet = local.translate(bounds.x, bounds.y);
     let tab = (target.h > 0.001).then_some(target);
-    let colors: [Hsla; 5] = std::array::from_fn(|i| {
-        let offset = 4 + i * 4;
-        Hsla {
-            h: parameters[offset],
-            s: parameters[offset + 1],
-            l: parameters[offset + 2],
-            a: parameters[offset + 3],
-        }
+    let background = BackgroundPaint::Solid(Hsla {
+        h: parameters[4],
+        s: parameters[5],
+        l: parameters[6],
+        a: parameters[7],
     });
-    let gradient = |start, end| aqua::style::BackgroundPaint::LinearGradient {
-        angle: 180.0,
-        color_space: GradientColorSpace::Srgb,
-        stops: [
-            aqua::style::BackgroundStop {
-                percentage: 0.0,
-                color: start,
-            },
-            aqua::style::BackgroundStop {
-                percentage: 1.0,
-                color: end,
-            },
-        ],
-    };
-    let layers = [
-        gradient(colors[0], colors[1]),
-        gradient(colors[2], colors[3]),
-        aqua::style::BackgroundPaint::Solid(colors[4]),
-    ];
     let mode = if parameters[DARK] > 0.5 {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
     };
-    let mut items = rest_shadows(ArtisanTheme::for_mode(mode))
+    let contrast = if parameters[HIGH_CONTRAST] > 0.5 {
+        Contrast::High
+    } else {
+        Contrast::Standard
+    };
+    let theme = ArtisanTheme::for_mode_and_contrast(mode, contrast);
+    let mut items = rest_shadows(theme)
         .into_iter()
         .map(|layer| DisplayItem::Shadow {
             bounds: sheet,
@@ -191,114 +160,37 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
             layer,
         })
         .collect::<Vec<_>>();
-    for (inset, background) in (0_u8..).zip(layers) {
-        let inset = f32::from(inset);
-        let (commands, body) = outline::split(local, tab, inset);
-        let gradient_top = tab
-            .filter(|tab| {
-                tab.right() > local.x + inset
-                    && tab.x < local.right() - inset
-                    && tab.y + inset < local.y + inset
-            })
-            .map_or(local.y + inset, |tab| tab.y + inset);
-        let gradient_bottom = local.bottom() - inset;
-        if body.w > 0.0 && body.h > 0.0 {
-            let radius = (Radius::Shell.px() - inset)
-                .max(0.0)
-                .min(body.w * 0.5)
-                .min(inset.mul_add(-2.0, local.h).max(0.0) * 0.5);
-            items.push(DisplayItem::BackgroundPaint {
-                bounds: body.translate(bounds.x, bounds.y),
-                corners: aqua_core::CornerRadii {
-                    top_left: 0.0,
-                    top_right: 0.0,
-                    bottom_left: radius,
-                    bottom_right: radius,
-                },
-                background: gradient_slice(
-                    background,
-                    gradient_top,
-                    gradient_bottom,
-                    body.y,
-                    body.bottom(),
-                ),
-            });
-        }
-        let path_bottom = if body.h > 0.0 {
-            body.y + 1.0
-        } else {
-            gradient_bottom
-        };
-        items.push(DisplayItem::VectorPath {
-            transformed_window_logical_bounds: bounds,
-            path: Arc::new(VectorPath {
-                commands_local: commands,
-                origin_window_logical: bounds.origin(),
-                element_transform: Transform2D::IDENTITY,
-                style: PathPaint::Fill {
-                    rule: FillRule::NonZero,
-                },
-                background: gradient_slice(
-                    background,
-                    gradient_top,
-                    gradient_bottom,
-                    gradient_top,
-                    path_bottom,
-                ),
-            }),
+    let (commands, body) = outline::split(local, tab, 0.0);
+    if body.w > 0.0 && body.h > 0.0 {
+        let radius = Radius::Shell.px().min(body.w * 0.5).min(local.h * 0.5);
+        items.push(DisplayItem::BackgroundPaint {
+            bounds: body.translate(bounds.x, bounds.y),
+            corners: aqua_core::CornerRadii {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_left: radius,
+                bottom_right: radius,
+            },
+            background,
         });
     }
+    let fill = Arc::new(VectorPath {
+        commands_local: commands,
+        origin_window_logical: bounds.origin(),
+        element_transform: Transform2D::IDENTITY,
+        style: PathPaint::Fill {
+            rule: FillRule::NonZero,
+        },
+        background,
+    });
+    let outline = Outline::of(theme);
+    items.extend(
+        std::iter::once(fill)
+            .chain(outline.paths(bounds, |inset| Some(outline::trace(local, tab, inset))))
+            .map(|path| DisplayItem::VectorPath {
+                transformed_window_logical_bounds: bounds,
+                path,
+            }),
+    );
     items
-}
-
-#[expect(
-    clippy::disallowed_types,
-    reason = "slices the seam sheet's painted gradient layers to each path segment"
-)]
-fn gradient_slice(
-    background: aqua::style::BackgroundPaint,
-    from: f32,
-    to: f32,
-    top: f32,
-    bottom: f32,
-) -> aqua::style::BackgroundPaint {
-    match background {
-        aqua::style::BackgroundPaint::LinearGradient {
-            angle,
-            color_space,
-            stops,
-        } => {
-            let start = stops[0].color.to_srgba();
-            let end = stops[1].color.to_srgba();
-            let sample = |y: f32| {
-                let fraction = ((y - from) / (to - from).max(f32::EPSILON)).clamp(0.0, 1.0);
-                let rgba: [f32; 4] =
-                    std::array::from_fn(|i| (end[i] - start[i]).mul_add(fraction, start[i]));
-                let color = palette::Hsla::from_color(palette::Srgba::new(
-                    rgba[0], rgba[1], rgba[2], rgba[3],
-                ));
-                Hsla {
-                    h: color.hue.into_positive_degrees() / 360.0,
-                    s: color.saturation,
-                    l: color.lightness,
-                    a: color.alpha,
-                }
-            };
-            aqua::style::BackgroundPaint::LinearGradient {
-                angle,
-                color_space,
-                stops: [
-                    aqua::style::BackgroundStop {
-                        percentage: 0.0,
-                        color: sample(top),
-                    },
-                    aqua::style::BackgroundStop {
-                        percentage: 1.0,
-                        color: sample(bottom),
-                    },
-                ],
-            }
-        }
-        solid @ aqua::style::BackgroundPaint::Solid(_) => solid,
-    }
 }

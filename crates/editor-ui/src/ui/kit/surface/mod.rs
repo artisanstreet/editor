@@ -2,7 +2,6 @@ pub mod band;
 pub mod drawer;
 pub mod glass;
 
-use crate::ui::carved::Carve;
 use crate::ui::chrome::card::{Surfaces, outlined};
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
 use crate::ui::theme::{ArtisanTheme, Opacity};
@@ -203,21 +202,13 @@ impl Surface {
                 .build()
                 .style(sized),
             Material::Recessed => {
-                outlined(surfaces.ink, surfaces.inner, radius, shadows, children).style(sized)
+                outlined(theme, surfaces.inner, radius, shadows, children).style(sized)
             }
-            Material::Sunken => shell()
-                .style(
-                    frame(theme)
-                        .shadows(Carve::of(theme).inset())
-                        .flex_grow(1.0)
-                        .min_width(Length::Px(0.0))
-                        .min_height(Length::Px(0.0)),
-                )
-                .children(children)
-                .build()
-                .style(sized),
+            Material::Sunken => {
+                outlined(theme, theme.colors.frame, radius, shadows, children).style(sized)
+            }
             Material::Filled | Material::Key => {
-                outlined(surfaces.ink, surfaces.bg, radius, shadows, children).style(sized)
+                outlined(theme, surfaces.bg, radius, shadows, children).style(sized)
             }
             Material::Raised => shell()
                 .style(Style::new().background_paint(BackgroundPaint::Solid(

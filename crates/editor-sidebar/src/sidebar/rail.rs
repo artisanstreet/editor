@@ -1,7 +1,8 @@
 use std::{
     f32::consts::{PI, TAU},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 use aqua::style::Hsla;
 use aqua_ui::{

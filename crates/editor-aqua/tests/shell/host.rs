@@ -1,6 +1,7 @@
 use artisan_api::{Item, ItemId, ItemKind, LiveTarget, Phase, Status, ThreadId};
 use editor_aqua::core::{CoreEvent, HostEvent, HostId};
-use editor_aqua::shell::host::event_cause;
+use editor_aqua::core::{Screen, SettingsPage, SettingsSection};
+use editor_aqua::shell::host::{ThreadsShown, event_cause};
 use editor_aqua::shell::refresh::Refresh;
 use std::sync::Arc;
 
@@ -55,16 +56,16 @@ fn stored(host_name: &str, thread_name: &str, status: Status) -> CoreEvent {
 fn refresh(
     event: &CoreEvent,
     watched: Option<&(HostId, ThreadId)>,
-    on_screen: bool,
+    shown: ThreadsShown,
 ) -> Option<Refresh> {
-    event_cause(event, watched, on_screen).map(editor_aqua::shell::refresh::Cause::refresh)
+    event_cause(event, watched, shown).map(editor_aqua::shell::refresh::Cause::refresh)
 }
 
 #[test]
 fn live_deltas_of_the_open_thread_refresh_only_the_transcript() {
     let watched = (host("a"), thread("open"));
     assert_eq!(
-        refresh(&live("a", "open"), Some(&watched), true),
+        refresh(&live("a", "open"), Some(&watched), ThreadsShown::Transcript),
         Some(Refresh::Transcript)
     );
 }
@@ -74,7 +75,11 @@ fn stored_updates_to_the_open_thread_refresh_only_the_transcript() {
     let watched = (host("a"), thread("open"));
     for status in [Status::Running, Status::Done] {
         assert_eq!(
-            refresh(&stored("a", "open", status), Some(&watched), true),
+            refresh(
+                &stored("a", "open", status),
+                Some(&watched),
+                ThreadsShown::Transcript
+            ),
             Some(Refresh::Transcript)
         );
     }
@@ -89,9 +94,15 @@ fn updates_to_threads_not_shown_change_nothing() {
         stored("a", "other", Status::Done),
         stored("b", "open", Status::Running),
     ] {
-        assert_eq!(refresh(&event, Some(&watched), true), None);
+        assert_eq!(
+            refresh(&event, Some(&watched), ThreadsShown::Transcript),
+            None
+        );
     }
-    assert_eq!(refresh(&live("a", "open"), None, true), None);
+    assert_eq!(
+        refresh(&live("a", "open"), None, ThreadsShown::Transcript),
+        None
+    );
 }
 
 #[test]
@@ -106,7 +117,11 @@ fn other_threads_changing_refresh_the_sidebar_and_transcript_beside_an_open_thre
         },
     ] {
         assert_eq!(
-            refresh(&host_event("a", event), Some(&watched), true),
+            refresh(
+                &host_event("a", event),
+                Some(&watched),
+                ThreadsShown::Transcript
+            ),
             Some(Refresh::Sections)
         );
     }
@@ -122,11 +137,19 @@ fn thread_changes_off_the_thread_screen_or_to_the_open_thread_rebuild_the_window
         thread_id: thread("open"),
     };
     assert_eq!(
-        refresh(&host_event("a", other()), Some(&watched), false),
+        refresh(
+            &host_event("a", other()),
+            Some(&watched),
+            ThreadsShown::Listed
+        ),
         Some(Refresh::Workspace)
     );
     assert_eq!(
-        refresh(&host_event("a", open()), Some(&watched), true),
+        refresh(
+            &host_event("a", open()),
+            Some(&watched),
+            ThreadsShown::Transcript
+        ),
         Some(Refresh::Workspace)
     );
 }
@@ -140,7 +163,57 @@ fn host_wide_and_core_events_rebuild_the_window() {
         CoreEvent::ScreenChanged,
     ] {
         assert_eq!(
-            refresh(&event, Some(&watched), true),
+            refresh(&event, Some(&watched), ThreadsShown::Transcript),
+            Some(Refresh::Workspace)
+        );
+    }
+}
+
+#[test]
+fn thread_activity_under_the_settings_sheet_leaves_settings_alone() {
+    let watched = (host("a"), thread("open"));
+    let shown = ThreadsShown::on(&Screen::Settings(SettingsPage::GlobalPrompt));
+    for event in [
+        live("a", "open"),
+        stored("a", "open", Status::Running),
+        host_event(
+            "a",
+            HostEvent::ThreadChanged {
+                thread_id: thread("other"),
+            },
+        ),
+        host_event(
+            "a",
+            HostEvent::ThreadSummaryChanged {
+                thread_id: thread("open"),
+            },
+        ),
+    ] {
+        assert_eq!(refresh(&event, Some(&watched), shown), None);
+    }
+    assert_eq!(
+        refresh(&host_event("a", HostEvent::Changed), Some(&watched), shown),
+        Some(Refresh::Workspace)
+    );
+}
+
+#[test]
+fn thread_changes_refresh_the_settings_pages_that_list_threads() {
+    for page in [
+        SettingsPage::Threads,
+        SettingsPage::Section(SettingsSection::Archive),
+    ] {
+        assert_eq!(
+            refresh(
+                &host_event(
+                    "a",
+                    HostEvent::ThreadChanged {
+                        thread_id: thread("archived"),
+                    },
+                ),
+                None,
+                ThreadsShown::on(&Screen::Settings(page)),
+            ),
             Some(Refresh::Workspace)
         );
     }

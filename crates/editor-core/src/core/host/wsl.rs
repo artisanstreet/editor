@@ -1,9 +1,10 @@
 use super::{HostCompletion, HostData, HostEvent, HostMessage};
 use crate::core::ConnectionStatus;
-use crate::core::client::ForgeFault;
+use crate::core::client::{ForgeFault, Outdated};
 use crate::core::hosts::{self, HostKind};
-use std::time::{Duration, Instant};
-use tokio_util::task::AbortOnDropHandle;
+use crate::core::runtime::AbortOnDropHandle;
+use std::time::Duration;
+use web_time::Instant;
 
 const HUNG_BEFORE_RESTART: Duration = Duration::from_secs(60);
 const BETWEEN_RECOVERIES: Duration = Duration::from_secs(30);
@@ -46,7 +47,7 @@ pub enum Outage {
     ForgeStalled,
     MachineOffline { machine: String },
     Unauthorized,
-    Incompatible,
+    Incompatible(Outdated),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -300,7 +301,7 @@ impl HostData {
         }?;
         match fault {
             ForgeFault::Unauthorized => return Some(Outage::Unauthorized),
-            ForgeFault::Incompatible => return Some(Outage::Incompatible),
+            ForgeFault::Incompatible(outdated) => return Some(Outage::Incompatible(outdated)),
             ForgeFault::Unreachable
             | ForgeFault::Unresponsive
             | ForgeFault::Unrecognised
@@ -346,7 +347,7 @@ impl HostData {
                 Some(Outage::WslStopped { .. }) => "WSL stopped",
                 Some(Outage::ForgeStopped { .. }) => "Forge stopped",
                 Some(
-                    Outage::MachineOffline { .. } | Outage::Unauthorized | Outage::Incompatible,
+                    Outage::MachineOffline { .. } | Outage::Unauthorized | Outage::Incompatible(_),
                 )
                 | None => "Offline",
             }),

@@ -1,16 +1,21 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs::File, io::Write as _};
 #[cfg(windows)]
 #[expect(unsafe_code, reason = "MoveFileExW is a Win32 call")]
 mod write_through;
 
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::File,
-    io::Write as _,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadConfigError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("read {path} from browser storage")]
+    BrowserStorage {
+        path: PathBuf,
+        #[source]
+        source: BrowserStorageError,
+    },
     #[error("resolve the Editor configuration file {name}")]
     Paths {
         name: &'static str,
@@ -33,6 +38,13 @@ pub enum ReadConfigError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteConfigError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("write {path} to browser storage")]
+    BrowserStorage {
+        path: PathBuf,
+        #[source]
+        source: BrowserStorageError,
+    },
     #[error("resolve where the configuration is saved")]
     ReadLocation(#[source] ReadConfigError),
     #[error("{path} has no parent directory")]
@@ -97,6 +109,7 @@ pub enum UpdateConfigError {
     Write(#[source] WriteConfigError),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T, ReadConfigError> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|source| ReadConfigError::Decode {
@@ -112,15 +125,18 @@ pub fn read<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T, Re
 }
 
 #[derive(Clone, Copy)]
+#[cfg(not(target_arch = "wasm32"))]
 enum Replacement {
     Overwrite,
     CreateOnly,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), WriteConfigError> {
     publish(path, value, Replacement::Overwrite)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn create<T: Serialize>(path: &Path, value: &T) -> Result<(), WriteConfigError> {
     publish(path, value, Replacement::CreateOnly)
 }
@@ -132,6 +148,7 @@ pub(crate) fn update<T, R>(
 where
     T: Default + Serialize + for<'de> Deserialize<'de>,
 {
+    #[cfg(not(target_arch = "wasm32"))]
     let _lock = lock(path)?;
     let mut value = read(path).map_err(UpdateConfigError::Read)?;
     let outcome = change(&mut value);
@@ -139,6 +156,7 @@ where
     Ok((value, outcome))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn lock(path: &Path) -> Result<File, UpdateConfigError> {
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
@@ -160,6 +178,7 @@ fn lock(path: &Path) -> Result<File, UpdateConfigError> {
     Ok(file)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn publish<T: Serialize>(
     path: &Path,
     value: &T,
@@ -219,6 +238,7 @@ fn publish<T: Serialize>(
 }
 
 #[cfg(not(windows))]
+#[cfg(not(target_arch = "wasm32"))]
 fn put_in_place(
     temporary: tempfile::NamedTempFile,
     path: &Path,
@@ -233,6 +253,7 @@ fn put_in_place(
 }
 
 #[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 fn put_in_place(
     temporary: tempfile::NamedTempFile,
     path: &Path,
@@ -254,6 +275,7 @@ pub fn move_folder_through(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_directory(parent: &Path, path: &Path) -> Result<(), WriteConfigError> {
     File::open(parent)
         .and_then(|directory| directory.sync_all())
@@ -264,6 +286,7 @@ fn sync_directory(parent: &Path, path: &Path) -> Result<(), WriteConfigError> {
 }
 
 #[cfg(not(unix))]
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_directory(_parent: &Path, path: &Path) -> Result<(), WriteConfigError> {
     File::options()
         .write(true)
@@ -272,5 +295,77 @@ fn sync_directory(_parent: &Path, path: &Path) -> Result<(), WriteConfigError> {
         .map_err(|source| WriteConfigError::SyncDirectory {
             path: path.to_owned(),
             source,
+        })
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, thiserror::Error)]
+pub enum BrowserStorageError {
+    #[error("the Editor has no browser window")]
+    NoWindow,
+    #[error("the browser has disabled local storage")]
+    Unavailable,
+    #[error("the browser refused access to local storage: {reason}")]
+    Access { reason: String },
+    #[error("the browser refused the configuration change: {reason}")]
+    Persist { reason: String },
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_storage() -> Result<web_sys::Storage, BrowserStorageError> {
+    web_sys::window()
+        .ok_or(BrowserStorageError::NoWindow)?
+        .local_storage()
+        .map_err(|refusal| BrowserStorageError::Access {
+            reason: format!("{refusal:?}"),
+        })?
+        .ok_or(BrowserStorageError::Unavailable)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn storage_key(path: &Path) -> String {
+    format!("com.artisanstreet.editor:{}", path.display())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<T, ReadConfigError> {
+    let storage = |source| ReadConfigError::BrowserStorage {
+        path: path.to_owned(),
+        source,
+    };
+    let content = browser_storage()
+        .map_err(storage)?
+        .get_item(&storage_key(path))
+        .map_err(|refusal| {
+            storage(BrowserStorageError::Access {
+                reason: format!("{refusal:?}"),
+            })
+        })?;
+    match content {
+        None => Ok(T::default()),
+        Some(content) => serde_json::from_str(&content).map_err(|source| ReadConfigError::Decode {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), WriteConfigError> {
+    let content = serde_json::to_string(value).map_err(|source| WriteConfigError::Encode {
+        path: path.to_owned(),
+        source,
+    })?;
+    let storage = |source| WriteConfigError::BrowserStorage {
+        path: path.to_owned(),
+        source,
+    };
+    browser_storage()
+        .map_err(storage)?
+        .set_item(&storage_key(path), &content)
+        .map_err(|refusal| {
+            storage(BrowserStorageError::Persist {
+                reason: format!("{refusal:?}"),
+            })
         })
 }

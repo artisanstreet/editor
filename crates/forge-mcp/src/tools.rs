@@ -87,7 +87,7 @@ struct SignInStarted {
     authorize_url: String,
 }
 
-fn forge<E: Into<ForgeError>>(step: &'static str) -> impl FnOnce(E) -> CallToolError {
+pub(crate) fn forge<E: Into<ForgeError>>(step: &'static str) -> impl FnOnce(E) -> CallToolError {
     move |source| CallToolError::Forge {
         step,
         source: Box::new(source.into()),

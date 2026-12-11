@@ -109,6 +109,8 @@ pub(crate) enum ForwardError {
     Seed(#[from] forge_store::StreamSeedError),
     #[error(transparent)]
     Snapshot(#[from] forge_runs::runtime::SnapshotError),
+    #[error(transparent)]
+    SettledThreads(#[from] forge_store::SettledThreadsError),
 }
 
 fn sent(step: &'static str) -> impl FnOnce(SinkError) -> ForwardError {
@@ -116,6 +118,10 @@ fn sent(step: &'static str) -> impl FnOnce(SinkError) -> ForwardError {
 }
 
 #[derive(Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent opt-in query parameter"
+)]
 pub(crate) struct Since {
     #[serde(default)]
     #[expect(
@@ -128,6 +134,8 @@ pub(crate) struct Since {
     thread: Option<ThreadId>,
     #[serde(default)]
     browsers: bool,
+    #[serde(default)]
+    settled: bool,
     #[serde(default)]
     deltas: bool,
     #[serde(rename = "engines_since")]
@@ -406,6 +414,15 @@ pub(crate) async fn forward(
     send_engine_statuses(app, scope, sender)
         .await
         .map_err(sent("engine statuses"))?;
+    let mut settled = if scope.settled {
+        let count = store.settled_threads().await?;
+        send(sender, None, Event::SettledThreads { count })
+            .await
+            .map_err(sent("settled thread count"))?;
+        Some(count)
+    } else {
+        None
+    };
     loop {
         let change = changes.recv().await;
         match change {
@@ -415,11 +432,25 @@ pub(crate) async fn forward(
                 }
                 refresh_live_event(app, scope, &mut envelope.event);
                 let reset = matches!(envelope.event, Event::Reset);
+                let recount = settled.is_some()
+                    && matches!(
+                        envelope.event,
+                        Event::Thread { .. } | Event::ThreadRemoved { .. }
+                    );
                 if let Some(envelope) = filter.apply(envelope, scope, true) {
                     sender.send(envelope).await.map_err(sent("change"))?;
                 }
                 if reset {
                     return Ok(());
+                }
+                if recount {
+                    let count = store.settled_threads().await?;
+                    if settled != Some(count) {
+                        settled = Some(count);
+                        send(sender, None, Event::SettledThreads { count })
+                            .await
+                            .map_err(sent("settled thread count"))?;
+                    }
                 }
             }
             Err(RecvError::Lagged(_)) => {
@@ -462,6 +493,7 @@ fn record_completed(
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::SettledThreads { .. }
         | Event::EditorCall { .. }
         | Event::Reset => {}
     }
@@ -591,6 +623,7 @@ fn refresh_live_event(app: &App, scope: &Since, event: &mut Event) {
         | Event::RunUsage { .. }
         | Event::ItemState { .. }
         | Event::Setting { .. }
+        | Event::SettledThreads { .. }
         | Event::Live { .. }
         | Event::Suggestion { .. }
         | Event::EditorCall { .. }
@@ -667,6 +700,7 @@ impl Cursor {
                 | Event::EngineDiscovery { .. }
                 | Event::EngineSignIn { .. }
                 | Event::Browsers { .. }
+                | Event::SettledThreads { .. }
                 | Event::EditorCall { .. }
                 | Event::Reset => None,
             })
@@ -724,6 +758,7 @@ impl Cursor {
             | Event::EngineDiscovery { .. }
             | Event::EngineSignIn { .. }
             | Event::Browsers { .. }
+            | Event::SettledThreads { .. }
             | Event::EditorCall { .. }
             | Event::Reset => true,
         }
@@ -926,6 +961,7 @@ impl StreamFilter {
             | Event::EngineSignIn { .. }
             | Event::EditorCall { .. }
             | Event::Browsers { .. }
+            | Event::SettledThreads { .. }
             | Event::Reset => Some(envelope),
         }
     }
@@ -1009,6 +1045,7 @@ fn scoped(mut envelope: Envelope, scope: &Since) -> Option<Envelope> {
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::SettledThreads { .. }
         | Event::EditorCall { .. }
         | Event::Reset => {}
     }

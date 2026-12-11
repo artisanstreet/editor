@@ -20,9 +20,12 @@ aqua-ui = { workspace = true }
 artisan-api = { workspace = true, features = ["tls"] }
 diagnostics.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
 editor-core.workspace = true
 editor-ui.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 
 [lints]
 workspace = true

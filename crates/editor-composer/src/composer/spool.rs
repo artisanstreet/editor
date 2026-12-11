@@ -1,3 +1,6 @@
+#[cfg(target_arch = "wasm32")]
+mod browser;
+
 use super::draft_session::KeptDraft;
 use editor_core::{
     HostId,
@@ -33,7 +36,7 @@ impl LocalDisk {
 }
 
 impl SpoolDisk for LocalDisk {
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::rename(from, to)
     }
@@ -51,7 +54,7 @@ impl SpoolDisk for LocalDisk {
         std::fs::remove_dir(path)
     }
 
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     fn sync_folder(&self, folder: &Path) -> std::io::Result<()> {
         std::fs::File::open(folder).and_then(|folder| folder.sync_all())
     }
@@ -65,11 +68,14 @@ impl SpoolDisk for LocalDisk {
 struct Owner {
     dir: PathBuf,
     disk: Arc<dyn SpoolDisk>,
+    #[cfg(not(target_arch = "wasm32"))]
     lock: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
     claim: Mutex<Claim>,
     queues: Mutex<HashMap<String, Arc<Queue>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Claim {
     Owned(
         #[expect(dead_code, reason = "held open so the lock lasts as long as the owner")]
@@ -84,6 +90,7 @@ enum Claim {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Claim {
     fn take(lock: &Path) -> Self {
         let opened = std::fs::OpenOptions::new()
@@ -122,6 +129,7 @@ impl Claim {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[cfg(not(target_arch = "wasm32"))]
 enum Refusal {
     #[error("another Editor keeps this device's drafts (locked through {lock})")]
     Elsewhere { lock: PathBuf },
@@ -133,6 +141,7 @@ enum Refusal {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl From<Refusal> for KeepSpooledDraftError {
     fn from(refusal: Refusal) -> Self {
         match refusal {
@@ -184,6 +193,7 @@ struct Queue {
 }
 
 impl Owner {
+    #[cfg(not(target_arch = "wasm32"))]
     fn claimed(&self) -> Option<Refusal> {
         let mut claim = self.claim.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(*claim, Claim::Owned(_)) {
@@ -276,6 +286,9 @@ pub struct SpooledDraft {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum KeepSpooledDraftError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("read drafts from this browser")]
+    BrowserRead(#[source] ReadConfigError),
     #[error("create the directory {path}")]
     CreateDirectory {
         path: PathBuf,
@@ -330,6 +343,8 @@ impl KeepSpooledDraftError {
     pub(crate) const fn published(&self) -> Option<Slot> {
         match self {
             Self::Unsynced { slot, .. } => Some(*slot),
+            #[cfg(target_arch = "wasm32")]
+            Self::BrowserRead(_) => None,
             Self::CreateDirectory { .. }
             | Self::List { .. }
             | Self::WriteImage { .. }
@@ -344,6 +359,13 @@ impl KeepSpooledDraftError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TakeSpooledDraftError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("read the draft kept in this browser at {path}")]
+    BrowserRead {
+        path: PathBuf,
+        #[source]
+        source: ReadConfigError,
+    },
     #[error("list the drafts kept in {path}")]
     List {
         path: PathBuf,
@@ -373,6 +395,9 @@ pub enum TakeSpooledDraftError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum KeptBesideError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("read drafts kept beside one another in the browser")]
+    BrowserRead(#[source] ReadConfigError),
     #[error("list the drafts kept in {path}")]
     List {
         path: PathBuf,
@@ -396,6 +421,9 @@ pub(crate) enum KeptBesideError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TakeSpooledImageError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("decode a pasted image kept in this browser")]
+    BrowserDecode(#[source] base64::DecodeError),
     #[error("read the pasted image {path}")]
     Read {
         path: PathBuf,
@@ -425,6 +453,12 @@ pub enum SetAsideError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ForgetSpooledDraftError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("read drafts from this browser before discarding one")]
+    BrowserRead(#[source] ReadConfigError),
+    #[cfg(target_arch = "wasm32")]
+    #[error("discard the draft from the browser")]
+    BrowserWrite(#[source] WriteConfigError),
     #[error("list the drafts kept in {path}")]
     List {
         path: PathBuf,
@@ -456,6 +490,8 @@ impl ForgetSpooledDraftError {
     pub(crate) const fn slot_freed(&self) -> bool {
         match self {
             Self::List { .. } | Self::Tombstone { .. } => false,
+            #[cfg(target_arch = "wasm32")]
+            Self::BrowserRead(_) | Self::BrowserWrite(_) => false,
             Self::Remove { .. } | Self::Sync { .. } => true,
         }
     }
@@ -580,15 +616,20 @@ impl DraftSpool {
             );
             return Self { owner };
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let lock = editor_dir.join("drafts.lock");
+        #[cfg(not(target_arch = "wasm32"))]
         let claim = Claim::take(&lock);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(refusal) = claim.refusal() {
             tracing::info!(error = %diagnostics::chain(&refusal), "drafts are kept only in Forge until this Editor can keep them on this device");
         }
         let owner = Arc::new(Owner {
             dir: dir.clone(),
             disk,
+            #[cfg(not(target_arch = "wasm32"))]
             lock,
+            #[cfg(not(target_arch = "wasm32"))]
             claim: Mutex::new(claim),
             queues: Mutex::default(),
         });
@@ -715,6 +756,7 @@ impl Serving {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn keep(
         &self,
         draft: KeptDraft,
@@ -809,6 +851,7 @@ impl Serving {
         Ok(slot)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take(&self) -> Result<Option<SpooledDraft>, TakeSpooledDraftError> {
         match self.turn.owner.claimed() {
             None => {}
@@ -841,6 +884,7 @@ impl Serving {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn kept_beside(&self) -> Vec<Result<BesideDraft, KeptBesideError>> {
         if self.turn.owner.claimed().is_some() {
             return Vec::new();
@@ -886,6 +930,7 @@ impl Serving {
             .collect()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn forget(&self, slot: Slot) -> Result<(), ForgetSpooledDraftError> {
         if self.turn.owner.claimed().is_some() {
             return Ok(());
@@ -939,6 +984,7 @@ impl Serving {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn sweep_tombstones(&self) -> Result<(), ForgetSpooledDraftError> {
         if self.turn.owner.claimed().is_some() {
             return Ok(());

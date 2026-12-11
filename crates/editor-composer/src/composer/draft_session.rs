@@ -129,7 +129,7 @@ pub enum AdoptImageError {
     #[error("read the image")]
     Read(#[source] ReadImageError),
     #[error("the image reading task stopped")]
-    ReadTask(#[source] tokio::task::JoinError),
+    ReadTask(#[source] editor_core::runtime::JoinError),
     #[error(transparent)]
     Upload(#[from] UploadImageError),
 }
@@ -138,7 +138,10 @@ impl AdoptImageError {
     fn permanent(&self) -> bool {
         match self {
             Self::Closed => false,
+            #[cfg(not(target_arch = "wasm32"))]
             Self::ReadTask(error) | Self::Upload(UploadImageError::Task(error)) => error.is_panic(),
+            #[cfg(target_arch = "wasm32")]
+            Self::ReadTask(_) | Self::Upload(UploadImageError::Task(_)) => false,
             Self::Read(_) | Self::Upload(UploadImageError::Encode(_)) => true,
             Self::Upload(UploadImageError::Put(error)) => matches!(
                 error.refused(),
@@ -1283,6 +1286,10 @@ impl DraftSession {
     pub fn sending(&self) -> bool {
         self.draft()
             .is_some_and(|draft| draft.in_flight().is_some())
+    }
+
+    pub(crate) fn sending_text(&self) -> Option<&str> {
+        Some(self.draft()?.in_flight()?.sent.text.as_str())
     }
 
     pub(crate) fn sendable(&self) -> bool {

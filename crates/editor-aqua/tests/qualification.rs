@@ -6,7 +6,7 @@ mod observation;
 use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ItemKind, Phase, Status};
 use editor_aqua::qualification::fixture::{
     CheckpointState, EditorSettingsError, Fixture, FixtureItem, ForgeServer, ImmutableFixture,
-    LoadBootstrapError, ReadCheckedError, SeedSnapshot, StoreSnapshot, TreeManifest,
+    LoadBootstrapError, ReadCheckedError, SeedSnapshot, Stage, StoreSnapshot, TreeManifest,
     VerifiedBootstrap,
 };
 use sha2::{Digest, Sha256};
@@ -42,6 +42,7 @@ fn fixture() -> Fixture {
             },
         }],
         settings: BTreeMap::new(),
+        stage: Stage::default(),
     }
 }
 

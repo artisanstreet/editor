@@ -1,8 +1,13 @@
+#[cfg(not(target_arch = "wasm32"))]
 use crate::core::ae::{Ae, AeError};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::core::client::{CallError, ForgeClient, NewClientError};
 use crate::core::config_file::{self, ReadConfigError, UpdateConfigError, WriteConfigError};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::runtime;
+#[cfg(not(target_arch = "wasm32"))]
 use artisan_api::PairRequest;
+#[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -74,6 +79,7 @@ pub enum DataDirError {
     Resolve(#[source] artisan_paths::RootError),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
     #[error("read this device's identity")]
@@ -97,10 +103,12 @@ impl EditorFiles {
         Ok(Self { dir })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn existing_identity(&self) -> Result<Option<Identity>, ReadConfigError> {
         config_file::read(&self.dir.join("identity.json"))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn identity(&self) -> Result<Identity, IdentityError> {
         let path = self.dir.join("identity.json");
         if let Some(identity) =
@@ -183,6 +191,12 @@ impl EditorFiles {
             .map_err(DataDirError::Resolve)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn config_path(&self, name: &'static str) -> Result<PathBuf, ReadConfigError> {
+        Ok(self.dir.join(name))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn config_path(&self, name: &'static str) -> Result<PathBuf, ReadConfigError> {
         let resolve = |source| ReadConfigError::Paths {
             name,
@@ -196,6 +210,7 @@ impl EditorFiles {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, thiserror::Error)]
 pub enum PairThisMachineError {
     #[error("ask `ae pair --local` for an invite to {host}")]
@@ -224,6 +239,7 @@ pub enum PairThisMachineError {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, thiserror::Error)]
 pub enum PairError {
     #[error("connect to Forge at {address}")]
@@ -247,6 +263,9 @@ pub enum PairError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WslCommandError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("the browser cannot run wsl.exe")]
+    Browser,
     #[error("the wsl.exe task stopped")]
     Task(#[source] tokio::task::JoinError),
     #[error("wsl.exe did not finish within {seconds} seconds")]
@@ -293,6 +312,7 @@ pub struct KeepWslAwakeError {
     source: std::io::Error,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Deserialize)]
 struct Invite {
     code: String,
@@ -300,6 +320,7 @@ struct Invite {
     address: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn pair_this_machine(
     ae: &Ae,
     identity: &Identity,
@@ -343,9 +364,12 @@ pub(crate) async fn pair_this_machine(
     Ok(HostConfig { id, ..config })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const AE_IN_WSL: &str = r#"if [ -x "$HOME/.local/bin/ae" ]; then exec "$HOME/.local/bin/ae" "$@"; else exec ae "$@"; fi"#;
+#[cfg(not(target_arch = "wasm32"))]
 const KEEP_WSL_AWAKE: &str = "while :; do sleep 3600; done";
 
+#[cfg(not(target_arch = "wasm32"))]
 fn wsl_exe() -> tokio::process::Command {
     let mut command = tokio::process::Command::new("wsl.exe");
     #[cfg(windows)]
@@ -357,6 +381,7 @@ fn wsl_exe() -> tokio::process::Command {
     command
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn run_wsl(
     mut command: tokio::process::Command,
     seconds: u64,
@@ -378,6 +403,7 @@ async fn run_wsl(
     Ok(output)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn wsl_listing(args: &'static [&'static str]) -> Result<String, WslCommandError> {
     let mut command = wsl_exe();
     command.args(args);
@@ -385,6 +411,7 @@ async fn wsl_listing(args: &'static [&'static str]) -> Result<String, WslCommand
     Ok(wsl_text(&output.stdout))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn wsl_text(bytes: &[u8]) -> String {
     let text = if bytes.contains(&0) {
         let units: Vec<u16> = bytes
@@ -400,6 +427,7 @@ fn wsl_text(bytes: &[u8]) -> String {
     text.trim_start_matches('\u{feff}').replace('\0', "")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn running_or_none(listing: Result<String, WslCommandError>) -> Result<String, WslCommandError> {
     match listing {
         Err(WslCommandError::Failed { code, stderr }) => {
@@ -444,6 +472,7 @@ pub fn parse_wsl_listing(verbose: &str, running: &str) -> Vec<WslDistro> {
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn wsl_state() -> Result<Vec<WslDistro>, WslStateError> {
     if !cfg!(windows) {
         return Ok(Vec::new());
@@ -457,6 +486,7 @@ pub async fn wsl_state() -> Result<Vec<WslDistro>, WslStateError> {
     Ok(parse_wsl_listing(&verbose, &running))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const WSL_RESPONSE_SECONDS: u64 = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -475,6 +505,7 @@ impl WslProbe {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn probe_wsl(target: Option<String>) -> Result<WslProbe, WslStateError> {
     let distros = wsl_state().await?;
     let running = target.or_else(|| {
@@ -499,6 +530,7 @@ pub(crate) async fn probe_wsl(target: Option<String>) -> Result<WslProbe, WslSta
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn wsl_responds(distro: &str) -> Result<bool, WslCommandError> {
     let mut command = wsl_exe();
     command.args(["-d", distro, "--exec", "true"]);
@@ -509,6 +541,7 @@ async fn wsl_responds(distro: &str) -> Result<bool, WslCommandError> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn restart_wsl_forge(distro: String) -> Result<(), RecoverWslError> {
     let mut command = wsl_exe();
     command.arg("--shutdown");
@@ -523,6 +556,7 @@ pub(crate) async fn restart_wsl_forge(distro: String) -> Result<(), RecoverWslEr
         .map_err(RecoverWslError::Start)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn start_wsl_forge(distro: String) -> Result<(), StartWslForgeError> {
     let mut command = wsl_exe();
     command.args([
@@ -534,6 +568,23 @@ pub(crate) async fn start_wsl_forge(distro: String) -> Result<(), StartWslForgeE
         .map_err(|source| StartWslForgeError { distro, source })
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn browser_start_wsl_forge(distro: String) -> StartWslForgeError {
+    StartWslForgeError {
+        distro,
+        source: WslCommandError::Browser,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn browser_keep_wsl_awake(distro: &str) -> KeepWslAwakeError {
+    KeepWslAwakeError {
+        distro: distro.to_owned(),
+        source: std::io::ErrorKind::Unsupported.into(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn keep_wsl_awake(distro: &str) -> Result<tokio::process::Child, KeepWslAwakeError> {
     let _runtime = runtime().enter();
     wsl_exe()
@@ -548,6 +599,7 @@ pub(crate) fn keep_wsl_awake(distro: &str) -> Result<tokio::process::Child, Keep
         })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn pair(
     address: &str,
     code: &str,

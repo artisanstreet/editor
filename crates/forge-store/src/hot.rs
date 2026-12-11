@@ -269,6 +269,7 @@ const fn changed_transcript(event: &Event) -> Option<&ThreadId> {
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::SettledThreads { .. }
         | Event::EditorCall { .. }
         | Event::Reset => None,
     }

@@ -1,6 +1,6 @@
 use super::*;
 use artisan_api::{EngineConfig, EngineId, Event, ProjectId, Status, Thread};
-use editor_core::{LocalSend, NewThread};
+use editor_core::{LocalSend, NewThread, SendSettlement};
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::empty_state;
 
@@ -57,7 +57,7 @@ fn pump(forge: &mut StubbedHost, conversation: &mut Conversation) {
 }
 
 #[test]
-fn a_thread_opened_on_send_shows_the_message_at_once_and_loads_once_forge_has_it() {
+fn a_thread_opened_on_send_shows_the_message_once_forge_accepts_it_and_loads_once_forge_has_it() {
     let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
     let thread = ThreadId("new".into());
     let attempt = forge.host().send_receipt().attempt();
@@ -72,6 +72,9 @@ fn a_thread_opened_on_send_shows_the_message_at_once_and_loads_once_forge_has_it
             config: EngineConfig::new(EngineId::Claude),
         }),
     });
+    forge
+        .host_mut()
+        .settle_send(attempt, SendSettlement::Accepted);
     let mut conversation = Conversation::new(&forge.core);
     let host = forge.host.clone();
     conversation.open_thread(&mut forge.core, host, thread);

@@ -354,7 +354,7 @@ fn dialog_root(
             .at(super::theme::Opacity::SettingsBackdrop)
             .to_paint();
         let backdrop = Canvas::new()
-            .style(Style::new().absolute_at(Some(0.0), Some(48.0), Some(0.0), Some(0.0)))
+            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
             .on_paint(move |bounds| {
                 vec![
                     DisplayItem::BackdropBlur {

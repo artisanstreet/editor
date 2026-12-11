@@ -1,23 +1,28 @@
-use std::time::{Duration, Instant};
+use std::{sync::Arc, time::Duration};
+use web_time::Instant;
 
-use aqua_core::Transform2D;
-use aqua_ui::element::{Container, Element};
+use aqua_core::{
+    BackgroundPaint, DisplayItem, Point, Transform2D,
+    vector::{LineCap, LineJoin, PathCommand, PathPaint, VectorPath},
+};
+use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::style::Style;
-use editor_assets::AssetId;
 use editor_ui::chrome::card::{POLAR_INK, SOLAR_INK};
 use editor_ui::kit::IconSize;
 use editor_ui::motion::MotionCurve;
 use editor_ui::theme::Oklch;
 
-use super::view::Primary;
+use super::view::{Primary, primary_icon};
+use editor_assets::AssetId;
 
 const DURATION: Duration = Duration::from_millis(250);
+const SEND_FEEDBACK: Duration = Duration::from_millis(330);
 const INCOMING: &str = "composer-primary-in";
 const OUTGOING: &str = "composer-primary-out";
+pub(crate) const POLAR_FACE: &str = "composer-primary-polar";
 pub(crate) const SOLAR_FACE: &str = "composer-primary-solar";
-pub(crate) const PROMPT: &str = "composer-prompt-settle";
-const SETTLE: Duration = Duration::from_millis(250);
-const SETTLE_RISE: f32 = 6.0;
+const VOICE_POLAR: &str = "composer-voice-polar";
+const VOICE_SOLAR: &str = "composer-voice-solar";
 const BLUR: f32 = 2.0;
 const SHRINK: f32 = 0.25;
 const EDGE: IconSize = IconSize::Md;
@@ -45,18 +50,26 @@ impl Layer {
     }
 
     #[must_use]
-    fn transform(self) -> Transform2D {
+    fn transform(self, angle: f32) -> Transform2D {
         let centre = EDGE.px() / 2.0;
+        let (sin, cos) = angle.sin_cos();
         Transform2D::translate(-centre, -centre)
-            .then(Transform2D::scale(self.scale, self.scale))
+            .then(Transform2D {
+                a: self.scale * cos,
+                b: self.scale * sin,
+                c: -self.scale * sin,
+                d: self.scale * cos,
+                tx: 0.0,
+                ty: 0.0,
+            })
             .then(Transform2D::translate(centre, centre))
     }
 
-    fn style(self) -> Style {
+    fn style(self, angle: f32) -> Style {
         Style::new()
             .opacity(self.opacity)
             .content_blur(self.blur)
-            .transform(self.transform())
+            .transform(self.transform(angle))
     }
 }
 
@@ -65,24 +78,39 @@ struct Swap {
     previous: Primary,
     started: Instant,
     previous_level: f32,
+    incoming_level: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwapFrame {
-    pub(crate) previous: Primary,
+    previous: Primary,
     progress: f32,
     previous_level: f32,
+    incoming_level: f32,
+    sending_swap: bool,
 }
 
 impl SwapFrame {
     #[must_use]
     fn incoming(self) -> Layer {
-        Layer::incoming(self.progress)
+        self.layer((1.0 - self.incoming_level).mul_add(self.progress, self.incoming_level))
     }
 
     #[must_use]
     fn outgoing(self) -> Layer {
-        Layer::incoming(self.previous_level * (1.0 - self.progress))
+        self.layer(self.previous_level * (1.0 - self.progress))
+    }
+
+    fn layer(self, opacity: f32) -> Layer {
+        let layer = Layer::incoming(opacity);
+        if self.sending_swap {
+            Layer {
+                scale: 0.75f32.mul_add(opacity, 0.25),
+                ..layer
+            }
+        } else {
+            layer
+        }
     }
 }
 
@@ -98,33 +126,109 @@ pub struct PrimarySwap {
     face: Option<Primary>,
     swap: Option<Swap>,
     tone: Option<Tone>,
+    spin_started: Option<Instant>,
+    feedback: SendFeedback,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum SendFeedback {
+    #[default]
+    Idle,
+    Submitted,
+    PresentingUntil(Instant),
 }
 
 const fn solar(face: Option<Primary>) -> f32 {
     match face {
         Some(Primary::InterruptSteer) => 1.0,
-        Some(Primary::Send | Primary::Stop | Primary::Continue) | None => 0.0,
+        Some(Primary::Send | Primary::Sending | Primary::Stop | Primary::Continue) | None => 0.0,
     }
 }
 
-pub(crate) const fn ink(face: Primary) -> Oklch {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Faces {
+    pub(crate) polar: f32,
+    pub(crate) solar: f32,
+}
+
+impl Faces {
+    #[must_use]
+    pub(crate) fn at(solar: f32) -> Self {
+        let polar = if solar < 1.0 { 1.0 } else { 0.0 };
+        Self { polar, solar }
+    }
+}
+
+pub(crate) fn voice_glyph(faces: Faces) -> Element {
+    let edge = EDGE.px();
+    let layer = |ink: Oklch, opacity: f32, key: &'static str| {
+        Container::new()
+            .width(edge)
+            .height(edge)
+            .style(
+                Style::new()
+                    .absolute_at(Some(0.0), Some(0.0), None, None)
+                    .opacity(opacity),
+            )
+            .child(EDGE.glyph(AssetId::TABLER_MICROPHONE, ink.to_reference_paint()))
+            .build()
+            .with_key(key)
+    };
+    Container::new()
+        .width(edge)
+        .height(edge)
+        .child(layer(POLAR_INK, faces.polar, VOICE_POLAR))
+        .child(layer(SOLAR_INK, faces.solar, VOICE_SOLAR))
+        .build()
+}
+
+const fn ink(face: Primary) -> Oklch {
     match face {
         Primary::InterruptSteer => SOLAR_INK,
-        Primary::Send | Primary::Stop | Primary::Continue => POLAR_INK,
+        Primary::Send | Primary::Sending | Primary::Stop | Primary::Continue => POLAR_INK,
     }
 }
 
 impl PrimarySwap {
-    pub(crate) fn observe(&mut self, face: Primary, now: Instant, reduced_motion: bool) {
+    pub(crate) fn submitted(&mut self) {
+        self.feedback = SendFeedback::Submitted;
+    }
+
+    pub(crate) fn observe(&mut self, face: Primary, now: Instant, reduced_motion: bool) -> Primary {
+        self.feedback = match self.feedback {
+            SendFeedback::Submitted => SendFeedback::PresentingUntil(now + SEND_FEEDBACK),
+            SendFeedback::PresentingUntil(until) if now >= until => SendFeedback::Idle,
+            feedback @ (SendFeedback::Idle | SendFeedback::PresentingUntil(_)) => feedback,
+        };
+        let face = if self.feedback == SendFeedback::Idle {
+            face
+        } else {
+            Primary::Sending
+        };
+        if reduced_motion {
+            self.face = Some(face);
+            self.swap = None;
+            self.tone = None;
+            self.spin_started = None;
+            return face;
+        }
+        if face == Primary::Sending {
+            self.spin_started.get_or_insert(now);
+        }
         let from = self.solar_level(now);
         let to = solar(Some(face));
+        let active = self.progress(now);
         match self.face.replace(face) {
-            Some(previous) if previous != face && !reduced_motion => {
-                let previous_level = self.progress(now).map_or(1.0, |frame| frame.progress);
+            Some(previous) if previous != face => {
+                let previous_level = active.map_or(1.0, |frame| frame.incoming().opacity);
+                let incoming_level = active
+                    .filter(|frame| frame.previous == face)
+                    .map_or(0.0, |frame| frame.outgoing().opacity);
                 self.swap = Some(Swap {
                     previous,
                     started: now,
                     previous_level,
+                    incoming_level,
                 });
                 self.tone = ((from - to).abs() > f32::EPSILON).then_some(Tone {
                     from,
@@ -132,12 +236,9 @@ impl PrimarySwap {
                     started: now,
                 });
             }
-            Some(previous) if previous != face => {
-                self.swap = None;
-                self.tone = None;
-            }
             _ => {}
         }
+        face
     }
 
     #[must_use]
@@ -156,7 +257,7 @@ impl PrimarySwap {
     }
 
     #[must_use]
-    pub(crate) fn is_animating(&self, now: Instant) -> bool {
+    fn is_animating(&self, now: Instant) -> bool {
         self.progress(now).is_some()
             || self
                 .tone
@@ -164,7 +265,23 @@ impl PrimarySwap {
     }
 
     #[must_use]
-    pub(crate) fn progress(&self, now: Instant) -> Option<SwapFrame> {
+    pub(crate) fn needs_frame(&self, now: Instant) -> bool {
+        self.is_animating(now)
+            || (self.face == Some(Primary::Sending) && self.spin_started.is_some())
+            || self.feedback != SendFeedback::Idle
+    }
+
+    fn angle(&self, face: Option<Primary>, now: Instant) -> f32 {
+        match (face, self.spin_started) {
+            (Some(Primary::Sending), Some(start)) => {
+                now.saturating_duration_since(start).as_secs_f32().fract() * std::f32::consts::TAU
+            }
+            _ => 0.0,
+        }
+    }
+
+    #[must_use]
+    fn progress(&self, now: Instant) -> Option<SwapFrame> {
         let swap = self.swap?;
         let elapsed = now.saturating_duration_since(swap.started);
         (elapsed < DURATION).then(|| SwapFrame {
@@ -172,6 +289,8 @@ impl PrimarySwap {
             progress: MotionCurve::EaseInOut
                 .sample_f32(elapsed.as_secs_f64() / DURATION.as_secs_f64()),
             previous_level: swap.previous_level,
+            incoming_level: swap.incoming_level,
+            sending_swap: swap.previous == Primary::Sending || self.face == Some(Primary::Sending),
         })
     }
 
@@ -180,50 +299,113 @@ impl PrimarySwap {
         if !self.is_animating(now) {
             self.swap = None;
             self.tone = None;
+            if self.face != Some(Primary::Sending) {
+                self.spin_started = None;
+            }
         }
         moving
     }
 }
 
-fn glyph(icon: AssetId, ink: Oklch, key: &'static str, layer: Layer) -> Element {
+fn spinner_glyph(ink: Oklch, elapsed: Duration) -> Element {
+    let size = IconSize::Md.px();
+    let start = (elapsed.as_secs_f32().fract() - 0.25) * std::f32::consts::TAU;
+    let color = ink.to_reference_paint();
+    Canvas::new()
+        .width(size)
+        .height(size)
+        .on_paint(move |bounds| {
+            let center = size * 0.5;
+            let radius = center - 1.5;
+            let point = |angle: f32| {
+                Point::new(
+                    angle.cos().mul_add(radius, center),
+                    angle.sin().mul_add(radius, center),
+                )
+            };
+            vec![DisplayItem::VectorPath {
+                transformed_window_logical_bounds: bounds,
+                path: Arc::new(VectorPath {
+                    commands_local: vec![
+                        PathCommand::Move(point(start)),
+                        PathCommand::Arc {
+                            radii: Point::new(radius, radius),
+                            rotation_radians: 0.0,
+                            large: true,
+                            sweep: true,
+                            to: point(0.75f32.mul_add(std::f32::consts::TAU, start)),
+                        },
+                    ],
+                    origin_window_logical: bounds.origin(),
+                    element_transform: Transform2D::IDENTITY,
+                    style: PathPaint::Stroke {
+                        width: 1.5,
+                        cap: LineCap::Round,
+                        join: LineJoin::Round,
+                        dash: Vec::new(),
+                        dash_offset: 0.0,
+                    },
+                    background: BackgroundPaint::Solid(color),
+                }),
+            }]
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
+fn glyph(face: Primary, key: &'static str, layer: Layer, angle: f32) -> Element {
     let edge = EDGE.px();
+    let ink = ink(face);
+    let icon = match face {
+        Primary::Sending => spinner_glyph(ink, Duration::ZERO),
+        Primary::Send | Primary::InterruptSteer | Primary::Stop | Primary::Continue => {
+            EDGE.glyph(primary_icon(face), ink.to_reference_paint())
+        }
+    };
     Container::new()
         .width(edge)
         .height(edge)
         .style(
             Style::new()
                 .absolute_at(Some(0.0), Some(0.0), None, None)
-                .with(&layer.style()),
+                .with(&layer.style(angle)),
         )
-        .child(EDGE.glyph(icon, ink.to_reference_paint()))
+        .child(icon)
         .build()
         .with_key(key)
 }
 
 #[must_use]
-pub(crate) fn face(
-    icon: AssetId,
-    ink: Oklch,
-    outgoing: Option<(AssetId, Oklch, SwapFrame)>,
-) -> Element {
+pub(crate) fn face(face: Primary, swap: PrimarySwap, now: Instant) -> Element {
     let edge = EDGE.px();
     let mut stack = Container::new().width(edge).height(edge);
-    let incoming = match outgoing {
-        Some((previous, previous_ink, frame)) => {
-            stack = stack.child(glyph(previous, previous_ink, OUTGOING, frame.outgoing()));
+    let incoming = match swap.progress(now) {
+        Some(frame) => {
+            stack = stack.child(glyph(
+                frame.previous,
+                OUTGOING,
+                frame.outgoing(),
+                swap.angle(Some(frame.previous), now),
+            ));
             frame.incoming()
         }
         None => Layer::incoming(1.0),
     };
-    stack.child(glyph(icon, ink, INCOMING, incoming)).build()
+    stack
+        .child(glyph(face, INCOMING, incoming, swap.angle(Some(face), now)))
+        .build()
 }
 
-pub(crate) fn advance(app: &mut aqua::UiApp, frame: Option<SwapFrame>, solar: f32) {
+pub(crate) fn advance(app: &mut aqua::UiApp, swap: PrimarySwap, now: Instant) {
+    let frame = swap.progress(now);
     let (incoming, outgoing) = frame.map_or_else(
         || (Layer::incoming(1.0), Layer::outgoing(1.0)),
         |frame| (frame.incoming(), frame.outgoing()),
     );
-    for (key, layer) in [(INCOMING, incoming), (OUTGOING, outgoing)] {
+    for (key, layer, face) in [
+        (INCOMING, incoming, swap.face),
+        (OUTGOING, outgoing, frame.map(|frame| frame.previous)),
+    ] {
         let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
         let Some(node) = app.tree().sole_node_with_key(hash) else {
             continue;
@@ -233,36 +415,24 @@ pub(crate) fn advance(app: &mut aqua::UiApp, frame: Option<SwapFrame>, solar: f3
         };
         paint.opacity = Some(layer.opacity);
         paint.content_blur = Some(layer.blur);
-        paint.transform = Some(layer.transform());
+        paint.transform = Some(layer.transform(swap.angle(face, now)));
         app.tree_mut().set_paint(node, paint);
     }
-    let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(SOLAR_FACE));
-    if let Some(node) = app.tree().sole_node_with_key(hash)
-        && let Some(mut paint) = app.tree().get(node).map(|record| record.paint().clone())
-    {
-        paint.opacity = Some(solar);
-        app.tree_mut().set_paint(node, paint);
+    let faces = Faces::at(swap.solar_level(now));
+    for (key, opacity) in [
+        (POLAR_FACE, faces.polar),
+        (SOLAR_FACE, faces.solar),
+        (VOICE_POLAR, faces.polar),
+        (VOICE_SOLAR, faces.solar),
+    ] {
+        let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
+        if let Some(node) = app.tree().sole_node_with_key(hash)
+            && let Some(mut paint) = app.tree().get(node).map(|record| record.paint().clone())
+        {
+            paint.opacity = Some(opacity);
+            app.tree_mut().set_paint(node, paint);
+        }
     }
-}
-
-#[must_use]
-pub(crate) fn settle_progress(cleared: Instant, now: Instant) -> Option<f32> {
-    let elapsed = now.saturating_duration_since(cleared);
-    (elapsed < SETTLE)
-        .then(|| MotionCurve::EaseOut.sample_f32(elapsed.as_secs_f64() / SETTLE.as_secs_f64()))
-}
-
-pub(crate) fn advance_prompt(app: &mut aqua::UiApp, progress: f32) {
-    let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(PROMPT));
-    let Some(node) = app.tree().sole_node_with_key(hash) else {
-        return;
-    };
-    let Some(mut paint) = app.tree().get(node).map(|record| record.paint().clone()) else {
-        return;
-    };
-    paint.opacity = Some(progress);
-    paint.transform = Some(Transform2D::translate(0.0, SETTLE_RISE * (1.0 - progress)));
-    app.tree_mut().set_paint(node, paint);
 }
 
 #[cfg(test)]

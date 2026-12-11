@@ -1,0 +1,31 @@
+[package]
+name = "editor-web"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+
+[dependencies]
+artisan-api = { workspace = true, features = ["tls"] }
+artisan-paths.workspace = true
+artisan-account.workspace = true
+axum = { workspace = true, features = ["original-uri", "ws"] }
+base64.workspace = true
+diagnostics.workspace = true
+getrandom.workspace = true
+futures.workspace = true
+serde.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "macros", "net", "rt", "time"] }
+tokio-util = { workspace = true, features = ["io"] }
+tokio-tungstenite.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio-rustls.workspace = true
+sha2.workspace = true
+tempfile.workspace = true

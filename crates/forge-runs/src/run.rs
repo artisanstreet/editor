@@ -1480,7 +1480,7 @@ async fn apply(
                 *run = store.upsert_run(run.clone()).await?;
             }
             if let Some(title) = items.early_title.take()
-                && run.engine == EngineId::Codex
+                && forge_engines::capabilities(run.engine).early_title_on_session
             {
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);
@@ -1878,6 +1878,7 @@ async fn announce_stop(
         attempted: pending.iter().map(|item| item.id.clone()).collect(),
         park: None,
         note: None,
+        background_work: false,
     }))
     .await;
     match saved {
@@ -1940,6 +1941,9 @@ async fn finish(
         attempted,
         park,
         note,
+        background_work: items.lodging.is_some_and(|lodging| {
+            (hub.inner.harness_for)(run.engine).lodges(&run.thread_id, lodging)
+        }),
     };
     match hub.store().settle_run(settlement.clone()).await {
         Ok((_, parked)) => {

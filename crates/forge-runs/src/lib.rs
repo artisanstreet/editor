@@ -1,6 +1,7 @@
 mod agents;
 mod approvals;
 mod beneath;
+mod claude_memories;
 mod coordination;
 mod disk;
 pub mod error;
@@ -28,6 +29,7 @@ pub use agents::{
     MessageAgentError, SendAsAgentError, SpawnAgent, SpawnAgentError, StartThreadError,
 };
 pub use approvals::ApprovalError;
+pub use claude_memories::{ImportClaudeMemoriesError, Imported};
 pub use coordination::DeliverMessageError;
 pub use error::{ErrorClass, Refused};
 pub use extensions::{
@@ -412,8 +414,12 @@ impl Hub {
 
     async fn hear(&self, news: forge_engines::ResidentNews) {
         match news {
-            forge_engines::ResidentNews::Woke { thread, lodging } => {
-                self.hear_wake(thread, lodging).await;
+            forge_engines::ResidentNews::Woke {
+                engine,
+                thread,
+                lodging,
+            } => {
+                self.hear_wake(engine, thread, lodging).await;
             }
             forge_engines::ResidentNews::Closed {
                 thread,
@@ -438,24 +444,40 @@ impl Hub {
         }
     }
 
-    async fn hear_wake(&self, thread: ThreadId, lodging: forge_engines::Lodging) {
-        let claude = (self.inner.harness_for)(EngineId::Claude);
-        if !claude.lodges(&thread, lodging) {
+    fn end_parked_session(&self, thread: &ThreadId) {
+        let parked = self
+            .parked_gateways()
+            .get(thread)
+            .map(|(lodging, _)| *lodging);
+        if let Some(lodging) = parked {
+            tracing::info!(%thread, "stopping the thread ends its parked session and the background work in it");
+            for engine in EngineId::ALL {
+                let harness = (self.inner.harness_for)(engine);
+                if harness.lodges(thread, lodging) {
+                    harness.release(thread, lodging);
+                }
+            }
+        }
+    }
+
+    async fn hear_wake(&self, engine: EngineId, thread: ThreadId, lodging: forge_engines::Lodging) {
+        let harness = (self.inner.harness_for)(engine);
+        if !harness.lodges(&thread, lodging) {
             tracing::debug!(%thread, "a run already took over the session that woke");
             return;
         }
-        let engine = match self.store().thread(&thread).await {
+        let current = match self.store().thread(&thread).await {
             Ok(found) => found
                 .filter(|found| !found.archived)
                 .map(|found| found.config.engine),
             Err(error) => {
-                tracing::error!(%thread, "read the thread whose parked session woke; the session waits for the next message: {}", diagnostics::chain(&error));
+                tracing::error!(%thread, %engine, "read the thread whose parked session woke; the session waits for the next message: {}", diagnostics::chain(&error));
                 return;
             }
         };
-        if engine != Some(EngineId::Claude) {
-            tracing::info!(%thread, ?engine, "a parked Claude session woke on a thread that no longer runs Claude; ending it");
-            claude.release(&thread, lodging);
+        if current != Some(engine) {
+            tracing::info!(%thread, %engine, ?current, "a parked session woke on a thread that no longer runs its engine; ending it");
+            harness.release(&thread, lodging);
             return;
         }
         if let Err(error) = self.store().request_wake(thread.clone()).await {
@@ -953,8 +975,8 @@ impl Hub {
         let engine = live
             .as_ref()
             .map_or(thread.config.engine, |(_, engine)| *engine);
-        match engine {
-            EngineId::Claude => {
+        match forge_engines::capabilities(engine).goal_clear {
+            forge_engines::GoalClear::SlashCommand => {
                 let message = SendMessage {
                     id: ItemId::new(),
                     text: "/goal clear".to_owned(),
@@ -971,7 +993,7 @@ impl Hub {
                     })?;
                 return Ok(());
             }
-            EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => {}
+            forge_engines::GoalClear::Protocol => {}
         }
         if let Some((inbox, _)) = live {
             if inbox.send(Inbound::ClearGoal).await.is_err() {
@@ -1129,6 +1151,7 @@ impl Hub {
         if let Err(error) = self.store().unpark(thread_id.clone()).await {
             failures.push(error.into());
         }
+        self.end_parked_session(thread_id);
         let stopping = match stopped {
             turns::Stopped::Live(saved) => Stopping::Live(saved),
             turns::Stopped::Idle => Stopping::Idle,
@@ -1764,6 +1787,7 @@ fn snapshot_key(event: &Event) -> (Option<&ThreadId>, Option<&LiveTarget>, Optio
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::SettledThreads { .. }
         | Event::Reset => (event.thread_id(), None, None),
     }
 }

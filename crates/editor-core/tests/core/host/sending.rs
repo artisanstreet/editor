@@ -127,6 +127,35 @@ fn a_new_thread_and_its_message_show_before_forge_answers_and_give_way_to_forge(
 }
 
 #[test]
+fn the_transcript_echo_is_visible_only_after_forge_acknowledges_it() {
+    let mut forge = forge();
+    let hello = send(&forge, "chat", "hello", false);
+    let thread = hello.thread.clone();
+    forge.host_mut().begin_send(hello.clone());
+    assert!(forge.host().acknowledged_messages(&thread).next().is_none());
+
+    forge
+        .host_mut()
+        .settle_send(hello.attempt, SendSettlement::Accepted);
+    assert_eq!(
+        forge
+            .host()
+            .acknowledged_messages(&thread)
+            .map(|item| &item.id)
+            .collect::<Vec<_>>(),
+        [&hello.message]
+    );
+
+    publish_and_apply(
+        &mut forge,
+        vec![Event::Item {
+            item: forge_message("chat", "hello", 9),
+        }],
+    );
+    assert!(forge.host().acknowledged_messages(&thread).next().is_none());
+}
+
+#[test]
 fn a_failed_new_thread_stays_until_the_user_leaves_it() {
     let mut forge = forge();
     let thread = ThreadId("new".into());

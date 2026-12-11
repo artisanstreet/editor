@@ -182,7 +182,6 @@ pub const fn coordination(failure: &forge_store::coordination::CoordinationFailu
         Failure::Stale(_)
         | Failure::RecordOfAnother
         | Failure::UseTransition
-        | Failure::NotClaimant
         | Failure::NotRecipient
         | Failure::MessageSettled
         | Failure::NotSender
@@ -203,12 +202,9 @@ pub const fn coordination(failure: &forge_store::coordination::CoordinationFailu
         | Failure::TooManyDependencies
         | Failure::WorkInvalid
         | Failure::WorkMetadataTooLarge
-        | Failure::ClaimInvalid
-        | Failure::ClaimLifetime
         | Failure::RecipientInvalid
         | Failure::MessageInvalid
         | Failure::WatchInvalid
-        | Failure::RenewalInvalid
         | Failure::ReplyTooLong => ErrorClass::BadRequest,
         Failure::Storage(_) => ErrorClass::Internal,
     }

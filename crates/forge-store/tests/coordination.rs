@@ -2,13 +2,12 @@
 
 use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ProjectId, Status,
-    ThreadId, now,
+    ThreadId,
 };
 use forge_store::{
     NewItem, Store,
     coordination::{
-        ClaimState, Content, Intent, MessageState, Query, Resource, Update, WorkState,
-        normalize_path,
+        Content, Intent, MessageState, Query, Resource, Update, WorkState, normalize_path,
     },
     discovery,
 };
@@ -54,15 +53,6 @@ fn path(root: &str, value: &str, recursive: bool) -> Resource {
     .unwrap()
 }
 
-fn claim() -> Content {
-    Content::Claim {
-        resources: vec![path("/repo", "src/a.rs", false)],
-        purpose: "fix parser".into(),
-        state: ClaimState::Active,
-        expires_at: now() + 60_000,
-    }
-}
-
 fn work(dependencies: Vec<ThreadId>) -> Content {
     Content::Work {
         objective: "fix parser".into(),
@@ -99,71 +89,6 @@ fn paths_normalize_idempotently_and_overlap_only_within_the_declared_checkout() 
     .expect_err("a path escaping the worktree is refused");
     normalize_path("//server/share/../outside")
         .expect_err("a UNC path escaping its share is refused");
-}
-
-#[tokio::test]
-async fn overlapping_claims_are_advisory_and_updates_preserve_ownership_and_revisions() {
-    let (_directory, store, threads) = setup().await;
-    let (a, b) = tokio::join!(
-        store.coordination_put(threads[0].clone(), None, claim(), None),
-        store.coordination_put(threads[1].clone(), None, claim(), None)
-    );
-    let a = a.unwrap();
-    let b = b.unwrap();
-    assert_ne!(a.id, b.id);
-    assert!(a.active_claim(now()) && b.active_claim(now()));
-    store
-        .coordination_update(
-            threads[1].clone(),
-            a.id.clone(),
-            a.revision,
-            Update::ReleaseClaim,
-        )
-        .await
-        .expect_err("only the claim's owner releases it");
-    let renewed = store
-        .coordination_update(
-            threads[0].clone(),
-            a.id.clone(),
-            a.revision,
-            Update::RenewClaim { seconds: 120 },
-        )
-        .await
-        .unwrap();
-    let stale = store
-        .coordination_update(
-            threads[0].clone(),
-            a.id.clone(),
-            a.revision,
-            Update::ReleaseClaim,
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            *stale.cause,
-            forge_store::coordination::CoordinationFailure::Stale(_)
-        ),
-        "a stale revision is refused as stale: {stale}"
-    );
-    let released = store
-        .coordination_update(
-            threads[0].clone(),
-            a.id,
-            renewed.revision,
-            Update::ReleaseClaim,
-        )
-        .await
-        .unwrap();
-    assert!(!released.active_claim(now()));
-    assert!(
-        store
-            .coordination_get(b.id.clone())
-            .await
-            .unwrap()
-            .unwrap()
-            .active_claim(now())
-    );
 }
 
 #[tokio::test]
@@ -289,7 +214,7 @@ async fn coordination_is_durable_and_event_cursors_do_not_lose_intervening_chang
         .await
         .unwrap();
     let record = store
-        .coordination_put(threads[0].clone(), None, claim(), None)
+        .coordination_put(threads[0].clone(), None, work(vec![]), None)
         .await
         .unwrap();
     let reopened = Store::open(directory.path()).unwrap();

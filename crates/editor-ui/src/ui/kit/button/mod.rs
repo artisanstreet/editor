@@ -172,7 +172,7 @@ impl Button {
     }
 
     #[must_use]
-    pub(crate) fn debug_selector(mut self, selector: impl Into<String>) -> Self {
+    pub fn debug_selector(mut self, selector: impl Into<String>) -> Self {
         self.debug_selector = Some(selector.into());
         self
     }
@@ -271,7 +271,7 @@ impl Button {
         if self.tone == ButtonTone::Neutral {
             root = root
                 .fill(theme.colors.surface.to_paint())
-                .border((1.0, theme.colors.line.to_paint()));
+                .border((1.0, aqua_core::Oklch::TRANSPARENT));
         }
         if let Some(face) = self.face() {
             root = root.child(face);
@@ -282,6 +282,9 @@ impl Button {
         }
         for child in self.content() {
             root = root.child(child);
+        }
+        if self.tone != ButtonTone::Quiet {
+            root = root.child(crate::ui::carved::face::Outline::of(&theme).layer(self.radius));
         }
         let label = self.label.words().to_owned();
         let tone = self.tone;

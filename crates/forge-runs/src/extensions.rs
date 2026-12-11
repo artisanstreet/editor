@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub(crate) const DISABLED_SKILLS_KEY: &str = "disabled_skills";
 const GLOBAL_PROMPT_KEY: &str = "global_prompt";
 const ARTISAN_SYSTEM_PROMPT_KEY: &str = "artisan_system_prompt";
-const ARTISAN_SYSTEM_PROMPT: &str = "";
+const ARTISAN_SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
 pub(crate) const PROMPT_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -922,24 +922,24 @@ impl Extensions {
             let prompt = self.reconcile_global_prompt().await?;
             prompt.candidates.is_empty().then_some(prompt.text)
         };
-        if ARTISAN_SYSTEM_PROMPT.is_empty() {
-            return Ok(prompt);
-        }
+        let system = self.system_prompt().await?;
+        Ok(prompt.map(|text| system.compose(&text)))
+    }
+
+    async fn system_prompt(&self) -> Result<SystemPrompt, GlobalPromptError> {
         let setting = self
             .store()
             .setting(ARTISAN_SYSTEM_PROMPT_KEY)
             .await
             .map_err(GlobalPromptError::ArtisanSystemPrompt)?;
-        let enabled = artisan_api::switch_decl(ARTISAN_SYSTEM_PROMPT_KEY)
+        let on = artisan_api::switch_decl(ARTISAN_SYSTEM_PROMPT_KEY)
             .switch(setting.as_ref())
             .on();
-        if !enabled {
-            return Ok(prompt);
-        }
-        Ok(Some(match prompt {
-            Some(text) if !text.is_empty() => format!("{ARTISAN_SYSTEM_PROMPT}\n\n{text}"),
-            Some(_) | None => ARTISAN_SYSTEM_PROMPT.to_owned(),
-        }))
+        Ok(if on {
+            SystemPrompt::On(ARTISAN_SYSTEM_PROMPT)
+        } else {
+            SystemPrompt::Off
+        })
     }
 
     async fn stored_prompt(&self) -> Result<Option<String>, GlobalPromptError> {
@@ -965,10 +965,11 @@ impl Extensions {
         force: Option<EngineId>,
     ) -> Result<GlobalPrompt, GlobalPromptError> {
         let homes = self.engine_homes();
+        let system = self.system_prompt().await?;
         if self.stored_prompt().await?.is_none() {
             let found = homes.clone();
             let mut candidates = self
-                .on_homes(move || candidates(&found))
+                .on_homes(move || candidates(&found, system))
                 .await
                 .map_err(GlobalPromptError::Candidates)?;
             if !reconcile || candidates.len() > 1 {
@@ -994,13 +995,13 @@ impl Extensions {
             .prompt_version()
             .await
             .map_err(GlobalPromptError::Version)?;
-        let canonical = text.clone();
+        let canonical = system.compose(&text);
         let engines = self
             .on_homes(move || {
                 homes
                     .iter()
                     .map(|(engine, home)| {
-                        prompt_state(*engine, home.as_ref(), &canonical, reconcile, force)
+                        prompt_state(*engine, home.as_ref(), &canonical, system, reconcile, force)
                     })
                     .collect()
             })
@@ -1117,7 +1118,7 @@ impl Extensions {
                     .map_err(changed(
                         "The global prompt changed meanwhile. Review it and try again.",
                     ))?;
-                None
+                Some(engine)
             }
             ResolvePrompt::RestoreEngine { engine } => {
                 drifted(engine)?;
@@ -1153,7 +1154,33 @@ async fn marketplace_staging(
     })
 }
 
-fn candidates(homes: &[(EngineId, Option<PathBuf>)]) -> Vec<PromptCandidate> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SystemPrompt {
+    Off,
+    On(&'static str),
+}
+
+impl SystemPrompt {
+    fn compose(self, prompt: &str) -> String {
+        match self {
+            Self::Off => prompt.to_owned(),
+            Self::On(system) if prompt.trim().is_empty() => system.to_owned(),
+            Self::On(system) => format!("{system}\n\n{prompt}"),
+        }
+    }
+
+    fn strip(self, text: &str) -> String {
+        let text = forge_engines::normalize_prompt(text);
+        match self {
+            Self::Off => text,
+            Self::On(system) => text
+                .strip_prefix(&forge_engines::normalize_prompt(system))
+                .map_or_else(|| text.clone(), |rest| rest.trim_start().to_owned()),
+        }
+    }
+}
+
+fn candidates(homes: &[(EngineId, Option<PathBuf>)], system: SystemPrompt) -> Vec<PromptCandidate> {
     let mut found: Vec<PromptCandidate> = Vec::new();
     for (engine, home) in homes {
         let Some(home) = home else { continue };
@@ -1161,7 +1188,7 @@ fn candidates(homes: &[(EngineId, Option<PathBuf>)]) -> Vec<PromptCandidate> {
             continue;
         };
         let Ok(Some(text)) = file.text else { continue };
-        let text = forge_engines::normalize_prompt(&text);
+        let text = system.strip(&text);
         if text.is_empty() {
             continue;
         }
@@ -1218,6 +1245,7 @@ fn prompt_state(
     engine: EngineId,
     home: Option<&PathBuf>,
     canonical: &str,
+    system: SystemPrompt,
     reconcile: bool,
     force: Option<EngineId>,
 ) -> PromptEngineState {
@@ -1242,7 +1270,9 @@ fn prompt_state(
     };
     match applied {
         Some(PromptApplied::Synced) | None => state(PromptEngineStatus::Synced, None, None),
-        Some(PromptApplied::Drifted(text)) => state(PromptEngineStatus::Drifted, Some(text), None),
+        Some(PromptApplied::Drifted(text)) => {
+            state(PromptEngineStatus::Drifted, Some(system.strip(&text)), None)
+        }
         Some(PromptApplied::Failed(reason)) => {
             state(PromptEngineStatus::Failed, None, Some(reason))
         }

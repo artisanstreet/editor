@@ -1,7 +1,7 @@
 use super::{HostCompletion, HostData, HostMessage};
+use crate::core::runtime::AbortOnDropHandle;
 use artisan_api::{EngineConfig, EngineId, ModelGroup};
 use std::collections::VecDeque;
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::core) enum Choice {

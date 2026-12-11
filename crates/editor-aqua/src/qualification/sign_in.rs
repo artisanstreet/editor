@@ -78,6 +78,12 @@ impl RunAe for UnenrolledAe {
         };
         Box::pin(std::future::ready(answer))
     }
+    fn detach(&self, args: Vec<String>) -> Result<(), AeError> {
+        Err(AeError::Failed {
+            command: args.join(" "),
+            detail: "the signed-in fixture has no `ae`".to_owned(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -166,18 +172,14 @@ pub struct ForgeInvite {
 #[cfg(feature = "capture")]
 pub(crate) fn join_forge(
     files: &EditorFiles,
-    pairing: &PairingInput,
+    account: &str,
+    forges: &[ForgeInvite],
 ) -> Result<HostId, JoinForgeError> {
-    let host = HostId(MACHINE_ID.to_owned());
-    join_forges(
-        files,
-        "Capture",
-        &[ForgeInvite {
-            host: host.clone(),
-            name: "Forge".to_owned(),
-            pairing: pairing.clone(),
-        }],
-    )?;
+    let host = forges
+        .first()
+        .map(|forge| forge.host.clone())
+        .expect("invariant: a capture joins its main Forge first");
+    join_forges(files, account, forges)?;
     Ok(host)
 }
 
@@ -253,6 +255,7 @@ fn save_signed_in_account(
             })
             .collect(),
         latest_config_version: None,
+        country: None,
     };
     let account = serde_json::json!({
         "base_url": CORE_URL,

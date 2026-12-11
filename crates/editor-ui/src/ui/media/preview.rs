@@ -2,8 +2,9 @@ use std::{
     num::NonZeroUsize,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 use aqua::images::ImageHandle;
 use aqua_core::{InputEvent, Key, NamedKey, PointerButton, Size};
@@ -14,7 +15,7 @@ use aqua_ui::{
 };
 
 use super::{
-    image::{ImageError, ImageLoader, Images, cache_key},
+    image::{ImageError, ImageLoader, Images, cache_key, sized_by_forge},
     source::{MediaFetcher, MediaSource},
 };
 use crate::ui::{
@@ -25,6 +26,8 @@ use crate::ui::{
     motion::MotionCurve,
     theme::{ArtisanTheme, Opacity},
 };
+use artisan_api::{BlobHash, ImageSize};
+use editor_core::host::{BlobImage, BlobImages};
 use editor_core::{Core, HostId, HostInstance};
 
 const FRAME: Surface = Surface::Media(MediaKind::Frame);
@@ -88,7 +91,11 @@ const NOTCH: f32 = 16.0;
 const CLICK_SLOP: f32 = 8.0;
 
 enum Content {
-    ReadyOnly,
+    Local,
+    Blob {
+        hash: BlobHash,
+        images: BlobImages,
+    },
     Gallery {
         fetcher: MediaFetcher,
         loader: Images,
@@ -97,14 +104,36 @@ enum Content {
     },
 }
 
+enum Picture {
+    Loading,
+    Upgrading(ImageHandle),
+    Settled(ImageHandle),
+    Failed(ImageError),
+}
+
+impl Picture {
+    const fn image(&self) -> Option<&ImageHandle> {
+        match self {
+            Self::Upgrading(image) | Self::Settled(image) => Some(image),
+            Self::Loading | Self::Failed(_) => None,
+        }
+    }
+
+    const fn failure(&self) -> Option<&ImageError> {
+        match self {
+            Self::Failed(error) => Some(error),
+            Self::Loading | Self::Upgrading(_) | Self::Settled(_) => None,
+        }
+    }
+}
+
 pub struct Preview {
     generation: u64,
     opener_key: Option<String>,
     host: HostId,
     instance: HostInstance,
     content: Content,
-    image: Option<ImageHandle>,
-    failure: Option<ImageError>,
+    picture: Picture,
     outgoing: Option<(ImageHandle, Instant, bool)>,
     started: Instant,
     slide_started: Option<Instant>,
@@ -121,6 +150,30 @@ pub struct Preview {
 impl std::fmt::Debug for Preview {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Preview").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        match &self.content {
+            Content::Local => {}
+            Content::Blob { hash, images } => images.release_original(hash),
+            Content::Gallery {
+                fetcher, sources, ..
+            } => {
+                for (index, source) in sources.iter().enumerate() {
+                    if sized_by_forge(source) {
+                        let key = cache_key(
+                            fetcher,
+                            source,
+                            &format!("image-{index}"),
+                            ImageSize::Original,
+                        );
+                        fetcher.resources().forget::<ImageLoader>(&key);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -141,6 +194,11 @@ impl Preview {
         now: Instant,
     ) -> Option<Self> {
         (index < sources.len()).then(|| {
+            let picture = if sized_by_forge(&sources[index]) {
+                Picture::Upgrading(image)
+            } else {
+                Picture::Settled(image)
+            };
             Self::opened(
                 generation,
                 None,
@@ -152,7 +210,7 @@ impl Preview {
                     sources,
                     index,
                 },
-                image,
+                picture,
                 now,
             )
         })
@@ -171,8 +229,33 @@ impl Preview {
             Some(opener_key),
             host,
             instance,
-            Content::ReadyOnly,
-            image,
+            Content::Local,
+            Picture::Settled(image),
+            now,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a blob preview starts from its host, blob, cache facade, shown image, opener and clock"
+    )]
+    pub fn from_blob(
+        generation: u64,
+        host: HostId,
+        instance: HostInstance,
+        hash: BlobHash,
+        images: BlobImages,
+        image: ImageHandle,
+        opener_key: String,
+        now: Instant,
+    ) -> Self {
+        Self::opened(
+            generation,
+            Some(opener_key),
+            host,
+            instance,
+            Content::Blob { hash, images },
+            Picture::Upgrading(image),
             now,
         )
     }
@@ -183,7 +266,7 @@ impl Preview {
         host: HostId,
         instance: HostInstance,
         content: Content,
-        image: ImageHandle,
+        picture: Picture,
         now: Instant,
     ) -> Self {
         Self {
@@ -192,8 +275,7 @@ impl Preview {
             host,
             instance,
             content,
-            image: Some(image),
-            failure: None,
+            picture,
             outgoing: None,
             started: now,
             slide_started: None,
@@ -210,14 +292,14 @@ impl Preview {
 
     fn gallery_count(&self) -> usize {
         match &self.content {
-            Content::ReadyOnly => 1,
+            Content::Local | Content::Blob { .. } => 1,
             Content::Gallery { sources, .. } => sources.len(),
         }
     }
 
     fn gallery_index(&self) -> usize {
         match &self.content {
-            Content::ReadyOnly => 0,
+            Content::Local | Content::Blob { .. } => 0,
             Content::Gallery { index, .. } => *index,
         }
     }
@@ -263,32 +345,52 @@ impl Preview {
 
     pub fn refresh(&mut self, core: &Core) -> bool {
         self.wake.drain();
-        if !self.is_live(core) || self.closing.is_some() || self.image.is_some() {
+        if !self.is_live(core)
+            || self.closing.is_some()
+            || matches!(self.picture, Picture::Settled(_) | Picture::Failed(_))
+        {
             return false;
         }
-        let wake = crate::ui::media::wake_on(&self.wake);
-        let Content::Gallery {
-            fetcher,
-            loader,
-            sources,
-            index,
-        } = &self.content
-        else {
-            return false;
+        let shown = self.picture.image().cloned();
+        let next = match &self.content {
+            Content::Local => shown.map(Picture::Settled),
+            Content::Blob { hash, images } => match images.take_original(hash) {
+                Some(BlobImage::Loading) => None,
+                Some(BlobImage::Ready(original)) => Some(Picture::Settled((*original).clone())),
+                Some(BlobImage::Failed(error)) => {
+                    tracing::debug!(image = %hash, %error, "the viewer keeps the display copy");
+                    shown.map(Picture::Settled)
+                }
+                None => shown.map(Picture::Settled),
+            },
+            Content::Gallery {
+                fetcher,
+                loader,
+                sources,
+                index,
+            } => {
+                let wake = crate::ui::media::wake_on(&self.wake);
+                match loader.request(
+                    fetcher,
+                    &sources[*index],
+                    &format!("image-{index}"),
+                    ImageSize::Original,
+                    self.waiter,
+                    wake,
+                ) {
+                    Some(Ok(original)) => Some(Picture::Settled(original)),
+                    Some(Err(error)) => {
+                        Some(shown.map_or(Picture::Failed(error), Picture::Settled))
+                    }
+                    None => None,
+                }
+            }
         };
-        match loader.request(
-            fetcher,
-            &sources[*index],
-            &format!("image-{index}"),
-            self.waiter,
-            wake,
-        ) {
-            Some(Ok(image)) => {
-                self.image = Some(image);
-                self.failure = None;
+        match next {
+            Some(next) => {
+                self.picture = next;
                 true
             }
-            Some(Err(error)) => self.failure.replace(error.clone()) != Some(error),
             None => false,
         }
     }
@@ -397,12 +499,17 @@ impl Preview {
         else {
             return false;
         };
-        if !self.failure.as_ref().is_some_and(ImageError::retryable) {
+        if !self.picture.failure().is_some_and(ImageError::retryable) {
             return false;
         }
-        let key = cache_key(fetcher, &sources[*index], &format!("image-{index}"));
+        let key = cache_key(
+            fetcher,
+            &sources[*index],
+            &format!("image-{index}"),
+            ImageSize::Original,
+        );
         fetcher.resources().forget::<ImageLoader>(&key);
-        self.failure = None;
+        self.picture = Picture::Loading;
         self.refresh(core);
         true
     }
@@ -433,13 +540,12 @@ impl Preview {
         self.forward = forward;
         self.zoom = 1.0;
         self.pan = aqua_core::Point { x: 0.0, y: 0.0 };
+        let previous = std::mem::replace(&mut self.picture, Picture::Loading);
         self.outgoing = if reduced_motion {
-            self.image.take();
             None
         } else {
-            self.image.take().map(|image| (image, now, forward))
+            previous.image().cloned().map(|image| (image, now, forward))
         };
-        self.failure = None;
         self.slide_started = Some(now);
         true
     }
@@ -478,7 +584,7 @@ impl Preview {
         reason = "image dimensions are bounded by the decoder"
     )]
     fn picture_size(&self, viewport: Size) -> (f32, f32) {
-        let Some(image) = &self.image else {
+        let Some(image) = self.picture.image() else {
             return ((viewport.w - 112.0).clamp(1.0, 320.0), 180.0);
         };
         let aqua::images::ImageStatus::Ready { width, height } = image.status() else {
@@ -542,7 +648,7 @@ impl Preview {
                 .absolute_at(Some(left), Some(top), None, None)
                 .transform(transform),
         );
-        stage = stage.child(if let Some(image) = &self.image {
+        stage = stage.child(if let Some(image) = self.picture.image() {
             sliding_image(
                 image,
                 width,
@@ -565,16 +671,16 @@ impl Preview {
                     TextRole::Label
                         .text(
                             theme,
-                            self.failure
-                                .as_ref()
+                            self.picture
+                                .failure()
                                 .map_or("Loading image…", ImageError::summary),
                         )
                         .hsl_color(theme.colors.text_muted.to_reference_text_color())
                         .build(),
                 )
                 .children(
-                    self.failure
-                        .as_ref()
+                    self.picture
+                        .failure()
                         .filter(|error| error.retryable())
                         .map(|_| {
                             let retry = Rc::clone(&emit);

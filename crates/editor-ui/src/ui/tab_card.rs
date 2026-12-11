@@ -2,11 +2,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aqua_core::{
-    BackgroundPaint, BackgroundStop, CornerRadii, GradientColorSpace, Point, Rect, Size,
-    Transform2D,
-    vector::{FillRule, LineCap, LineJoin, PathCommand, PathPaint, VectorPath},
+    BackgroundPaint, CornerRadii, Point, Rect, Size, Transform2D,
+    vector::{FillRule, PathCommand, PathPaint, VectorPath},
 };
 
+use super::carved::face::Outline;
 use super::kit::{Inset, Radius};
 use super::theme::{ArtisanTheme, Elevation, Oklch, ShadowLayer};
 
@@ -27,12 +27,26 @@ pub struct TabCard {
 impl TabCard {
     #[expect(
         clippy::large_types_passed_by_value,
-        reason = "the tab card's prepaint and paint closures capture this theme copy"
+        reason = "the tab card passes the theme to its paint closures"
     )]
     pub fn build(
         self,
         theme: ArtisanTheme,
         cache: Rc<std::cell::RefCell<GeometryCache>>,
+    ) -> aqua_ui::element::Element {
+        self.build_with_fill(theme, cache, None, CARD_RADIUS)
+    }
+
+    #[expect(
+        clippy::large_types_passed_by_value,
+        reason = "the tab card's prepaint and paint closures capture this theme copy"
+    )]
+    pub fn build_with_fill(
+        self,
+        theme: ArtisanTheme,
+        cache: Rc<std::cell::RefCell<GeometryCache>>,
+        solid: Option<Oklch>,
+        body_radius: f32,
     ) -> aqua_ui::element::Element {
         use aqua_ui::element::{Canvas, Container, Key};
         use aqua_ui::style::{Axis, Length, Style};
@@ -66,8 +80,16 @@ impl TabCard {
                 let Some(tab_width) = width.get() else {
                     return Vec::new();
                 };
-                PreparedTabCard::new(&theme, bounds, tab_width, reveal, &mut cache.borrow_mut())
-                    .display_items()
+                PreparedTabCard::new(
+                    &theme,
+                    bounds,
+                    tab_width,
+                    reveal,
+                    &mut cache.borrow_mut(),
+                    solid,
+                    body_radius,
+                )
+                .display_items()
             })
             .build()
             .exclude_from_hit_testing();
@@ -132,7 +154,6 @@ pub const TAB_CARD_TAB_HEIGHT_PX: f32 = 36.0;
 const TAB_RADIUS: f32 = Radius::Panel.px();
 const FILLET_RADIUS: f32 = Inset::Frame.px();
 const CARD_RADIUS: f32 = Radius::Panel.px();
-const RIM: f32 = 0.09;
 const SHEET_TO_SIDEBAR: f32 = 0.47;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,19 +183,26 @@ impl GeometryCache {
 #[derive(Clone, Debug, Default)]
 pub struct Geometry {
     shell: Vec<PathCommand>,
-    edge: Vec<PathCommand>,
+    edges: [Vec<PathCommand>; 2],
 }
 
 impl Geometry {
     fn new(key: GeometryKey) -> Self {
         let bounds = Rect::from_origin_size(Point::ZERO, key.size);
-        let mut shell = trace_silhouette(bounds, key.tab_width, key.radius);
+        let mut shell = trace_silhouette(bounds, key.tab_width, key.radius, 0.0);
         if let Some(right) = strip_right(bounds, key.tab_width, key.reveal) {
             shell.extend(trace_strip(bounds, key.tab_width, key.radius, right));
         }
-        let edge_bounds = Rect::from_edges(0.5, 0.5, key.size.w - 0.5, key.size.h - 0.5);
-        let edge = trace_silhouette(edge_bounds, key.tab_width - 1.0, key.radius - 0.5);
-        Self { shell, edge }
+        let edges = Outline::INSETS.map(|inset| {
+            let bounds = Rect::from_edges(inset, inset, key.size.w - inset, key.size.h - inset);
+            trace_silhouette(
+                bounds,
+                2.0f32.mul_add(-inset, key.tab_width),
+                key.radius - inset,
+                inset,
+            )
+        });
+        Self { shell, edges }
     }
 }
 
@@ -194,17 +222,19 @@ fn line(x: f32, y: f32) -> PathCommand {
     PathCommand::Line(Point::new(x, y))
 }
 
-fn trace_silhouette(bounds: Rect, tab_width: f32, radius: f32) -> Vec<PathCommand> {
+fn trace_silhouette(bounds: Rect, tab_width: f32, radius: f32, inset: f32) -> Vec<PathCommand> {
     let (x0, y0, x1, y1) = (bounds.x, bounds.y, bounds.right(), bounds.bottom());
     let tab_x1 = x0 + tab_width;
     let body_y0 = y0 + TAB_CARD_TAB_HEIGHT_PX;
+    let tab_radius = (TAB_RADIUS - inset).max(0.0);
+    let fillet = FILLET_RADIUS + inset;
     vec![
-        mov(x0, y0 + TAB_RADIUS),
-        arc(TAB_RADIUS, true, x0 + TAB_RADIUS, y0),
-        line(tab_x1 - TAB_RADIUS, y0),
-        arc(TAB_RADIUS, true, tab_x1, y0 + TAB_RADIUS),
-        line(tab_x1, body_y0 - FILLET_RADIUS),
-        arc(FILLET_RADIUS, false, tab_x1 + FILLET_RADIUS, body_y0),
+        mov(x0, y0 + tab_radius),
+        arc(tab_radius, true, x0 + tab_radius, y0),
+        line(tab_x1 - tab_radius, y0),
+        arc(tab_radius, true, tab_x1, y0 + tab_radius),
+        line(tab_x1, body_y0 - fillet),
+        arc(fillet, false, tab_x1 + fillet, body_y0),
         line(x1 - radius, body_y0),
         arc(radius, true, x1, body_y0 + radius),
         line(x1, y1 - radius),
@@ -293,7 +323,7 @@ pub struct PathPass {
 #[derive(Clone, Debug)]
 pub struct PreparedTabCard {
     shadows: Vec<ShadowPass>,
-    backdrop: aqua_core::DisplayItem,
+    backdrop: Option<aqua_core::DisplayItem>,
     paths: Vec<PathPass>,
 }
 
@@ -322,23 +352,6 @@ fn card_fills(theme: &ArtisanTheme) -> Vec<BackgroundPaint> {
         .collect()
 }
 
-fn background(from: Oklch, to: Oklch, angle: f32, end: f32) -> BackgroundPaint {
-    BackgroundPaint::LinearGradient {
-        angle,
-        color_space: GradientColorSpace::Oklab,
-        stops: [
-            BackgroundStop {
-                percentage: 0.0,
-                color: from.to_reference_paint(),
-            },
-            BackgroundStop {
-                percentage: end,
-                color: to.to_reference_paint(),
-            },
-        ],
-    }
-}
-
 impl PreparedTabCard {
     fn display_items(&self) -> Vec<aqua_core::DisplayItem> {
         use aqua_core::DisplayItem;
@@ -354,7 +367,7 @@ impl PreparedTabCard {
             });
             items.push(DisplayItem::PopClip);
         }
-        items.push(self.backdrop.clone());
+        items.extend(self.backdrop.iter().cloned());
         for path in &self.paths {
             items.push(DisplayItem::VectorPath {
                 transformed_window_logical_bounds: path.transformed_window_logical_bounds,
@@ -374,8 +387,9 @@ impl PreparedTabCard {
         tab_width: f32,
         reveal: f32,
         cache: &mut GeometryCache,
+        solid: Option<Oklch>,
+        radius: f32,
     ) -> Self {
-        let radius = CARD_RADIUS;
         let reveal = reveal.clamp(0.0, 1.0);
         let geometry = cache.get(GeometryKey {
             size: bounds.size(),
@@ -388,21 +402,23 @@ impl PreparedTabCard {
         let mut shadows = Vec::new();
         let mut paths = Vec::new();
         if tab_width <= 0.0 {
-            let backdrop = aqua_core::DisplayItem::BackdropBlurRounded {
-                bounds: Rect::from_edges(
-                    bounds.x,
-                    bounds.y + TAB_CARD_TAB_HEIGHT_PX,
-                    bounds.right(),
-                    bounds.bottom(),
-                ),
-                corners: CornerRadii {
-                    top_left: 0.0,
-                    top_right: if reveal < 1.0 { radius } else { 0.0 },
-                    bottom_right: radius,
-                    bottom_left: radius,
-                },
-                radius: crate::ui::kit::surface::glass::BLUR,
-            };
+            let backdrop = solid
+                .is_none()
+                .then(|| aqua_core::DisplayItem::BackdropBlurRounded {
+                    bounds: Rect::from_edges(
+                        bounds.x,
+                        bounds.y + TAB_CARD_TAB_HEIGHT_PX,
+                        bounds.right(),
+                        bounds.bottom(),
+                    ),
+                    corners: CornerRadii {
+                        top_left: 0.0,
+                        top_right: if reveal < 1.0 { radius } else { 0.0 },
+                        bottom_right: radius,
+                        bottom_left: radius,
+                    },
+                    radius: crate::ui::kit::surface::glass::BLUR,
+                });
             return Self {
                 shadows,
                 backdrop,
@@ -456,7 +472,28 @@ impl PreparedTabCard {
                 });
             }
         }
-        let backdrop = aqua_core::DisplayItem::BackdropBlurPath {
+        let backdrop = solid
+            .is_none()
+            .then(|| aqua_core::DisplayItem::BackdropBlurPath {
+                transformed_window_logical_bounds: bounds,
+                path: Arc::new(VectorPath {
+                    commands_local: geometry.shell.clone(),
+                    origin_window_logical: bounds.origin(),
+                    element_transform: Transform2D::IDENTITY,
+                    style: PathPaint::Fill {
+                        rule: FillRule::NonZero,
+                    },
+                    background: BackgroundPaint::Solid(
+                        Oklch::new(1.0, 0.0, 0.0).to_reference_paint(),
+                    ),
+                }),
+                radius: crate::ui::kit::surface::glass::BLUR,
+            });
+        let fills = solid.map_or_else(
+            || card_fills(theme),
+            |color| vec![BackgroundPaint::Solid(color.to_reference_paint())],
+        );
+        paths.extend(fills.into_iter().map(|background| PathPass {
             transformed_window_logical_bounds: bounds,
             path: Arc::new(VectorPath {
                 commands_local: geometry.shell.clone(),
@@ -465,59 +502,18 @@ impl PreparedTabCard {
                 style: PathPaint::Fill {
                     rule: FillRule::NonZero,
                 },
-                background: BackgroundPaint::Solid(Oklch::new(1.0, 0.0, 0.0).to_reference_paint()),
+                background,
             }),
-            radius: crate::ui::kit::surface::glass::BLUR,
-        };
-        let fills = card_fills(theme);
-        let mut push = |commands: &[PathCommand],
-                        background: BackgroundPaint,
-                        stroke: bool,
-                        local_bounds: Rect| {
-            let style = if stroke {
-                PathPaint::Stroke {
-                    width: 1.0,
-                    cap: LineCap::Butt,
-                    join: LineJoin::Miter,
-                    dash: Vec::new(),
-                    dash_offset: 0.0,
-                }
-            } else {
-                PathPaint::Fill {
-                    rule: FillRule::NonZero,
-                }
-            };
-            paths.push(PathPass {
-                transformed_window_logical_bounds: local_bounds.translate(bounds.x, bounds.y),
-                path: Arc::new(VectorPath {
-                    commands_local: commands.to_vec(),
-                    origin_window_logical: bounds.origin(),
-                    element_transform: Transform2D::IDENTITY,
-                    style,
-                    background,
+        }));
+        let outline = Outline::of(theme);
+        let mut edges = geometry.edges.iter();
+        paths.extend(
+            outline
+                .paths(bounds, |_| edges.next().cloned())
+                .map(|path| PathPass {
+                    transformed_window_logical_bounds: bounds,
+                    path,
                 }),
-            });
-        };
-        for fill in fills {
-            push(&geometry.shell, fill, false, local);
-        }
-        let height = bounds.h.max(1.0);
-        let reach = |span: f32| (span / height).clamp(0.0, 1.0);
-        let [(_, light), (_, shade)] = crate::ui::kit::surface::glass::rims(
-            theme,
-            crate::ui::kit::surface::glass::Shade::Clear,
-        );
-        push(
-            &geometry.edge,
-            BackgroundPaint::Solid(light.with_alpha(RIM).to_reference_paint()),
-            true,
-            local,
-        );
-        push(
-            &geometry.edge,
-            background(shade, shade.with_alpha(0.0), 0.0, reach(radius)),
-            true,
-            local,
         );
         Self {
             shadows,

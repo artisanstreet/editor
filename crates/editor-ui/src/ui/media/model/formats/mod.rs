@@ -4,8 +4,10 @@ use super::mesh::{Mesh, MeshBuilder, Up};
 
 mod fbx;
 mod gltf;
+#[cfg(not(target_arch = "wasm32"))]
 mod obj;
 mod ply;
+#[cfg(not(target_arch = "wasm32"))]
 mod scene;
 mod stl;
 
@@ -70,6 +72,14 @@ pub(crate) fn parse(bytes: &[u8], format: Option<Format>, up: Option<Up>) -> Res
         .ok_or("the file is not a model format the viewer reads (OBJ, FBX, STL, PLY, glTF)")?;
     let mut builder = MeshBuilder::default();
     let file_up = match format {
+        #[cfg(target_arch = "wasm32")]
+        Format::Fbx | Format::Obj => {
+            return Err(format!(
+                "The {} viewer requires the desktop Editor.",
+                format.label()
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         Format::Fbx => fbx::parse(bytes, &mut builder)?,
         Format::Gltf => {
             gltf::parse(bytes, &mut builder)?;
@@ -83,6 +93,7 @@ pub(crate) fn parse(bytes: &[u8], format: Option<Format>, up: Option<Up>) -> Res
             ply::parse(bytes, &mut builder)?;
             format.default_up()
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Format::Obj => {
             let text = std::str::from_utf8(bytes).map_err(|_not_utf8| "the OBJ is not text")?;
             obj::parse(text, &mut builder)?;

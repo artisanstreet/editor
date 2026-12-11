@@ -1,5 +1,5 @@
 use std::sync::LazyLock;
-use std::time::Instant;
+use web_time::Instant;
 
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 

@@ -1,4 +1,6 @@
-use crate::core::{Core, CoreEvent, EditorFiles, HostEvent, HostId, Screen};
+use crate::core::{
+    Core, CoreEvent, EditorFiles, HostEvent, HostId, Screen, SettingsPage, SettingsSection,
+};
 use crate::settings::about::BuildInfo;
 use crate::shell::entry::Entry;
 use crate::shell::refresh::{Cause, Invalidation};
@@ -13,20 +15,21 @@ pub(crate) const INTERFACE_LANGUAGE: &str = "en";
 pub(crate) const WINDOW_NAME: &str = "Artisan Editor";
 
 pub struct Shell {
-    pub titlebar: crate::shell::titlebar::Titlebar,
-    pub failures: crate::shell::action_failure::ActionFailureDialog,
+    pub(crate) titlebar: crate::shell::titlebar::Titlebar,
+    pub(crate) failures: crate::shell::action_failure::ActionFailureDialog,
     pub core: Core,
     pub entry: Entry,
     pub preferences: Preferences,
-    pub audio: editor_audio::Player,
-    pub audio_assets: crate::ui::media::audio::AudioAssets,
-    pub models: crate::ui::media::model::load::ModelAssets,
-    pub meshes_supported: std::rc::Rc<std::cell::Cell<Option<bool>>>,
-    pub meshes_changed: std::cell::Cell<bool>,
+    pub(crate) audio: editor_audio::Player,
+    pub(crate) audio_assets: crate::ui::media::audio::AudioAssets,
+    pub(crate) models: crate::ui::media::model::load::ModelAssets,
+    pub(crate) meshes_supported: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+    pub(crate) meshes_changed: std::cell::Cell<bool>,
     pub dialogs: crate::ui::dialogs::DialogRoutes,
-    pub live: crate::shell::live_throttle::LiveThrottle,
-    pub build: BuildInfo,
-    pub images: ImageAssets,
+    pub(crate) live: crate::shell::live_throttle::LiveThrottle,
+    pub(crate) build: BuildInfo,
+    images: ImageAssets,
+    window_active: bool,
 }
 
 impl std::fmt::Debug for Shell {
@@ -45,6 +48,9 @@ pub struct ShellUpdates {
 }
 
 fn running_build() -> BuildInfo {
+    #[cfg(target_arch = "wasm32")]
+    static LICENCES: &[artisan_payload::licences::Licence] =
+        artisan_payload::licences!("licences.rs");
     BuildInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         commit: env!("EDITOR_COMMIT").to_owned(),
@@ -55,6 +61,9 @@ fn running_build() -> BuildInfo {
         }
         .to_owned(),
         target: env!("EDITOR_TARGET").to_owned(),
+        #[cfg(target_arch = "wasm32")]
+        executable: None,
+        #[cfg(not(target_arch = "wasm32"))]
         executable: match std::env::current_exe() {
             Ok(executable) => Some(executable),
             Err(error) => {
@@ -62,15 +71,20 @@ fn running_build() -> BuildInfo {
                 None
             }
         },
+        #[cfg(target_arch = "wasm32")]
+        licences: LICENCES,
+        #[cfg(not(target_arch = "wasm32"))]
         licences: crate::setup::LICENCES,
     }
 }
 
 impl Shell {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(files: EditorFiles, images: ImageAssets) -> (Self, ShellUpdates) {
         Self::opening(files, crate::core::StartupPrefetch::empty(), images, None)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn opening(
         files: EditorFiles,
         prefetch: crate::core::StartupPrefetch,
@@ -83,6 +97,14 @@ impl Shell {
         if let Some(screen) = link {
             core.navigate(screen);
         }
+        Self::built(core, images, &failures)
+    }
+
+    fn built(
+        core: Core,
+        images: ImageAssets,
+        failures: &[crate::core::OpenCoreError],
+    ) -> (Self, ShellUpdates) {
         let failure = (!failures.is_empty()).then(|| {
             let causes: Vec<String> = failures
                 .iter()
@@ -94,6 +116,15 @@ impl Shell {
             )
         });
         Self::from_core(core, images, failure, running_build())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn browser(
+        core: Core,
+        images: ImageAssets,
+        failures: &[crate::core::OpenCoreError],
+    ) -> (Self, ShellUpdates) {
+        Self::built(core, images, failures)
     }
 
     #[cfg(feature = "qualification")]
@@ -132,6 +163,7 @@ impl Shell {
                 live: crate::shell::live_throttle::LiveThrottle::default(),
                 build,
                 images,
+                window_active: false,
             },
             ShellUpdates {
                 notifications,
@@ -223,6 +255,27 @@ impl Shell {
         }
     }
 
+    pub(crate) fn zoom(&mut self, step: editor_ui::preferences::ZoomStep) -> bool {
+        let next = self.preferences.zoom.stepped(step);
+        if next == self.preferences.zoom {
+            return false;
+        }
+        match self
+            .core
+            .set_setting(artisan_api::ZOOM_KEY, next.percent().into())
+        {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(
+                    error = %::diagnostics::chain(&error),
+                    percent = next.percent(),
+                    "could not save the scaling"
+                );
+                false
+            }
+        }
+    }
+
     pub(crate) fn apply_preferences(
         &self,
         ctx: &mut AppCtx<'_>,
@@ -244,6 +297,10 @@ impl Shell {
             Cause::MediaAssets,
             self.audio_assets.drain() | self.models.drain() | self.meshes_changed.replace(false),
         );
+        if window_active && !self.window_active {
+            self.core.reconnect_now();
+        }
+        self.window_active = window_active;
         let mut preferences_changed = false;
         let (mut entry_effects, entry_changed) = self.entry.dispatch(&mut self.core);
         causes.note(Cause::EntryActions, entry_changed);
@@ -263,7 +320,7 @@ impl Shell {
         entry_effects.append(&mut settings_platform_effects);
         let mut settings_platform_effects = entry_effects;
         let watched = entry_watched_thread(&self.entry);
-        let thread_on_screen = matches!(self.core.screen(), Screen::Thread { .. });
+        let threads_shown = ThreadsShown::on(self.core.screen());
         let entry = &mut self.entry;
         let live = &mut self.live;
         let clock = self.core.clock().clone();
@@ -271,7 +328,7 @@ impl Shell {
         let mut exhausted = true;
         let mut live_events = super::live_batch::LiveBatch::default();
         let mut apply_event = |core: &mut Core, event: CoreEvent| {
-            match event_cause(&event, watched.as_ref(), thread_on_screen) {
+            match event_cause(&event, watched.as_ref(), threads_shown) {
                 Some(Cause::LiveText) => causes.note(Cause::LiveText, live.arrive(now)),
                 Some(cause) => causes.note(cause, true),
                 None => false,
@@ -455,12 +512,43 @@ fn entry_watched_thread(entry: &Entry) -> Option<(HostId, ThreadId)> {
         .and_then(|workspace| workspace.conversation.open.clone())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadsShown {
+    Transcript,
+    Listed,
+    Covered,
+}
+
+impl ThreadsShown {
+    #[must_use]
+    pub fn on(screen: &Screen) -> Self {
+        match screen {
+            Screen::Thread { .. } => Self::Transcript,
+            Screen::Settings(
+                SettingsPage::Threads | SettingsPage::Section(SettingsSection::Archive),
+            ) => Self::Listed,
+            Screen::Settings(_) => Self::Covered,
+            Screen::Home | Screen::NewThread { .. } | Screen::Marketplace | Screen::Usage => {
+                Self::Listed
+            }
+        }
+    }
+}
+
 pub fn event_cause(
     event: &CoreEvent,
     watched: Option<&(HostId, ThreadId)>,
-    thread_on_screen: bool,
+    threads_shown: ThreadsShown,
 ) -> Option<Cause> {
     match event {
+        CoreEvent::Host {
+            event:
+                HostEvent::Live { .. }
+                | HostEvent::Item(_)
+                | HostEvent::ThreadChanged { .. }
+                | HostEvent::ThreadSummaryChanged { .. },
+            ..
+        } if threads_shown == ThreadsShown::Covered => None,
         CoreEvent::Host {
             host,
             event: HostEvent::Live { thread_id, .. },
@@ -480,9 +568,10 @@ pub fn event_cause(
             host,
             event:
                 HostEvent::ThreadChanged { thread_id } | HostEvent::ThreadSummaryChanged { thread_id },
-        } => match (thread_on_screen, is_watched(watched, host, thread_id)) {
-            (true, false) => Some(Cause::ListedThreads),
-            (false, _) | (true, true) => Some(Cause::OpenThread),
+        } => match (threads_shown, is_watched(watched, host, thread_id)) {
+            (ThreadsShown::Transcript, false) => Some(Cause::ListedThreads),
+            (ThreadsShown::Listed | ThreadsShown::Covered, _)
+            | (ThreadsShown::Transcript, true) => Some(Cause::OpenThread),
         },
         CoreEvent::ScreenChanged
         | CoreEvent::HostsChanged
