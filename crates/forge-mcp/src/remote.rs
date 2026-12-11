@@ -19,7 +19,7 @@ pub(crate) enum ThreadRef {
     OnMachine { machine: String, thread: ThreadId },
 }
 
-pub(crate) fn thread_ref(value: &str) -> ThreadRef {
+fn thread_ref(value: &str) -> ThreadRef {
     let trimmed = value.trim();
     match trimmed
         .strip_prefix(THREAD_LINK)
@@ -37,7 +37,7 @@ pub(crate) fn thread_ref(value: &str) -> ThreadRef {
     }
 }
 
-pub(crate) fn thread_link(machine: &str, thread: &ThreadId) -> String {
+fn thread_link(machine: &str, thread: &ThreadId) -> String {
     format!("{THREAD_LINK}{machine}/{thread}")
 }
 
@@ -279,7 +279,7 @@ async fn create_there(
     ))
 }
 
-pub(crate) fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {
+fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {
     let wanted = wanted.trim();
     projects
         .iter()

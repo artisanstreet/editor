@@ -20,8 +20,7 @@ pub use frames::{
 };
 pub use machine_file::{KeyProblem, MachineAccount, MachineFileError};
 pub use machine_proof::{
-    MachineProof, MachineProofError, ProofHeadersError, body_hash_hex, canonical_request,
-    machine_proof_headers, sign_proof, verify_machine_proof,
+    MachineProof, MachineProofError, ProofHeadersError, machine_proof_headers, verify_machine_proof,
 };
 pub use network::{
     AccountProfile, CoreMachineClient, CoreSessionClient, MachineCredential, ReachableMachine,

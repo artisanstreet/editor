@@ -58,7 +58,7 @@ impl Machines {
         }))
     }
 
-    pub async fn list(&self) -> Result<Vec<(ReachableMachine, bool)>, MachinesError> {
+    pub(crate) async fn list(&self) -> Result<Vec<(ReachableMachine, bool)>, MachinesError> {
         match self {
             Self::Unenrolled => Ok(Vec::new()),
             Self::Enrolled(enrolled) => {
@@ -79,7 +79,7 @@ impl Machines {
         }
     }
 
-    pub async fn resolve(&self, name: &str) -> Result<Option<Target>, MachinesError> {
+    pub(crate) async fn resolve(&self, name: &str) -> Result<Option<Target>, MachinesError> {
         let wanted = name.trim();
         Ok(self
             .list()
@@ -95,7 +95,7 @@ impl Machines {
             }))
     }
 
-    pub async fn call<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn call<T: serde::de::DeserializeOwned>(
         &self,
         machine: &ReachableMachine,
         method: &'static str,

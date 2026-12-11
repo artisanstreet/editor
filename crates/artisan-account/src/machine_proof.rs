@@ -6,12 +6,12 @@ const PROOF_TIMESTAMP_WINDOW_S: i64 = 300;
 const MIN_NONCE_BYTES: usize = 12;
 
 #[must_use]
-pub fn body_hash_hex(body: &[u8]) -> String {
+fn body_hash_hex(body: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(body))
 }
 
 #[must_use]
-pub fn canonical_request(
+fn canonical_request(
     timestamp_sec: i64,
     nonce_b64u: &str,
     method: &str,
@@ -37,7 +37,7 @@ pub struct MachineProof<'a> {
 }
 
 #[must_use]
-pub fn sign_proof(secret: &[u8; 32], canonical: &str) -> [u8; 64] {
+fn sign_proof(secret: &[u8; 32], canonical: &str) -> [u8; 64] {
     use ed25519_dalek::Signer as _;
     let key = ed25519_dalek::SigningKey::from_bytes(secret);
     key.sign(canonical.as_bytes()).to_bytes()

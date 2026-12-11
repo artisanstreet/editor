@@ -485,8 +485,8 @@ pub struct ClaimedEnrollment {
 }
 
 pub struct MachineCredential {
-    pub account_id: String,
-    pub machine_id: String,
+    account_id: String,
+    machine_id: String,
     secret: zeroize::Zeroizing<[u8; 32]>,
 }
 
@@ -596,7 +596,7 @@ impl CoreMachineClient {
             .collect())
     }
 
-    pub async fn dial_ticket(
+    pub(crate) async fn dial_ticket(
         &self,
         target_machine_id: &str,
         cnf_x_b64u: &str,

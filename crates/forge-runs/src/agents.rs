@@ -343,18 +343,6 @@ pub enum SendFromPeerError {
     },
 }
 
-impl SendFromPeerError {
-    #[must_use]
-    pub fn class(&self) -> ErrorClass {
-        match self {
-            Self::NoMachine { .. } => ErrorClass::BadRequest,
-            Self::NoThread { .. } => ErrorClass::NotFound,
-            Self::Send { source, .. } => source.class(),
-            Self::ReadThread(_) => ErrorClass::Internal,
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum AgentLookupError {
     #[error("find agent {agent} of thread {caller}")]
