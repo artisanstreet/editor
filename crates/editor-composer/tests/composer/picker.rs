@@ -71,10 +71,20 @@ fn codex_reasoning_has_one_selection_across_the_divider() {
         ..Model::default()
     };
     let mut picker = PickerState::default();
-    picker.hide_bad_model_options = true;
     let mut config = EngineConfig::new(EngineId::Codex);
     config.effort = Some("xhigh".into());
-    let choices = picker.axis_options(Axis::Thinking, &config, Some(&model));
+    picker.hide_bad_model_options = true;
+    let curated = picker.axis_options(Axis::Thinking, &config, Some(&model));
+    assert_eq!(
+        curated
+            .iter()
+            .map(|option| option.apply.effort.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["low", "medium", "high", "xhigh", "persistent"]
+    );
+    picker.hide_bad_model_options = false;
+    let choices = picker.axis_options(Axis::Thinking, &curated[4].apply, Some(&model));
+    assert!(choices[4].selected);
     assert_eq!(
         choices
             .iter()

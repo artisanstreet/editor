@@ -327,9 +327,7 @@ impl PickerState {
                 .map(|speed| speed.id.clone())
         });
         let spec = model.specification(config.engine, &self.customizations);
-        let full_reasoning =
-            config.engine == EngineId::Codex && model.efforts.iter().any(|id| id == "persistent");
-        let hide = self.hide_bad_model_options && !full_reasoning;
+        let hide = self.hide_bad_model_options;
         let mut choices = spec.visible_choices(axis, &effective, hide);
         if axis == Axis::Thinking {
             choices.extend(spec.visible_choices(Axis::Special, &effective, hide));
