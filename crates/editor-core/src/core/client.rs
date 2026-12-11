@@ -1183,7 +1183,9 @@ impl ForgeClient {
             protocol: Option<u64>,
         }
         let relay = artisan_account::relay_client::RelayClient::connect(
-            &ctx.relay_base_url,
+            artisan_account::relay_client::Carrier::Relay {
+                base_url: ctx.relay_base_url.clone(),
+            },
             &request.account_id,
             &request.machine_id,
             &request.ticket,

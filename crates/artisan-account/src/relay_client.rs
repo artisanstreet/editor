@@ -217,6 +217,12 @@ pub struct RelayDialContext {
     pub session: SessionToken,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Carrier {
+    Relay { base_url: String },
+    Direct { address: std::net::SocketAddr },
+}
+
 #[derive(Clone, Debug)]
 pub struct RelayClient {
     route: Arc<Route>,
@@ -231,7 +237,7 @@ impl RelayClient {
         reason = "the dial request's fields, kept as the consumers pass them"
     )]
     pub async fn connect(
-        relay_base_url: &str,
+        carrier: Carrier,
         account_id: &str,
         machine_id: &str,
         ticket: &str,
@@ -247,7 +253,7 @@ impl RelayClient {
             .try_into()
             .map_err(|key: Vec<u8>| ConnectRelayError::ForgeKeyLength { bytes: key.len() })?;
         let route = Arc::new(Route {
-            relay_base: relay_base_url.to_owned(),
+            carrier,
             account: account_id.to_owned(),
             machine: machine_id.to_owned(),
             forge_pub,
@@ -484,7 +490,7 @@ impl RelayEventStream {
 
 #[derive(Debug)]
 struct Route {
-    relay_base: String,
+    carrier: Carrier,
     account: String,
     machine: String,
     forge_pub: [u8; 32],
@@ -531,16 +537,24 @@ impl Route {
         parent: &CancellationToken,
     ) -> Result<Conn, OpenFailure> {
         let channel = fresh_channel()?;
-        let url = ws_url(&self.relay_base, &self.account, &self.machine)?;
-        let mut socket = connect_socket(&url, parent.child_token()).await?;
-        admit(
-            &mut socket,
-            &self.account,
-            &self.machine,
-            ticket,
-            cnf_secret,
-        )
-        .await?;
+        let socket = match &self.carrier {
+            Carrier::Relay { base_url } => {
+                let url = ws_url(base_url, &self.account, &self.machine)?;
+                let mut socket = connect_socket(&url, parent.child_token()).await?;
+                admit(
+                    &mut socket,
+                    &self.account,
+                    &self.machine,
+                    ticket,
+                    cnf_secret,
+                )
+                .await?;
+                socket
+            }
+            Carrier::Direct { address } => {
+                connect_socket(&format!("ws://{address}"), parent.child_token()).await?
+            }
+        };
         socket
             .send_frame(&Frame {
                 kind: FrameKind::Open,

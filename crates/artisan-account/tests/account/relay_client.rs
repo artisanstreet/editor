@@ -111,7 +111,9 @@ async fn signing_out_during_subscribe_ends_it() {
     });
     let client = RelayClient {
         route: Arc::new(Route {
-            relay_base: "ws://127.0.0.1:1".to_owned(),
+            carrier: Carrier::Relay {
+                base_url: "ws://127.0.0.1:1".to_owned(),
+            },
             account: "acct_00000000000000000000000000".to_owned(),
             machine: "mch_11111111111111111111111111".to_owned(),
             forge_pub: [0; 32],
@@ -195,7 +197,7 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
         }
     });
     let route = Route {
-        relay_base: url,
+        carrier: Carrier::Relay { base_url: url },
         account: "acct_01".to_owned(),
         machine: "mch_01".to_owned(),
         forge_pub: [2; 32],
@@ -309,7 +311,9 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
     };
     let client = RelayClient {
         route: Arc::new(Route {
-            relay_base: "ws://127.0.0.1:1".to_owned(),
+            carrier: Carrier::Relay {
+                base_url: "ws://127.0.0.1:1".to_owned(),
+            },
             account: "acct_00000000000000000000000000".to_owned(),
             machine: "mch_11111111111111111111111111".to_owned(),
             forge_pub: [0; 32],
