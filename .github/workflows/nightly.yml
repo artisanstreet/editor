@@ -44,6 +44,7 @@ jobs:
       - name: Sweep random seeds through Forge's fault simulation
         shell: bash
         env:
+          NEXTEST_PROFILE: nightly
           SIMULATION_SWEEP: ${{ inputs.seeds || '400' }}
         run: |
           nix develop .#cargo-linux --command cargo nextest run --locked -p forge-http \

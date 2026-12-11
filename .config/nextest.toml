@@ -15,3 +15,10 @@ include = [
     { path = "debug/examples", relative-to = "target", depth = 1, on-missing = "ignore" },
     { path = "x86_64-pc-windows-gnu/debug/examples", relative-to = "target", depth = 1, on-missing = "ignore" },
 ]
+
+[profile.nightly]
+test-threads = "num-cpus"
+
+[[profile.nightly.overrides]]
+filter = 'package(forge-http) & binary(simulation)'
+slow-timeout = { period = "60s", terminate-after = 100, grace-period = "5s" }
