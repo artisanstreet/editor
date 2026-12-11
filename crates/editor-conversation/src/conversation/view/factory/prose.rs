@@ -1,6 +1,7 @@
 use super::realize::{RowContext, RowOutput};
 use super::{
-    Part, RealizeRowError, RowFactory, Staleness, bubble_sender, media_width, user_bubble,
+    Part, RealizeRowError, RowFactory, Staleness, bubble_origin, bubble_sender, media_width,
+    user_bubble,
 };
 use crate::conversation::fold::{self, Slot};
 use crate::conversation::live::LiveBinding;
@@ -211,6 +212,7 @@ impl RowFactory {
                     None
                 },
                 bubble_sender(item, row.model.author),
+                bubble_origin(item),
                 self.bubble_sticker(row_owner, key, fresh),
                 item.status == Status::Cancelled,
                 &self.theme,

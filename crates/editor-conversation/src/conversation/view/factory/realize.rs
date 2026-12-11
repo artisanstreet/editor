@@ -1,8 +1,8 @@
 use super::stored_rows::StoredBlock;
 use super::{
     HeldByRow, Part, RealizeRowError, RealizedRow, RowFactory, RowSource, Staleness, authored,
-    bubble_sender, image_caption, message_author, plain_block, row_settles_statically, truncate,
-    user_bubble,
+    bubble_origin, bubble_sender, image_caption, message_author, plain_block,
+    row_settles_statically, truncate, user_bubble,
 };
 use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::{self, NonEmpty, PlainSection, Row, RowKey, Slot};
@@ -523,6 +523,7 @@ impl RowFactory {
                         None
                     },
                     bubble_sender(item, row.model.author),
+                    bubble_origin(item),
                     sticker,
                     item.status == Status::Cancelled,
                     &self.theme,

@@ -27,7 +27,7 @@ mod source_fields;
 mod stored_rows;
 pub(crate) use self::blobs::image_caption;
 pub(crate) use self::bubbles::message_author;
-use self::bubbles::{authored, bubble_sender, media_width, truncate, user_bubble};
+use self::bubbles::{authored, bubble_origin, bubble_sender, media_width, truncate, user_bubble};
 use self::stored_rows::plain_block;
 
 type HeldByRow = (

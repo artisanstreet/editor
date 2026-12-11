@@ -16,7 +16,7 @@ use aqua_core::{
 use aqua_protocol::LogicalSize;
 use artisan_api::{
     CreateProject, CreateThread, DiscoveryState, EngineConfig, EngineId, InstallState, ItemId,
-    SignInState, Status, ThreadId,
+    ItemKind, SignInState, Status, ThreadId,
 };
 use editor_aqua::core::{Core, EditorFiles, HostData, HostId, Screen, SettingsPage};
 use editor_aqua::qualification::fixture::{Fixture, FixtureItem, ForgeServer};
@@ -119,19 +119,23 @@ impl Scenario {
     }
 
     #[must_use]
-    pub fn exchange(mut self, thread: &str, asked: &str, answered: &str) -> Self {
+    pub fn exchange(self, thread: &str, asked: &str, answered: &str) -> Self {
+        self.item(thread, user_message(asked))
+            .item(thread, assistant_reply(answered))
+    }
+
+    #[must_use]
+    pub fn item(mut self, thread: &str, kind: ItemKind) -> Self {
         let seed = self.seed();
-        for kind in [user_message(asked), assistant_reply(answered)] {
-            seed.items.push(FixtureItem {
-                id: ItemId::from(format!("item-{}", seed.items.len() + 1)),
-                thread_id: ThreadId::from(thread),
-                run_id: None,
-                parent_id: None,
-                native_id: None,
-                status: Status::Done,
-                kind,
-            });
-        }
+        seed.items.push(FixtureItem {
+            id: ItemId::from(format!("item-{}", seed.items.len() + 1)),
+            thread_id: ThreadId::from(thread),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind,
+        });
         self
     }
 
