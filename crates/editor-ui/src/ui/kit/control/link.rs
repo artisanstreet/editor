@@ -1,9 +1,9 @@
 use super::focus_ring;
 use crate::ui::kit::tokens::TextRole;
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::{CursorIcon, DisplayItem, Rect, Role};
+use aqua_core::{CursorIcon, Role, scene::TextGradient};
 use aqua_text::overflow::OverflowMode;
-use aqua_ui::element::{Button, Canvas, Container, Element, Key, Text};
+use aqua_ui::element::{Button, Element, Key, Text};
 use aqua_ui::style::{Length, Style};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -118,58 +118,11 @@ fn gradient_label(theme: &ArtisanTheme, text: &str) -> Element {
             Oklch::new(0.55, 0.145, 250.0),
         )
     };
-    let overlay = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-    let mut layers = Container::column().style(Style::new().min_width(Length::Px(0.0)));
-    let mut start = 0.0;
-    for (end, amount) in [
-        (0.30, 0.0),
-        (0.40, 0.12),
-        (0.50, 0.28),
-        (0.60, 0.48),
-        (0.70, 0.72),
-        (1.0, 1.0),
-    ] {
-        let color = top.animate_to(bottom, amount).to_reference_text_color();
-        let words = label(theme, text).hsl_color(color);
-        let mask = Canvas::new()
-            .style(overlay())
-            .scroll_stable()
-            .on_paint(move |bounds| {
-                let edge = |t: f32| bounds.h.mul_add(t, bounds.y);
-                let bounds = Rect::from_edges(bounds.x, edge(start), bounds.right(), edge(end));
-                let clip = DisplayItem::PushClip {
-                    bounds,
-                    radius: 0.0,
-                };
-                if start == 0.0 {
-                    vec![clip]
-                } else {
-                    vec![DisplayItem::PopClip, clip]
-                }
-            })
-            .build()
-            .aria_hidden()
-            .exclude_from_hit_testing();
-        layers = layers.child(mask).child(if start == 0.0 {
-            words.build()
-        } else {
-            words
-                .style(overlay())
-                .build()
-                .aria_hidden()
-                .exclude_from_hit_testing()
-        });
-        start = end;
-    }
-    layers
-        .child(
-            Canvas::new()
-                .style(overlay())
-                .scroll_stable()
-                .on_paint(|_| vec![DisplayItem::PopClip])
-                .build()
-                .aria_hidden()
-                .exclude_from_hit_testing(),
-        )
+    label(theme, text)
+        .text_gradient(TextGradient::Linear {
+            start: [0.5, 0.25],
+            end: [0.5, 0.79],
+            colors: [top, bottom].map(Oklch::to_paint),
+        })
         .build()
 }
