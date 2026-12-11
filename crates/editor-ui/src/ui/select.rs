@@ -10,6 +10,7 @@ pub struct SelectEntry<V> {
     value: V,
     label: String,
     disabled: bool,
+    picture: Option<aqua_core::ImageRef>,
 }
 
 impl<V> SelectEntry<V> {
@@ -18,7 +19,14 @@ impl<V> SelectEntry<V> {
             value,
             label: label.into(),
             disabled: false,
+            picture: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_picture(mut self, picture: aqua_core::ImageRef) -> Self {
+        self.picture = Some(picture);
+        self
     }
 }
 
@@ -282,6 +290,54 @@ fn select_key_name(key: InputKey) -> Option<&'static str> {
     }
 }
 
+fn check_mark(theme: &ArtisanTheme, check: IconSize, chosen: bool) -> Element {
+    if chosen {
+        check.glyph(
+            AssetId::TABLER_CHECK,
+            theme.colors.text_muted.to_reference_paint(),
+        )
+    } else {
+        Container::new()
+            .width(check.px())
+            .height(check.px())
+            .build()
+    }
+}
+
+fn pictured(
+    row: RowItem,
+    theme: &ArtisanTheme,
+    picture: Option<aqua_core::ImageRef>,
+    column: Option<usize>,
+) -> RowItem {
+    match (picture, column) {
+        (Some(picture), Some(index)) => row.picture(thumbnail(theme, picture, index)),
+        (None, Some(_)) => {
+            let edge = thumbnail_edge(theme);
+            row.picture(Container::new().width(edge).height(edge).build())
+        }
+        (_, None) => row,
+    }
+}
+
+fn thumbnail_edge(theme: &ArtisanTheme) -> f32 {
+    Space::S4.px().mul_add(-2.0, Row::MenuItem.height(theme))
+}
+
+fn thumbnail(theme: &ArtisanTheme, picture: aqua_core::ImageRef, index: usize) -> Element {
+    let edge = thumbnail_edge(theme);
+    let content = aqua_ui::element::Media::new(picture)
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .fit(aqua_core::image::ImageFit::Cover)
+        .style(MediaFrame::sent_attachment_content_style())
+        .build();
+    MediaFrame::sent_attachment(*theme, content)
+        .sent_attachment_width(edge)
+        .build()
+        .style(Style::new().transform(MediaFrame::column_tilt(index, edge)))
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "option counts are far below 2^23"
@@ -312,7 +368,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::{
-    kit::{IconSize, Row, RowItem, control::focus_ring},
+    kit::{IconSize, Row, RowItem, Space, control::focus_ring},
+    media_frame::MediaFrame,
     theme::{ArtisanTheme, Opacity},
 };
 
@@ -623,30 +680,25 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
             (state.keyed, state.highlighted.clone(), scroll)
         };
         let count = self.entries.len();
+        let pictured_menu = self.entries.iter().any(|entry| entry.picture.is_some());
         let check = IconSize::Md;
         let mut rows = Container::column().width(Length::Pct(100.0));
         for (index, entry) in self.entries.into_iter().enumerate() {
             let chosen = self.selected.as_ref() == Some(&entry.value);
             let highlighted = keyed && highlighted.as_ref() == Some(&entry.value);
-            let mark = if chosen {
-                check.glyph(
-                    AssetId::TABLER_CHECK,
-                    theme.colors.text_muted.to_reference_paint(),
-                )
-            } else {
-                Container::new()
-                    .width(check.px())
-                    .height(check.px())
-                    .build()
-            };
-            let mut row = RowItem::new(
-                index.to_string(),
-                theme,
-                Row::MenuItem,
-                MENU,
-                entry.label.clone(),
+            let mut row = pictured(
+                RowItem::new(
+                    index.to_string(),
+                    theme,
+                    Row::MenuItem,
+                    MENU,
+                    entry.label.clone(),
+                ),
+                &theme,
+                entry.picture.clone(),
+                pictured_menu.then_some(index),
             )
-            .trailing(mark)
+            .trailing(check_mark(&theme, check, chosen))
             .selected(highlighted)
             .disabled(entry.disabled)
             .role(Role::Option);

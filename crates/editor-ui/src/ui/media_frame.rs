@@ -25,6 +25,22 @@ enum FrameSize {
 }
 
 const MESSAGE_WIDTH: f32 = 240.0;
+const PAIR_TILT: f32 = 3.5;
+
+fn turned(degrees: f32, edge: f32) -> Transform2D {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let center = 0.5 * edge;
+    Transform2D::translate(-center, -center)
+        .then(Transform2D {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            tx: 0.0,
+            ty: 0.0,
+        })
+        .then(Transform2D::translate(center, center))
+}
 const MESSAGE_HEIGHTS: (f32, f32) = (140.0, 320.0);
 
 type Activate = dyn Fn(ActionEvent);
@@ -106,20 +122,19 @@ impl MediaFrame {
         if count <= 1 {
             return Transform2D::IDENTITY;
         }
-        let limit = if count == 2 { 3.5_f32 } else { 4.2_f32 };
+        let limit = if count == 2 { PAIR_TILT } else { 4.2_f32 };
         let position = 1.0 - 2.0 * index as f32 / (count - 1) as f32;
-        let (sin, cos) = (limit * position).to_radians().sin_cos();
-        let center = 0.5 * edge;
-        Transform2D::translate(-center, -center)
-            .then(Transform2D {
-                a: cos,
-                b: sin,
-                c: -sin,
-                d: cos,
-                tx: 0.0,
-                ty: 0.0,
-            })
-            .then(Transform2D::translate(center, center))
+        turned(limit * position, edge)
+    }
+
+    #[must_use]
+    pub fn column_tilt(index: usize, edge: f32) -> Transform2D {
+        let degrees = if index.is_multiple_of(2) {
+            PAIR_TILT
+        } else {
+            -PAIR_TILT
+        };
+        turned(degrees, edge)
     }
 
     #[expect(
