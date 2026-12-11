@@ -35,6 +35,23 @@ pub fn install(from: &Path, to: &Path) {
         from.display(),
         to.display()
     );
+    #[cfg(target_os = "macos")]
+    sign_ad_hoc(to);
+}
+
+#[cfg(target_os = "macos")]
+fn sign_ad_hoc(executable: &Path) {
+    let signed = std::process::Command::new("codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(executable)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap_or_else(|error| panic!("run codesign on {}: {error}", executable.display()));
+    assert!(
+        signed.success(),
+        "codesign --sign - {} failed with {signed}",
+        executable.display()
+    );
 }
 
 #[cfg(not(unix))]
