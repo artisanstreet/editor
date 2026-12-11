@@ -15,6 +15,16 @@
   }
   * { box-sizing: border-box }
   body {
+    --frame: oklch(.1394 0 0);
+    --background: oklch(.1757 0 0);
+    --selected: oklch(.2484 0 0);
+    --radius-shell: 18.4px;
+    --inset-frame: 8px;
+    --inset-menu: 6px;
+    --inset-edge: 4px;
+    --radius-panel: calc(var(--radius-shell) - var(--inset-frame));
+    --radius-row: calc(var(--radius-panel) - var(--inset-menu));
+    --radius-field: calc(var(--radius-panel) - var(--inset-edge));
     --paper: oklch(94% .006 85);
     --ink: oklch(20% .006 260);
     --muted: oklch(72% .008 260);
@@ -46,8 +56,8 @@
     flex-direction: column;
     min-height: clamp(580px, 76vh, 820px);
     padding: 24px 16px 16px;
-    border-radius: 15px;
-    background: oklch(14% 0 0);
+    border-radius: var(--radius-shell);
+    background: var(--frame);
     color: oklch(97% 0 0);
   }
   .mark {
@@ -101,8 +111,8 @@
   }
   .flyout[hidden], [hidden], body:not(:has(#future:checked)) .future { display: none }
   .sidebar { height: clamp(660px, 80vh, 820px); position: relative }
-  .stage { background: oklch(18% 0 0); border-radius: 15px }
-  .rail .sidebar { width: 60px; padding-inline: 0; border-radius: 15px }
+  .stage { background: var(--background); border-radius: var(--radius-shell) }
+  .rail .sidebar { width: 60px; padding-inline: 0; border-radius: var(--radius-shell) }
   .rail .mark { font-size: 23px; margin: 18px auto }
   .rail footer { justify-content: center }
   .actions { margin-top: 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line) }
@@ -117,18 +127,13 @@
   .rail .actions > .row {
     width: 44px;
     min-height: 44px;
-    border-radius: 50%;
-    background: oklch(18% 0 0);
+    border-radius: var(--radius-field);
+    background: var(--background);
   }
   .rail .trigger { position: relative; z-index: 1 }
-  .rail .trigger:hover { background: oklch(27% .015 285) }
-  .rail .trigger[aria-expanded=true] {
-    background: linear-gradient(oklch(85% .11 295), oklch(65% .21 286));
-    color: oklch(16% .045 285);
-    box-shadow:
-      inset 0 1px 2px oklch(95% .04 290),
-      inset 0 -2px 4px oklch(80% .13 290),
-      0 5px 20px oklch(57% .24 286 / .42);
+  .rail .trigger:hover, .rail .trigger[aria-expanded=true] {
+    background: var(--selected);
+    color: inherit;
   }
   .rail .row { justify-content: center; min-height: 48px }
   .rail .icon, .rail .dial { width: 24px; height: 24px }
@@ -159,7 +164,6 @@
   .search input:focus::placeholder { color: var(--muted) }
   .rail { container-type: inline-size }
   .flyout {
-    --surface: oklch(24% .003 280);
     position: absolute;
     top: -4px;
     left: 56px;
@@ -167,11 +171,11 @@
     display: flex;
     flex-direction: column;
     max-height: 470px;
-    background: var(--surface);
-    border-radius: 0 26px 26px 26px;
-    box-shadow: inset 0 1px oklch(36% .003 280);
-    filter: drop-shadow(0 12px 18px oklch(0% 0 0 / .32));
-    padding: 0 5px 8px;
+    background: var(--background);
+    border-radius: 0 var(--radius-panel) var(--radius-panel);
+    box-shadow: inset 0 1px var(--selected);
+    filter: drop-shadow(0 0 1px oklch(40% 0 0)) drop-shadow(0 12px 18px oklch(0% 0 0 / .32));
+    padding: 0 var(--inset-menu) var(--inset-menu);
   }
   .flyout::before, .flyout::after {
     content: "";
@@ -182,15 +186,15 @@
     top: 0;
     width: 52px;
     height: 52px;
-    border-radius: 50% 0 0 50%;
-    background: var(--surface);
+    border-radius: var(--radius-panel) 0 0 var(--radius-panel);
+    background: var(--background);
     box-shadow: inherit;
   }
   .flyout::after {
     top: 52px;
-    width: 26px;
-    height: 26px;
-    background: radial-gradient(circle at bottom left, transparent 25px, var(--surface) 26px);
+    width: var(--radius-panel);
+    height: var(--radius-panel);
+    background: radial-gradient(circle at bottom left, transparent calc(var(--radius-panel) - 1px), var(--background) var(--radius-panel));
     pointer-events: none;
   }
   .flyout .search {
@@ -199,12 +203,11 @@
     font-size: 16px;
   }
   .flyout .glass, .flyout li button::after { display: none }
-  .flyout input { caret-color: oklch(82% .1 292) }
   .flyout .project { justify-content: start; min-height: 32px; margin: 0; padding-inline: 14px }
   .flyout ul { margin: 0; padding: 0; border: none }
   .flyout li button {
     min-height: 44px;
-    border-radius: 22px;
+    border-radius: var(--radius-row);
     padding: 9px 16px;
     gap: 12px;
   }
@@ -212,11 +215,11 @@
     content: "";
     flex: 0 0 16px;
     height: 16px;
-    background: oklch(72% .003 280);
+    background: var(--muted);
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round' d='M5 3h10q3 0 3 3v6q0 3-3 3H9l-5 3v-3q-2 0-2-3V6q0-3 3-3Z'/%3E%3C/svg%3E") center / contain no-repeat;
   }
-  .flyout li button:is(:hover, :focus-visible, .active) { background: oklch(30% .003 280) }
-  .flyout li button:is(:hover, :focus-visible, .active)::before { background: oklch(81% .115 292) }
+  .flyout li button:is(:hover, :focus-visible, .active) { background: var(--selected) }
+  .flyout li button:is(:hover, :focus-visible, .active)::before { background: currentColor }
   .flyout ul:has(button:hover) button.active:not(:hover) { background: none }
   .empty { margin: 16px 8px; color: var(--muted) }
   .selection { color: var(--ink); margin: 10px 0; overflow-wrap: anywhere }
