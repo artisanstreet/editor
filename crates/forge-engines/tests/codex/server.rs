@@ -226,7 +226,7 @@ async fn image_steers_while_codex_reads_nothing_stay_within_the_budget_and_the_r
     )
     .await;
     fixture.release_jam();
-    let outcome = tokio::time::timeout(Duration::from_secs(20), harness)
+    let outcome = tokio::time::timeout(test_support::wait::LIVENESS, harness)
         .await
         .expect("the run ends once Codex reads again")
         .unwrap();
