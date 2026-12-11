@@ -372,7 +372,7 @@ pub enum Capacity {
 
 impl Plan {
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
             Self::ApiKey => "API Key",
             Self::ClaudeFree | Self::ChatgptFree | Self::GoogleFree => "Free Plan",
