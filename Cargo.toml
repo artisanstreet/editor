@@ -152,6 +152,7 @@ gltf = { version = "=1.4.1", default-features = false, features = ["utils"] }
 mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
 pulseaudio = "=0.3.1"
 pulldown-cmark = { version = "=0.13.6", default-features = false }
+quinn = { version = "=0.11.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "=0.14.9", default-features = false, features = [
     "crypto",
     "ring",

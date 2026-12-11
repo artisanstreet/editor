@@ -105,6 +105,7 @@ async fn open(
         machine: identity.machine_id,
         core: local.core,
         app: local.app.clone(),
+        stun_server: artisan_account::stun::CLOUDFLARE_STUN.to_owned(),
     };
     let shutdown = local.app.shutdown.clone();
     local.app.tasks.spawn(async move {

@@ -155,6 +155,8 @@ impl ForgeClient {
                     ForgePath::SameMachine
                 }
                 Carrier::Relay { .. } => ForgePath::Relay,
+                #[cfg(not(target_arch = "wasm32"))]
+                Carrier::Punched { .. } => ForgePath::Public,
                 Carrier::Direct { endpoint } => match endpoint.kind {
                     EndpointKind::Lan => ForgePath::Lan,
                     EndpointKind::Overlay => ForgePath::Overlay,
@@ -1262,8 +1264,12 @@ impl ForgeClient {
         request: crate::core::services::RelayDialRequest,
         ctx: &artisan_account::relay_client::RelayDialContext,
     ) -> Result<Self, RelayClientError> {
-        let attempts =
-            artisan_account::connector::ladder(&request.endpoints, Some(&ctx.relay_base_url));
+        let reachable = if cfg!(target_arch = "wasm32") {
+            &[][..]
+        } else {
+            &request.endpoints[..]
+        };
+        let attempts = artisan_account::connector::ladder(reachable, Some(&ctx.relay_base_url));
         let (carrier, relay) = artisan_account::connector::race(attempts, |carrier| {
             artisan_account::relay_client::RelayClient::connect(
                 carrier,
@@ -1286,9 +1292,33 @@ impl ForgeClient {
             })
         })?;
         tracing::info!(machine = %request.machine_id, %carrier, "connected to the Forge");
+        let relay = Arc::new(relay);
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(
+            carrier,
+            artisan_account::relay_client::Carrier::Relay { .. }
+        ) {
+            let upgrading = Arc::clone(&relay);
+            let machine = request.machine_id.clone();
+            runtime().spawn(async move {
+                match upgrading
+                    .punch(artisan_account::stun::CLOUDFLARE_STUN)
+                    .await
+                {
+                    Ok(forge) => {
+                        tracing::info!(%machine, %forge, "moved off the Relay onto a punched path");
+                    }
+                    Err(error) => tracing::info!(
+                        %machine,
+                        error = diagnostics::chain(&error),
+                        "no punched path; staying on the Relay"
+                    ),
+                }
+            });
+        }
         Ok(Self {
             http: reqwest::Client::new(),
-            transport: Transport::Relay(Arc::new(relay)),
+            transport: Transport::Relay(relay),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
     }

@@ -1,6 +1,8 @@
 use crate::endpoint::Endpoint;
 use crate::relay_client::Carrier;
+#[cfg(not(target_arch = "wasm32"))]
 use futures::StreamExt as _;
+#[cfg(not(target_arch = "wasm32"))]
 use futures::stream::FuturesUnordered;
 use std::future::Future;
 use std::time::Duration;
@@ -70,6 +72,7 @@ pub fn ladder(endpoints: &[Endpoint], relay_base_url: Option<&str>) -> Vec<Attem
     attempts
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn race<T, E, F, Fut>(
     attempts: Vec<Attempt>,
     mut dial: F,
@@ -105,11 +108,34 @@ where
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn sleep_until(at: Option<tokio::time::Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn race<T, E, F, Fut>(
+    attempts: Vec<Attempt>,
+    mut dial: F,
+) -> Result<(Carrier, T), Vec<Failed<E>>>
+where
+    F: FnMut(Carrier) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let mut failures = Vec::new();
+    for attempt in attempts {
+        match dial(attempt.carrier.clone()).await {
+            Ok(connected) => return Ok((attempt.carrier, connected)),
+            Err(error) => failures.push(Failed {
+                carrier: attempt.carrier,
+                error,
+            }),
+        }
+    }
+    Err(failures)
 }
 
 #[cfg(test)]
