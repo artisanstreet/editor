@@ -432,25 +432,20 @@ fn picker_text(
 
 pub(super) const TUNING_AXES: [super::super::picker::Axis; 8] = [
     super::super::picker::Axis::Thinking,
+    super::super::picker::Axis::Special,
     super::super::picker::Axis::Context,
     super::super::picker::Axis::Speed,
     super::super::picker::Axis::Permission,
     super::super::picker::Axis::Variant,
-    super::super::picker::Axis::Special,
     super::super::picker::Axis::Activation,
     super::super::picker::Axis::Compaction,
 ];
 
 fn axis_label(axis: super::super::picker::Axis) -> &'static str {
-    match axis {
-        super::super::picker::Axis::Thinking => "Effort",
-        super::super::picker::Axis::Context => "Context",
-        super::super::picker::Axis::Speed => "Speed",
-        super::super::picker::Axis::Permission => "Permission",
-        super::super::picker::Axis::Activation
-        | super::super::picker::Axis::Special
-        | super::super::picker::Axis::Variant
-        | super::super::picker::Axis::Compaction => axis.title(),
+    if axis == super::super::picker::Axis::Context {
+        "Context"
+    } else {
+        axis.title()
     }
 }
 

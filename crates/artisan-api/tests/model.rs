@@ -54,6 +54,30 @@ fn levels_and_special_modes_keep_the_native_execution_ids() {
 }
 
 #[test]
+fn persistent_replaces_fixed_reasoning_and_stays_available_when_ultra_is_hidden() {
+    let model = model("astra", &["medium", "xhigh", "ultra", "persistent"]);
+    let config = config(EngineId::Codex, &model.id);
+    let spec = model.specification(config.engine, &[]);
+    let levels = spec.visible_choices(ModelAxis::Thinking, &config, true);
+    let high = levels[2].apply(&config);
+    let special = spec.visible_choices(ModelAxis::Special, &high, true);
+    let [_, persistent] = special.as_slice() else {
+        panic!("only Persistent and the default should remain");
+    };
+    let active = persistent.apply(&high);
+    assert_eq!(active.effort.as_deref(), Some("persistent"));
+    assert!(!active.options.contains_key("thinking_level"));
+    assert!(!levels.iter().any(|level| level.binding.selected(&active)));
+    assert!(
+        spec.visible_choices(ModelAxis::Variant, &active, false)
+            .is_empty()
+    );
+    let restored = levels[2].apply(&active);
+    assert_eq!(restored.effort.as_deref(), Some("xhigh"));
+    assert!(!persistent.binding.selected(&restored));
+}
+
+#[test]
 fn boolean_thinking_never_manufactures_intensity_levels() {
     let model = Model {
         id: "gateway/toggle".into(),

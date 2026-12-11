@@ -149,7 +149,7 @@ impl Model {
             let semantic = if note.is_some_and(|note| note.special) {
                 ChoiceSemantic::Special
             } else {
-                reasoning_semantic(effort)
+                reasoning_semantic(spec.identity.harness, effort)
             };
             spec.push(
                 reasoning_axis(&semantic),
@@ -167,7 +167,7 @@ impl Model {
             );
         }
         for variant in &self.variants {
-            let semantic = reasoning_semantic(&variant.id);
+            let semantic = reasoning_semantic(spec.identity.harness, &variant.id);
             spec.push(
                 reasoning_axis(&semantic),
                 ModelChoice {

@@ -98,8 +98,8 @@ impl ModelAxis {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Activation => "Thinking",
-            Self::Thinking => "Effort",
-            Self::Special => "Special mode",
+            Self::Thinking => "Reasoning",
+            Self::Special => "Special Reasoning",
             Self::Variant => "Variant",
             Self::Speed => "Speed",
             Self::Context => "Context Window",
@@ -325,7 +325,7 @@ impl ModelChoice {
                     .options
                     .insert("thinking_enabled".into(), enabled.into());
             }
-            ChoiceSemantic::Default
+            ChoiceSemantic::Default | ChoiceSemantic::Special
                 if matches!(
                     self.binding,
                     ConfigBinding::Effort(_) | ConfigBinding::Variant(_)
@@ -441,11 +441,28 @@ fn native_label(id: &str) -> String {
     })
 }
 
-fn reasoning_semantic(id: &str) -> ChoiceSemantic {
+impl EngineId {
+    #[must_use]
+    pub fn effort_label(self, id: &str) -> String {
+        let semantic = reasoning_semantic(self, id);
+        if semantic == ChoiceSemantic::Special {
+            native_label(id)
+        } else {
+            semantic_label(&semantic, id)
+        }
+    }
+
+    #[must_use]
+    pub fn is_special_effort(self, id: &str) -> bool {
+        id == "ultra" || (self == Self::Codex && id == "persistent")
+    }
+}
+
+fn reasoning_semantic(engine: EngineId, id: &str) -> ChoiceSemantic {
     match id {
         "none" | "off" | "disabled" => ChoiceSemantic::Activation(false),
         "thinking" | "on" | "enabled" => ChoiceSemantic::Activation(true),
-        "ultra" => ChoiceSemantic::Special,
+        id if engine.is_special_effort(id) => ChoiceSemantic::Special,
         _ => {
             ThinkingLevel::from_native(id).map_or(ChoiceSemantic::Native, ChoiceSemantic::Intensity)
         }
