@@ -91,7 +91,6 @@ backtrace = "=0.3.76"
 libc = "=0.2.189"
 object = { version = "=0.37.3", default-features = false, features = ["read", "std"] }
 aqua = { git = "https://github.com/artisanstreet/aqua", rev = "685fc3e8c8b662470c02da450f9d3e1473f60256", features = ["host"] }
-aqua-shader-build = { git = "https://github.com/artisanstreet/aqua", rev = "685fc3e8c8b662470c02da450f9d3e1473f60256" }
 aqua-core = { git = "https://github.com/artisanstreet/aqua", rev = "685fc3e8c8b662470c02da450f9d3e1473f60256" }
 aqua-protocol = { git = "https://github.com/artisanstreet/aqua", rev = "685fc3e8c8b662470c02da450f9d3e1473f60256" }
 aqua-text = { git = "https://github.com/artisanstreet/aqua", rev = "685fc3e8c8b662470c02da450f9d3e1473f60256" }
