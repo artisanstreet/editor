@@ -12,6 +12,10 @@ use web_time::Instant;
 #[derive(Debug, Clone)]
 pub enum Action {
     OpenAgent(ItemId),
+    OpenThread {
+        host: editor_core::HostId,
+        thread: artisan_api::ThreadId,
+    },
     ToggleWork {
         run: RunId,
         open: bool,
@@ -73,6 +77,23 @@ impl ScopedAction {
         Some(ActionScope::new(conversation)?.bind(action))
     }
 
+    #[must_use]
+    pub fn thread_to_open(&self) -> Option<(editor_core::HostId, artisan_api::ThreadId)> {
+        match &self.action {
+            Action::OpenThread { host, thread } => Some((host.clone(), thread.clone())),
+            Action::OpenAgent(_)
+            | Action::ToggleWork { .. }
+            | Action::ToggleChain { .. }
+            | Action::ToggleItem { .. }
+            | Action::Answer { .. }
+            | Action::Jump(_)
+            | Action::JumpLatest
+            | Action::LoadNewer
+            | Action::LoadEarlierWork(_)
+            | Action::RetryStoredPage { .. } => None,
+        }
+    }
+
     pub fn dispatch(
         self,
         conversation: &mut Conversation,
@@ -88,6 +109,7 @@ impl ScopedAction {
             return false;
         }
         match self.action {
+            Action::OpenThread { .. } => false,
             Action::OpenAgent(id) => {
                 let before = conversation.agent.clone();
                 conversation.open_agent(core, Some(id));
