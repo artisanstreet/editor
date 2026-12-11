@@ -53,6 +53,7 @@ fn the_engine_bar_switches_when_the_scaled_section_heading_reaches_the_top() {
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,
         vsync: true,
+        artwork: editor_core::DisplayedArtwork::None,
         system: SystemAccess {
             text_scale: 2.25,
             ..SystemAccess::default()

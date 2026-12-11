@@ -13,6 +13,7 @@ fn preferences(system: SystemAccess) -> Preferences {
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,
         vsync: true,
+        artwork: editor_core::DisplayedArtwork::None,
         system,
     }
 }
