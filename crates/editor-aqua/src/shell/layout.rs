@@ -67,6 +67,17 @@ const CONTROLS_WIDTH: f32 = if cfg!(target_os = "macos") {
 pub(crate) const CONTROL_INSET_X: f32 = (CONTROL_WIDTH - CONTROL_GLYPH) / 2.0;
 pub(crate) const CONTROL_INK_INSET: f32 = CONTROL_GLYPH * 5.0 / 24.0;
 
+pub(crate) fn caption_controls(theme: &crate::ui::theme::ArtisanTheme) -> aqua_core::Size {
+    if cfg!(any(target_arch = "wasm32", target_os = "macos")) {
+        aqua_core::Size { w: 0.0, h: 0.0 }
+    } else {
+        aqua_core::Size {
+            w: CONTROL_WIDTH * 3.0,
+            h: crate::frame::strip::bar_height(theme),
+        }
+    }
+}
+
 pub(crate) fn meter_right(inspector: Option<f32>) -> f32 {
     inspector.unwrap_or(0.0).max(CONTROLS_WIDTH) + crate::ui::kit::Space::S12.px()
 }

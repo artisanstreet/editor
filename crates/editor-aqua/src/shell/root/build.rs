@@ -578,7 +578,7 @@ impl RootViews {
                 panel,
             )
             .bare()
-            .soft_backdrop()
+            .soft_backdrop(layout::caption_controls(&shell.preferences.theme()))
             .max_width(width)
             .on_dismiss(move |_| dismissed.set(true));
             match crate::ui::dialog::DialogHost::open(ui, owner, dialog) {
