@@ -36,6 +36,15 @@ pub struct ForgeClient {
     initial_state: Arc<std::sync::Mutex<InitialState>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgePath {
+    SameMachine,
+    Lan,
+    Overlay,
+    Public,
+    Relay,
+}
+
 #[derive(Clone)]
 enum Transport {
     Direct(String),
@@ -128,6 +137,23 @@ impl ForgeClient {
             transport: Transport::Direct(format!("https://{address}")),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
         })
+    }
+
+    #[must_use]
+    pub(crate) fn path(&self) -> ForgePath {
+        use artisan_account::endpoint::EndpointKind;
+        use artisan_account::relay_client::Carrier;
+        match &self.transport {
+            Transport::Direct(_) => ForgePath::SameMachine,
+            Transport::Relay(relay) => match relay.carrier() {
+                Carrier::Relay { .. } => ForgePath::Relay,
+                Carrier::Direct { endpoint } => match endpoint.kind {
+                    EndpointKind::Lan => ForgePath::Lan,
+                    EndpointKind::Overlay => ForgePath::Overlay,
+                    EndpointKind::Public => ForgePath::Public,
+                },
+            },
+        }
     }
 
     #[must_use]

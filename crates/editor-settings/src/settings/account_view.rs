@@ -4,7 +4,7 @@ use super::{
     view::ViewAction,
 };
 use aqua_ui::element::{Container, Element};
-use editor_core::{AccountLink, AccountMachine, AccountPhase, Core, LocalForge};
+use editor_core::{AccountLink, AccountMachine, AccountPhase, Core, ForgePath, LocalForge};
 use editor_ui::{
     carved::{
         Carve, RADIUS_MD, Type,
@@ -247,14 +247,14 @@ fn machine_row(
     let id = machine.id;
     let live = core.machine_live(&id);
     let connecting = core.machine_connecting(&id);
-    let connection = if live && core.machine_uses_relay(&id) {
-        "Connected via ADR"
-    } else if live {
-        "Connected directly"
-    } else if connecting {
-        "Connecting…"
-    } else {
-        "Disconnected"
+    let connection = match (core.machine_path(&id), connecting) {
+        (Some(ForgePath::SameMachine), _) => "Connected directly",
+        (Some(ForgePath::Lan), _) => "Connected directly on your network",
+        (Some(ForgePath::Overlay), _) => "Connected directly over a private network",
+        (Some(ForgePath::Public), _) => "Connected directly over the internet",
+        (Some(ForgePath::Relay), _) => "Connected via ADR",
+        (None, true) => "Connecting…",
+        (None, false) => "Disconnected",
     };
     let reconnect = (!live).then(|| {
         let send = Rc::clone(emit);

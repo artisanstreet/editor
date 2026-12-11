@@ -522,6 +522,13 @@ impl Core {
             })
     }
 
+    pub fn machine_path(&self, machine_id: &str) -> Option<super::ForgePath> {
+        self.hosts
+            .get(&HostId(machine_id.to_owned()))
+            .filter(|host| host.is_live())
+            .map(|host| host.client.path())
+    }
+
     pub fn machine_uses_relay(&self, machine_id: &str) -> bool {
         self.relay_configs
             .contains_key(&HostId(machine_id.to_owned()))

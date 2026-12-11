@@ -28,7 +28,7 @@ pub use account::{
     AUTH_ORIGIN, Account, AccountEvent, AccountLink, AccountMachine, AccountPhase, LocalForge,
 };
 pub use ae::{Ae, AeError, RunAe};
-pub use client::ForgeClient;
+pub use client::{ForgeClient, ForgePath};
 pub use clock::{Clock, TimeSource};
 pub use completion::{CompletionKey, CompletionScope, CompletionSlot};
 pub use connection::ConnectionStatus;

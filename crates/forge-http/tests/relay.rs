@@ -475,7 +475,13 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
     let client = tokio::time::timeout(
         WAIT,
         artisan_account::relay_client::RelayClient::connect(
-            artisan_account::relay_client::Carrier::Direct { address },
+            artisan_account::relay_client::Carrier::Direct {
+                endpoint: artisan_account::endpoint::Endpoint {
+                    kind: artisan_account::endpoint::EndpointKind::Lan,
+                    address: address.ip(),
+                    port: address.port(),
+                },
+            },
             ACCOUNT,
             MACHINE,
             "rtk_unused_on_direct",
@@ -560,7 +566,9 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
     .expect("the live direct address answers");
     assert_eq!(
         carrier,
-        artisan_account::relay_client::Carrier::Direct { address: live }
+        artisan_account::relay_client::Carrier::Direct {
+            endpoint: endpoint(artisan_account::endpoint::EndpointKind::Overlay, live)
+        }
     );
     client
         .raw_bytes("GET", "/engines", None, 1 << 20)
