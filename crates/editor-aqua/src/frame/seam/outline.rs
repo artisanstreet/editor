@@ -99,6 +99,7 @@ pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Re
 }
 
 pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
+    const STEPS: u16 = 20;
     if tab.h <= 0.0 || tab.w <= 0.0 {
         return vec![bounds];
     }
@@ -119,10 +120,18 @@ pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
     };
     push(bounds.x, start, radius);
     let mut x = start;
-    while x < end {
-        let next = (x + 1.0).min(end);
+    for step in 1..=STEPS {
+        let next = if step == STEPS {
+            end
+        } else {
+            (end - start).mul_add(f32::from(step) / f32::from(STEPS), start)
+        };
         let t = (x.midpoint(next) - shoulder + radius) / (2.0 * radius);
-        push(x, next, radius * (1.0 - t * t * (3.0 - 2.0 * t)));
+        push(
+            x,
+            next,
+            radius * (t * t).mul_add(2.0f32.mul_add(t, -3.0), 1.0),
+        );
         x = next;
     }
     push(end, bounds.right(), 0.0);
