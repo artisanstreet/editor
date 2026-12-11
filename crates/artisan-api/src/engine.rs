@@ -44,6 +44,11 @@ impl EngineId {
             Self::Antigravity => "Antigravity",
         }
     }
+
+    #[must_use]
+    pub const fn pools_accounts(self) -> bool {
+        matches!(self, Self::Claude | Self::Codex)
+    }
 }
 
 impl fmt::Display for EngineId {
@@ -242,6 +247,38 @@ pub struct EngineStatus {
     pub partial_models: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial_commands: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<AccountStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AccountId(String);
+
+impl AccountId {
+    #[must_use]
+    pub const fn new(id: String) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for AccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountStatus {
+    pub id: AccountId,
+    pub sign_in: SignInState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageLimits>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

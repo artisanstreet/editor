@@ -1,0 +1,287 @@
+use super::{Engines, lock};
+use crate::pool::{self, CreateAccountError, RetireAccountError};
+use artisan_api::{AccountId, AccountStatus, EngineId, SignInState};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio_util::task::AbortOnDropHandle;
+
+#[derive(Debug)]
+pub(super) struct Pooled {
+    pub(super) id: AccountId,
+    pub(super) home: PathBuf,
+    pub(super) sign_in: Arc<crate::SignIn>,
+    pub(super) usage: crate::UsageCache,
+    follower: Mutex<Option<AbortOnDropHandle<()>>>,
+}
+
+impl Pooled {
+    fn new(engine: EngineId, id: AccountId, home: PathBuf) -> Arc<Self> {
+        let sign_in = crate::SignIn::new(engine, home.clone());
+        Arc::new(Self {
+            id,
+            home,
+            sign_in,
+            usage: crate::UsageCache::new(super::accounts::USAGE_TTL),
+            follower: Mutex::new(None),
+        })
+    }
+}
+
+impl Drop for Pooled {
+    fn drop(&mut self) {
+        self.sign_in.stop_owner();
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AddAccountError {
+    #[error("{} doesn't pool accounts", engine.display_name())]
+    Unpooled { engine: EngineId },
+    #[error(transparent)]
+    NotInstalled(super::NotInstalled),
+    #[error(transparent)]
+    Create(CreateAccountError),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{} has no account {account}", engine.display_name())]
+pub struct UnknownAccount {
+    pub engine: EngineId,
+    pub account: AccountId,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PooledLoginCodeError {
+    #[error(transparent)]
+    Unknown(UnknownAccount),
+    #[error("submit the sign-in code for {} account {account}", engine.display_name())]
+    Submit {
+        engine: EngineId,
+        account: AccountId,
+        #[source]
+        source: crate::account::SubmitCodeError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RemoveAccountError {
+    #[error(transparent)]
+    Unknown(UnknownAccount),
+    #[error(transparent)]
+    Retire(RetireAccountError),
+}
+
+pub(super) fn load(layout: &crate::install::Layout, engine: EngineId) -> Vec<Arc<Pooled>> {
+    if !pool::pools(engine) {
+        return Vec::new();
+    }
+    let folder = layout.pooled_accounts(engine);
+    let ids = pool::list(&folder).unwrap_or_else(|error| {
+        tracing::warn!(%engine, error = %diagnostics::chain(&error), "couldn't list pooled accounts");
+        Vec::new()
+    });
+    ids.into_iter()
+        .map(|id| {
+            let home = folder.join(id.as_str());
+            if let Err(error) = pool::sync_overlay(engine, &layout.home(engine), &home) {
+                tracing::warn!(%engine, account = %id, error = %diagnostics::chain(&error), "couldn't link a pooled account to the shared configuration");
+            }
+            Pooled::new(engine, id, home)
+        })
+        .collect()
+}
+
+impl Engines {
+    pub(super) fn pooled_accounts(&self, engine: EngineId) -> Vec<Arc<Pooled>> {
+        lock(&self.slot(engine).pooled).clone()
+    }
+
+    fn pooled_account(
+        &self,
+        engine: EngineId,
+        account: &AccountId,
+    ) -> Result<Arc<Pooled>, UnknownAccount> {
+        self.pooled_accounts(engine)
+            .into_iter()
+            .find(|pooled| pooled.id == *account)
+            .ok_or_else(|| UnknownAccount {
+                engine,
+                account: account.clone(),
+            })
+    }
+
+    pub(super) fn pooled_statuses(&self, engine: EngineId) -> Vec<AccountStatus> {
+        self.pooled_accounts(engine)
+            .iter()
+            .map(|pooled| AccountStatus {
+                id: pooled.id.clone(),
+                sign_in: super::with_plan(pooled.sign_in.state(), pooled.usage.plan(engine)),
+                usage: pooled.usage.cached(engine),
+            })
+            .collect()
+    }
+
+    pub fn add_account(&self, engine: EngineId) -> Result<AccountId, AddAccountError> {
+        if !pool::pools(engine) {
+            return Err(AddAccountError::Unpooled { engine });
+        }
+        let lease =
+            self.lease(engine)
+                .ok_or(AddAccountError::NotInstalled(super::NotInstalled {
+                    engine,
+                }))?;
+        let (id, home) = pool::create(
+            engine,
+            &self.inner.layout.pooled_accounts(engine),
+            &self.home(engine),
+        )
+        .map_err(AddAccountError::Create)?;
+        let pooled = Pooled::new(engine, id.clone(), home);
+        lock(&self.slot(engine).pooled).push(Arc::clone(&pooled));
+        self.follow_pooled(engine, &pooled);
+        pooled.sign_in.login_leased(lease);
+        self.publish(engine);
+        Ok(id)
+    }
+
+    pub async fn pooled_login_code(
+        &self,
+        engine: EngineId,
+        account: &AccountId,
+        code: &str,
+    ) -> Result<(), PooledLoginCodeError> {
+        let pooled = self
+            .pooled_account(engine, account)
+            .map_err(PooledLoginCodeError::Unknown)?;
+        pooled
+            .sign_in
+            .submit_code(code)
+            .await
+            .map_err(|source| PooledLoginCodeError::Submit {
+                engine,
+                account: account.clone(),
+                source,
+            })
+    }
+
+    pub fn cancel_pooled_login(
+        &self,
+        engine: EngineId,
+        account: &AccountId,
+    ) -> Result<(), UnknownAccount> {
+        let pooled = self.pooled_account(engine, account)?;
+        self.follow_pooled(engine, &pooled);
+        pooled.sign_in.cancel_login();
+        Ok(())
+    }
+
+    pub fn remove_account(
+        &self,
+        engine: EngineId,
+        account: &AccountId,
+    ) -> Result<(), RemoveAccountError> {
+        let pooled = self
+            .pooled_account(engine, account)
+            .map_err(RemoveAccountError::Unknown)?;
+        pooled.sign_in.cancel_login();
+        pool::retire(engine, account, &pooled.home).map_err(RemoveAccountError::Retire)?;
+        lock(&self.slot(engine).pooled).retain(|kept| kept.id != *account);
+        self.publish(engine);
+        Ok(())
+    }
+
+    pub(super) async fn refresh_pooled(&self, engine: EngineId) {
+        for pooled in self.pooled_accounts(engine) {
+            let Some(lease) = self.lease(engine) else {
+                return;
+            };
+            if let Err(error) = pool::sync_overlay(engine, &self.home(engine), &pooled.home) {
+                tracing::warn!(%engine, account = %pooled.id, error = %diagnostics::chain(&error), "couldn't link a pooled account to the shared configuration");
+            }
+            let before = pooled.sign_in.state();
+            pooled.sign_in.check(lease.path()).await;
+            if pooled.sign_in.state() != before {
+                self.publish(engine);
+            }
+            self.refresh_pooled_usage(engine, &pooled, true).await;
+        }
+    }
+
+    pub(super) async fn refresh_pooled_usage(
+        &self,
+        engine: EngineId,
+        pooled: &Pooled,
+        force: bool,
+    ) {
+        let Some(lease) = self.lease(engine) else {
+            pooled.usage.unreadable(engine);
+            return;
+        };
+        let before = (pooled.usage.cached(engine), pooled.usage.plan(engine));
+        pooled
+            .usage
+            .read(engine, lease.path(), &pooled.home, force)
+            .await;
+        if (pooled.usage.cached(engine), pooled.usage.plan(engine)) != before {
+            self.publish(engine);
+        }
+    }
+
+    pub(super) fn pooled_usage_due_at(&self) -> Option<tokio::time::Instant> {
+        EngineId::ALL
+            .into_iter()
+            .filter(|engine| self.binary(*engine).is_some())
+            .flat_map(|engine| {
+                self.pooled_accounts(engine)
+                    .into_iter()
+                    .map(move |pooled| pooled.usage.due_at(engine))
+            })
+            .min()
+    }
+
+    pub(super) async fn refresh_due_pooled_usage(&self, now: tokio::time::Instant) {
+        for engine in EngineId::ALL {
+            if self.binary(engine).is_none() {
+                continue;
+            }
+            for pooled in self.pooled_accounts(engine) {
+                if pooled.usage.due_at(engine) <= now {
+                    self.refresh_pooled_usage(engine, &pooled, false).await;
+                }
+            }
+        }
+    }
+
+    fn follow_pooled(&self, engine: EngineId, pooled: &Arc<Pooled>) {
+        let mut owner = lock(&pooled.follower);
+        if owner.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let mut changes = pooled.sign_in.subscribe();
+        let weak_engines = Arc::downgrade(&self.inner);
+        let weak_pooled = Arc::downgrade(pooled);
+        *owner = Some(AbortOnDropHandle::new(tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                let state = changes.borrow_and_update().clone();
+                let (Some(inner), Some(pooled)) = (weak_engines.upgrade(), weak_pooled.upgrade())
+                else {
+                    break;
+                };
+                let engines = Self { inner };
+                let settled = matches!(
+                    state,
+                    SignInState::SignedIn { .. }
+                        | SignInState::SignedOut
+                        | SignInState::Failed { .. }
+                );
+                if settled {
+                    pooled.usage.invalidate(engine);
+                }
+                engines.publish(engine);
+                if matches!(state, SignInState::SignedIn { .. }) {
+                    engines.refresh_pooled_usage(engine, &pooled, true).await;
+                }
+            }
+        })));
+    }
+}

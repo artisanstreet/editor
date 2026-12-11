@@ -117,6 +117,7 @@ fn engine_deltas_update_in_place_and_models_and_commands_load_on_demand() {
         versions: std::sync::Arc::from([]),
         partial_models: true,
         partial_commands: true,
+        accounts: Vec::new(),
     });
     let mut forge = StubbedHost::start(state, axum::Router::new());
 

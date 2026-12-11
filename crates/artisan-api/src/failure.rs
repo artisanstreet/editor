@@ -374,6 +374,15 @@ pub enum EngineFailure {
     ApiKeyUnsupported { engine: EngineId },
     #[error("Enter an API key for {engine}.")]
     ApiKeyInvalid { engine: EngineId },
+    #[error("{engine} can't pool several accounts.")]
+    AccountsUnpooled { engine: EngineId },
+    #[error("That {engine} account no longer exists.")]
+    UnknownAccount {
+        engine: EngineId,
+        account: crate::AccountId,
+    },
+    #[error("Couldn't set up the new {engine} account: {detail}")]
+    AccountSetup { engine: EngineId, detail: String },
 }
 
 impl Failure {
@@ -562,7 +571,10 @@ impl EngineFailure {
             | Self::NoSignIn { .. }
             | Self::SignInClosed { .. }
             | Self::ApiKeyUnsupported { .. }
-            | Self::ApiKeyInvalid { .. } => ErrorCode::BadRequest,
+            | Self::ApiKeyInvalid { .. }
+            | Self::AccountsUnpooled { .. } => ErrorCode::BadRequest,
+            Self::UnknownAccount { .. } => ErrorCode::NotFound,
+            Self::AccountSetup { .. } => ErrorCode::Internal,
         }
     }
 }
