@@ -8,9 +8,10 @@ fn return_to(page: &str) -> String {
     .expect("sign-in destination parses");
     assert_eq!(
         destination.origin().ascii_serialization(),
-        "https://artisan.st"
+        "https://artisan.st",
+        "sign-in opens on the site's origin"
     );
-    assert_eq!(destination.path(), "/auth");
+    assert_eq!(destination.path(), "/auth", "sign-in opens the auth page");
     destination
         .query_pairs()
         .find_map(|(key, value)| (key == "return_to").then(|| value.into_owned()))
