@@ -71,12 +71,20 @@ fn editor_reply<T: DeserializeOwned>(call: &'static str, reply: Value) -> Result
 }
 
 #[derive(Deserialize)]
-struct EditorHost {
-    id: String,
-    name: String,
+pub(crate) struct EditorHost {
+    pub(crate) id: String,
+    pub(crate) name: String,
     address: String,
     connected: bool,
-    is_caller: bool,
+    pub(crate) is_caller: bool,
+}
+
+pub(crate) async fn editor_hosts(hub: &Hub) -> Result<Vec<EditorHost>> {
+    let hosts = hub
+        .call_editor(EditorCall::HostsList)
+        .await
+        .map_err(forge("list the hosts in the Editor"))?;
+    editor_reply("list_hosts", hosts)
 }
 
 #[derive(Deserialize)]
@@ -1501,11 +1509,7 @@ pub(crate) async fn call(
             ))
         }
         "list_hosts" => {
-            let hosts = hub
-                .call_editor(EditorCall::HostsList)
-                .await
-                .map_err(forge("list the hosts in the Editor"))?;
-            let hosts: Vec<EditorHost> = editor_reply("list_hosts", hosts)?;
+            let hosts = editor_hosts(hub).await?;
             let lines: Vec<String> = hosts
                 .into_iter()
                 .map(|host| {

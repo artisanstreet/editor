@@ -1,5 +1,5 @@
 use crate::machines::{Machines, Target};
-use crate::tools::{CallToolError, args};
+use crate::tools::{CallToolError, args, editor_hosts};
 use artisan_account::ReachableMachine;
 use artisan_api::{
     CreateThread, Item, ItemId, PeerMessage, PeerRead, Project, ProjectId, Sender, SenderMachine,
@@ -54,7 +54,7 @@ pub(crate) async fn call(
             let host = take_string(arguments, "host").ok_or_else(|| {
                 Refused("Name the machine with `host`; list_hosts shows them.".to_owned())
             })?;
-            match resolve(machines, &host).await? {
+            match resolve(hub, machines, &host).await? {
                 Target::Here => Ok(None),
                 Target::There(machine) => {
                     create_there(hub, machines, caller, &machine, arguments.take())
@@ -71,7 +71,7 @@ pub(crate) async fn call(
             else {
                 return Ok(None);
             };
-            match resolve(machines, &machine).await? {
+            match resolve(hub, machines, &machine).await? {
                 Target::Here => {
                     arguments["thread"] = Value::String(thread.to_string());
                     Ok(None)
@@ -101,15 +101,35 @@ fn take_string(arguments: &mut Value, field: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-async fn resolve(machines: &Machines, host: &str) -> Result<Target> {
+async fn resolve(hub: &Hub, machines: &Machines, host: &str) -> Result<Target> {
     match machines {
-        Machines::Unenrolled => Ok(Target::Here),
+        Machines::Unenrolled => paired_host(hub, host).await,
         Machines::Enrolled(_) => machines.resolve(host).await?.ok_or_else(|| {
             Refused(format!(
                 "No machine on this account is called {host}; list_hosts shows them."
             ))
             .into()
         }),
+    }
+}
+
+async fn paired_host(hub: &Hub, host: &str) -> Result<Target> {
+    let wanted = host.trim();
+    let named = editor_hosts(hub)
+        .await?
+        .into_iter()
+        .find(|paired| paired.id == wanted || paired.name.eq_ignore_ascii_case(wanted));
+    match named {
+        Some(paired) if paired.is_caller => Ok(Target::Here),
+        Some(paired) => Err(Refused(format!(
+            "{} is paired with the Editor, but this machine isn't on an Artisan account, so its agents can't reach other machines. Run `ae pair` here and on {} to put both on the account.",
+            paired.name, paired.name
+        ))
+        .into()),
+        None => Err(Refused(format!(
+            "No host is called {wanted}; list_hosts shows them."
+        ))
+        .into()),
     }
 }
 
