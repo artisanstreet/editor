@@ -271,7 +271,7 @@ fn rate_limit_tier(credentials: &serde_json::Value) -> Option<String> {
     all(not(target_os = "macos"), not(test)),
     expect(dead_code, reason = "only macOS keeps Claude's login in the Keychain")
 )]
-pub(crate) fn keychain_service(config_dir: &str) -> String {
+fn keychain_service(config_dir: &str) -> String {
     use sha2::Digest as _;
     let digest = sha2::Sha256::digest(config_dir.as_bytes());
     format!("Claude Code-credentials-{}", hex::encode(&digest[..4]))
