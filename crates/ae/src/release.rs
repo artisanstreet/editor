@@ -12,6 +12,7 @@ pub(crate) const DEFAULT_FEED: &str =
 pub(crate) const NIGHTLY_FEED: &str =
     "https://github.com/artisanstreet/editor/releases/download/nightly/release.json";
 const MANIFEST: &str = "release.json";
+pub(crate) const MAC_APP: &str = "Artisan Editor.app";
 const RELEASES: &str = "https://github.com/artisanstreet/editor/releases/";
 
 const PUBLIC_KEY_HEX: &str = match option_env!("ARTISAN_RELEASE_PUBLIC_KEY_HEX") {
@@ -47,6 +48,25 @@ pub(crate) fn carrier(os: &str) -> App {
     } else {
         App::Ae
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Packaging {
+    Program,
+    MacApp,
+}
+
+pub(crate) fn packaging(app: App, os: &str) -> Packaging {
+    match (app, os) {
+        (App::Editor, "macos") => Packaging::MacApp,
+        _ => Packaging::Program,
+    }
+}
+
+pub(crate) fn mac_app_program() -> PathBuf {
+    Path::new(MAC_APP)
+        .join("Contents/MacOS")
+        .join(App::Editor.binary_name_on("macos"))
 }
 
 #[derive(Clone, Debug)]
@@ -480,6 +500,48 @@ pub(crate) enum FetchCarrierError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub(crate) enum FetchEditorError {
+    #[error("release {version} has no Editor for {os} {arch}")]
+    NoEditor {
+        version: String,
+        os: String,
+        arch: &'static str,
+    },
+    #[error(transparent)]
+    Fetch(#[from] FetchCarrierError),
+    #[error(transparent)]
+    Unpack(#[from] UnpackAppError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum UnpackAppError {
+    #[error("open {}", archive.display())]
+    Open {
+        archive: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("read {}", archive.display())]
+    Read {
+        archive: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{} holds no {}", archive.display(), program.display())]
+    NoProgram { archive: PathBuf, program: PathBuf },
+    #[error("unpack {} from {} to {}", program.display(), archive.display(), to.display())]
+    Write {
+        archive: PathBuf,
+        program: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Runnable(#[from] MakeRunnableError),
+}
+
+#[derive(Debug, thiserror::Error)]
 #[error("make {} runnable", path.display())]
 pub(crate) struct MakeRunnableError {
     path: PathBuf,
@@ -655,11 +717,18 @@ impl Feed {
     }
 
     pub(crate) fn carries(&self, os: &str) -> bool {
-        self.artifact(os).is_some()
+        self.ships(carrier(os), os)
     }
 
-    fn artifact(&self, os: &str) -> Option<&Artifact> {
-        let app = carrier(os);
+    pub(crate) fn ships(&self, app: App, os: &str) -> bool {
+        self.artifact(app, os).is_some()
+    }
+
+    pub(crate) fn ships_editor_apart(&self, os: &str) -> bool {
+        carrier(os) != App::Editor && self.ships(App::Editor, os)
+    }
+
+    fn artifact(&self, app: App, os: &str) -> Option<&Artifact> {
         self.manifest.artifacts.iter().find(|artifact| {
             artifact.app == app.id() && artifact.os == os && artifact.arch == std::env::consts::ARCH
         })
@@ -670,19 +739,47 @@ impl Feed {
         os: &str,
         folder: &Path,
     ) -> Result<PathBuf, FetchCarrierError> {
-        let artifact = self
-            .artifact(os)
-            .ok_or_else(|| FetchCarrierError::NoInstaller {
-                version: self.manifest.version.clone(),
-                os: os.to_owned(),
-                arch: std::env::consts::ARCH,
-            })?;
+        let artifact =
+            self.artifact(carrier(os), os)
+                .ok_or_else(|| FetchCarrierError::NoInstaller {
+                    version: self.manifest.version.clone(),
+                    os: os.to_owned(),
+                    arch: std::env::consts::ARCH,
+                })?;
+        self.fetch(artifact, "Artisan", folder).await
+    }
+
+    pub(crate) async fn fetch_editor(
+        &self,
+        os: &str,
+        folder: &Path,
+    ) -> Result<PathBuf, FetchEditorError> {
+        let artifact =
+            self.artifact(App::Editor, os)
+                .ok_or_else(|| FetchEditorError::NoEditor {
+                    version: self.manifest.version.clone(),
+                    os: os.to_owned(),
+                    arch: std::env::consts::ARCH,
+                })?;
+        let fetched = self.fetch(artifact, "the Editor", folder).await?;
+        Ok(match packaging(App::Editor, os) {
+            Packaging::Program => fetched,
+            Packaging::MacApp => unpack_mac_app(&fetched, folder)?,
+        })
+    }
+
+    async fn fetch(
+        &self,
+        artifact: &Artifact,
+        what: &str,
+        folder: &Path,
+    ) -> Result<PathBuf, FetchCarrierError> {
         if !usable_name(&artifact.file) {
             return Err(FetchCarrierError::UnusableName {
                 file: artifact.file.clone(),
             });
         }
-        let label = format!("Downloading Artisan {}", self.manifest.version);
+        let label = format!("Downloading {what} {}", self.manifest.version);
         std::fs::create_dir_all(folder).map_err(|source| FetchCarrierError::CreateDir {
             path: folder.to_owned(),
             source,
@@ -724,7 +821,7 @@ impl Feed {
                 source: error.error,
             })?;
         make_runnable(&path)?;
-        progress.done(format!("Downloaded Artisan {}", self.manifest.version));
+        progress.done(format!("Downloaded {what} {}", self.manifest.version));
         Ok(path)
     }
 
@@ -746,6 +843,39 @@ impl Feed {
             }
         }
     }
+}
+
+pub(crate) fn unpack_mac_app(archive: &Path, folder: &Path) -> Result<PathBuf, UnpackAppError> {
+    let program = mac_app_program();
+    let read = |source| UnpackAppError::Read {
+        archive: archive.to_owned(),
+        source,
+    };
+    let file = std::fs::File::open(archive).map_err(|source| UnpackAppError::Open {
+        archive: archive.to_owned(),
+        source,
+    })?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    for entry in tar.entries().map_err(read)? {
+        let mut entry = entry.map_err(read)?;
+        if entry.header().entry_type().is_file() && entry.path().map_err(read)? == program {
+            let to = folder.join(App::Editor.binary_name_on("macos"));
+            let write = |source| UnpackAppError::Write {
+                archive: archive.to_owned(),
+                program: program.clone(),
+                to: to.clone(),
+                source,
+            };
+            let mut out = std::fs::File::create(&to).map_err(write)?;
+            std::io::copy(&mut entry, &mut out).map_err(write)?;
+            make_runnable(&to)?;
+            return Ok(to);
+        }
+    }
+    Err(UnpackAppError::NoProgram {
+        archive: archive.to_owned(),
+        program,
+    })
 }
 
 fn copy_artifact(
@@ -836,7 +966,7 @@ impl Release {
         match self {
             Self::Local { dir } => dir.join(os).join(app.binary_name_on(os)).is_file(),
             Self::Feed(feed) => match app {
-                App::Editor => os == "windows" && feed.carries("windows"),
+                App::Editor => feed.ships(App::Editor, os),
                 App::Ae | App::Forge => {
                     (here && feed.carries(os)) || (into_wsl && feed.carries("windows"))
                 }
