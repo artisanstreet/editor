@@ -50,6 +50,8 @@ pub enum Command {
         observed_seq: artisan_api::Seq,
     },
     New,
+    Marketplace,
+    Usage,
 }
 
 #[derive(Debug)]

@@ -15,7 +15,7 @@ fn flipping_the_sidebar_commits_or_returns_to_the_current_face() {
     assert_eq!(partial.advance(rest, false).face(rest), Face::Working);
     assert_eq!(
         partial.advance(rest, false).placeholder(rest, Some(107)),
-        "Search threads"
+        "Search"
     );
     let settled = working.drag(0.6).settle(1.0, now).advance(rest, false);
     assert_eq!(settled.face(rest), Face::Settled);

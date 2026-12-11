@@ -516,7 +516,7 @@ pub(crate) fn field_key(
 ) -> Element {
     let surface: Arc<str> = continue_surface().into();
     let edge = size.edge();
-    let surface_width = edge * 53.0 / 45.0;
+    let surface_width = edge + key_lip(size);
     let surface_height = edge * 49.0 / 45.0;
     let face = Canvas::new()
         .style(
