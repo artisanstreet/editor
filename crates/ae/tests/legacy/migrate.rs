@@ -297,6 +297,8 @@ fn sleep_as(executable: &Path) -> Child {
         .unwrap();
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     test_support::executable::install(&sleep, executable);
+    #[cfg(target_os = "macos")]
+    sign_ad_hoc(executable);
     Command::new(executable)
         .arg0("sleep")
         .arg("600")
@@ -500,4 +502,15 @@ fn copying_across_volumes_keeps_links_as_links() {
         );
     }
     assert_eq!(read(&to.join("engines/linked-skill/SKILL.md")), "skill");
+}
+
+#[cfg(target_os = "macos")]
+fn sign_ad_hoc(copy: &Path) {
+    let signed = Command::new("codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(copy)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(signed.success(), "codesign --sign - {}", copy.display());
 }
