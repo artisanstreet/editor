@@ -5,7 +5,8 @@ use super::{
 };
 use aqua_ui::element::Element;
 use artisan_api::{
-    AccountId, EngineCommand, EngineId, EngineStatus, InstallState, PlanReading, SignInState,
+    AccountId, EngineCommand, EngineId, EngineStatus, InstallState, PlanReading, Pooling, Seat,
+    SignInState,
 };
 use editor_core::{HostData, Problem, SettingsPage, SettingsSection};
 use editor_ui::{
@@ -256,10 +257,40 @@ fn account_copy(status: &EngineStatus) -> String {
         SignInState::Failed { .. } => "Couldn't read the account status.".into(),
     }
 }
+fn pool_switch(
+    theme: &ArtisanTheme,
+    engine: EngineId,
+    seat: Seat,
+    pooling: Pooling,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let key = match &seat {
+        Seat::Primary => format!("settings-engine-pooling-{engine}"),
+        Seat::Pooled { account } => format!("settings-engine-pooling-{engine}-{account}"),
+    };
+    let send = Rc::clone(emit);
+    Switch::new(key, *theme, pooling.is_included(), "Use for turns")
+        .on_change(move |included| {
+            send(ViewAction::EngineAction(
+                engine,
+                EngineCommand::SetPooling {
+                    seat: seat.clone(),
+                    pooling: if included {
+                        Pooling::Included
+                    } else {
+                        Pooling::Excluded
+                    },
+                },
+            ));
+        })
+        .build()
+}
+
 fn account_row(
     theme: &ArtisanTheme,
     sign_in: &SignInState,
     gear: Gear,
+    pool: Option<Element>,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let (title, sub) = match sign_in {
@@ -285,17 +316,22 @@ fn account_row(
         .build();
     let send = Rc::clone(emit);
     let key = gear.key();
+    let options = ui::carved(
+        theme,
+        key,
+        Tone::Secondary,
+        Content::Icon(Icon::Gear, format!("{title} options")),
+        false,
+        move || send(ViewAction::Gear(Some(gear.clone()))),
+    );
+    let trailing = match pool {
+        Some(pool) => ui::inline(12.0).child(pool).child(options).build(),
+        None => options,
+    };
     ui::machine_row(
         None,
         ui::titled(theme, heading, sub.as_deref()),
-        Some(ui::carved(
-            theme,
-            key,
-            Tone::Secondary,
-            Content::Icon(Icon::Gear, format!("{title} options")),
-            false,
-            move || send(ViewAction::Gear(Some(gear.clone()))),
-        )),
+        Some(trailing),
         true,
     )
 }
@@ -518,12 +554,14 @@ fn account(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let engine = status.engine;
+    let pooled = engine.pools_accounts() && !status.accounts.is_empty();
     let mut blocks = Vec::new();
     match &status.sign_in {
         SignInState::SignedIn { .. } => blocks.push(account_row(
             theme,
             &status.sign_in,
             Gear::Account(engine),
+            pooled.then(|| pool_switch(theme, engine, Seat::Primary, status.primary_pooling, emit)),
             emit,
         )),
         SignInState::Failed { message } => blocks.push(failure(
@@ -574,6 +612,15 @@ fn account(
             theme,
             &pooled.sign_in,
             Gear::PooledAccount(engine, pooled.id.clone()),
+            Some(pool_switch(
+                theme,
+                engine,
+                Seat::Pooled {
+                    account: pooled.id.clone(),
+                },
+                pooled.pooling,
+                emit,
+            )),
             emit,
         ));
         blocks.extend(logging_in(

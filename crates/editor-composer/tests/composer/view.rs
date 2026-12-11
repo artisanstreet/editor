@@ -591,6 +591,7 @@ fn antigravity_with_two_models() -> artisan_api::EngineStatus {
         partial_models: false,
         partial_commands: false,
         accounts: Vec::new(),
+        primary_pooling: artisan_api::Pooling::Included,
     }
 }
 

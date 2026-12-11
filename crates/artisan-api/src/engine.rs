@@ -249,6 +249,31 @@ pub struct EngineStatus {
     pub partial_commands: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<AccountStatus>,
+    #[serde(default, skip_serializing_if = "pooling_included")]
+    pub primary_pooling: Pooling,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pooling {
+    #[default]
+    Included,
+    Excluded,
+}
+
+impl Pooling {
+    #[must_use]
+    pub const fn is_included(self) -> bool {
+        matches!(self, Self::Included)
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if hands the field over by reference"
+)]
+const fn pooling_included(pooling: &Pooling) -> bool {
+    pooling.is_included()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -296,6 +321,8 @@ pub struct AccountStatus {
     pub sign_in: SignInState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageLimits>,
+    #[serde(default, skip_serializing_if = "pooling_included")]
+    pub pooling: Pooling,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

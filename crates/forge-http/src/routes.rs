@@ -576,6 +576,13 @@ fn pooled_login_code_failure(error: &forge_engines::PooledLoginCodeError) -> art
     }
 }
 
+fn set_pooling_failure(error: &forge_engines::SetPoolingError) -> artisan_api::Failure {
+    match error {
+        forge_engines::SetPoolingError::Unknown(unknown) => unknown_account(unknown),
+        forge_engines::SetPoolingError::Mark(_) => artisan_api::Failure::Internal,
+    }
+}
+
 fn remove_account_failure(error: &forge_engines::RemoveAccountError) -> artisan_api::Failure {
     use forge_engines::RemoveAccountError as Remove;
     match error {
@@ -701,6 +708,7 @@ route_errors! {
     PooledLoginCode(forge_engines::PooledLoginCodeError) => pooled_login_code_failure,
     UnknownAccount(forge_engines::UnknownAccount) => unknown_account,
     RemoveAccount(forge_engines::RemoveAccountError) => remove_account_failure,
+    SetPooling(forge_engines::SetPoolingError) => set_pooling_failure,
     ListVersions(forge_engines::ListVersionsError) => list_versions,
     PairBrowser(forge_browser::PairCodeError) => internal,
     RemoveBrowser(forge_browser::RemoveBrowserError) => remove_browser_failure,
@@ -1640,7 +1648,8 @@ async fn engine_action(
                         | Command::AddAccount { .. }
                         | Command::AccountLoginCode { .. }
                         | Command::CancelAccountLogin { .. }
-                        | Command::RemoveAccount { .. } => {
+                        | Command::RemoveAccount { .. }
+                        | Command::SetPooling { .. } => {
                             unreachable!("only installation commands spawn a worker")
                         }
                     } } => result,
@@ -1686,6 +1695,7 @@ async fn engine_action(
         }
         Command::CancelAccountLogin { account } => engines.cancel_pooled_login(engine, &account)?,
         Command::RemoveAccount { account } => engines.remove_account(engine, &account)?,
+        Command::SetPooling { seat, pooling } => engines.set_pooling(engine, &seat, pooling)?,
         Command::Refresh {} => engines.refresh(engine).await,
         Command::Versions {} => {
             engines.list_versions(engine).await?;

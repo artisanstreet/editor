@@ -8,6 +8,51 @@ pub mod schedule;
 pub(crate) use overlay::{OverlayError, sync as sync_overlay};
 
 const RETIRED_MARKER: &str = "retired";
+const EXCLUDED_MARKER: &str = "excluded";
+const PRIMARY_EXCLUDED_MARKER: &str = "primary.excluded";
+
+pub(crate) fn primary_marker(folder: &Path) -> PathBuf {
+    folder.join(PRIMARY_EXCLUDED_MARKER)
+}
+
+pub(crate) fn pooled_marker(home: &Path) -> PathBuf {
+    home.join(EXCLUDED_MARKER)
+}
+
+pub(crate) fn pooling(marker: &Path) -> artisan_api::Pooling {
+    if marker.exists() {
+        artisan_api::Pooling::Excluded
+    } else {
+        artisan_api::Pooling::Included
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("mark {} as {pooling:?} in the pool", marker.display())]
+pub struct MarkPoolingError {
+    marker: PathBuf,
+    pooling: artisan_api::Pooling,
+    #[source]
+    source: io::Error,
+}
+
+pub(crate) fn mark(marker: &Path, pooling: artisan_api::Pooling) -> Result<(), MarkPoolingError> {
+    let written = match pooling {
+        artisan_api::Pooling::Excluded => marker
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(marker, b"")),
+        artisan_api::Pooling::Included => match std::fs::remove_file(marker) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        },
+    };
+    written.map_err(|source| MarkPoolingError {
+        marker: marker.to_owned(),
+        pooling,
+        source,
+    })
+}
 
 #[must_use]
 pub(crate) const fn pools(engine: EngineId) -> bool {

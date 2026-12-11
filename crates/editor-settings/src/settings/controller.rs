@@ -769,7 +769,8 @@ impl SettingsController {
             | EngineCommand::Versions {}
             | EngineCommand::AddAccount {}
             | EngineCommand::AccountLoginCode { .. }
-            | EngineCommand::RemoveAccount { .. } => self.engines.begin(engine),
+            | EngineCommand::RemoveAccount { .. }
+            | EngineCommand::SetPooling { .. } => self.engines.begin(engine),
         };
         let Some(request) = request else {
             return;
@@ -982,6 +983,7 @@ fn engine_verb(action: &EngineCommand) -> &'static str {
         }
         EngineCommand::Logout {} => "sign out of",
         EngineCommand::RemoveAccount { .. } => "remove an account from",
+        EngineCommand::SetPooling { .. } => "change the account pool of",
         EngineCommand::Refresh {} => "refresh",
     }
 }

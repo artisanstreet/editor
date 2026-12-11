@@ -70,7 +70,14 @@ impl Engines {
                     pooled.usage.cached(engine),
                 )
             });
-        primary.into_iter().chain(pooled).collect()
+        primary
+            .into_iter()
+            .chain(pooled)
+            .filter(|candidate| {
+                self.pooling_marker(engine, &candidate.seat)
+                    .is_ok_and(|marker| crate::pool::pooling(&marker).is_included())
+            })
+            .collect()
     }
 
     pub fn rest(&self, engine: EngineId, seat: Seat, until: Timestamp) {

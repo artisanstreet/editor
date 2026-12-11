@@ -230,3 +230,47 @@ fn an_account_without_a_weighted_plan_is_never_counted_in_the_pool() {
     );
     assert!(pool([(&ultra, Some(&week))]).is_none());
 }
+
+#[test]
+fn an_account_switched_out_of_the_pool_leaves_the_accumulated_bar() {
+    use artisan_api::Plan::{ClaudeMax, ClaudePro, ClaudeUltra};
+    use artisan_api::{AccountId, AccountStatus, EngineId, EngineStatus, InstallState, Pooling};
+    use editor_ui::chrome::limits::{Accounts, account_view};
+    let pooled = |id: &str, sign_in, used| AccountStatus {
+        id: AccountId::new(id.to_owned()),
+        sign_in,
+        usage: Some(weekly(used, 5_000)),
+        pooling: Pooling::Included,
+    };
+    let mut status = EngineStatus {
+        discovery: artisan_api::DiscoveryState::default(),
+        engine: EngineId::Claude,
+        install: InstallState::Absent,
+        sign_in: plan(ClaudeUltra),
+        models: std::sync::Arc::from([]),
+        default_model: None,
+        commands: std::sync::Arc::from([]),
+        usage: Some(weekly(30.0, 7_000)),
+        integrity: None,
+        versions: std::sync::Arc::from([]),
+        partial_models: false,
+        partial_commands: false,
+        accounts: vec![
+            pooled("pro", plan(ClaudePro), 80.0),
+            pooled("max", plan(ClaudeMax), 50.0),
+        ],
+        primary_pooling: Pooling::Included,
+    };
+    let counted = |status: &EngineStatus| match &account_view([status])[0].gauge {
+        Gauge::Meters(meters) => match &meters[0].accounts {
+            Accounts::Pooled(pool) => Some((pool.counted, pool.uncounted, pool.total_credits)),
+            Accounts::One => None,
+        },
+        Gauge::Spend { .. } => panic!("Claude has limits"),
+    };
+    assert_eq!(counted(&status), Some((3, 0, 520)));
+    status.accounts[1].pooling = Pooling::Excluded;
+    assert_eq!(counted(&status), Some((2, 0, 420)));
+    status.primary_pooling = Pooling::Excluded;
+    assert_eq!(counted(&status), None, "one account left is no pool");
+}

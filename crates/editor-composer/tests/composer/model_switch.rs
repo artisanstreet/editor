@@ -33,6 +33,7 @@ fn antigravity() -> EngineStatus {
         partial_models: false,
         partial_commands: false,
         accounts: Vec::new(),
+        primary_pooling: artisan_api::Pooling::Included,
     }
 }
 

@@ -233,6 +233,10 @@ pub enum EngineCommand {
     RemoveAccount {
         account: crate::AccountId,
     },
+    SetPooling {
+        seat: crate::Seat,
+        pooling: crate::Pooling,
+    },
 }
 impl EngineCommand {
     pub const fn as_str(&self) -> &'static str {
@@ -252,6 +256,7 @@ impl EngineCommand {
             Self::AccountLoginCode { .. } => "account-login-code",
             Self::CancelAccountLogin { .. } => "cancel-account-login",
             Self::RemoveAccount { .. } => "remove-account",
+            Self::SetPooling { .. } => "set-pooling",
         }
     }
 }
