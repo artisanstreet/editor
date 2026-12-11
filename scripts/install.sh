@@ -53,10 +53,10 @@ case "$(uname -s)" in
     Darwin) os=macos ;;
     *) fail "unsupported OS $(uname -s); on Windows download Artisan Editor from https://github.com/artisanstreet/editor/releases" ;;
 esac
-case "$(uname -m)" in
-    x86_64 | amd64) arch=x86_64 ;;
-    aarch64 | arm64) arch=aarch64 ;;
-    *) fail "unsupported CPU $(uname -m)" ;;
+case "$os-$(uname -m)" in
+    linux-x86_64 | linux-amd64) arch=x86_64 ;;
+    macos-arm64 | macos-aarch64) arch=aarch64 ;;
+    *) fail "unsupported CPU $(uname -m) on $os; Artisan runs on x86-64 Linux and Apple silicon Macs" ;;
 esac
 
 tmp="$(mktemp -d)"

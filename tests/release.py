@@ -118,8 +118,8 @@ class Release(unittest.TestCase):
                 release.assemble(root, root / "input", root / "unpinned", "1.2.3", "a" * 40, public)
             release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
             manifest = json.loads((root / "dist/release.json").read_text())
-            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-x86_64.exe", "ae-linux-aarch64", "ae-linux-x86_64", "ae-macos-aarch64"])
-            self.assertEqual(len((root / "dist/release.json").read_text().splitlines()), 10)
+            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64"])
+            self.assertEqual(len((root / "dist/release.json").read_text().splitlines()), 9)
             self.assertIn(release.LATEST, (root / "dist/install.sh").read_text())
             with self.assertRaisesRegex(ValueError, "trust anchor"):
                 release.sign(root / "dist", key, "00" * 32)
@@ -136,20 +136,19 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum mismatch"):
                 release.assemble(root, root / "input", root / "broken", "1.2.3", "a" * 40, release.ANCHOR)
 
-    def test_a_release_lists_readable_names_and_takes_the_arm_editor_when_it_built(self):
+    def test_a_release_lists_readable_names(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.fixture(root, version="0.0.0-nightly.20261111220000+aaaaaaaaaaaa")
-            for app, system, arch in release.EXPECTED | release.OPTIONAL:
+            for app, system, arch in release.EXPECTED:
                 release.package(root / "bin", root / "input", app, system, arch)
             release.assemble(root, root / "input", root / "dist", "0.0.0-nightly.20261111220000+aaaaaaaaaaaa", "a" * 40, release.ANCHOR)
             listed = dict(line.rsplit("#", 1) for line in release.assets(root / "dist"))
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-x86_64.exe")], "Artisan Editor for Windows (x86_64)")
-            self.assertEqual(listed[str(root / "dist/Artisan-Editor-aarch64.exe")], "Artisan Editor for Windows (ARM64)")
             self.assertEqual(listed[str(root / "dist/ae-macos-aarch64")], "ae CLI for macOS (Apple Silicon)")
             self.assertEqual(listed[str(root / "dist/ae-linux-x86_64")], "ae CLI for Linux (x86_64)")
             self.assertEqual(listed[str(root / "dist/editor-aqua.cdx.json")], "Software bill of materials for Artisan Editor (CycloneDX)")
-            self.assertEqual(len(listed), 12)
+            self.assertEqual(len(listed), 10)
             for path in listed:
                 self.assertTrue(path.endswith((".sig", ".sshsig")) or Path(path).is_file(), path)
             installer = (root / "dist/install.sh").read_text()
