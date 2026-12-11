@@ -75,6 +75,7 @@ fn weekly(used_percent: f64, resets_at: Option<i64>) -> Limit {
         used_percent,
         resets_at,
         forecast: None,
+        accounts: editor_aqua::frame::limits::Accounts::One,
     }
 }
 

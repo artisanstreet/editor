@@ -38,7 +38,7 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
     use aqua_ui::{element::Container, popup::PopupFocus, style::Style, tree::NodeKind};
     use artisan_api::{EngineId, UsageCadence};
     use editor_aqua::frame::account::{Account, Sheet, menu};
-    use editor_aqua::frame::limits::{EngineLimits, Gauge, Limit};
+    use editor_aqua::frame::limits::{Accounts, EngineLimits, Gauge, Limit};
     use editor_aqua::frame::menu::Menu;
     use editor_aqua::ui::{
         popover::{AnimatedPickerHost, PickerEntrance},
@@ -87,6 +87,7 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
                 used_percent: 40.0,
                 resets_at: None,
                 forecast: None,
+                accounts: Accounts::One,
             }]),
         }],
     };
