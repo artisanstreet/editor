@@ -214,8 +214,7 @@ jobs:
           name: linux
       - name: Tests
         run: $CARGO_COMMAND nextest run --locked --workspace --exclude editor-aqua --no-fail-fast --no-tests=pass -E "($FILTER) and not binary(contract)"
-      - &delegated-cgroup-tests
-        name: Cgroup tests as the main process of a delegated service
+      - name: Cgroup tests as the main process of a delegated service
         if: runner.os == 'Linux' && needs.changes.outputs.cgroup == 'true'
         shell: bash
         run: |
@@ -465,7 +464,7 @@ jobs:
           tool: cargo-nextest@0.9.152
       - name: Use the runner's preinstalled tools
         if: runner.environment == 'self-hosted'
-        run: echo 'C:\ci\bin' >> "$GITHUB_PATH"
+        run: printf '%s\n' 'C:\ci\bin' >> "$GITHUB_PATH"
       - if: matrix.archive == 'workspace' || needs.changes.outputs.aqua == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
