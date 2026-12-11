@@ -8,7 +8,7 @@
 let
   inherit (pkgs) lib;
   inherit (pkgs.stdenv.hostPlatform) isLinux;
-  host = if isLinux then "linux" else "macos";
+  hostSystem = if isLinux then "linux" else "macos";
   manifest = builtins.fromTOML (builtins.readFile ../Cargo.toml);
   inherit (manifest.workspace.package) version;
   rust = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
@@ -197,7 +197,7 @@ let
         // rerunnableBuild
         // {
           inherit src version;
-          pname = "${name}-${if platform == "linux" then host else platform}";
+          pname = "${name}-${if platform == "linux" then hostSystem else platform}";
           preBuild =
             writableTarget
             + lib.optionalString (platform == "windows" && package == "editor-aqua") shaderTools.prepare;
