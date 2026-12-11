@@ -256,3 +256,49 @@ fn paint_fade(bounds: Rect, target: Rect, color: &[f32]) -> Vec<DisplayItem> {
         })
         .collect()
 }
+
+pub(crate) fn contour(
+    motion: Rc<RefCell<motion::Motion>>,
+) -> crate::conversation::view::TranscriptContour {
+    let canvas = || {
+        aqua::ui::Canvas::new().styles([Style::new().absolute_at(
+            Some(0.0),
+            Some(0.0),
+            Some(0.0),
+            Some(0.0),
+        )])
+    };
+    let open = canvas()
+        .on_paint(move |bounds| {
+            let tab = motion.borrow().destination().unwrap_or(Rect::ZERO);
+            let path = VectorPath {
+                commands_local: outline::transcript_path(bounds, tab),
+                origin_window_logical: bounds.origin(),
+                element_transform: Transform2D::IDENTITY,
+                style: PathPaint::Fill {
+                    rule: FillRule::NonZero,
+                },
+                background: BackgroundPaint::Solid(Hsla {
+                    h: 0.0,
+                    s: 0.0,
+                    l: 1.0,
+                    a: 1.0,
+                }),
+            };
+            vec![DisplayItem::PushPathClip {
+                bounds,
+                path: Arc::new(path),
+            }]
+        })
+        .build()
+        .exclude_from_hit_testing();
+    let close = canvas()
+        .on_paint(|_| vec![DisplayItem::PopClip])
+        .build()
+        .exclude_from_hit_testing();
+    crate::conversation::view::TranscriptContour {
+        lift: outline::LIFT,
+        open,
+        close,
+    }
+}

@@ -527,6 +527,7 @@ impl RootViews {
                     .transcript_edges
                     .contoured_top(
                         "conversation-edge-top",
+                        crate::frame::seam::outline::LIFT,
                         crate::frame::seam::fade(
                             Rc::clone(&self.sidebar_views.seam),
                             theme.colors.background.to_reference_paint(),
@@ -595,6 +596,7 @@ impl RootViews {
                     initial_height: Rc::new(move |_, key| {
                         heights.get(key).copied().unwrap_or(24.0)
                     }),
+                    contour: crate::frame::seam::contour(Rc::clone(&self.sidebar_views.seam)),
                     overlays,
                     drawer,
                 },

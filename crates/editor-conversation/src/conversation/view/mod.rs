@@ -289,19 +289,52 @@ pub fn thread_frame(
     viewport_width: f32,
     reveal: f32,
 ) -> Element {
+    frame(
+        transcript,
+        overlays,
+        composer,
+        drawer,
+        viewport_width,
+        reveal,
+        None,
+    )
+}
+
+#[derive(Debug)]
+pub struct TranscriptContour {
+    pub lift: f32,
+    pub open: Element,
+    pub close: Element,
+}
+
+fn frame(
+    transcript: Element,
+    overlays: Vec<Element>,
+    composer: Option<Element>,
+    drawer: Option<Element>,
+    viewport_width: f32,
+    reveal: f32,
+    contour: Option<TranscriptContour>,
+) -> Element {
     let mut body = Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0));
+    let (lift, open, close) = match contour {
+        Some(contour) => (contour.lift, Some(contour.open), Some(contour.close)),
+        None => (0.0, None, None),
+    };
     let transcript = Container::new()
         .style(Style::new().absolute_at(
             Some(EDGE_INSET.px()),
-            Some(EDGE_INSET.px()),
+            Some(EDGE_INSET.px() - lift),
             Some(EDGE_INSET.px()),
             Some(EDGE_INSET.px()),
         ))
         .clip(true)
         .opacity(reveal)
+        .children(open)
         .child(transcript)
+        .children(close)
         .build()
         .with_key(TRANSCRIPT_FRAME);
     body = body.child(transcript);
@@ -352,6 +385,7 @@ pub fn layout_batched_thread_element(
     revision: transcript::RowRevision,
     viewport: Rc<dyn Fn(aqua_ui::collection_runtime::CollectionViewport)>,
     initial_height: transcript::InitialHeight,
+    contour: TranscriptContour,
     mut overlays: Vec<Element>,
     composer: Option<Element>,
     drawer: Option<Element>,
@@ -368,12 +402,13 @@ pub fn layout_batched_thread_element(
         viewport,
         initial_height,
     );
-    thread_frame(
+    frame(
         list,
         overlays,
         composer,
         drawer,
         viewport_width,
         conversation.reveal(conversation.clock().now()),
+        Some(contour),
     )
 }

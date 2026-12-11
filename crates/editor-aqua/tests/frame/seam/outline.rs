@@ -101,9 +101,9 @@ fn moving_lips_only_rasterize_the_top_of_the_sheet() {
 
 #[test]
 fn transcript_fade_tracks_the_tab_when_the_panel_moves_and_the_title_resizes() {
-    use editor_aqua::frame::seam::outline::fade_profile;
+    use editor_aqua::frame::seam::outline::{LIFT, fade_profile, transcript_path};
     for offset in [0.0, 317.25] {
-        let bounds = Rect::from_edges(offset + 2.0, 44.0, offset + 798.0, 68.0);
+        let bounds = Rect::from_edges(offset + 2.0, 44.0 - LIFT, offset + 798.0, 68.0);
         for width in [140.5, 510.0, 805.0] {
             let tab = Rect::from_edges(0.0, 4.0, width, 42.0);
             let bands = fade_profile(bounds, tab);
@@ -111,18 +111,33 @@ fn transcript_fade_tracks_the_tab_when_the_panel_moves_and_the_title_resizes() {
             let last = bands.last().unwrap();
             test_support::assert_near!(first.x, bounds.x);
             test_support::assert_near!(last.right(), bounds.right());
-            assert!(first.h < bounds.h);
+            test_support::assert_near!(first.y, bounds.y);
             for pair in bands.windows(2) {
                 test_support::assert_near!(pair[0].right(), pair[1].x);
-                assert!(pair[0].h <= pair[1].h);
+                assert!(pair[0].y <= pair[1].y);
+                test_support::assert_near!(pair[0].h, pair[1].h);
             }
             if width < bounds.w {
                 let shoulder = offset + width;
                 assert!(first.right() < shoulder && last.x > shoulder);
-                test_support::assert_near!(last.h, bounds.h);
+                test_support::assert_near!(last.y, 44.0);
+                let path = transcript_path(bounds, tab);
+                let clip_top = |x: f32| {
+                    path.windows(2)
+                        .find_map(|points| match points {
+                            [
+                                PathCommand::Move(a) | PathCommand::Line(a),
+                                PathCommand::Line(b),
+                            ] if a.x <= x && x < b.x => Some(a.y + bounds.y),
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                assert!(clip_top(width * 0.5) < 40.0);
+                assert!(clip_top(width + 50.0) > 40.0);
             }
             let closed = Rect::from_edges(tab.x, tab.bottom(), tab.right(), tab.bottom());
-            assert_eq!(fade_profile(bounds, closed), vec![bounds]);
+            test_support::assert_near!(fade_profile(bounds, closed)[0].y, 44.0);
         }
     }
 }

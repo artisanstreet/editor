@@ -228,9 +228,9 @@ impl ScrollEdges {
         )
     }
 
-    pub fn contoured_top(&self, key: impl Into<Key>, contour: Element) -> Element {
+    pub fn contoured_top(&self, key: impl Into<Key>, lift: f32, contour: Element) -> Element {
         Container::new()
-            .height(SCROLL_EDGE_HEIGHT)
+            .height(SCROLL_EDGE_HEIGHT + lift)
             .opacity(self.fade(Edge::Top).shown())
             .clip(true)
             .child(contour)
