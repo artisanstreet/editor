@@ -71,12 +71,20 @@ fn editor_reply<T: DeserializeOwned>(call: &'static str, reply: Value) -> Result
 }
 
 #[derive(Deserialize)]
-struct EditorHost {
-    id: String,
-    name: String,
+pub(crate) struct EditorHost {
+    pub(crate) id: String,
+    pub(crate) name: String,
     address: String,
     connected: bool,
-    is_caller: bool,
+    pub(crate) is_caller: bool,
+}
+
+pub(crate) async fn editor_hosts(hub: &Hub) -> Result<Vec<EditorHost>> {
+    let hosts = hub
+        .call_editor(EditorCall::HostsList)
+        .await
+        .map_err(forge("list the hosts in the Editor"))?;
+    editor_reply("list_hosts", hosts)
 }
 
 #[derive(Deserialize)]
@@ -237,7 +245,7 @@ fn thread_tools() -> Vec<Tool> {
             description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for message_thread and read_thread. For work you need back, use spawn_agent instead.",
             properties: || {
                 json!({
-                    "host": { "type": "string", "description": "The machine to run it on, by name or id from list_hosts." },
+                    "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
                     "title": { "type": "string" },
                     "prompt": { "type": "string", "description": "Its first message; empty starts it idle." },
                     "project": { "type": "string", "description": "Default this thread's project." },
@@ -1501,11 +1509,7 @@ pub(crate) async fn call(
             ))
         }
         "list_hosts" => {
-            let hosts = hub
-                .call_editor(EditorCall::HostsList)
-                .await
-                .map_err(forge("list the hosts in the Editor"))?;
-            let hosts: Vec<EditorHost> = editor_reply("list_hosts", hosts)?;
+            let hosts = editor_hosts(hub).await?;
             let lines: Vec<String> = hosts
                 .into_iter()
                 .map(|host| {
