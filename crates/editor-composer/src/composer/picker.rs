@@ -139,6 +139,7 @@ pub enum Gate {
     Installing,
     InstallFailed,
     SignIn,
+    SignInFailed,
     SigningIn,
     Checking,
     DiscoveringModels,
@@ -146,36 +147,34 @@ pub enum Gate {
     NoModels,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GateAction {
-    Install,
-    SignIn,
-    OpenSettings,
-}
-
 impl Gate {
     #[must_use]
-    pub(crate) const fn reason(self) -> &'static str {
+    pub(crate) fn message(self, engine: EngineId) -> String {
+        let name = engine.display_name();
         match self {
-            Self::NotInstalled => "not installed",
-            Self::Installing => "installing",
-            Self::InstallFailed => "the install failed",
-            Self::SignIn => "signed out",
-            Self::SigningIn => "signing in",
-            Self::Checking => "checking sign-in",
-            Self::DiscoveringModels => "discovering models",
-            Self::DiscoveryRetrying => "model discovery failed, retrying automatically",
-            Self::NoModels => "no models",
+            Self::NotInstalled => format!("{name} isn’t installed."),
+            Self::Installing => format!("Installing {name}…"),
+            Self::InstallFailed => format!("Couldn’t install {name}."),
+            Self::SignIn => format!("Sign in to use {name}."),
+            Self::SignInFailed => format!("Couldn’t sign in to {name}."),
+            Self::SigningIn => format!("Signing in to {name}…"),
+            Self::Checking => format!("Checking sign-in for {name}…"),
+            Self::DiscoveringModels => format!("Loading models for {name}…"),
+            Self::DiscoveryRetrying => format!("Couldn’t load models for {name}. Retrying…"),
+            Self::NoModels => format!("No models are available for {name}."),
         }
     }
 
     #[must_use]
-    pub(crate) const fn action(self) -> Option<GateAction> {
+    pub(crate) const fn offers_settings(self) -> bool {
         match self {
-            Self::NotInstalled | Self::InstallFailed => Some(GateAction::Install),
-            Self::SignIn => Some(GateAction::SignIn),
-            Self::DiscoveryRetrying | Self::NoModels => Some(GateAction::OpenSettings),
-            Self::Installing | Self::SigningIn | Self::Checking | Self::DiscoveringModels => None,
+            Self::NotInstalled
+            | Self::InstallFailed
+            | Self::SignIn
+            | Self::SignInFailed
+            | Self::DiscoveryRetrying
+            | Self::NoModels => true,
+            Self::Installing | Self::SigningIn | Self::Checking | Self::DiscoveringModels => false,
         }
     }
 }
@@ -197,7 +196,8 @@ pub(crate) fn gate(status: &artisan_api::EngineStatus) -> Option<Gate> {
         {
             None
         }
-        SignInState::SignedOut | SignInState::Failed { .. } => Some(Gate::SignIn),
+        SignInState::SignedOut => Some(Gate::SignIn),
+        SignInState::Failed { .. } => Some(Gate::SignInFailed),
         SignInState::LoggingIn { .. } => Some(Gate::SigningIn),
         SignInState::Unknown if status.models.is_empty() => Some(Gate::Checking),
         SignInState::SignedIn { .. } if status.models.is_empty() => match status.discovery {
@@ -508,10 +508,7 @@ impl PickerState {
         rows: &mut Vec<ModelRow>,
     ) {
         let engine = status.engine;
-        let gated = gate(status);
-        if gated.is_some_and(|gate| gate.action().is_some())
-            || (gated.is_some() && status.models.is_empty())
-        {
+        if gate(status).is_some_and(|state| state.offers_settings() || status.models.is_empty()) {
             rows.push(ModelRow::Engine(engine));
             rows.push(ModelRow::Gate(engine));
             return;

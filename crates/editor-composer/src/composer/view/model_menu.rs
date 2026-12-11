@@ -466,20 +466,7 @@ fn model_engine_bar(
 }
 
 pub(super) fn engine_reason(status: &artisan_api::EngineStatus) -> Option<String> {
-    use super::super::picker::Gate;
-    let name = status.engine.display_name();
-    super::super::picker::gate(status).map(|gate| match gate {
-        Gate::NotInstalled => format!("{name} isn't installed on this Forge."),
-        Gate::Installing => format!("Installing {name}…"),
-        Gate::InstallFailed => format!("Installing {name} failed."),
-        Gate::SignIn => format!("Sign in to {name} to use its models."),
-        Gate::SigningIn => format!("Signing in to {name}…"),
-        Gate::Checking => format!("Checking {name}…"),
-        Gate::NoModels => format!("{name} hasn't reported any models."),
-        Gate::DiscoveringModels | Gate::DiscoveryRetrying => {
-            status.discovery.description(artisan_api::now())
-        }
-    })
+    super::super::picker::gate(status).map(|state| state.message(status.engine))
 }
 
 pub(super) fn engine_tab(
@@ -543,7 +530,7 @@ pub(super) fn model_gate_row(
         .child(
             picker_text(
                 theme,
-                format!("{} is not ready: {}.", engine.display_name(), gate.reason()),
+                gate.message(engine),
                 12.5,
                 17.0,
                 false,
@@ -552,20 +539,14 @@ pub(super) fn model_gate_row(
             .wrap(true)
             .build(),
         );
-    if let Some(action) = gate.action() {
-        let name = engine.display_name();
-        let action_label = match action {
-            super::super::picker::GateAction::SignIn => format!("Sign in to {name}"),
-            super::super::picker::GateAction::Install => format!("Install {name}"),
-            super::super::picker::GateAction::OpenSettings => format!("Open {name} settings"),
-        };
+    if gate.offers_settings() {
         let action = Rc::clone(dispatch);
         body = body.child(
             Link::new(
                 format!("composer-engine-gate-{engine}"),
                 *theme,
                 LinkTone::Link,
-                action_label,
+                format!("{} settings", engine.display_name()),
             )
             .on_activate(move || action(ComposerAction::OpenEngineSettings(engine)))
             .build(),

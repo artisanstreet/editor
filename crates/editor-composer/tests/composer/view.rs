@@ -268,12 +268,7 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
     let mut mounted = Mounted::new(|dispatch| {
         model_gate_row(&theme, empty.engine, gate(&empty).unwrap(), &dispatch)
     });
-    assert!(
-        mounted
-            .said()
-            .iter()
-            .any(|text| text == "Open Codex settings")
-    );
+    assert!(mounted.said().iter().any(|text| text == "Codex settings"));
     assert_eq!(
         mounted.press("composer-engine-gate-codex"),
         [ComposerAction::OpenEngineSettings(
@@ -284,21 +279,28 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
         r#"{"state":"signed_out"}"#,
         r#"{"state":"fresh","observed_at":0}"#,
     );
-    let mounted = Mounted::new(|dispatch| {
-        model_gate_row(
-            &theme,
-            signed_out.engine,
-            gate(&signed_out).unwrap(),
-            &dispatch,
-        )
-    });
-    let said = mounted.said();
-    assert!(said.iter().any(|text| text == "Sign in to Codex"));
-    assert!(!said.iter().any(|text| text.contains("no models")));
+    let failed = engine(
+        r#"{"state":"failed","message":"private provider details"}"#,
+        r#"{"state":"fresh","observed_at":0}"#,
+    );
+    let prompt = super::model_menu::engine_reason(&signed_out).unwrap();
+    let failure = super::model_menu::engine_reason(&failed).unwrap();
+    assert_ne!(prompt, failure);
+    assert!(!failure.contains("private provider details"));
+    for (status, message) in [(signed_out, prompt), (failed, failure)] {
+        let mut mounted = Mounted::new(|dispatch| {
+            model_gate_row(&theme, status.engine, gate(&status).unwrap(), &dispatch)
+        });
+        assert!(mounted.said().contains(&message));
+        assert_eq!(
+            mounted.press("composer-engine-gate-codex"),
+            [ComposerAction::OpenEngineSettings(status.engine)]
+        );
+    }
 }
 
 #[test]
-fn an_engine_whose_model_discovery_failed_says_it_is_retrying_and_offers_its_settings() {
+fn failed_discovery_explains_recovery_without_exposing_provider_output() {
     let theme = ArtisanTheme::resolved();
     for discovery in [
         r#"{"state":"unavailable","error":"codex exited with status 1"}"#,
@@ -309,15 +311,10 @@ fn an_engine_whose_model_discovery_failed_says_it_is_retrying_and_offers_its_set
             model_gate_row(&theme, failed.engine, gate(&failed).unwrap(), &dispatch)
         });
         let said = mounted.said();
-        assert!(
-            said.iter().any(|text| text
-                == "Codex is not ready: model discovery failed, retrying automatically."),
-            "{discovery}: {said:?}"
-        );
-        assert!(
-            said.iter().any(|text| text == "Open Codex settings"),
-            "{discovery}: {said:?}"
-        );
+        let message = super::model_menu::engine_reason(&failed).unwrap();
+        assert!(said.contains(&message), "{discovery}: {said:?}");
+        assert!(!message.contains("exited with status"));
+        assert!(message.contains("Retrying"));
         assert_eq!(
             mounted.press("composer-engine-gate-codex"),
             [ComposerAction::OpenEngineSettings(

@@ -148,7 +148,7 @@ fn picker_host(
 }
 
 #[test]
-fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() {
+fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
     use artisan_api::{DiscoveryState, EngineStatus, InstallState, SignInState};
     use editor_aqua::composer::controller::ComposerTarget;
     use editor_aqua::composer::picker::Menu;
@@ -222,9 +222,11 @@ fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() 
     let app = test_support::editor::ui::mounted(900.0, 700.0, menu);
     let texts = test_support::editor::ui::painted_texts(&app);
     for wanted in [
-        "Install Claude Code",
-        "Sign in to Codex",
-        "OpenCode is not ready: installing.",
+        "Claude Code isn’t installed.",
+        "Claude Code settings",
+        "Sign in to use Codex.",
+        "Codex settings",
+        "Installing OpenCode…",
     ] {
         assert!(
             texts.iter().any(|text| text == wanted),
