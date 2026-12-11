@@ -215,6 +215,10 @@ impl Layout {
         self.root.join(engine.as_str())
     }
 
+    pub(crate) fn pooled_accounts(&self, engine: EngineId) -> PathBuf {
+        self.engine_dir(engine).join("accounts")
+    }
+
     fn versions(&self, engine: EngineId) -> PathBuf {
         self.engine_dir(engine).join("versions")
     }
@@ -225,6 +229,10 @@ impl Layout {
 
     pub(crate) fn home(&self, engine: EngineId) -> PathBuf {
         self.engine_dir(engine).join("home")
+    }
+
+    pub(crate) fn usage_history(&self) -> PathBuf {
+        self.root.join("usage-history.sqlite3")
     }
 
     pub(crate) fn current(&self, engine: EngineId) -> Result<Option<String>, ReadPointerError> {

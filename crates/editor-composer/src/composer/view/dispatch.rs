@@ -75,7 +75,7 @@ impl ComposerOwner {
                     let mut tooltip = self.tooltip.borrow_mut();
                     if hovered {
                         if let Some(content) = content {
-                            tooltip.begin(content, std::time::Instant::now());
+                            tooltip.begin(content, web_time::Instant::now());
                         } else {
                             tooltip.clear();
                         }
@@ -160,6 +160,7 @@ impl ComposerOwner {
                     let host_id = host.id.clone();
                     match composer.send(host) {
                         Ok(sent) => {
+                            self.present_send(&sent.thread);
                             begin_send(core, &host_id, instance, sent, &mut effects);
                             effects.push(ComposerEffect::EditorChanged);
                         }
@@ -209,6 +210,12 @@ impl ComposerOwner {
                 } else {
                     composer.open_picker(super::super::picker::Menu::Project, host);
                 }
+            }
+            ComposerAction::ToggleHost => {
+                self.tooltip.borrow_mut().clear();
+                composer.picker.menu = (composer.picker.menu
+                    != Some(super::super::picker::Menu::Host))
+                .then_some(super::super::picker::Menu::Host);
             }
             ComposerAction::ResolveSwitch(choice) => {
                 let config = composer.resolve_switch(host, choice);
@@ -304,6 +311,15 @@ impl ComposerOwner {
                 composer.picker.menu = None;
                 effects.push(ComposerEffect::NewProject);
             }
+            ComposerAction::ChooseHost(id) => {
+                composer.picker.menu = None;
+                if &id != composer.target.host() {
+                    core.navigate(editor_core::Screen::NewThread {
+                        host: id,
+                        project: None,
+                    });
+                }
+            }
             ComposerAction::HoverMention(index, inside) => composer.mentions.hover(index, inside),
             ComposerAction::SelectMention(index) => {
                 let replacement = {
@@ -336,6 +352,7 @@ impl ComposerOwner {
                     let host_id = host.id.clone();
                     match composer.send(host) {
                         Ok(sent) => {
+                            self.present_send(&sent.thread);
                             begin_send(core, &host_id, instance, sent, &mut effects);
                             effects.push(ComposerEffect::EditorChanged);
                         }
@@ -376,7 +393,7 @@ impl ComposerOwner {
             ComposerAction::CloseNote => {
                 composer
                     .strip
-                    .close_note(std::time::Instant::now(), self.reduced_motion);
+                    .close_note(web_time::Instant::now(), self.reduced_motion);
             }
             ComposerAction::OpenQuestionSource(source) => {
                 effects.push(ComposerEffect::OpenQuestionSource(source));
@@ -454,6 +471,13 @@ impl ComposerOwner {
             }
         }
         effects
+    }
+
+    fn present_send(&self, thread: &artisan_api::ThreadId) {
+        *self.feedback_thread.borrow_mut() = Some(thread.clone());
+        let mut swap = self.primary_swap.get();
+        swap.submitted();
+        self.primary_swap.set(swap);
     }
 }
 

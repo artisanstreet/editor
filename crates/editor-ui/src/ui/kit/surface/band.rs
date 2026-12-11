@@ -1,16 +1,16 @@
 use super::Surface;
-use crate::ui::chrome::card::{Edge, Surfaces};
+use crate::ui::carved::face::Outline;
+use crate::ui::chrome::card::Surfaces;
 use crate::ui::kit::divider::Divider;
 use crate::ui::kit::hover::Hover;
 use crate::ui::kit::row::{Row, RowKind};
-use crate::ui::theme::{ArtisanTheme, Oklch};
+use crate::ui::theme::ArtisanTheme;
 use aqua_core::geometry::CornerRadii;
-use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace, Insets};
-use aqua_ui::element::{Container, Element};
+use aqua_core::{BackgroundPaint, DisplayItem, Insets, Point, Rect, vector::PathCommand};
+use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::style::{Length, Style};
 
 const CARD: Surface = Surface::Card;
-const RIM: f32 = 1.0;
 const HIGHLIGHT: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -78,27 +78,79 @@ impl Band {
         }
     }
 
-    fn rim(self, edge: &Edge) -> BackgroundPaint {
-        let middle = edge.rim_top.animate_to(edge.rim_bottom, 0.5);
-        let (top, bottom) = match self {
-            Self::Only => (edge.rim_top, edge.rim_bottom),
-            Self::First => (edge.rim_top, middle),
-            Self::Middle => (middle, middle),
-            Self::Last => (middle, edge.rim_bottom),
+    fn trace(self, bounds: Rect, inset: f32) -> Option<Vec<PathCommand>> {
+        use PathCommand::{Line, Move};
+        let left = inset;
+        let right = bounds.w - inset;
+        let top = if self.opens() { inset } else { 0.0 };
+        let bottom = bounds.h - if self.closes() { inset } else { 0.0 };
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let radius = (CARD.radius_px() - inset)
+            .max(0.0)
+            .min((right - left) * 0.5)
+            .min((bottom - top) * 0.5);
+        let arc = |x, y| {
+            let to = Point::new(x, y);
+            if radius <= 0.0 {
+                return Line(to);
+            }
+            PathCommand::Arc {
+                radii: Point::new(radius, radius),
+                rotation_radians: 0.0,
+                large: false,
+                sweep: true,
+                to,
+            }
         };
-        vertical(top, bottom)
+        let start = if self.closes() {
+            bottom - radius
+        } else {
+            bottom
+        };
+        let mut commands = vec![Move(Point::new(left, start))];
+        if self.opens() {
+            commands.extend([
+                Line(Point::new(left, top + radius)),
+                arc(left + radius, top),
+                Line(Point::new(right - radius, top)),
+                arc(right, top + radius),
+            ]);
+        } else {
+            commands.extend([Line(Point::new(left, top)), Move(Point::new(right, top))]);
+        }
+        commands.push(Line(Point::new(right, start)));
+        if self.closes() {
+            commands.extend([
+                arc(right - radius, bottom),
+                Line(Point::new(left + radius, bottom)),
+                arc(left, start),
+            ]);
+        }
+        Some(commands)
     }
 
-    fn layer(self, depth: f32, background: BackgroundPaint) -> Element {
-        let at = self.inset(depth);
-        let radius = CARD.radius_px() - depth;
-        Container::new()
-            .style(
-                Style::new()
-                    .absolute_at(Some(at.left), Some(at.top), Some(at.right), Some(at.bottom))
-                    .corners(self.corners(radius))
-                    .background_paint(background),
-            )
+    fn outline(self, theme: &ArtisanTheme) -> Element {
+        let (from, to) = match self {
+            Self::Only => (0.0, 1.0),
+            Self::First => (0.0, 0.5),
+            Self::Middle => (0.5, 0.5),
+            Self::Last => (0.5, 1.0),
+        };
+        let outline = Outline::of(theme).section(from, to);
+        Canvas::new()
+            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+            .scroll_stable()
+            .on_paint(move |bounds| {
+                outline
+                    .paths(bounds, |inset| self.trace(bounds, inset))
+                    .map(|path| DisplayItem::VectorPath {
+                        transformed_window_logical_bounds: bounds,
+                        path,
+                    })
+                    .collect()
+            })
             .build()
             .exclude_from_hit_testing()
     }
@@ -106,12 +158,6 @@ impl Band {
     #[must_use]
     pub fn build(self, theme: &ArtisanTheme, selected: bool, content: Element) -> Element {
         let surfaces = Surfaces::of(theme);
-        let edge = Edge::of(surfaces.bg, surfaces.ink);
-        let highlight = if self.opens() {
-            vertical(edge.highlight_top, edge.highlight_bottom)
-        } else {
-            BackgroundPaint::Solid(surfaces.bg.to_reference_paint())
-        };
         let padding = self.padding();
         let pad = RowKind::Form.pad();
         let fill = selected.then(|| {
@@ -141,7 +187,7 @@ impl Band {
             .style(
                 Style::new()
                     .corners(self.corners(CARD.radius_px()))
-                    .background_paint(self.rim(&edge))
+                    .background_paint(BackgroundPaint::Solid(surfaces.bg.to_reference_paint()))
                     .padding_insets(Insets {
                         left: padding.left,
                         right: padding.right,
@@ -149,30 +195,9 @@ impl Band {
                         bottom: padding.bottom,
                     }),
             )
-            .child(self.layer(RIM, highlight))
-            .child(self.layer(
-                HIGHLIGHT,
-                BackgroundPaint::Solid(surfaces.bg.to_reference_paint()),
-            ))
             .children(rule)
             .child(row)
+            .child(self.outline(theme))
             .build()
-    }
-}
-
-fn vertical(top: Oklch, bottom: Oklch) -> BackgroundPaint {
-    BackgroundPaint::LinearGradient {
-        angle: 180.0,
-        color_space: GradientColorSpace::Oklab,
-        stops: [
-            BackgroundStop {
-                percentage: 0.0,
-                color: top.to_reference_paint(),
-            },
-            BackgroundStop {
-                percentage: 1.0,
-                color: bottom.to_reference_paint(),
-            },
-        ],
     }
 }

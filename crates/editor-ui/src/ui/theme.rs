@@ -142,7 +142,7 @@ impl Opacity {
             Self::RimLight => 0.14,
             Self::RimInner => 0.10,
             Self::RimShade => 0.22,
-            Self::ScrollEdgeShade => 0.32,
+            Self::ScrollEdgeShade => 0.26,
             Self::ScrollEdgeShadeLight => 0.12,
             Self::Hairline => 0.08,
             Self::HairlineFaint => 0.04,
@@ -353,7 +353,7 @@ pub struct Scale([Oklch; 12]);
 
 impl Scale {
     #[must_use]
-    pub const fn step(&self, n: usize) -> Oklch {
+    pub(crate) const fn step(&self, n: usize) -> Oklch {
         assert!(n >= 1 && n <= 12, "scale steps run 1..=12");
         self.0[n - 1]
     }
@@ -510,7 +510,6 @@ mod polar {
     pub(super) const INDIGO_900: Lch = (0.359, 0.144, 278.697);
     pub(super) const INDIGO_950: Lch = (0.257, 0.09, 281.288);
     pub(super) const BLUE_100: Lch = (0.932, 0.032, 255.585);
-    pub(super) const BLUE_200: Lch = (0.882, 0.059, 254.128);
     pub(super) const BLUE_300: Lch = (0.809, 0.105, 251.813);
     pub(super) const BLUE_400: Lch = (0.707, 0.165, 254.624);
     pub(super) const SKY_400: Lch = (0.676, 0.075, 250.22);
@@ -519,6 +518,8 @@ mod polar {
     pub(super) const BLUE_600: Lch = (0.546, 0.245, 262.881);
     pub(super) const BLUE_700: Lch = (0.488, 0.243, 264.376);
     pub(super) const BLUE_900: Lch = (0.379, 0.146, 265.522);
+    pub(super) const SYSTEM_BLUE: Lch = (0.603, 0.218, 257.424);
+    pub(super) const SYSTEM_BLUE_DARK: Lch = (0.624, 0.206, 255.486);
     pub(super) const PURPLE_300: Lch = (0.827, 0.119, 306.383);
     pub(super) const PURPLE_400: Lch = (0.714, 0.203, 305.504);
     pub(super) const PURPLE_600: Lch = (0.558, 0.288, 302.321);
@@ -614,16 +615,16 @@ impl ColorTokens {
     fn standard(mode: ThemeMode) -> Self {
         use polar::{
             AMBER_50, AMBER_300, AMBER_400, AMBER_500, AMBER_600, AMBER_700, AMBER_950,
-            ANTIGRAVITY_BLUE, BLACK, BLUE_100, BLUE_200, BLUE_300, BLUE_400, BLUE_500, BLUE_600,
-            BLUE_700, BLUE_900, CHART, CLAUDE_CLAY, CYAN_300, CYAN_400, CYAN_600, CYAN_700,
-            EMERALD_50, EMERALD_300, EMERALD_400, EMERALD_500, EMERALD_600, EMERALD_700,
-            EMERALD_950, GLASS_INK_DIM, GRAY_50, GRAY_100, GRAY_200, GRAY_300, GRAY_400, GRAY_500,
-            GRAY_600, GRAY_900, INDIGO_50, INDIGO_100, INDIGO_200, INDIGO_300, INDIGO_400,
-            INDIGO_500, INDIGO_600, INDIGO_700, INDIGO_800, INDIGO_900, INDIGO_950, PANEL,
-            PINK_400, PINK_600, POLAR_50, POLAR_100, POLAR_300, POLAR_400, POLAR_500, POLAR_600,
-            POLAR_700, POLAR_800, POLAR_900, POLAR_950, PURPLE_300, PURPLE_400, PURPLE_600,
-            PURPLE_700, RED_50, RED_300, RED_400, RED_500, RED_600, RED_700, RED_950, SKY_400,
-            SKY_700, SLATE_FAINT, SLATE_MUTED, WHITE, under_panel,
+            ANTIGRAVITY_BLUE, BLACK, BLUE_100, BLUE_300, BLUE_400, BLUE_500, BLUE_600, BLUE_700,
+            BLUE_900, CHART, CLAUDE_CLAY, CYAN_300, CYAN_400, CYAN_600, CYAN_700, EMERALD_50,
+            EMERALD_300, EMERALD_400, EMERALD_500, EMERALD_600, EMERALD_700, EMERALD_950,
+            GLASS_INK_DIM, GRAY_50, GRAY_100, GRAY_200, GRAY_300, GRAY_400, GRAY_500, GRAY_600,
+            GRAY_900, INDIGO_50, INDIGO_100, INDIGO_200, INDIGO_300, INDIGO_400, INDIGO_500,
+            INDIGO_600, INDIGO_700, INDIGO_800, INDIGO_900, INDIGO_950, PANEL, PINK_400, PINK_600,
+            POLAR_50, POLAR_100, POLAR_300, POLAR_400, POLAR_500, POLAR_600, POLAR_700, POLAR_800,
+            POLAR_900, POLAR_950, PURPLE_300, PURPLE_400, PURPLE_600, PURPLE_700, RED_50, RED_300,
+            RED_400, RED_500, RED_600, RED_700, RED_950, SKY_400, SKY_700, SLATE_FAINT,
+            SLATE_MUTED, SYSTEM_BLUE, SYSTEM_BLUE_DARK, WHITE, under_panel,
         };
         let dark = mode.is_dark();
         let pick = |light: (f32, f32, f32), dark_value: (f32, f32, f32)| {
@@ -776,7 +777,7 @@ impl ColorTokens {
             banner_success: banner(green),
             banner_error: banner(red),
             favourite: amber.text,
-            unread: link,
+            unread: pick(SYSTEM_BLUE, SYSTEM_BLUE_DARK),
             needs_answer: pick(PINK_600, PINK_400),
             question_tint: pick(INDIGO_50, INDIGO_950),
             thread_title_active: link,
@@ -784,12 +785,12 @@ impl ColorTokens {
             mention_connector: pick(GRAY_500, POLAR_300),
             mention_command: amber.text,
             syntax: SyntaxColors {
-                comment: text_faint,
-                string: pick(EMERALD_600, EMERALD_300),
-                number: pick(AMBER_600, AMBER_300),
-                keyword: pick(PURPLE_600, PURPLE_300),
-                r#type: pick(GRAY_900, POLAR_50),
-                function: pick(BLUE_600, BLUE_200),
+                comment: pick((0.56511, 0.01888, 250.968), (0.66247, 0.01814, 250.922)),
+                string: pick((0.32103, 0.10845, 259.113), (0.85599, 0.07683, 244.093)),
+                number: pick((0.45095, 0.16414, 258.179), (0.78565, 0.11535, 246.660)),
+                keyword: pick((0.55175, 0.20512, 24.525), (0.73450, 0.16261, 25.784)),
+                r#type: pick((0.46567, 0.13706, 43.346), (0.79915, 0.14119, 60.101)),
+                function: pick((0.56307, 0.20689, 294.969), (0.80051, 0.12745, 305.856)),
             },
         }
     }
@@ -826,7 +827,8 @@ impl FontSet {
     const fn sans(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans",
-            Self::System if cfg!(target_os = "windows") => "Segoe UI",
+            Self::System if cfg!(target_arch = "wasm32") => "Spline Sans",
+            Self::System if cfg!(target_os = "windows") => "Segoe UI Variable",
             Self::System => ".SystemUIFont",
         }
     }
@@ -834,6 +836,7 @@ impl FontSet {
     const fn mono(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans Mono",
+            Self::System if cfg!(target_arch = "wasm32") => "Spline Sans Mono",
             Self::System if cfg!(target_os = "windows") => "Cascadia Mono",
             Self::System if cfg!(target_os = "macos") => "Menlo",
             Self::System => "DejaVu Sans Mono",
@@ -862,7 +865,7 @@ pub struct ProseHeading {
 impl ProseTypography {
     pub(crate) const BODY_SIZE_PX: f32 = 16.0;
     pub(crate) const BODY_LINE_PX: f32 = 28.0;
-    pub(crate) const BODY_WEIGHT: FontWeight = FontWeight(410);
+    pub(crate) const BODY_WEIGHT: FontWeight = FontWeight::NORMAL;
     const TRACKING_EM: f32 = -0.04;
     pub(crate) const HEADING_WEIGHT: FontWeight = FontWeight(630);
     pub const STRONG_WEIGHT: FontWeight = FontWeight(600);
@@ -1118,7 +1121,6 @@ pub struct DensityTokens {
     pub(crate) control_default: Pixels,
     pub(crate) command_list_max_height: Pixels,
     pub(crate) control_sm: Pixels,
-    pub(crate) switch_default: (Pixels, Pixels),
     pub(crate) badge_height: Pixels,
     pub(crate) card_padding_compact: Pixels,
 }
@@ -1237,7 +1239,6 @@ impl ArtisanTheme {
                 control_default: px(36.0),
                 command_list_max_height: px(288.0),
                 control_sm: px(32.0),
-                switch_default: (px(32.0), px(18.4)),
                 badge_height: px(20.0),
                 card_padding_compact: px(16.0),
             },

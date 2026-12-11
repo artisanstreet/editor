@@ -4,7 +4,8 @@
     reason = "the Settings rail follows the carved prototype's geometry, which has no kit tokens"
 )]
 
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{rc::Rc, sync::Arc};
+use web_time::Instant;
 
 use aqua_core::{DisplayItem, Role, Transform2D};
 use aqua_ui::{
@@ -34,13 +35,14 @@ const INSET: f32 = 16.0;
 const SLIDE_MS: f32 = 250.0;
 const LABEL: Type = Type::sans(14.4, 20.0, 400);
 
-const TOOLS: [(SettingsPage, Icon); 9] = [
+const TOOLS: [(SettingsPage, Icon); 10] = [
     (SettingsPage::General, Icon::Gear),
     (SettingsPage::Account, Icon::User),
     (SettingsPage::About, Icon::Info),
     (SettingsPage::Hosts, Icon::Laptop),
     (SettingsPage::Threads, Icon::Messages),
     (SettingsPage::GlobalPrompt, Icon::FileText),
+    (SettingsPage::Speech, Icon::Microphone),
     (
         SettingsPage::Section(SettingsSection::McpServers),
         Icon::Plug,

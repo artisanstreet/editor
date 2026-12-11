@@ -259,6 +259,7 @@ fn every_kind() -> Vec<ItemKind> {
                 thread: ThreadId::new(),
                 engine: EngineId::Codex,
                 title: Some(stuffed()),
+                machine: None,
             }),
         },
         ItemKind::Agent {
@@ -273,6 +274,7 @@ fn every_kind() -> Vec<ItemKind> {
             label: Some(stuffed()),
             engine: None,
             thread: None,
+            machine: None,
         },
         ItemKind::Question {
             blocking: false,

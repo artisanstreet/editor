@@ -13,6 +13,7 @@ doctest = false
 test-support = ["editor-ui/test-support"]
 
 [dependencies]
+web-time = "1"
 aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-text = { workspace = true }
@@ -22,12 +23,15 @@ artisan-api = { workspace = true, features = ["tls"] }
 artisan-mentions.workspace = true
 editor-assets.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
 diagnostics.workspace = true
 tracing.workspace = true
 editor-core.workspace = true
 editor-ui.workspace = true
 neo_frizbee = "=0.10.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 
 [dev-dependencies]
 divan.workspace = true

@@ -6,8 +6,9 @@ use crate::signin::{
 };
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct SessionToken(artisan_api::Secret);
+pub struct SessionToken(#[cfg(not(target_arch = "wasm32"))] artisan_api::Secret);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SessionToken {
     #[must_use]
     pub fn new(token: String) -> Self {
@@ -17,6 +18,14 @@ impl SessionToken {
     #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.expose()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SessionToken {
+    #[must_use]
+    pub const fn browser_cookie() -> Self {
+        Self()
     }
 }
 
@@ -52,6 +61,12 @@ pub enum NetworkError {
         #[source]
         source: tokio::task::JoinError,
     },
+    #[error("{action}: sign the request as this machine")]
+    Proof {
+        action: &'static str,
+        #[source]
+        source: crate::ProofHeadersError,
+    },
     #[error("{action}: Core refused the call: {code} (request {request_id})")]
     Core {
         action: &'static str,
@@ -76,6 +91,7 @@ impl NetworkError {
             | Self::UnexpectedStatus { .. }
             | Self::Decode { .. }
             | Self::NoSession { .. }
+            | Self::Proof { .. }
             | Self::Stopped { .. } => None,
         }
     }
@@ -184,11 +200,59 @@ pub struct AccountProfile {
     pub machines: Vec<MachineEntry>,
     #[serde(default)]
     pub latest_config_version: Option<u64>,
+    #[serde(default)]
+    pub country: Option<CountryCode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CountryCode(String);
+
+impl CountryCode {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0:?} is not an ISO 3166 alpha-2 country code")]
+pub struct InvalidCountryCode(String);
+
+impl TryFrom<String> for CountryCode {
+    type Error = InvalidCountryCode;
+
+    fn try_from(code: String) -> Result<Self, Self::Error> {
+        let known =
+            code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_uppercase()) && code != "XX";
+        if known {
+            Ok(Self(code))
+        } else {
+            Err(InvalidCountryCode(code))
+        }
+    }
+}
+
+impl From<CountryCode> for String {
+    fn from(code: CountryCode) -> Self {
+        code.0
+    }
 }
 
 #[derive(Deserialize)]
 struct AccountDetails {
     username: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SessionList {
+    sessions: Vec<SessionSummary>,
+}
+
+#[derive(Deserialize)]
+struct SessionSummary {
+    is_current: bool,
+    country_code: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,7 +270,6 @@ pub struct CoreSessionClient {
 impl CoreSessionClient {
     pub fn new(base_url: &str) -> Result<Self, NetworkError> {
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(NetworkError::Client)?;
         Ok(Self {
@@ -246,11 +309,31 @@ impl CoreSessionClient {
         request: reqwest::RequestBuilder,
         action: &'static str,
     ) -> Result<reqwest::Response, NetworkError> {
+        let request = request.timeout(std::time::Duration::from_secs(30));
         let response = request
             .send()
             .await
             .map_err(|source| NetworkError::Transport { action, source })?;
         Self::check(response, action).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn authorize(
+        request: reqwest::RequestBuilder,
+        session: Option<&SessionToken>,
+    ) -> reqwest::RequestBuilder {
+        match session {
+            Some(session) => request.bearer_auth(session.as_str()),
+            None => request,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn authorize(
+        request: reqwest::RequestBuilder,
+        _session: Option<&SessionToken>,
+    ) -> reqwest::RequestBuilder {
+        request.fetch_credentials_include()
     }
 
     async fn read<R: for<'de> Deserialize<'de>>(
@@ -270,10 +353,7 @@ impl CoreSessionClient {
         session: Option<&SessionToken>,
         action: &'static str,
     ) -> Result<R, NetworkError> {
-        let mut request = self.http.post(self.url(path)).json(body);
-        if let Some(session) = session {
-            request = request.bearer_auth(session.as_str());
-        }
+        let request = Self::authorize(self.http.post(self.url(path)).json(body), session);
         Self::read(Self::send(request, action).await?, action).await
     }
 
@@ -283,10 +363,7 @@ impl CoreSessionClient {
         session: Option<&SessionToken>,
         action: &'static str,
     ) -> Result<R, NetworkError> {
-        let mut request = self.http.get(self.url(path));
-        if let Some(session) = session {
-            request = request.bearer_auth(session.as_str());
-        }
+        let request = Self::authorize(self.http.get(self.url(path)), session);
         Self::read(Self::send(request, action).await?, action).await
     }
 
@@ -342,7 +419,11 @@ impl CoreSessionClient {
                     totp_code: totp_code.map(str::to_owned),
                     recovery_code: recovery_code.map(str::to_owned),
                 });
-        Self::opened_session(Self::send(request, action).await?, action).await
+        Self::opened_session(
+            Self::send(Self::authorize(request, None), action).await?,
+            action,
+        )
+        .await
     }
 
     pub async fn desktop_redeem(
@@ -358,9 +439,14 @@ impl CoreSessionClient {
                     code: code.to_owned(),
                     verifier: verifier.to_owned(),
                 });
-        Self::opened_session(Self::send(request, action).await?, action).await
+        Self::opened_session(
+            Self::send(Self::authorize(request, None), action).await?,
+            action,
+        )
+        .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn opened_session(
         response: reqwest::Response,
         action: &'static str,
@@ -382,6 +468,15 @@ impl CoreSessionClient {
         Ok((finalized, SessionToken::new(token)))
     }
 
+    #[cfg(target_arch = "wasm32")]
+    async fn opened_session(
+        response: reqwest::Response,
+        action: &'static str,
+    ) -> Result<(MagicFinalizeResponse, SessionToken), NetworkError> {
+        let finalized = Self::read(response, action).await?;
+        Ok((finalized, SessionToken::browser_cookie()))
+    }
+
     pub async fn relay_quota(&self, session: &SessionToken) -> Result<RelayQuota, NetworkError> {
         self.get("/v1/relay/quota", Some(session), "load the Relay quota")
             .await
@@ -391,13 +486,42 @@ impl CoreSessionClient {
         let mut profile: AccountProfile = self
             .get("/v1/me", Some(session), "load the account")
             .await?;
-        if let Ok(details) = self
+        match self
             .get::<AccountDetails>("/v1/account/profile", Some(session), "load the profile")
             .await
         {
-            profile.username = details.username;
+            Ok(details) => profile.username = details.username,
+            Err(error) => tracing::warn!(%error, "load the profile; the account shows no username"),
+        }
+        match self.session_country(session).await {
+            Ok(country) => profile.country = country,
+            Err(error) => tracing::warn!(
+                %error,
+                "load the session location; speech language falls back to local signals"
+            ),
         }
         Ok(profile)
+    }
+
+    async fn session_country(
+        &self,
+        session: &SessionToken,
+    ) -> Result<Option<CountryCode>, NetworkError> {
+        let list: SessionList = self
+            .get("/v1/sessions", Some(session), "load the session location")
+            .await?;
+        let code = list
+            .sessions
+            .into_iter()
+            .find(|summary| summary.is_current)
+            .and_then(|summary| summary.country_code);
+        Ok(code.and_then(|code| match CountryCode::try_from(code) {
+            Ok(country) => Some(country),
+            Err(error) => {
+                tracing::warn!(%error, "read the session country");
+                None
+            }
+        }))
     }
 
     pub async fn revoke_current(&self, session: &SessionToken) -> Result<(), NetworkError> {
@@ -475,4 +599,143 @@ impl CoreSessionClient {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimedEnrollment {
     enrollment_id: String,
+}
+
+pub struct MachineCredential {
+    account_id: String,
+    machine_id: String,
+    secret: zeroize::Zeroizing<[u8; 32]>,
+}
+
+impl MachineCredential {
+    #[must_use]
+    pub fn new(account_id: String, machine_id: String, secret: [u8; 32]) -> Self {
+        Self {
+            account_id,
+            machine_id,
+            secret: zeroize::Zeroizing::new(secret),
+        }
+    }
+}
+
+impl std::fmt::Debug for MachineCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MachineCredential")
+            .field("account_id", &self.account_id)
+            .field("machine_id", &self.machine_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReachableMachine {
+    pub id: String,
+    pub label: String,
+    pub key_x: String,
+}
+
+#[derive(Deserialize)]
+struct MachineList {
+    machines: Vec<MachineEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CoreMachineClient {
+    core: CoreSessionClient,
+    credential: std::sync::Arc<MachineCredential>,
+}
+
+impl CoreMachineClient {
+    pub fn new(base_url: &str, credential: MachineCredential) -> Result<Self, NetworkError> {
+        Ok(Self {
+            core: CoreSessionClient::new(base_url)?,
+            credential: std::sync::Arc::new(credential),
+        })
+    }
+
+    #[must_use]
+    pub fn account_id(&self) -> &str {
+        &self.credential.account_id
+    }
+
+    #[must_use]
+    pub fn machine_id(&self) -> &str {
+        &self.credential.machine_id
+    }
+
+    fn signed(
+        &self,
+        request: reqwest::RequestBuilder,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        action: &'static str,
+    ) -> Result<reqwest::RequestBuilder, NetworkError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+            });
+        let headers = crate::machine_proof_headers(
+            &self.credential.machine_id,
+            &self.credential.secret,
+            method,
+            path,
+            body,
+            now,
+        )
+        .map_err(|source| NetworkError::Proof { action, source })?;
+        Ok(request.headers(headers))
+    }
+
+    pub async fn reachable_machines(&self) -> Result<Vec<ReachableMachine>, NetworkError> {
+        let action = "list the account's machines";
+        let path = "/v1/machines";
+        let request = self.signed(
+            self.core.http.get(self.core.url(path)),
+            "GET",
+            path,
+            b"",
+            action,
+        )?;
+        let list: MachineList =
+            CoreSessionClient::read(CoreSessionClient::send(request, action).await?, action)
+                .await?;
+        Ok(list
+            .machines
+            .into_iter()
+            .filter(|machine| machine.revoked_at.is_none())
+            .map(|machine| ReachableMachine {
+                id: machine.id,
+                label: machine.label,
+                key_x: machine.public_key.x,
+            })
+            .collect())
+    }
+
+    pub(crate) async fn dial_ticket(
+        &self,
+        target_machine_id: &str,
+        cnf_x_b64u: &str,
+    ) -> Result<RelayTicket, NetworkError> {
+        let action = "issue a Relay ticket to reach another machine";
+        let path = "/v1/relay/ticket";
+        let body = serde_json::to_vec(&RelayTicketRequest {
+            machine_id: target_machine_id.to_owned(),
+            cnf_pub_x: cnf_x_b64u.to_owned(),
+        })
+        .expect("invariant: a relay ticket request always encodes as JSON");
+        let request = self.signed(
+            self.core
+                .http
+                .post(self.core.url(path))
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.clone()),
+            "POST",
+            path,
+            &body,
+            action,
+        )?;
+        CoreSessionClient::read(CoreSessionClient::send(request, action).await?, action).await
+    }
 }

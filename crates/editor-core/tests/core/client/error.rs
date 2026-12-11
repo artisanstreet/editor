@@ -1,5 +1,5 @@
 use artisan_api::{ApiError, AuthFailure, ErrorCode, Failure, ThreadFailure, ThreadId};
-use editor_core::client::{CallError, CallFailure, ForgeFault, ResponseError};
+use editor_core::client::{CallError, CallFailure, ForgeFault, Outdated, ResponseError};
 use editor_core::{HostId, LoadThreadError, ThreadUnavailable};
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ fn forge_failures_map_to_what_went_wrong_for_the_reader() {
         ),
         (
             refused(reqwest::StatusCode::CONFLICT, ErrorCode::VersionMismatch),
-            ForgeFault::Incompatible,
+            ForgeFault::Incompatible(Outdated::Unclear),
         ),
         (
             refused(
@@ -80,7 +80,14 @@ fn forge_failures_map_to_what_went_wrong_for_the_reader() {
                 forge_version: "0.1.0".to_owned(),
                 protocol: 1,
             }),
-            ForgeFault::Incompatible,
+            ForgeFault::Incompatible(Outdated::Forge),
+        ),
+        (
+            call(CallFailure::Incompatible {
+                forge_version: "99.0.0".to_owned(),
+                protocol: artisan_api::PROTOCOL_VERSION + 1,
+            }),
+            ForgeFault::Incompatible(Outdated::Editor),
         ),
         (
             call(CallFailure::Inconsistent { check: "head" }),

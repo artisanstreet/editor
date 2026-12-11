@@ -36,7 +36,15 @@ async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(frame, Inbound::Ready), "{frame:?}");
+    assert!(
+        matches!(
+            frame,
+            Inbound::Ready {
+                hop: RelayHop::Hosted
+            }
+        ),
+        "the hosted Relay omits the hop, so the Editor labels the connection ADR: {frame:?}"
+    );
     let error = socket.recv().await.unwrap_err();
     assert!(
         matches!(
@@ -115,10 +123,13 @@ async fn signing_out_during_subscribe_ends_it() {
             account: "acct_00000000000000000000000000".to_owned(),
             machine: "mch_11111111111111111111111111".to_owned(),
             forge_pub: [0; 32],
-            core: CoreSessionClient::new(&core_url).unwrap(),
-            session: SessionToken::new("session".to_owned()),
+            issuer: TicketIssuer::Person {
+                core: CoreSessionClient::new(&core_url).unwrap(),
+                session: SessionToken::new("session".to_owned()),
+            },
         }),
         unary: Arc::new(tokio::sync::Mutex::new(None)),
+        hop: RelayHop::Hosted,
         cancel: CancellationToken::new(),
         exchange_deadline: EXCHANGE_DEADLINE,
     };
@@ -199,8 +210,10 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
         account: "acct_01".to_owned(),
         machine: "mch_01".to_owned(),
         forge_pub: [2; 32],
-        core: CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
-        session: SessionToken::new("session".to_owned()),
+        issuer: TicketIssuer::Person {
+            core: CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
+            session: SessionToken::new("session".to_owned()),
+        },
     };
     for prefix in ["unary", "unary", "events", "events"] {
         let error = route
@@ -301,6 +314,7 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         socket: connect_socket(&url, CancellationToken::new())
             .await
             .unwrap(),
+        hop: RelayHop::Hosted,
         channel,
         noise: confirmed_pair(&channel.to_string()),
         pending: VecDeque::new(),
@@ -313,10 +327,13 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
             account: "acct_00000000000000000000000000".to_owned(),
             machine: "mch_11111111111111111111111111".to_owned(),
             forge_pub: [0; 32],
-            core: CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
-            session: SessionToken::new("session".to_owned()),
+            issuer: TicketIssuer::Person {
+                core: CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
+                session: SessionToken::new("session".to_owned()),
+            },
         }),
         unary: Arc::new(tokio::sync::Mutex::new(Some(conn))),
+        hop: RelayHop::Hosted,
         cancel: CancellationToken::new(),
         exchange_deadline: Duration::from_millis(100),
     };
@@ -369,6 +386,7 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
             socket: connect_socket(&url, CancellationToken::new())
                 .await
                 .unwrap(),
+            hop: RelayHop::Hosted,
             channel: channel_id,
             noise: editor,
             pending: VecDeque::new(),

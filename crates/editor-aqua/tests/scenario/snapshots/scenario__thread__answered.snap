@@ -6,13 +6,14 @@ Group "Artisan Editor"
   Button "Hide sidebar"
   TextInput "Search threads"
   Button "New thread"
-  List
-    ListItem
-      Group "Project"
-        Label "Project"
-    ListItem
-      Button "Echo" [selected]
-        Label "Echo"
+  Group "Working threads"
+    List
+      ListItem
+        Group "Project"
+          Label "Project"
+      ListItem
+        Button "Echo" [selected]
+          Label "Echo"
   Button "Test" [collapsed]
     Label "Test"
   Group "Project / Echo"
@@ -39,4 +40,6 @@ Group "Artisan Editor"
     Label "No model"
   ScrollView
     TextInput "Message"
-  Button "Send message" [disabled]
+  Group "Composer actions"
+    Button "Voice input" [disabled]
+    Button "Send message" [disabled]

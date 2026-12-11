@@ -246,6 +246,74 @@ pub struct SendMessage {
     pub steer: Steer,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerRead {
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Working,
+    WaitingForUser,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl AgentState {
+    #[must_use]
+    pub const fn is_settled(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+
+    #[must_use]
+    pub const fn status(self) -> crate::Status {
+        match self {
+            Self::Working => crate::Status::Running,
+            Self::WaitingForUser => crate::Status::AwaitingUser,
+            Self::Done => crate::Status::Done,
+            Self::Failed => crate::Status::Failed,
+            Self::Cancelled => crate::Status::Cancelled,
+        }
+    }
+
+    #[must_use]
+    pub const fn of_status(status: crate::Status) -> Self {
+        match status {
+            crate::Status::Running => Self::Working,
+            crate::Status::AwaitingUser => Self::WaitingForUser,
+            crate::Status::Done => Self::Done,
+            crate::Status::Failed | crate::Status::Declined => Self::Failed,
+            crate::Status::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerWatch {
+    pub after: Option<AgentState>,
+    pub wait_seconds: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerAgent {
+    pub state: AgentState,
+    pub result: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerMessage {
+    pub id: ItemId,
+    pub text: String,
+    pub sender: crate::Sender,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Steer {

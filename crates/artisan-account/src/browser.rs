@@ -1,9 +1,12 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest as _, Sha256};
 use std::{io, time::Duration};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+#[cfg(not(target_arch = "wasm32"))]
 const REQUEST_LIMIT: usize = 16 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -213,6 +216,7 @@ pub fn request_target(head: &str) -> Option<&str> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn bind() -> io::Result<(std::net::TcpListener, u16)> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
@@ -220,6 +224,7 @@ pub fn bind() -> io::Result<(std::net::TcpListener, u16)> {
     Ok((listener, port))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn receive(
     listener: std::net::TcpListener,
     state: &str,
@@ -232,6 +237,7 @@ pub async fn receive(
         .map_err(|_elapsed| ReceiveError::TimedOut { after: within })?
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn callback(
     listener: &tokio::net::TcpListener,
     state: &str,
@@ -270,11 +276,13 @@ async fn callback(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn answer(stream: &mut tokio::net::TcpStream, response: &str) -> io::Result<()> {
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
     #[error("reading the browser's request")]
@@ -287,6 +295,7 @@ pub enum RequestError {
     NotGet,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn read_get_target(stream: &mut tokio::net::TcpStream) -> Result<String, RequestError> {
     let head = tokio::time::timeout(READ_TIMEOUT, read_head(stream))
         .await
@@ -296,6 +305,7 @@ pub async fn read_get_target(stream: &mut tokio::net::TcpStream) -> Result<Strin
         .ok_or(RequestError::NotGet)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn read_head(stream: &mut tokio::net::TcpStream) -> Result<String, RequestError> {
     let mut head = Vec::new();
     let mut chunk = [0_u8; 1024];

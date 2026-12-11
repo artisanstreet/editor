@@ -3,7 +3,8 @@ use super::thread::ThreadView;
 use artisan_api::ItemId;
 use editor_ui::motion::MotionCurve;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Debug, Default)]
 pub struct DisclosureState {
@@ -118,6 +119,7 @@ impl DisclosureState {
             | Row::Compaction(_)
             | Row::Image(_)
             | Row::Gap
+            | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => return,

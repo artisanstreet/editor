@@ -23,6 +23,7 @@ capture = ["qualification", "dep:aqua-gpu-d3d11", "dep:aqua-gpu-ref", "dep:aqua-
 profile = ["aqua/tracy", "dep:tracy-client", "dep:tracing-tracy"]
 
 [dependencies]
+web-time = "1"
 editor-core.workspace = true
 editor-ui.workspace = true
 editor-sources.workspace = true
@@ -61,7 +62,7 @@ thiserror.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-tracy = { workspace = true, optional = true }
@@ -69,6 +70,14 @@ tracy-client = { workspace = true, optional = true }
 tempfile.workspace = true
 tokio-util.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Location", "Window"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"

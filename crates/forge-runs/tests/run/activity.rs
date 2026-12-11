@@ -31,6 +31,7 @@ async fn a_native_worker_resumed_in_the_same_turn_returns_to_the_inspector() {
                         background: false,
                         result: None,
                         label: None,
+                        machine: None,
                     },
                 })
                 .await;

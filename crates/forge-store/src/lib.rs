@@ -11,6 +11,7 @@ mod error;
 mod feed;
 pub mod hot;
 mod items;
+pub mod memories;
 mod pairing;
 mod progress;
 mod read;
@@ -26,6 +27,7 @@ mod source_index;
 mod sources;
 mod text_search;
 mod threads;
+mod variants;
 mod work_spans;
 mod writer;
 
@@ -107,9 +109,13 @@ pub use threads::{
     AgentThreadsError, AwaitsUserError, ChangesSinceError, CreateProjectError,
     CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, MAX_LIVE_PROJECTS,
     MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES, MarkUnreadError, ReadProjectError,
-    ReadRunError, ReadThreadError, ReadsGetThroughError, RemoveProjectError, ReplaceTitleError,
-    ReplaceTitleFailure, STATE_BYTES, SettleThreadError, StateError, ThreadIdsError,
-    ThreadTitlesError, ThreadsPageError, UpdateThreadError, UpsertRunError, WorkingAgentsError,
+    ReadRunError, ReadThreadError, ReadsGetThroughError, RemoteAgentsError, RemoveProjectError,
+    ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError,
+    StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError, UpdateThreadError,
+    UpsertRunError, WorkingAgentsError,
+};
+pub use variants::{
+    BlobVariantError, CollectVariantsError, ImageVariant, ImageVariantError, VariantFailure,
 };
 pub use writer::{
     InputFailure, MAX_CONFIG_BYTES, MAX_MESSAGE_TEXT_BYTES, MAX_TITLE_BYTES, SETTINGS_BYTES,
@@ -135,6 +141,7 @@ const WRITE_QUEUE_CAPACITY: usize = 256;
 const WRITE_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const SMALL_WRITE_BYTES: usize = 4 * 1024;
 const BLOB_UPLOADS: usize = 4;
+const VARIANT_SLOTS: usize = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub const CONTINUE_AFTER_RESTART_KEY: &str = "continue_after_restart";
 pub const MAX_RESTART_CONTINUATIONS: usize = 3;
@@ -178,6 +185,7 @@ pub struct Settlement {
     pub attempted: Vec<ItemId>,
     pub park: Option<Park>,
     pub note: Option<NewItem>,
+    pub background_work: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,6 +329,8 @@ struct Inner {
     clock: artisan_api::WallClock,
     blob_dir: PathBuf,
     resource_dir: PathBuf,
+    variant_dir: PathBuf,
+    variant_slots: Arc<Semaphore>,
     blob_lock: Arc<tokio::sync::Mutex<()>>,
     blob_uploads: Arc<Semaphore>,
     _threads: Threads,
@@ -402,8 +412,27 @@ fn start_devices(
     Ok((Authorizer::new(devices, revocations), watch))
 }
 
+fn variant_dir(resource_dir: &Path) -> Result<PathBuf, OpenStoreError> {
+    let dir = resource_dir
+        .parent()
+        .expect("invariant: Forge resources are inside its data directory");
+    artisan_paths::App::Forge
+        .paths_for(dir)
+        .map(|paths| paths.cache().join("variants"))
+        .map_err(|source| OpenStoreError::CachePath {
+            dir: dir.to_owned(),
+            source,
+        })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OpenStoreError {
+    #[error("resolve the image cache for {}", dir.display())]
+    CachePath {
+        dir: PathBuf,
+        #[source]
+        source: artisan_paths::RootError,
+    },
     #[error("secure the database in {}", dir.display())]
     Secure {
         dir: PathBuf,
@@ -861,6 +890,7 @@ impl Store {
         opening: Opening,
         environment: Environment,
     ) -> Result<Self, OpenStoreError> {
+        let variant_dir = variant_dir(&resource_dir)?;
         let upgrading = schema::Upgrade::of(&environment);
         let recall_pacing = environment.recall.clone();
         let Environment {
@@ -955,6 +985,8 @@ impl Store {
                 clock,
                 blob_dir,
                 resource_dir,
+                variant_dir,
+                variant_slots: Arc::new(Semaphore::new(VARIANT_SLOTS)),
                 blob_lock: Arc::new(tokio::sync::Mutex::new(())),
                 blob_uploads: Arc::new(Semaphore::new(BLOB_UPLOADS)),
                 _threads: threads,

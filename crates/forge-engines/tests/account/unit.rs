@@ -136,7 +136,7 @@ esac
         sign_in.state(),
         SignInState::SignedIn {
             account: Some("Anthropic".to_owned()),
-            plan: Some("API Key".to_owned()),
+            plan: Some(PlanReading::Known { plan: Plan::ApiKey }),
         }
     );
     std::fs::write(home.join("console"), "").unwrap();
@@ -291,7 +291,12 @@ fn codex_sign_in_names_the_chatgpt_account_and_plan_from_its_identity_token() {
     .expect("auth.json is written");
     let identity = read_codex_identity(home.path()).expect("the account identity is read");
     assert_eq!(identity.email, "sander@example.com");
-    assert_eq!(identity.plan.as_deref(), Some("ChatGPT Pro 100"));
+    assert_eq!(
+        identity.plan,
+        Some(PlanReading::Known {
+            plan: Plan::ChatgptPro100
+        })
+    );
     std::fs::write(
         home.path().join(".codex/auth.json"),
         serde_json::json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk" }).to_string(),
@@ -301,4 +306,12 @@ fn codex_sign_in_names_the_chatgpt_account_and_plan_from_its_identity_token() {
         read_codex_identity(home.path()),
         Err(CodexAccountError::NoIdentity { .. })
     ));
+}
+
+#[test]
+fn claude_names_its_keychain_login_after_the_configuration_folder() {
+    assert_eq!(
+        keychain_service("/Users/ada/.artisan/claude/home/.claude"),
+        "Claude Code-credentials-b2a922af"
+    );
 }

@@ -6,6 +6,10 @@ mod action_failure;
 mod application;
 #[path = "shell/browser.rs"]
 mod browser;
+#[path = "shell/browser_history.rs"]
+mod browser_history;
+#[path = "shell/browser_paste.rs"]
+mod browser_paste;
 #[path = "shell/cache_banner.rs"]
 mod cache_banner;
 #[path = "shell/dialogs.rs"]
@@ -42,6 +46,8 @@ mod root;
 mod scale;
 #[path = "shell/scroll_edge.rs"]
 mod scroll_edge;
+#[path = "shell/settings_frame.rs"]
+mod settings_frame;
 #[path = "shell/settings_scroll.rs"]
 mod settings_scroll;
 #[path = "shell/stopwatch.rs"]
@@ -54,6 +60,8 @@ mod stopwatch;
 mod wheel;
 #[path = "shell/workspace.rs"]
 mod workspace;
+#[path = "shell/zoom.rs"]
+mod zoom;
 
 fn wait_for_draft(
     session: &editor_aqua::composer::persistence::DraftHandle,

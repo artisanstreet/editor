@@ -1,10 +1,10 @@
 use super::{HostCompletion, HostData, HostEvent, HostMessage};
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{client::CallError, hosts::HostId};
 use artisan_api::{Thread, ThreadCursor, ThreadId, ThreadWindow, ThreadsQuery};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use tokio_util::task::AbortOnDropHandle;
 
 const PAGE: u32 = 200;
 const RETAINED: usize = 5 * PAGE as usize;

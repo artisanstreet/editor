@@ -7,13 +7,13 @@ use crate::sidebar::{
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, Space, Spaced};
 use crate::ui::page;
 use crate::ui::theme::ArtisanTheme;
-use aqua::{pct, px};
+use aqua::pct;
 use aqua_ui::element::Element;
 use std::rc::Rc;
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one inbox view: header, live rows, then the collapsed history"
+    reason = "one inbox view: the offline note, both thread faces mid-flip, then other machines"
 )]
 pub(crate) fn view(
     sidebar: &Sidebar,
@@ -23,6 +23,10 @@ pub(crate) fn view(
     reduced: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
+    use crate::sidebar::faces::Face;
+    use aqua::style::Style;
+    use aqua::ui::Container;
+
     if !theme.colors.mode.is_dark() {
         theme.colors.text_muted = theme.colors.text_muted.animate_to(theme.colors.text, 0.08);
         theme.colors.thread_title_active = theme
@@ -30,8 +34,9 @@ pub(crate) fn view(
             .thread_title_active
             .animate_to(theme.colors.text, 0.25);
     }
-    let current = sidebar.host_data(core);
-    let away = current.filter(|host| crate::sidebar::machines::offline(host));
+    let away = sidebar
+        .host_data(core)
+        .filter(|host| crate::sidebar::machines::offline(host));
     let others = crate::sidebar::machines::others(sidebar, core, &theme, reduced, emit);
     let offline_note = away.map(|host| {
         crate::sidebar::machines::heading_line(
@@ -43,109 +48,110 @@ pub(crate) fn view(
     if away.is_some() {
         theme = crate::sidebar::machines::greyed(&theme);
     }
-    let entries = crate::sidebar::geometry::entries(&sidebar.lists, true);
-    let inbox_entries = entries
-        .iter()
-        .take_while(|entry| {
-            !matches!(
-                entry,
-                crate::sidebar::geometry::Entry::Spacer | crate::sidebar::geometry::Entry::History
-            )
+    let now = core.clock().now();
+    let turn = if reduced {
+        crate::sidebar::faces::Turn::Rest(sidebar.thread_turn.origin())
+    } else {
+        sidebar.thread_turn
+    };
+    let face = turn.face(now);
+    let settled = face == Face::Settled;
+    let grow = Style::new()
+        .flex_grow(1.0)
+        .min_width(pct(0.0))
+        .min_height(pct(0.0));
+    let panels = turn.panels(now, crate::frame::sidebar::OPEN_WIDTH);
+    let panel = |side: Face, transform: aqua_core::Transform2D, opacity: f32| {
+        let lists = sidebar
+            .host_data(core)
+            .map(|host| sidebar.lists.for_face(host, side))
+            .unwrap_or_default();
+        let entries = crate::sidebar::geometry::face_entries(&lists);
+        let no_results = no_search_results(sidebar, core, entries.is_empty());
+        let notices = face_states(sidebar, core, &theme, side, entries.is_empty(), emit);
+        let pane = match side {
+            Face::Working => ThreadPane::Inbox,
+            Face::Settled => ThreadPane::Settled,
+        };
+        let visuals = sidebar.thread_visual_factory(&theme, reduced);
+        let list = view::thread_entries_view(
+            sidebar,
+            core,
+            &theme,
+            height,
+            entries,
+            pane,
+            visuals,
+            Rc::clone(emit),
+        );
+        let layer = Container::column()
+            .styles([grow
+                .clone()
+                .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .transform(transform)
+                .opacity(opacity)])
+            .children(list)
+            .children(no_results.then(|| {
+                Container::column()
+                    .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), None)])
+                    .child(guidance(
+                        &theme,
+                        "No search results found.".to_owned(),
+                        None,
+                    ))
+                    .build()
+            }))
+            .children(notices)
+            .children((side == face).then(|| {
+                sidebar.threads_edges.band(
+                    "sidebar-threads-edge-top",
+                    crate::ui::scroll_edge::Edge::Top,
+                    theme.colors.frame,
+                )
+            }))
+            .children((side == face).then(|| {
+                sidebar.threads_edges.band(
+                    "sidebar-threads-edge-bottom",
+                    crate::ui::scroll_edge::Edge::Bottom,
+                    theme.colors.frame,
+                )
+            }))
+            .build();
+        if side == face {
+            layer
+        } else {
+            layer.exclude_from_hit_testing().aria_hidden()
+        }
+    };
+    let area = Container::column()
+        .styles([grow.clone().clip(true)])
+        .children(
+            panels
+                .into_iter()
+                .flatten()
+                .map(|(side, transform, opacity)| panel(side, transform, opacity)),
+        )
+        .build()
+        .with_key("sidebar-threads-hover-surface")
+        .debug_selector("sidebar-threads-hover-surface")
+        .role(aqua_core::Role::Group)
+        .aria_label(if settled {
+            "Settled threads"
+        } else {
+            "Working threads"
         })
-        .cloned()
-        .collect::<Vec<_>>();
-    let history_entries = entries
-        .iter()
-        .skip_while(|entry| !matches!(entry, crate::sidebar::geometry::Entry::History))
-        .skip(1)
-        .cloned()
-        .collect::<Vec<_>>();
-    let inbox_height: f32 = inbox_entries.iter().map(|entry| entry.height(&theme)).sum();
-    let history_content: f32 = history_entries
-        .iter()
-        .map(|entry| entry.height(&theme))
-        .sum();
-    let history_height = history_height(
-        &theme,
-        height,
-        inbox_height,
-        history_content,
-        sidebar.history_fraction,
-    );
-    let visuals = sidebar.thread_visual_factory(&theme, reduced);
-    let list = view::thread_entries_view(
-        sidebar,
-        core,
-        &theme,
-        height,
-        inbox_entries,
-        ThreadPane::Inbox,
-        Rc::clone(&visuals),
-        Rc::clone(emit),
-    );
-    let inbox = aqua::ui::Container::column()
-        .styles([aqua::style::Style::new()
-            .flex_grow(1.0)
-            .min_width(pct(0.0))
-            .min_height(pct(0.0))])
-        .children(list)
-        .child(sidebar.threads_edges.band(
-            "sidebar-threads-edge-top",
-            crate::ui::scroll_edge::Edge::Top,
-            theme.colors.frame,
-        ))
-        .child(sidebar.threads_edges.band(
-            "sidebar-threads-edge-bottom",
-            crate::ui::scroll_edge::Edge::Bottom,
-            theme.colors.frame,
-        ))
-        .build();
-    let mut column = aqua::ui::Container::column()
-        .styles([aqua::style::Style::new()
+        .aria_description(
+            "Drag horizontally or use the left and right arrow keys to flip the list.",
+        )
+        .focusable(true);
+    Container::column()
+        .styles([Style::new()
             .flex_grow(1.0)
             .min_width(pct(0.0))
             .min_height(pct(0.0))])
         .children(offline_note)
-        .child(inbox)
-        .children(others);
-    if !sidebar.lists.history.is_empty() {
-        column = column.child(
-            aqua::ui::Container::new()
-                .height(crate::sidebar::geometry::history_height(&theme))
-                .styles([aqua::style::Style::new().flex_shrink(0.0)])
-                .child(view::history_toggle(&theme, sidebar.history_fraction, emit))
-                .build(),
-        );
-    }
-    if sidebar.history_visible() {
-        let history = view::thread_entries_view(
-            sidebar,
-            core,
-            &theme,
-            history_height,
-            history_entries,
-            ThreadPane::History,
-            visuals,
-            Rc::clone(emit),
-        );
-        column = column.child(
-            aqua::ui::Container::column()
-                .styles([aqua::style::Style::new()
-                    .height(px(history_height))
-                    .min_height(pct(0.0))
-                    .flex_shrink(0.0)
-                    .clip(true)])
-                .children(history)
-                .build(),
-        );
-    }
-    column = column.children(states(sidebar, core, &theme, emit));
-    aqua::ui::Container::column()
-        .styles([aqua::style::Style::new()
-            .flex_grow(1.0)
-            .min_width(pct(0.0))
-            .min_height(pct(0.0))])
-        .child(column.build().with_key("sidebar-threads-hover-surface"))
+        .child(view::thread_face_keys(sidebar, area, Rc::clone(emit)))
+        .children(others)
         .build()
         .with_key(view::ROOT_KEY)
 }
@@ -192,7 +198,37 @@ pub fn states(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
-    let mut states = notices_and_guidance(sidebar, core, theme, emit);
+    let lists = &sidebar.lists;
+    let empty = lists.inbox.is_empty() && lists.history.is_empty() && lists.hits.is_empty();
+    face_states(
+        sidebar,
+        core,
+        theme,
+        crate::sidebar::faces::Face::Working,
+        empty,
+        emit,
+    )
+}
+
+#[must_use]
+pub fn no_search_results(sidebar: &Sidebar, core: &Core, empty: bool) -> bool {
+    empty
+        && !sidebar.search.borrow().text().trim().is_empty()
+        && sidebar.text_search_status() == TextSearchStatus::Idle
+        && sidebar
+            .host_data(core)
+            .is_some_and(|host| host.is_live() && host.thread_page(false).is_loaded())
+}
+
+fn face_states(
+    sidebar: &Sidebar,
+    core: &Core,
+    theme: &ArtisanTheme,
+    face: crate::sidebar::faces::Face,
+    empty: bool,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Vec<Element> {
+    let mut states = notices_and_guidance(sidebar, core, theme, face, empty, emit);
     states.extend(sidebar.text_search_gap().map(|gap| {
         guidance(
             theme,
@@ -215,6 +251,8 @@ fn notices_and_guidance(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
+    face: crate::sidebar::faces::Face,
+    empty: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
     let mut states = Vec::new();
@@ -269,29 +307,16 @@ fn notices_and_guidance(
             emit,
         ));
     }
-    let lists = &sidebar.lists;
-    let empty = lists.inbox.is_empty() && lists.history.is_empty() && lists.hits.is_empty();
     let Some(host) = host.filter(|_| empty && states.is_empty()) else {
         return states;
     };
-    let query = sidebar.search.borrow().text().trim().to_owned();
-    states.push(if !query.is_empty() {
-        match sidebar.text_search_status() {
-            TextSearchStatus::Searching => guidance(theme, "Searching messages…".to_owned(), None),
-            TextSearchStatus::Idle | TextSearchStatus::Failed(_) => guidance(
-                theme,
-                format!("No threads match “{query}”."),
-                Some(button(
-                    "sidebar-search-clear",
-                    theme,
-                    "Clear search",
-                    ViewAction::ClearSearch,
-                    emit,
-                )),
-            ),
-        }
-    } else if !host.thread_page(false).is_loaded() {
+    if !sidebar.search.borrow().text().trim().is_empty() {
+        return states;
+    }
+    states.push(if !host.thread_page(false).is_loaded() {
         guidance(theme, "Loading threads…".to_owned(), None)
+    } else if face == crate::sidebar::faces::Face::Settled {
+        guidance(theme, "No settled threads.".to_owned(), None)
     } else {
         guidance(
             theme,

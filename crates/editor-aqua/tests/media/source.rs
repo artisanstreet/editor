@@ -50,6 +50,7 @@ async fn media_paths_fetch_through_captured_thread_scope() {
         &source,
         Some(&fetcher),
         &editor_aqua::core::media_http::client(),
+        artisan_api::ImageSize::Fit(artisan_api::Edge::fit(512)),
     )
     .await
     .unwrap();
@@ -59,6 +60,7 @@ async fn media_paths_fetch_through_captured_thread_scope() {
         path: "model.glb".into(),
         from_home: false,
         item: None,
+        size: artisan_api::ImageSize::Original,
     });
     through_provider.await.unwrap();
     assert_eq!(
@@ -69,12 +71,14 @@ async fn media_paths_fetch_through_captured_thread_scope() {
                 path: "asset.png".into(),
                 from_home: true,
                 item: Some("item-7".into()),
+                size: artisan_api::ImageSize::Fit(artisan_api::Edge::fit(512)),
             },
             MediaRequest {
                 scope: "thread-a".into(),
                 path: "model.glb".into(),
                 from_home: false,
                 item: Some("item-7".into()),
+                size: artisan_api::ImageSize::Original,
             },
         ]
     );

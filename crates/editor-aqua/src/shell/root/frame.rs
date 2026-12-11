@@ -61,15 +61,12 @@ impl RootViews {
             self.transcript.conversation_invalidated.set(true);
             ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
         }
-        let glide = self
+        if self
             .navigation_views
             .composer_glide
-            .sync(ui, shell.core.clock().now());
-        if glide.moving {
+            .sync(ui, shell.core.clock().now())
+        {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-        }
-        if glide.sky_gone {
-            self.transcript.conversation_invalidated.set(true);
         }
         if Self::sync_transcript_reveal(shell, ui) {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);

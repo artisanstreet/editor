@@ -574,6 +574,7 @@ fn the_context_meter_respects_the_configured_compaction_window() {
                 parent_thread_id: None,
                 spawned_by: None,
                 parked_until: None,
+                background_work: false,
             },
         );
         host.runs.insert(
@@ -595,6 +596,7 @@ fn the_context_meter_respects_the_configured_compaction_window() {
                 seq: 1,
                 started_at: 0,
                 continuation: None,
+                seat: artisan_api::Seat::Primary,
             },
         );
         rebuild(&mut root, &mut shell, &mut resources.ui, &window);
@@ -631,7 +633,7 @@ fn the_overview_shows_as_soon_as_the_chat_keeps_its_full_reading_column() {
     resources.ui.mount(|_| element).unwrap();
     resources.ui.layout().unwrap();
     let full_composer = keyed(&resources.ui, "composer").unwrap().w;
-    let transcript_inset = keyed(&resources.ui, "thread-under-sky").unwrap().w
+    let transcript_inset = keyed(&resources.ui, "thread-workspace").unwrap().w
         - keyed(
             &resources.ui,
             editor_aqua::conversation::view::TRANSCRIPT_FRAME,
@@ -646,7 +648,7 @@ fn the_overview_shows_as_soon_as_the_chat_keeps_its_full_reading_column() {
         let width_of = |key: &str| keyed(&resources.ui, key).unwrap().w;
         Measured {
             overview: keyed(&resources.ui, "artisan-thread-overview").is_some(),
-            thread: width_of("thread-under-sky"),
+            thread: width_of("thread-workspace"),
             transcript: width_of(editor_aqua::conversation::view::TRANSCRIPT_FRAME),
             composer: width_of("composer"),
         }
@@ -779,7 +781,7 @@ fn a_wheel_notch_on_the_transcript_glides_by_the_frame_clock() {
     };
     let frame = aqua::Instant::from_nanos(5_000_000_000);
     assert_eq!(
-        root.pre_input(&shell, &mut resources.ui, &notch, frame),
+        root.pre_input(&mut shell, &mut resources.ui, &notch, frame),
         Some(true)
     );
     assert!(root.glide_active());
@@ -888,6 +890,7 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
             parent_thread_id: None,
             spawned_by: None,
             parked_until: None,
+            background_work: false,
         },
     );
     host.runs.insert(
@@ -914,6 +917,7 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
             seq: 1,
             started_at: started_at - 10_000,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         },
     );
     let window = opened.window("cache");

@@ -69,6 +69,66 @@ fn measured_width_changes_generic_and_transcript_frames_but_not_sent_thumbnail()
 }
 
 #[test]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the walker reads only the rotation, the attachment surface and its outline; every other display item is skipped"
+)]
+fn tilted_attachment_outline_uses_the_same_rounded_geometry_as_its_frame() {
+    use aqua_core::DisplayItem;
+
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        let edge = MediaFrame::sent_attachment_edge(true, 2);
+        Container::new()
+            .width(100.0)
+            .height(100.0)
+            .child(
+                MediaFrame::sent_attachment(ArtisanTheme::resolved(), Container::new().build())
+                    .sent_attachment_width(edge)
+                    .build()
+                    .style(Style::new().transform(MediaFrame::sent_attachment_tilt(0, 2, edge)))
+                    .with_key("tilted-attachment"),
+            )
+            .build()
+    })
+    .unwrap();
+    app.set_viewport(100.0, 100.0, 1.0);
+    app.build_frame().unwrap();
+    let frame = app
+        .tree()
+        .sole_node_with_key(hash_key(Key::from("tilted-attachment")))
+        .expect("mounted thumbnail");
+    let scene = app.tree_mut().emit_scene();
+    let mut rotated = false;
+    let mut surface = None;
+    let mut outline = None;
+    for (_, item) in scene.into_iter().filter(|(node, _)| *node == frame) {
+        match item {
+            DisplayItem::PushTransform(transform) => rotated = !transform.is_axis_aligned(),
+            DisplayItem::PopTransform => rotated = false,
+            DisplayItem::BackgroundPaint {
+                bounds, corners, ..
+            } if rotated => {
+                surface = Some((bounds, corners));
+            }
+            DisplayItem::HslaBorder {
+                bounds,
+                corners,
+                color,
+                ..
+            } if rotated && color.a > 0.0 => {
+                outline = Some((bounds, corners));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        outline.expect("visible outline painted under the frame rotation"),
+        surface.expect("attachment surface painted under the frame rotation"),
+    );
+}
+
+#[test]
 fn visibility_waits_for_paint_and_actual_clip_intersection() {
     use std::{cell::Cell, rc::Rc};
     let count = Rc::new(Cell::new(0));

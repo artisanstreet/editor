@@ -76,7 +76,7 @@ async fn fixture() -> Fixture {
         Engines::new(directory.path()),
         directory.path().to_path_buf(),
     );
-    let mcp = ArtisanMcp::new(hub.clone());
+    let mcp = ArtisanMcp::new(hub.clone(), crate::machines::Machines::Unenrolled);
     Fixture {
         _directory: directory,
         hub,
@@ -125,7 +125,6 @@ async fn discovery_and_coordination_results_keep_the_contract_they_advertise() {
         })
         .collect();
     let [me, peer] = [&threads[0], &threads[1]];
-    let claim = json!({"resources":[{"kind":"path","worktree":"/repo","path":"src/diagram.rs"}],"purpose":"edit diagrams"});
     let calls = [
         (
             peer,
@@ -137,15 +136,7 @@ async fn discovery_and_coordination_results_keep_the_contract_they_advertise() {
             "publish_work",
             json!({"objective":"diagrams","worktree":"/repo","state":"running","dependencies":[peer]}),
         ),
-        (me, "claim_resources", claim.clone()),
-        (peer, "claim_resources", claim),
         (me, "get_work", json!({})),
-        (me, "list_resource_claims", json!({})),
-        (
-            me,
-            "list_resource_claims",
-            json!({"resources":[{"kind":"path","worktree":"/repo","path":"src/diagram.rs"}]}),
-        ),
         (me, "list_coordination_messages", json!({})),
         (
             me,
@@ -206,9 +197,9 @@ async fn discovery_and_coordination_results_keep_the_contract_they_advertise() {
         .is_err()
     );
 
-    let mut wordy = results["claim_resources"].clone();
+    let mut wordy = results["publish_work"].clone();
     wordy["record"]["revision"] = json!("1");
-    assert!(validate(&schemas["claim_resources"], &wordy, "claim_resources", 0).is_err());
+    assert!(validate(&schemas["publish_work"], &wordy, "publish_work", 0).is_err());
 
     let mut unscoped = results["list_threads"].clone();
     unscoped.as_object_mut().unwrap().remove("scope");

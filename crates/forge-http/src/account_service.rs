@@ -15,6 +15,42 @@ fn relay_url() -> Option<String> {
     )
 }
 
+pub(crate) fn machines(data_dir: &std::path::Path) -> forge_mcp::machines::Machines {
+    let identity = match crate::sync::load_machine_identity(data_dir) {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return forge_mcp::machines::Machines::Unenrolled,
+        Err(error) => {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "agents can reach only this machine"
+            );
+            return forge_mcp::machines::Machines::Unenrolled;
+        }
+    };
+    let Some(relay) = relay_url() else {
+        return forge_mcp::machines::Machines::Unenrolled;
+    };
+    let machine = identity.machine_id.clone();
+    match artisan_account::CoreMachineClient::new(
+        &crate::core::core_base_url(None),
+        artisan_account::MachineCredential::new(
+            identity.account_id,
+            identity.machine_id,
+            identity.secret,
+        ),
+    ) {
+        Ok(core) => forge_mcp::machines::Machines::enrolled(core, relay),
+        Err(error) => {
+            tracing::warn!(
+                machine = %machine,
+                error = diagnostics::chain(&error),
+                "agents can reach only this machine"
+            );
+            forge_mcp::machines::Machines::Unenrolled
+        }
+    }
+}
+
 pub(crate) async fn run(
     data_dir: PathBuf,
     app: crate::routes::App,

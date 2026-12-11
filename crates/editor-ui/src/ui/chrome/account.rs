@@ -13,7 +13,8 @@ use aqua_text::{FontFamily, FontWeight, TextStyle};
 use aqua_ui::element::{Element, Media};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{rc::Rc, sync::Arc};
+use web_time::Instant;
 
 pub const TRIGGER: &str = "artisan-account-trigger";
 pub const TRIGGER_HEIGHT: f32 = 40.0;
@@ -33,10 +34,6 @@ const BADGE_RADIUS: f32 = 10.4;
 const GLYPH: f32 = 16.0;
 const FALLBACK_GLYPH: f32 = 18.0;
 const CHEVRON: f32 = 12.0;
-const LIMIT_TEXT: f32 = 12.0;
-const LIMIT_LINE: f32 = 16.0;
-const LIMIT_ROW: f32 = 24.0;
-const LIMIT_LABEL: f32 = 52.0;
 
 const CHEVRON_RIGHT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 3 7.5 6l-3 3"/></svg>"#;
 
@@ -296,184 +293,103 @@ fn item(
 }
 
 fn limits(theme: &ArtisanTheme, palette: &Palette, engines: &[EngineLimits]) -> Vec<Element> {
-    match engines {
-        [] => Vec::new(),
-        engines => vec![
-            aqua::ui::Container::column()
-                .styles([Style::new()
-                    .width(pct(100.0))
-                    .gap(2.0)
-                    .padding_insets(Insets {
-                        left: ITEM_PAD_X,
-                        right: ITEM_PAD_X,
-                        top: ITEM_PAD_Y,
-                        bottom: ITEM_PAD_Y,
-                    })])
-                .children(engines.iter().flat_map(|engine| {
-                    match &engine.gauge {
-                        Gauge::Meters(meters) => meters
-                            .iter()
-                            .enumerate()
-                            .map(|(index, limit)| {
-                                limit_row(
-                                    theme,
-                                    palette,
-                                    engine.engine,
-                                    (index == 0).then_some(engine.engine),
-                                    limit,
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                        Gauge::Spend { headline, periods } => {
-                            vec![spend_row(theme, palette, engine.engine, headline, periods)]
-                        }
-                    }
-                }))
-                .build()
-                .with_key("artisan-account-limits"),
-            crate::ui::chrome::card::double_rule(theme, MENU_PADDING),
-        ],
+    let rows = engines
+        .iter()
+        .filter_map(|entry| match &entry.gauge {
+            Gauge::Meters(meters) => Some(limit_row(theme, palette, entry.engine, meters.first()?)),
+            Gauge::Spend { .. } => None,
+        })
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return Vec::new();
     }
-}
-
-fn limit_icon(
-    theme: &ArtisanTheme,
-    palette: &Palette,
-    mark: Option<artisan_api::EngineId>,
-) -> Element {
-    let icon = aqua::ui::Container::new().styles([Style::new()
-        .width(px(GLYPH))
-        .height(px(GLYPH))
-        .flex_shrink(0.0)
-        .align(AlignItems::CENTER)
-        .justify(JustifyContent::CENTER)]);
-    match mark {
-        Some(engine) => icon
-            .child(source_asset_glyph(
-                engine_icon(theme, engine),
-                if engine == artisan_api::EngineId::OpenCode {
-                    12.8
-                } else {
-                    GLYPH
-                },
-                palette.ink.to_reference_paint(),
-            ))
-            .build(),
-        None => icon.build(),
-    }
-}
-
-fn limit_lead(
-    theme: &ArtisanTheme,
-    palette: &Palette,
-    icon: Element,
-    label: &str,
-) -> aqua_ui::element::Container {
-    aqua::ui::Container::new()
-        .styles([Style::new()
-            .width(pct(100.0))
-            .height(px(theme.typography.size(LIMIT_ROW)))
-            .align(AlignItems::CENTER)
-            .gap(10.0)])
-        .child(icon)
-        .child(
-            aqua::ui::Container::new()
-                .styles([Style::new()
-                    .width(px(theme.typography.size(LIMIT_LABEL)))
-                    .flex_shrink(0.0)
-                    .clip(true)])
-                .child(small_label(theme, label, palette.ink_dim))
-                .build(),
-        )
-}
-
-fn spend_row(
-    theme: &ArtisanTheme,
-    palette: &Palette,
-    engine: artisan_api::EngineId,
-    headline: &artisan_api::SpendLine,
-    periods: &[artisan_api::SpendLine],
-) -> Element {
-    let amount = crate::ui::chrome::limits::dollars(headline.cost_usd);
-    let period = headline.label.to_lowercase();
-    limit_lead(
-        theme,
-        palette,
-        limit_icon(theme, palette, Some(engine)),
-        "Spend",
-    )
-    .child(small_label(
-        theme,
-        &format!("{amount} · {period}"),
-        palette.ink,
-    ))
-    .build()
-    .with_key(format!("artisan-account-spend-{engine}"))
-    .aria_label(format!(
-        "{} spend: {amount} {period}",
-        engine.display_name()
-    ))
-    .tooltip_with(0.5, crate::ui::hint_card::presence(), {
-        let theme = *theme;
-        let periods = periods.to_vec();
-        move || {
-            crate::ui::hint_card::hint_card(
-                &theme,
-                &format!("{} spend", engine.display_name()),
-                &crate::ui::chrome::limits::spend_explanation(&periods),
-            )
-        }
-    })
+    vec![
+        aqua::ui::Container::column()
+            .styles([Style::new()
+                .width(pct(100.0))
+                .gap(8.0)
+                .padding_insets(Insets {
+                    left: ITEM_PAD_X,
+                    right: ITEM_PAD_X,
+                    top: 10.0,
+                    bottom: 10.0,
+                })])
+            .children(rows)
+            .build()
+            .with_key("artisan-account-limits"),
+        crate::ui::chrome::card::double_rule(theme, MENU_PADDING),
+    ]
 }
 
 fn limit_row(
     theme: &ArtisanTheme,
     palette: &Palette,
     engine: artisan_api::EngineId,
-    mark: Option<artisan_api::EngineId>,
     limit: &Limit,
 ) -> Element {
     let percent = limit.used_percent.round().clamp(0.0, 100.0);
-    limit_lead(
-        theme,
-        palette,
-        limit_icon(theme, palette, mark),
-        &limit.label,
-    )
-    .child(
-        aqua::ui::Container::new()
-            .styles([Style::new().flex_grow(1.0).min_width(px(0.0))])
-            .child(crate::ui::progress::bar(
-                theme,
-                limit.used_percent,
-                crate::ui::progress::HEIGHT,
-            ))
-            .build(),
-    )
-    .build()
-    .with_key(format!("artisan-account-limit-{engine}-{}", limit.label))
-    .aria_label(format!(
-        "{} {} limit: {percent:.0}% used",
-        engine.display_name(),
-        limit.label
-    ))
-    .tooltip_with(0.5, crate::ui::hint_card::presence(), {
-        let theme = *theme;
-        let limit = limit.clone();
-        move || {
-            let now = chrono::Utc::now().timestamp_millis();
-            let outlook = crate::ui::chrome::limits::outlook(&limit, now);
-            crate::ui::hint_card::hint_card(
-                &theme,
-                &crate::ui::chrome::limits::title(engine, &limit),
-                &crate::ui::chrome::limits::explanation(
-                    &limit,
-                    outlook,
-                    crate::ui::local_time::occasion,
-                ),
-            )
-        }
-    })
+    let mark_size = if engine == artisan_api::EngineId::OpenCode {
+        12.8
+    } else {
+        GLYPH
+    };
+    aqua::ui::Container::new()
+        .styles([Style::new()
+            .width(pct(100.0))
+            .align(AlignItems::CENTER)
+            .gap(12.0)])
+        .child(
+            aqua::ui::Container::new()
+                .styles([Style::new()
+                    .width(px(GLYPH))
+                    .align(AlignItems::CENTER)
+                    .justify(JustifyContent::CENTER)])
+                .child(source_asset_glyph(
+                    engine_icon(theme, engine),
+                    mark_size,
+                    palette.ink.to_reference_paint(),
+                ))
+                .build(),
+        )
+        .child(crate::ui::progress::quota(
+            theme,
+            engine,
+            limit.used_percent,
+        ))
+        .build()
+        .with_key(format!("artisan-account-limit-{engine}-{}", limit.label))
+        .aria_label(format!(
+            "{} {} limit: {percent:.0}% used",
+            engine.display_name(),
+            limit.label
+        ))
+        .tooltip_with(0.5, crate::ui::hint_card::presence(), {
+            let theme = *theme;
+            let limit = limit.clone();
+            move || {
+                let now = chrono::Utc::now().timestamp_millis();
+                let phrases = match &limit.accounts {
+                    crate::ui::chrome::limits::Accounts::One => {
+                        crate::ui::chrome::limits::explanation(
+                            &limit,
+                            crate::ui::chrome::limits::outlook(&limit, now),
+                            crate::ui::local_time::occasion,
+                        )
+                    }
+                    crate::ui::chrome::limits::Accounts::Pooled(pool) => {
+                        crate::ui::chrome::limits::pool_explanation(
+                            pool,
+                            crate::ui::local_time::occasion,
+                        )
+                    }
+                };
+                crate::ui::hint_card::hint_card(
+                    &theme,
+                    &crate::ui::chrome::limits::title(engine, &limit),
+                    &phrases,
+                )
+            }
+        })
 }
 
 #[must_use]
@@ -519,21 +435,6 @@ fn label(theme: &ArtisanTheme, text: &str, color: Oklch, weight: FontWeight) -> 
             size_px: theme.typography.size(TEXT),
             line_height_px: theme.typography.size(LINE),
             weight,
-            ..TextStyle::default()
-        })
-        .wrap(false)
-        .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-        .hsla_color(color.to_reference_paint())
-        .build()
-}
-
-fn small_label(theme: &ArtisanTheme, text: &str, color: Oklch) -> Element {
-    aqua::ui::Text::new(text.to_owned())
-        .text_style(TextStyle {
-            families: vec![FontFamily::Named(theme.typography.sans.family.to_owned())],
-            size_px: theme.typography.size(LIMIT_TEXT),
-            line_height_px: theme.typography.size(LIMIT_LINE),
-            weight: FontWeight::NORMAL,
             ..TextStyle::default()
         })
         .wrap(false)

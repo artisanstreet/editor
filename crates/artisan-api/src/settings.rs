@@ -151,6 +151,21 @@ pub const THREAD_RETENTION_DAYS_KEY: &str = "thread_retention_days";
 
 pub const SHOW_ALL_MODELS_KEY: &str = "show_all_models";
 
+pub const ZOOM_KEY: &str = "zoom";
+
+const ZOOM_PERCENTS: &[Option<u32>] = &[
+    Some(67),
+    Some(75),
+    Some(80),
+    Some(90),
+    Some(100),
+    Some(110),
+    Some(125),
+    Some(150),
+    Some(175),
+    Some(200),
+];
+
 const fn engine_setting(engine: crate::EngineId) -> SettingDecl {
     SettingDecl {
         key: engine.enabled_setting(),
@@ -368,6 +383,39 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "displayed_artwork",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Options {
+            values: &[
+                "none",
+                "bridal_procession",
+                "stalheim",
+                "dresden_by_moonlight",
+                "shipwreck",
+                "sognefjord_winter",
+                "labrofossen",
+                "grindelwald",
+                "nordkapp",
+                "lighthouse",
+                "dying_forest",
+                "moonlight",
+                "wanderer",
+                "monk_by_the_sea",
+                "sea_of_ice",
+                "ninth_wave",
+                "tyssedal",
+                "sorfjorden",
+                "great_wave",
+                "tetons",
+                "cathedral_rock",
+            ],
+        },
+        default: "\"none\"",
+        label: "Displayed artwork",
+        description: "A public-domain painting or photograph pressed faintly into the conversation panel as an engraved dot texture; \"none\" leaves the panel plain.",
+        needs_approval: false,
+    },
+    SettingDecl {
         key: "graphics_vsync",
         owner: SettingOwner::Editor,
         kind: SettingKind::Bool,
@@ -395,24 +443,14 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
-        key: "text_scale",
+        key: ZOOM_KEY,
         owner: SettingOwner::Editor,
         kind: SettingKind::Choice {
-            values: &[
-                None,
-                Some(80),
-                Some(90),
-                Some(100),
-                Some(125),
-                Some(150),
-                Some(175),
-                Some(200),
-                Some(225),
-            ],
+            values: ZOOM_PERCENTS,
         },
-        default: "null",
-        label: "Text size",
-        description: "How large the Editor draws its text, in percent; null follows the system text size.",
+        default: "100",
+        label: "Scaling",
+        description: "How large the Editor draws everything, in percent of the display's own scale: text, spacing, icons and images grow together, like zooming a page in a browser.",
         needs_approval: false,
     },
 ];

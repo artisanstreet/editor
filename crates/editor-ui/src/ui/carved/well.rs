@@ -1,7 +1,7 @@
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 
-use super::face::Face;
+use super::face::{Face, outline_layer};
 use super::{Carve, RADIUS_MD};
 
 pub(crate) const SWITCH_WIDTH: f32 = 62.0;
@@ -24,7 +24,7 @@ pub(crate) fn switch_track(carve: &Carve, checked: bool) -> Element {
     let (face, shadows) = if checked {
         let mut shadows = carve.rest();
         shadows.extend(carve.press());
-        (Face::pill(radius, 0.36, 0.26), shadows)
+        (Face::pill(radius), shadows)
     } else {
         (Face::thumb(carve, radius), carve.rest())
     };
@@ -39,6 +39,7 @@ pub(crate) fn switch_track(carve: &Carve, checked: bool) -> Element {
                 .shadows(shadows),
         )
         .child(face.layer())
+        .child(outline_layer(carve, radius))
         .build()
         .exclude_from_hit_testing();
     Container::new()
@@ -46,5 +47,6 @@ pub(crate) fn switch_track(carve: &Carve, checked: bool) -> Element {
         .height(SWITCH_HEIGHT)
         .style(sunken(carve, RADIUS_MD).flex_shrink(0.0))
         .child(thumb)
+        .child(outline_layer(carve, RADIUS_MD))
         .build()
 }

@@ -449,63 +449,126 @@ fn images_fade_in_when_they_finish_loading_but_not_when_cached() {
 }
 
 #[test]
-fn a_sticker_plays_on_paint_without_rebuilding_the_transcript() {
+#[expect(
+    clippy::too_many_lines,
+    clippy::wildcard_enum_match_arm,
+    reason = "one bounce walked frame by frame; the scene walker reads only the bubble fill, opacity groups and text"
+)]
+fn a_new_outgoing_message_bounces_with_all_its_text_visible_and_preserves_the_row() {
+    use aqua_core::{DisplayItem, vector::PathPaint};
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::Container;
-    use editor_aqua::conversation::fold::RowKey;
+    use aqua_ui::{
+        element::{Container, Key},
+        tree::hash_key,
+    };
     use editor_aqua::conversation::view::motion::RowMotion;
-    use editor_aqua::ui::chat_bubble::{ChatBubbleSegment, SegmentPosition};
-    use editor_aqua::ui::sticker::{DURATION, StickerFrame};
-    use editor_aqua::ui::theme::ArtisanTheme;
+    use editor_aqua::ui::{
+        chat_bubble::{ChatBubbleSegment, MessageArrival, SegmentPosition},
+        fonts::register_bundled_fonts,
+        kit::TextRole,
+        theme::ArtisanTheme,
+    };
 
-    let key = RowKey::Item(artisan_api::ItemId("prompt".into()));
     let start = Instant::now();
     let mut motion = RowMotion::default();
-    let sticker = motion.sticker(key, true, false, start).unwrap();
-    assert!(
-        !motion.animating(),
-        "a sticker must not rebuild every frame"
-    );
-    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.set_viewport(400.0, 200.0, 1.0);
-    app.advance_clock(1.0);
-    app.mount(move |_| {
+    assert!(motion.outgoing_message(None, false, start).is_none());
+    assert!(motion.outgoing_message(Some(start), true, start).is_none());
+    assert!(!motion.animating());
+    let fonts = SharedFonts::new();
+    register_bundled_fonts(&fonts);
+    let mut app = aqua::UiApp::new(fonts, SharedRuns::new());
+    app.set_viewport(400.0, 400.0, 1.0);
+    let (frame, set_frame) = app.scope().signal(None::<MessageArrival>);
+    app.mount_reactive((frame,), |(arrival,)| {
+        let theme = ArtisanTheme::resolved();
         Container::new()
             .width(400.0)
-            .height(200.0)
+            .height(400.0)
             .child(
                 ChatBubbleSegment::new(
-                    ArtisanTheme::resolved(),
+                    theme,
                     SegmentPosition::Single,
-                    Container::new().width(200.0).height(40.0).build(),
+                    Container::column()
+                        .width(200.0)
+                        .children(
+                            [
+                                "Keep the attachments",
+                                "above the bubble so",
+                                "every line stays readable.",
+                            ]
+                            .into_iter()
+                            .map(|line| TextRole::Prose.text(&theme, line.to_owned()).build()),
+                        )
+                        .build(),
                 )
-                .sticker(Some(sticker))
+                .message()
+                .arrival(arrival)
                 .build()
                 .with_key("bubble"),
             )
             .build()
     })
     .unwrap();
-    let paint = |app: &aqua::UiApp| {
+    let measure = |app: &mut aqua::UiApp| {
+        app.build_frame().unwrap();
         let node = app
             .tree()
-            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
-                "bubble",
-            )))
+            .sole_node_with_key(hash_key(Key::from("bubble")))
             .unwrap();
-        app.tree().paint(node).unwrap()
+        let layout = app.tree().pre_transform_rect(node).unwrap();
+        let mut fill = None;
+        let mut opacities = Vec::new();
+        let mut visible_text = 0;
+        for (_, item) in app.tree_mut().emit_scene() {
+            match item {
+                DisplayItem::VectorPath {
+                    path,
+                    transformed_window_logical_bounds,
+                } if matches!(path.style, PathPaint::Fill { .. }) => {
+                    fill = Some(transformed_window_logical_bounds);
+                }
+                DisplayItem::PushOpacity(opacity) => opacities.push(opacity),
+                DisplayItem::PopOpacity => {
+                    opacities
+                        .pop()
+                        .expect("the scene has balanced opacity groups");
+                }
+                DisplayItem::Text { opacity, .. }
+                    if (opacity - 1.0).abs() <= f32::EPSILON
+                        && opacities
+                            .iter()
+                            .all(|value| (value - 1.0).abs() <= f32::EPSILON) =>
+                {
+                    visible_text += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(visible_text, 3);
+        (layout, fill.unwrap())
     };
-    assert!(app.build_frame().unwrap().is_some());
-    let lifted = paint(&app);
-    assert_eq!(lifted.opacity, Some(0.0));
-    app.advance_clock(1.0 + DURATION.as_secs_f64() / 2.0);
-    assert!(app.build_frame().unwrap().is_some());
-    let middle = paint(&app).opacity.unwrap();
-    assert!((middle - StickerFrame::at(DURATION / 2).opacity).abs() < 1e-3);
-    app.advance_clock(1.0 + DURATION.as_secs_f64());
-    assert_eq!(app.build_frame().unwrap(), None);
-    let rest = paint(&app);
-    assert_eq!(rest.opacity, None);
-    assert_eq!(rest.transform, None);
-    assert_eq!(rest.hsla_shadows.len(), lifted.hsla_shadows.len() - 1);
+    let (layout, rest) = measure(&mut app);
+    set_frame.set(motion.outgoing_message(Some(start), false, start));
+    assert!(motion.animating());
+    let (during_layout, launched) = measure(&mut app);
+    assert_eq!(during_layout, layout);
+    assert!(launched.w < rest.w && launched.h < rest.h);
+    assert!(launched.x > rest.x && launched.y > rest.y);
+
+    let now = start + Duration::from_millis(90);
+    set_frame.set(motion.outgoing_message(Some(start), false, now));
+    let (_, in_flight) = measure(&mut app);
+    assert!(in_flight.w > launched.w && in_flight.h > launched.h);
+    assert!(in_flight.x < launched.x && in_flight.y < launched.y);
+
+    let crest = start + Duration::from_millis(320);
+    set_frame.set(motion.outgoing_message(Some(start), false, crest));
+    let (crest_layout, crest_fill) = measure(&mut app);
+    assert_eq!(crest_layout, layout);
+    assert!(crest_fill.bottom() < rest.bottom());
+
+    let finished = motion.outgoing_message(Some(start), false, start + MessageArrival::DURATION);
+    assert!(finished.is_none());
+    set_frame.set(finished);
+    assert_eq!(measure(&mut app), (layout, rest));
 }

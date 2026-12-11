@@ -1,6 +1,6 @@
 use crate::conversation::adapter::Action;
 use crate::conversation::controller::Conversation;
-use crate::conversation::presentation::{MarkdownOwners, PresentationScope};
+use crate::conversation::presentation::{MarkdownOwners, PresentationScope, ScopedCodeAction};
 use crate::conversation::stored::StoredConversation;
 use crate::conversation::view::factory::{RowFactory, RowServiceParts, RowServices, WorkResources};
 use crate::conversation::view::motion::RowMotion;
@@ -15,8 +15,16 @@ use editor_ui::theme::{ArtisanTheme, ThemeMode};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use test_support::editor::ui::{click, mount, painted_texts, ui_app};
+use test_support::editor::ui::{click, mount, painted_texts};
 use test_support::wait::{LIVENESS, wait_until};
+
+fn transcript_app() -> UiApp {
+    let fonts = aqua_text::SharedFonts::new();
+    editor_ui::fonts::register_bundled_fonts(&fonts);
+    let mut app = UiApp::new(fonts, aqua_text::SharedRuns::new());
+    app.set_viewport(900.0, 700.0, 1.0);
+    app
+}
 
 pub(crate) struct Transcript {
     app: UiApp,
@@ -28,6 +36,7 @@ pub(crate) struct Transcript {
     motion: Rc<RefCell<RowMotion>>,
     next_source: Rc<Cell<u64>>,
     dispatched: Rc<RefCell<Vec<Action>>>,
+    code: Rc<RefCell<Vec<ScopedCodeAction>>>,
     stored: Rc<RefCell<StoredConversation>>,
 }
 
@@ -35,7 +44,7 @@ impl Transcript {
     pub(crate) fn open(conversation: &Conversation, core: &Core) -> Self {
         let scope =
             PresentationScope::capture(conversation, core).expect("the open thread has a scope");
-        let mut app = ui_app(900.0, 700.0);
+        let mut app = transcript_app();
         let markdown = Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(1))));
         markdown.borrow_mut().rebind(&mut app, Some(scope.clone()));
         Self {
@@ -48,6 +57,7 @@ impl Transcript {
             motion: Rc::new(RefCell::new(RowMotion::default())),
             next_source: Rc::new(Cell::new(0)),
             dispatched: Rc::default(),
+            code: Rc::default(),
             stored: Rc::default(),
         }
     }
@@ -84,12 +94,14 @@ impl Transcript {
                     .host_if_instance(&self.scope.host, self.scope.instance)
                     .expect("the stub host is connected")
                     .blob_images(),
+                scale: 1.0,
                 on_blob: Rc::new(|_, _, _| {}),
             },
         )
         .expect("the open thread's own host serves its rows");
         let next_source = Rc::clone(&self.next_source);
         let dispatched = Rc::clone(&self.dispatched);
+        let code_actions = Rc::clone(&self.code);
         let factory = Rc::new(
             RowFactory::new(
                 Vec::new(),
@@ -106,7 +118,7 @@ impl Transcript {
                 Rc::new(|| {}),
                 Rc::new(|_| {}),
                 Rc::new(|_| {}),
-                Rc::new(|_| {}),
+                Rc::new(move |action| code_actions.borrow_mut().push(action)),
                 Rc::new(move |action| dispatched.borrow_mut().push(action)),
                 WorkResources {
                     motion: Rc::clone(&self.motion),
@@ -124,7 +136,7 @@ impl Transcript {
             .with_media(Rc::new(|_, _| None)),
         );
         let revisions = Rc::clone(&factory);
-        self.app = ui_app(900.0, 700.0);
+        self.app = transcript_app();
         mount(
             &mut self.app,
             layout_batched_list(
@@ -144,6 +156,21 @@ impl Transcript {
 
     pub(crate) fn texts(&self) -> Vec<String> {
         painted_texts(&self.app)
+    }
+
+    pub(crate) fn text_bounds(&self, text: &str) -> Vec<aqua_core::Rect> {
+        self.app
+            .tree()
+            .traverse()
+            .into_iter()
+            .filter(|node| {
+                matches!(
+                    &self.app.tree().get(*node).map(|record| &record.kind),
+                    Some(aqua_ui::tree::NodeKind::Text(content)) if content.text() == text
+                )
+            })
+            .filter_map(|node| self.app.tree().visual_rect(node))
+            .collect()
     }
 
     pub(crate) fn glyphs_in(&self, text: &str) -> usize {
@@ -170,9 +197,47 @@ impl Transcript {
         })
     }
 
+    pub(crate) fn selector_bounds(&self, selector: &str) -> Option<aqua_core::Rect> {
+        self.app
+            .tree()
+            .visual_rect(self.app.find_debug_selector(selector)?)
+    }
+
+    pub(crate) fn painted_message_tails(&mut self) -> Vec<aqua_core::Rect> {
+        use aqua_core::{
+            DisplayItem,
+            vector::{PathCommand, PathPaint},
+        };
+        self.app
+            .tree_mut()
+            .emit_scene()
+            .into_iter()
+            .filter_map(|(_, item)| {
+                let DisplayItem::VectorPath {
+                    path,
+                    transformed_window_logical_bounds,
+                } = item
+                else {
+                    return None;
+                };
+                (matches!(path.style, PathPaint::Fill { .. })
+                    && path
+                        .commands_local
+                        .iter()
+                        .any(|command| matches!(command, PathCommand::Cubic { .. })))
+                .then_some(transformed_window_logical_bounds)
+            })
+            .collect()
+    }
+
     pub(crate) fn click(&mut self, key: &str) -> Vec<Action> {
         click(&mut self.app, key);
         std::mem::take(&mut *self.dispatched.borrow_mut())
+    }
+
+    pub(crate) fn click_code(&mut self, key: &str) -> Vec<ScopedCodeAction> {
+        click(&mut self.app, key);
+        std::mem::take(&mut *self.code.borrow_mut())
     }
 }
 

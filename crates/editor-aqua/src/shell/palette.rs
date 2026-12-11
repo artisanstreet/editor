@@ -1,12 +1,12 @@
 use crate::core::{ForgeClient, HostId, HostInstance, Screen, SettingsPage, SettingsSection};
 use artisan_api::{Project, ProjectId, Thread, ThreadId, ThreadsQuery, Timestamp};
+use editor_core::runtime::AbortOnDropHandle;
 use futures::StreamExt as _;
 use std::{
     collections::{BTreeMap, HashMap},
     num::NonZeroUsize,
     time::Duration,
 };
-use tokio_util::task::AbortOnDropHandle;
 
 const SHOWN: usize = 12;
 const THREAD_FLOOR: usize = 6;
@@ -303,6 +303,7 @@ impl Palette {
             ("Threads and archive", SettingsPage::Threads),
             ("Global prompt", SettingsPage::GlobalPrompt),
             ("Skills and MCP servers", SettingsPage::Extensions),
+            ("Speech", SettingsPage::Speech),
             ("Browser", SettingsPage::Section(SettingsSection::Browser)),
         ] {
             commands.push(Entry {

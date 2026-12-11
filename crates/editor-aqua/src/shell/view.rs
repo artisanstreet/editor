@@ -139,6 +139,7 @@ fn measured_composer(
         None => owner.surface(
             theme,
             host,
+            &crate::composer::hosts::host_choices(core),
             placeholder,
             parts.questionnaires,
             parts.attachments,
@@ -280,39 +281,13 @@ pub(crate) fn conversation_notice(theme: &ArtisanTheme, text: String) -> Element
     )
 }
 
-pub(crate) struct Sky {
-    pub opacity: f32,
-    pub transform: aqua_core::Transform2D,
-}
-
-fn sky(
-    theme: &ArtisanTheme,
-    composer_measurement: std::rc::Rc<std::cell::Cell<Option<f32>>>,
-    reduced_motion: bool,
-    look: &Sky,
-) -> Element {
-    crate::ui::sky::artwork(theme, composer_measurement, reduced_motion)
-        .style(Style::new().opacity(look.opacity).transform(look.transform))
-}
-
 pub(crate) fn new_conversation(
     workspace: &crate::shell::workspace::Workspace,
     core: &crate::core::Core,
     theme: &ArtisanTheme,
     parts: ComposerParts,
-    reduced_motion: bool,
     docked: Option<f32>,
-    look: Option<&Sky>,
 ) -> Result<Element, BuildError> {
-    let composer_measurement = std::rc::Rc::clone(&parts.measurement);
-    let artwork = look.map(|look| {
-        sky(
-            theme,
-            std::rc::Rc::clone(&composer_measurement),
-            reduced_motion,
-            look,
-        )
-    });
     let card = measured_composer(workspace, core, theme, parts)?;
     let body = match docked {
         Some(width) => crate::conversation::view::thread_frame(
@@ -329,24 +304,16 @@ pub(crate) fn new_conversation(
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .clip(true)
-        .children(artwork)
         .child(body.with_key("new-thread-body"))
         .build()
         .with_key(crate::shell::composer_glide::STAGE_KEY))
 }
 
-pub(crate) fn under_setting_sky(
-    theme: &ArtisanTheme,
-    composer_measurement: std::rc::Rc<std::cell::Cell<Option<f32>>>,
-    reduced_motion: bool,
-    look: Option<&Sky>,
-    content: Element,
-) -> Element {
+pub(crate) fn thread_workspace(content: Element) -> Element {
     Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .clip(true)
-        .children(look.map(|look| sky(theme, composer_measurement, reduced_motion, look)))
         .child(
             Container::new()
                 .width(Length::Pct(100.0))
@@ -354,7 +321,7 @@ pub(crate) fn under_setting_sky(
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
                 .child(content)
                 .build()
-                .with_key("thread-under-sky"),
+                .with_key("thread-workspace"),
         )
         .build()
 }

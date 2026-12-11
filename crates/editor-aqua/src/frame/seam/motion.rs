@@ -1,6 +1,7 @@
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use aqua_core::Rect;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const SLIDE: Transition = Transition {
     duration: Duration::from_millis(250),

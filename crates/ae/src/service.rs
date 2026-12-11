@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod launchd;
+
 pub(crate) const UNIT: &str = "artisan-forge.service";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Artisan Forge";
@@ -24,7 +27,7 @@ pub(crate) enum AddressError {
     Read {
         data: PathBuf,
         #[source]
-        source: forge_http::ConfiguredListenError,
+        source: artisan_paths::ForgeListenError,
     },
     #[cfg(unix)]
     #[error("read which port the running Forge's gateway bound")]
@@ -60,6 +63,22 @@ pub(crate) enum AutostartError {
     Run(#[from] RunError),
     #[error("remove Forge's systemd unit")]
     Remove(#[source] RemoveError),
+    #[cfg(target_os = "macos")]
+    #[error("find the home folder for Forge's launch agent")]
+    Home(#[source] EnvPathError),
+    #[cfg(target_os = "macos")]
+    #[error("read Forge's launch agent {}", path.display())]
+    ReadAgent {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[cfg(target_os = "macos")]
+    #[error("write Forge's launch agent")]
+    WriteAgent(#[source] WriteError),
+    #[cfg(target_os = "macos")]
+    #[error("remove Forge's launch agent")]
+    RemoveAgent(#[source] RemoveError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -250,8 +269,8 @@ fn data() -> Result<PathBuf, LocateError> {
 
 pub(crate) fn address() -> Result<SocketAddr, AddressError> {
     let data = data()?;
-    let configured = forge_http::configured_listen(&data)
-        .map_err(|source| AddressError::Read { data, source })?;
+    let configured =
+        artisan_paths::forge_listen(&data).map_err(|source| AddressError::Read { data, source })?;
     #[cfg(unix)]
     if configured.port() == 0 {
         return bound_address(configured);
@@ -465,8 +484,49 @@ pub(crate) fn enable_autostart() -> Result<&'static str, AutostartError> {
     } else if cfg!(target_os = "linux") {
         Ok("start it with `ae forge start` (systemd isn't running here)")
     } else {
+        #[cfg(target_os = "macos")]
+        return enable_launch_agent(&forge);
+        #[cfg(not(target_os = "macos"))]
         Ok("start it with `ae forge start`")
     }
+}
+
+#[cfg(target_os = "macos")]
+fn enable_launch_agent(forge: &Path) -> Result<&'static str, AutostartError> {
+    let agent = launchd::agent_path(&artisan_paths::home().map_err(AutostartError::Home)?);
+    let path =
+        std::env::var_os("PATH").map(|installer| service_path(&installer, &std::env::temp_dir()));
+    for left_out in path.iter().flat_map(|path| &path.unrepresentable) {
+        crate::ui::warning(format!(
+            "Forge's launch agent leaves {} off its PATH because a property list can't hold a folder name that isn't Unicode",
+            left_out.to_string_lossy()
+        ));
+    }
+    let text = launchd::agent_text(forge, path.as_ref().and_then(|path| path.kept.as_deref()));
+    sys::write(&agent, &text).map_err(AutostartError::WriteAgent)?;
+    Ok("starts at login (launchd)")
+}
+
+#[cfg(target_os = "macos")]
+fn disable_launch_agent() -> Result<(), AutostartError> {
+    let agent = launchd::agent_path(&artisan_paths::home().map_err(AutostartError::Home)?);
+    let text = match std::fs::read_to_string(&agent) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(AutostartError::ReadAgent {
+                path: agent,
+                source,
+            });
+        }
+    };
+    let name = App::Forge.binary_name();
+    let installed = paths::install_dir(App::Forge)?.join(&name);
+    let legacy = paths::legacy_dir(App::Forge)?.join(name);
+    if launchd::agent_runs(&text, &installed) || launchd::agent_runs(&text, &legacy) {
+        sys::remove(&agent).map_err(AutostartError::RemoveAgent)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn disable_autostart() -> Result<(), AutostartError> {
@@ -484,6 +544,8 @@ pub(crate) fn disable_autostart() -> Result<(), AutostartError> {
     if cfg!(windows) && run_entry()?.is_some_and(|command| command == run_command_of_forge()) {
         sys::run("reg.exe", &["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])?;
     }
+    #[cfg(target_os = "macos")]
+    disable_launch_agent()?;
     Ok(())
 }
 

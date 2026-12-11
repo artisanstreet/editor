@@ -58,6 +58,10 @@ operation_error!(
     ReadsGetThroughError(StorageError),
     "read the newest seq to prove reads get through"
 );
+operation_error!(
+    SettledThreadsError(StorageError),
+    "count the settled threads"
+);
 operation_error!(ReadProjectError(StorageError), "read project {project}", project: ProjectId);
 operation_error!(ReadThreadError(StorageError), "read thread {thread}", thread: ThreadId);
 operation_error!(ReadRunError(StorageError), "read run {run}", run: RunId);
@@ -67,6 +71,7 @@ operation_error!(ThreadTitlesError(StorageError), "read the thread titles");
 operation_error!(ThreadIdsError(StorageError), "read the thread ids");
 operation_error!(AgentThreadsError(StorageError), "read the agent threads of thread {thread}", thread: ThreadId);
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
+operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
 operation_error!(LastReplyError(crate::ContentError), "read the last reply of thread {thread}", thread: ThreadId);
 operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} waits on the user", thread: ThreadId);
 
@@ -300,6 +305,14 @@ impl Store {
             })
     }
 
+    pub async fn settled_threads(&self) -> Result<u32, SettledThreadsError> {
+        self.read(read::settled_threads)
+            .await
+            .map_err(|cause| SettledThreadsError {
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn changes_since(
         &self,
         since: Seq,
@@ -459,6 +472,27 @@ impl Store {
         })
         .await
         .map_err(|cause| WorkingAgentsError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn remote_agents(
+        &self,
+        parent: &ThreadId,
+    ) -> Result<Vec<artisan_api::Item>, RemoteAgentsError> {
+        let thread = parent.clone();
+        let parent = parent.clone();
+        self.read(move |conn| {
+            read::items(
+                conn,
+                "state/remote_agents.sql",
+                include_str!("sql/state/remote_agents.sql"),
+                [parent.as_str()],
+            )
+        })
+        .await
+        .map_err(|cause| RemoteAgentsError {
+            thread,
             cause: Box::new(cause),
         })
     }

@@ -50,6 +50,7 @@ impl RootViews {
             return Ok(entry);
         }
         let app_media = Self::app_media(shell, window);
+        self.imprint_scale = crate::measure::narrow(window.scale_factor);
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let now = shell.core.clock().now();
         let phase = self.lost.advance(&shell.core, now, reduced);
@@ -124,10 +125,6 @@ impl RootViews {
         self.navigation_views
             .composer_glide
             .follow(route, lift, now, reduced);
-        let sky = view::Sky {
-            opacity: self.navigation_views.composer_glide.sky_opacity(now),
-            transform: self.navigation_views.composer_glide.sky_transform(now),
-        };
         let center = match &screen {
             Screen::Home => workspace.home_view(&shell.core, &theme),
             Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
@@ -182,15 +179,10 @@ impl RootViews {
                         measurement: Rc::clone(&self.composer_measurement),
                         above: None,
                     },
-                    reduced,
                     self.navigation_views
                         .composer_glide
                         .launched()
                         .then_some(card_width),
-                    self.navigation_views
-                        .composer_glide
-                        .sky_shown(now)
-                        .then_some(&sky),
                 )?
             }
             Screen::Settings(_) => {
@@ -198,16 +190,7 @@ impl RootViews {
             }
         };
         let center = match &screen {
-            Screen::Thread { .. } => view::under_setting_sky(
-                &theme,
-                Rc::clone(&self.composer_measurement),
-                reduced,
-                self.navigation_views
-                    .composer_glide
-                    .sky_setting(now)
-                    .then_some(&sky),
-                center,
-            ),
+            Screen::Thread { .. } => view::thread_workspace(center),
             Screen::Home
             | Screen::NewThread { .. }
             | Screen::Settings(_)
@@ -468,6 +451,7 @@ impl RootViews {
                         motion: Rc::clone(&self.sidebar_views.seam),
                         clock: shell.core.clock().clone(),
                     },
+                    self.imprint.image().as_ref(),
                     reduced,
                 )
             }
@@ -506,7 +490,7 @@ impl RootViews {
         dismissed: &Rc<std::cell::Cell<bool>>,
         viewport: layout::Size,
         reduced: bool,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> Option<(Element, f32)> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {
@@ -550,6 +534,7 @@ impl RootViews {
     ) {
         self.sync_account_menu(shell, ui, ctx, window);
         self.sync_sign_in(shell, ui, ctx, window);
+        self.sync_imprint(shell, ui, ctx, window);
         if self.sidebar_views.sidebar.take_search_focus() {
             ui.focus_key(crate::frame::search::QUERY);
         }
@@ -593,7 +578,7 @@ impl RootViews {
                 panel,
             )
             .bare()
-            .soft_backdrop()
+            .soft_backdrop(layout::caption_controls(&shell.preferences.theme()))
             .max_width(width)
             .on_dismiss(move |_| dismissed.set(true));
             match crate::ui::dialog::DialogHost::open(ui, owner, dialog) {

@@ -506,6 +506,27 @@ impl SendError {
     }
 }
 
+impl crate::SendFromPeerError {
+    #[must_use]
+    pub fn wire(&self) -> Failure {
+        match self {
+            Self::NoThread { thread, .. } => thread_missing(thread),
+            Self::Send { source, .. } => source.wire(),
+            Self::NoMachine { .. } | Self::ReadThread(_) => Failure::Internal,
+        }
+    }
+}
+
+impl crate::WatchThreadError {
+    #[must_use]
+    pub fn wire(&self) -> Failure {
+        match self {
+            Self::NoThread { thread } => thread_missing(thread),
+            Self::ReadThread(_) | Self::View(_) => Failure::Internal,
+        }
+    }
+}
+
 impl AnswerError {
     #[must_use]
     pub fn wire(&self) -> Failure {

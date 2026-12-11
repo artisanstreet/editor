@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
-use aqua_core::{DisplayItem, Rect};
+use aqua_core::{
+    BackgroundPaint, BackgroundStop, DisplayItem, GradientColorSpace, Rect, Transform2D,
+    vector::{LineCap, LineJoin, PathCommand, PathPaint, VectorPath},
+};
 use aqua_ui::element::{Canvas, Element};
 use aqua_ui::style::Style;
 
 use super::Carve;
 use crate::ui::chrome::card::hex;
-use crate::ui::theme::Oklch;
+use crate::ui::theme::{ArtisanTheme, Contrast, Oklch};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stop {
@@ -46,7 +49,7 @@ const fn line(dx: f32, dy: f32, color: Oklch) -> Line {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Face {
     fill: Fill,
-    border: Option<Oklch>,
+    inset: f32,
     radius: f32,
     lines: Vec<Line>,
 }
@@ -94,18 +97,6 @@ fn ember() -> Vec<Stop> {
     ]
 }
 
-#[must_use]
-fn navy_edge() -> Oklch {
-    rgb(0x0b, 0x16, 0x40)
-}
-
-#[must_use]
-fn sky_glint(alpha: f32) -> Oklch {
-    rgb(220, 236, 255).with_alpha(alpha)
-}
-
-const EMBER_EDGE: Oklch = Oklch::new(0.25, 0.09, 25.0);
-
 impl Face {
     #[must_use]
     pub(crate) fn horizon(radius: f32) -> Self {
@@ -117,17 +108,14 @@ impl Face {
                 cy: 1.25,
                 stops: horizon(),
             },
-            border: Some(navy_edge()),
+            inset: 1.0,
             radius,
-            lines: vec![
-                line(0.0, 1.0, sky_glint(0.28)),
-                line(0.0, -1.0, super::black(0.22)),
-            ],
+            lines: Vec::new(),
         }
     }
 
     #[must_use]
-    pub(crate) fn pill(radius: f32, glint: f32, shade: f32) -> Self {
+    pub(crate) fn pill(radius: f32) -> Self {
         Self {
             fill: Fill::Radial {
                 rx: 1.4,
@@ -136,12 +124,9 @@ impl Face {
                 cy: 1.2,
                 stops: pill(),
             },
-            border: Some(navy_edge()),
+            inset: 1.0,
             radius,
-            lines: vec![
-                line(0.0, 1.0, sky_glint(glint)),
-                line(0.0, -1.0, super::black(shade)),
-            ],
+            lines: Vec::new(),
         }
     }
 
@@ -155,12 +140,9 @@ impl Face {
                 cy: 1.25,
                 stops: ember(),
             },
-            border: Some(EMBER_EDGE),
+            inset: 1.0,
             radius,
-            lines: vec![
-                line(0.0, 1.0, Oklch::new(0.95, 0.03, 20.0).with_alpha(0.28)),
-                line(0.0, -1.0, super::black(0.22)),
-            ],
+            lines: Vec::new(),
         }
     }
 
@@ -179,12 +161,9 @@ impl Face {
                 cy: 1.15,
                 stops: vec![stop(0.0, center), stop(reach, outer)],
             },
-            border: Some(carve.toward_ink(carve.bg, 0.08)),
+            inset: 1.0,
             radius,
-            lines: vec![
-                line(0.0, 1.0, carve.toward_ink(carve.bg, 0.12)),
-                line(0.0, -1.0, super::mix(carve.bg, super::black(1.0), 0.25)),
-            ],
+            lines: Vec::new(),
         }
     }
 
@@ -202,12 +181,9 @@ impl Face {
                         stop(0.7, carve.toward_ink(carve.bg, 0.04)),
                     ],
                 },
-                border: Some(carve.toward_ink(carve.bg, 0.10)),
+                inset: 1.0,
                 radius,
-                lines: vec![
-                    line(0.0, 1.0, carve.toward_ink(carve.bg, 0.18)),
-                    line(0.0, -1.0, super::black(0.35)),
-                ],
+                lines: Vec::new(),
             }
         } else {
             Self {
@@ -221,12 +197,9 @@ impl Face {
                         stop(1.0, Oklch::new(0.95, 0.0, 0.0)),
                     ],
                 },
-                border: Some(super::black(0.12)),
+                inset: 1.0,
                 radius,
-                lines: vec![
-                    line(0.0, 1.0, super::white(1.0)),
-                    line(0.0, -1.0, super::black(0.08)),
-                ],
+                lines: Vec::new(),
             }
         }
     }
@@ -241,7 +214,7 @@ impl Face {
                 cy: 1.25,
                 stops: horizon(),
             },
-            border: None,
+            inset: 0.0,
             radius,
             lines: vec![
                 line(0.0, 1.0, super::white(0.32)),
@@ -261,7 +234,7 @@ impl Face {
         let w = w.max(1.0);
         let h = h.max(1.0);
         let r = self.radius.min(w / 2.0).min(h / 2.0);
-        let edge = if self.border.is_some() { 1.0 } else { 0.0 };
+        let edge = self.inset;
         let (iw, ih) = (
             2.0f32.mul_add(-edge, w).max(0.0),
             2.0f32.mul_add(-edge, h).max(0.0),
@@ -301,12 +274,6 @@ impl Face {
         };
         let inner = rounded(edge, edge, iw, ih, ir);
         let outer = rounded(0.0, 0.0, w, h, r);
-        let border = self.border.map_or_else(String::new, |border| {
-            format!(
-                r#"<path fill-rule="evenodd" d="{outer} {inner}" {}/>"#,
-                paint_of(border)
-            )
-        });
         let lines = self
             .lines
             .iter()
@@ -320,7 +287,7 @@ impl Face {
             .collect::<Vec<_>>()
             .concat();
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs>{gradient}<clipPath id="c"><path d="{inner}"/></clipPath></defs><path d="{outer}" {paint}/>{border}{lines}</svg>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs>{gradient}<clipPath id="c"><path d="{inner}"/></clipPath></defs><path d="{outer}" {paint}/>{lines}</svg>"#
         )
     }
 
@@ -366,62 +333,147 @@ fn rounded(left: f32, top: f32, width: f32, height: f32, radius: f32) -> String 
     )
 }
 
-#[must_use]
-fn outline(carve: &Carve, w: f32, h: f32, radius: f32) -> String {
-    let (rim_top, rim_bottom, glint_top, glint_bottom) = if carve.dark {
-        (
-            super::black(0.52),
-            super::black(0.72),
-            super::white(0.08),
-            super::white(0.015),
-        )
-    } else {
-        let shade = Oklch::new(0.21, 0.034, 264.665);
-        (
-            shade.with_alpha(0.10),
-            shade.with_alpha(0.16),
-            super::white(0.92),
-            super::white(0.35),
-        )
-    };
-    let gradient = |id: &str, top: Oklch, bottom: Oklch| {
-        format!(
-            r#"<linearGradient id="{id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{}" stop-opacity="{}"/><stop offset="1" stop-color="{}" stop-opacity="{}"/></linearGradient>"#,
-            hex(top),
-            top.to_paint().alpha,
-            hex(bottom),
-            bottom.to_paint().alpha
-        )
-    };
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs>{}{}</defs><rect x="0.5" y="0.5" width="{}" height="{}" rx="{}" fill="none" stroke="url(#r)" stroke-width="1"/><rect x="1.5" y="1.5" width="{}" height="{}" rx="{}" fill="none" stroke="url(#g)" stroke-width="1"/></svg>"#,
-        gradient("r", rim_top, rim_bottom),
-        gradient("g", glint_top, glint_bottom),
-        (w - 1.0).max(0.0),
-        (h - 1.0).max(0.0),
-        (radius - 0.5).max(0.0),
-        (w - 3.0).max(0.0),
-        (h - 3.0).max(0.0),
-        (radius - 1.5).max(0.0),
-    )
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    rim: [Oklch; 2],
+    glint: [Oklch; 2],
+}
+
+impl Outline {
+    pub(crate) const INSETS: [f32; 2] = [0.5, 1.5];
+
+    #[must_use]
+    pub fn of(theme: &ArtisanTheme) -> Self {
+        let outline = Self::new(theme.colors.mode.is_dark());
+        match theme.colors.contrast {
+            Contrast::Standard => outline,
+            Contrast::High => outline.with_rim(theme.colors.line_strong),
+        }
+    }
+
+    fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                rim: [super::black(0.52), super::black(0.72)],
+                glint: [super::white(0.08), super::white(0.015)],
+            }
+        } else {
+            let shade = Oklch::new(0.21, 0.034, 264.665);
+            Self {
+                rim: [shade.with_alpha(0.10), shade.with_alpha(0.16)],
+                glint: [super::white(0.92), super::white(0.35)],
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn with_rim(mut self, color: Oklch) -> Self {
+        self.rim = [color; 2];
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn section(self, from: f32, to: f32) -> Self {
+        let slice =
+            |[top, bottom]: [Oklch; 2]| [top.animate_to(bottom, from), top.animate_to(bottom, to)];
+        Self {
+            rim: slice(self.rim),
+            glint: slice(self.glint),
+        }
+    }
+
+    #[must_use]
+    pub fn layer(self, radius: f32) -> Element {
+        Canvas::new()
+            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+            .scroll_stable()
+            .on_paint(move |bounds| self.item(bounds, radius).into_iter().collect())
+            .build()
+            .exclude_from_hit_testing()
+    }
+
+    #[must_use]
+    pub(crate) fn item(self, bounds: Rect, radius: f32) -> Option<DisplayItem> {
+        let (w, h) = (bounds.w, bounds.h);
+        if w <= 1.0 || h <= 1.0 {
+            return None;
+        }
+        let gradient = |id: &str, [top, bottom]: [Oklch; 2]| {
+            format!(
+                r#"<linearGradient id="{id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{}" stop-opacity="{}"/><stop offset="1" stop-color="{}" stop-opacity="{}"/></linearGradient>"#,
+                hex(top),
+                top.to_paint().alpha,
+                hex(bottom),
+                bottom.to_paint().alpha
+            )
+        };
+        let ring = |id: &str, inset: f32| {
+            let (width, height) = (2.0f32.mul_add(-inset, w), 2.0f32.mul_add(-inset, h));
+            if width <= 0.0 || height <= 0.0 {
+                return String::new();
+            }
+            let rx = (radius - inset).max(0.0);
+            format!(
+                r#"<rect x="{inset}" y="{inset}" width="{width}" height="{height}" rx="{rx}" fill="none" stroke="url(#{id})" stroke-width="1"/>"#
+            )
+        };
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs>{}{}</defs>{}{}</svg>"#,
+            gradient("r", self.rim),
+            gradient("g", self.glint),
+            ring("r", Self::INSETS[0]),
+            ring("g", Self::INSETS[1]),
+        );
+        Some(DisplayItem::SvgMask {
+            bounds,
+            source: source.into(),
+            tint: None,
+            opacity: 1.0,
+        })
+    }
+
+    pub fn paths(
+        self,
+        bounds: Rect,
+        mut trace: impl FnMut(f32) -> Option<Vec<PathCommand>>,
+    ) -> impl Iterator<Item = Arc<VectorPath>> {
+        Self::INSETS
+            .into_iter()
+            .zip([self.rim, self.glint])
+            .filter_map(move |(inset, colors)| {
+                Some(Arc::new(VectorPath {
+                    commands_local: trace(inset)?,
+                    origin_window_logical: bounds.origin(),
+                    element_transform: Transform2D::IDENTITY,
+                    style: PathPaint::Stroke {
+                        width: 1.0,
+                        cap: LineCap::Butt,
+                        join: LineJoin::Round,
+                        dash: Vec::new(),
+                        dash_offset: 0.0,
+                    },
+                    background: BackgroundPaint::LinearGradient {
+                        angle: 180.0,
+                        color_space: GradientColorSpace::Srgb,
+                        stops: [
+                            BackgroundStop {
+                                percentage: 0.0,
+                                color: colors[0].to_reference_paint(),
+                            },
+                            BackgroundStop {
+                                percentage: 1.0,
+                                color: colors[1].to_reference_paint(),
+                            },
+                        ],
+                    },
+                }))
+            })
+    }
 }
 
 #[must_use]
 pub fn outline_layer(carve: &Carve, radius: f32) -> Element {
-    let carve = *carve;
-    Canvas::new()
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .scroll_stable()
-        .on_paint(move |bounds| {
-            vec![DisplayItem::SvgMask {
-                bounds,
-                source: Arc::<str>::from(outline(&carve, bounds.w, bounds.h, radius)),
-                tint: None,
-                opacity: 1.0,
-            }]
-        })
-        .build()
-        .exclude_from_hit_testing()
+    carve.outline().layer(radius)
 }
 
 #[must_use]
@@ -439,7 +491,7 @@ pub fn bevel(carve: &Carve) -> Element {
                     h: 1.0,
                 },
                 corners: aqua_core::CornerRadii::uniform(0.0),
-                background: aqua::style::BackgroundPaint::Solid(color.to_reference_paint()),
+                background: BackgroundPaint::Solid(color.to_reference_paint()),
             };
             vec![
                 band(bounds.y - 1.0, carve.rule_shade),

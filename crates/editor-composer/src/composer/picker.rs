@@ -17,13 +17,13 @@ pub struct TooltipContent {
 
 #[derive(Debug, Default)]
 pub struct PickerTooltip {
-    pending: Option<(TooltipContent, std::time::Instant)>,
+    pending: Option<(TooltipContent, web_time::Instant)>,
     visible: bool,
     revision: u64,
 }
 
 impl PickerTooltip {
-    pub fn begin(&mut self, content: TooltipContent, now: std::time::Instant) {
+    pub fn begin(&mut self, content: TooltipContent, now: web_time::Instant) {
         self.pending = Some((content, now + std::time::Duration::from_millis(500)));
         self.visible = false;
         self.revision = self.revision.wrapping_add(1);
@@ -46,14 +46,14 @@ impl PickerTooltip {
         }
     }
 
-    pub fn deadline(&self) -> Option<std::time::Instant> {
+    pub fn deadline(&self) -> Option<web_time::Instant> {
         self.pending
             .as_ref()
             .filter(|_| !self.visible)
             .map(|(_, deadline)| *deadline)
     }
 
-    pub fn show_due(&mut self, now: std::time::Instant) -> bool {
+    pub fn show_due(&mut self, now: web_time::Instant) -> bool {
         if !self.visible
             && self
                 .pending
@@ -128,7 +128,7 @@ pub enum Gate {
     SigningIn,
     Checking,
     DiscoveringModels,
-    DiscoveryFailed,
+    DiscoveryRetrying,
     NoModels,
 }
 
@@ -150,7 +150,7 @@ impl Gate {
             Self::SigningIn => "signing in",
             Self::Checking => "checking sign-in",
             Self::DiscoveringModels => "discovering models",
-            Self::DiscoveryFailed => "model discovery failed",
+            Self::DiscoveryRetrying => "model discovery failed, retrying automatically",
             Self::NoModels => "no models",
         }
     }
@@ -160,7 +160,7 @@ impl Gate {
         match self {
             Self::NotInstalled | Self::InstallFailed => Some(GateAction::Install),
             Self::SignIn => Some(GateAction::SignIn),
-            Self::DiscoveryFailed | Self::NoModels => Some(GateAction::OpenSettings),
+            Self::DiscoveryRetrying | Self::NoModels => Some(GateAction::OpenSettings),
             Self::Installing | Self::SigningIn | Self::Checking | Self::DiscoveringModels => None,
         }
     }
@@ -191,7 +191,7 @@ pub(crate) fn gate(status: &artisan_api::EngineStatus) -> Option<Gate> {
                 Some(Gate::DiscoveringModels)
             }
             DiscoveryState::Unavailable { .. } | DiscoveryState::Stale { .. } => {
-                Some(Gate::DiscoveryFailed)
+                Some(Gate::DiscoveryRetrying)
             }
             DiscoveryState::Fresh { .. } => Some(Gate::NoModels),
         },
@@ -213,6 +213,7 @@ pub(crate) fn offered_engines(host: &editor_core::HostData) -> Vec<&artisan_api:
 pub enum Menu {
     Model,
     Project,
+    Host,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AxisKey {

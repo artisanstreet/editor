@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const TRACKED_SCENES: u32 = 8;
 

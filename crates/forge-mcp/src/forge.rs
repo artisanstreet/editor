@@ -7,6 +7,10 @@ pub enum ForgeError {
     #[error(transparent)]
     AgentQuery(#[from] forge_runs::AgentQueryError),
     #[error(transparent)]
+    TrackRemoteAgent(#[from] forge_runs::TrackRemoteAgentError),
+    #[error(transparent)]
+    RemoteAgentMoved(#[from] forge_runs::RemoteAgentMovedError),
+    #[error(transparent)]
     Approval(#[from] forge_runs::ApprovalError),
     #[error(transparent)]
     CallEditor(#[from] forge_runs::CallEditorError),
@@ -86,6 +90,14 @@ pub enum ForgeError {
     DiscoverWorkers(#[from] forge_store::discovery::DiscoverWorkersError),
     #[error(transparent)]
     FileActivity(#[from] forge_store::discovery::FileActivityError),
+    #[error(transparent)]
+    Remember(#[from] forge_store::memories::RememberError),
+    #[error(transparent)]
+    Forget(#[from] forge_store::memories::ForgetError),
+    #[error(transparent)]
+    MemoryIndex(#[from] forge_store::memories::MemoryIndexError),
+    #[error(transparent)]
+    ReadMemory(#[from] forge_store::memories::ReadMemoryError),
 }
 
 impl ForgeError {
@@ -132,7 +144,13 @@ impl ForgeError {
             | Self::RemoveProject(_)
             | Self::CoordinationChanges(_)
             | Self::DiscoverWorkers(_)
-            | Self::FileActivity(_) => ErrorClass::Internal,
+            | Self::FileActivity(_)
+            | Self::Remember(_)
+            | Self::Forget(_)
+            | Self::MemoryIndex(_)
+            | Self::ReadMemory(_)
+            | Self::TrackRemoteAgent(_)
+            | Self::RemoteAgentMoved(_) => ErrorClass::Internal,
         }
     }
 
@@ -190,7 +208,13 @@ impl ForgeError {
             | Self::UpdateThread(_)
             | Self::CoordinationChanges(_)
             | Self::DiscoverWorkers(_)
-            | Self::FileActivity(_) => Failure::classified(self.class(), self),
+            | Self::FileActivity(_)
+            | Self::Remember(_)
+            | Self::Forget(_)
+            | Self::MemoryIndex(_)
+            | Self::ReadMemory(_)
+            | Self::TrackRemoteAgent(_)
+            | Self::RemoteAgentMoved(_) => Failure::classified(self.class(), self),
         }
     }
 }

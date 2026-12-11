@@ -278,7 +278,7 @@ impl MarkdownPresenter {
                     .entry(id.to_owned())
                     .or_default()
                     .clone();
-                let now = std::time::Instant::now();
+                let now = web_time::Instant::now();
                 if controller.frame(now, reduced_motion).animating {
                     effect(crate::ui::code_copy::CopyEffect::RequestFrame);
                 }

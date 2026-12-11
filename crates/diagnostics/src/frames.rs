@@ -13,23 +13,34 @@ use unix::module_of;
 #[cfg(windows)]
 use windows::module_of;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub const HEADING: &str = "frames (instruction pointer, module base and offset):";
+#[cfg(target_arch = "wasm32")]
+pub const HEADING: &str = "browser stack:";
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 struct Module {
     path: String,
     base: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 struct Frame {
     ip: usize,
     module: Option<Module>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct Frames(Vec<Frame>);
 
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug)]
+pub struct Frames(Option<String>);
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Frames {
     #[must_use]
     pub(crate) fn capture() -> Self {
@@ -49,6 +60,32 @@ impl Frames {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl Frames {
+    pub(crate) fn capture() -> Self {
+        let error = js_sys::Error::new("Artisan stack");
+        let stack = js_sys::Reflect::get(error.as_ref(), &wasm_bindgen::JsValue::from_str("stack"));
+        Self(match stack {
+            Ok(stack) => stack.as_string(),
+            Err(refusal) => Some(format!(
+                "the browser refused to read the stack: {refusal:?}"
+            )),
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::fmt::Display for Frames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "{}",
+            self.0.as_deref().unwrap_or("the browser supplied no stack")
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Display for Frames {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for (index, frame) in self.0.iter().enumerate() {

@@ -11,8 +11,13 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 mod accounts;
+mod pooled;
+mod seats;
 
 pub use accounts::NotInstalled;
+pub use pooled::{
+    AddAccountError, PooledLoginCodeError, RemoveAccountError, SetPoolingError, UnknownAccount,
+};
 
 #[derive(Debug, Clone)]
 pub struct Engines {
@@ -52,6 +57,7 @@ struct Inner {
     revision: AtomicU64,
     slots: [Slot; EngineId::ALL.len()],
     usage: crate::UsageCache,
+    forecaster: Option<Arc<crate::usage::Forecaster>>,
 }
 
 #[derive(Debug)]
@@ -60,6 +66,8 @@ struct Slot {
     models: Mutex<ModelCache>,
     sign_in: Arc<crate::SignIn>,
     sign_in_follower: Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
+    pooled: Mutex<Vec<Arc<pooled::Pooled>>>,
+    resting: Mutex<std::collections::HashMap<artisan_api::Seat, artisan_api::Timestamp>>,
     model_reading: tokio::sync::Mutex<()>,
     versions: Mutex<Arc<[PublishedVersion]>>,
     commands: Mutex<Arc<[SlashCommand]>>,
@@ -71,7 +79,23 @@ struct ModelCache {
     generation: u64,
     reads: u64,
     listing: Option<CachedListing>,
-    error: Option<Arc<catalog::ListModelsError>>,
+    failure: Option<DiscoveryFailure>,
+}
+
+#[derive(Debug)]
+struct DiscoveryFailure {
+    error: Arc<catalog::ListModelsError>,
+    attempts: u32,
+    retry_at: tokio::time::Instant,
+}
+
+const FIRST_DISCOVERY_RETRY: Duration = Duration::from_secs(15);
+const LONGEST_DISCOVERY_RETRY: Duration = Duration::from_mins(5);
+
+fn discovery_retry_delay(attempts: u32) -> Duration {
+    FIRST_DISCOVERY_RETRY
+        .saturating_mul(1 << attempts.saturating_sub(1).min(8))
+        .min(LONGEST_DISCOVERY_RETRY)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -238,6 +262,26 @@ fn loaded(layout: &Layout, engine: EngineId) -> (Event, Option<String>) {
     }
 }
 
+fn open_forecaster(layout: &Layout) -> Option<Arc<crate::usage::Forecaster>> {
+    let path = layout.usage_history();
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!(path = %parent.display(), %error, "creating the engines directory for usage history");
+        return None;
+    }
+    match crate::usage::Forecaster::open(&path) {
+        Ok(forecaster) => Some(Arc::new(forecaster)),
+        Err(error) => {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "usage forecasts are off"
+            );
+            None
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -261,6 +305,8 @@ impl Engines {
                 models: Mutex::new(ModelCache::default()),
                 sign_in: crate::SignIn::new(engine, layout.home(engine)),
                 sign_in_follower: Mutex::new(None),
+                pooled: Mutex::new(pooled::load(&layout, engine)),
+                resting: Mutex::new(std::collections::HashMap::new()),
                 model_reading: tokio::sync::Mutex::new(()),
                 versions: Mutex::new(Arc::from([])),
                 commands: Mutex::new(Arc::from([])),
@@ -272,6 +318,7 @@ impl Engines {
             .read_timeout(Duration::from_secs(60))
             .build()
             .expect("invariant: the engine catalog's HTTP client builds with the bundled TLS");
+        let forecaster = open_forecaster(&layout);
         Self {
             inner: Arc::new(Inner {
                 layout,
@@ -280,6 +327,7 @@ impl Engines {
                 revision: AtomicU64::new(1),
                 slots,
                 usage: crate::UsageCache::new(accounts::USAGE_TTL),
+                forecaster,
             }),
         }
     }
@@ -310,6 +358,10 @@ impl Engines {
             versions: self.published(engine),
             partial_models: false,
             partial_commands: false,
+            accounts: self.pooled_statuses(engine),
+            primary_pooling: crate::pool::pooling(&crate::pool::primary_marker(
+                &self.inner.layout.pooled_accounts(engine),
+            )),
         }
     }
 
@@ -515,11 +567,6 @@ impl Engines {
         self.inner.layout.home(engine)
     }
 
-    #[must_use]
-    pub fn launch_env_for_binary(&self, engine: EngineId, binary: &Path) -> Vec<(String, String)> {
-        crate::engines::environment(engine, Some(binary), &self.home(engine))
-    }
-
     pub fn validate_version(engine: EngineId, version: &str) -> Result<(), ValidateVersionError> {
         install::check_version(version).map_err(ValidateVersionError::Unusable)?;
         if !meets_minimum(engine, version) {
@@ -582,7 +629,7 @@ impl Engines {
         {
             let mut cache = lock(&self.slot(engine).models);
             cache.generation = cache.generation.wrapping_add(1);
-            cache.error = None;
+            cache.failure = None;
         }
         let result = async {
             let current = layout
@@ -702,7 +749,7 @@ impl Engines {
             .with_context(observed_account, || {
                 let cache = lock(&slot.models);
                 (cache.generation == observed.0 && cache.reads != observed.1).then(|| {
-                    cache.error.as_ref().map_or_else(
+                    cache.failure.as_ref().map_or_else(
                         || {
                             Ok(cache
                                 .listing
@@ -710,10 +757,10 @@ impl Engines {
                                 .map(|listing| Arc::clone(&listing.models))
                                 .unwrap_or_default())
                         },
-                        |error| {
+                        |failure| {
                             Err(RefreshModelsError {
                                 engine,
-                                source: Arc::clone(error),
+                                source: Arc::clone(&failure.error),
                             })
                         },
                     )
@@ -756,11 +803,33 @@ impl Engines {
         )
     }
 
+    fn discovery_retry_at(&self, engine: EngineId) -> Option<tokio::time::Instant> {
+        let retry_at = lock(&self.slot(engine).models)
+            .failure
+            .as_ref()
+            .map(|failure| failure.retry_at)?;
+        self.binary(engine).is_some().then_some(retry_at)
+    }
+
+    fn claim_due_discovery_retry(&self, engine: EngineId, now: tokio::time::Instant) -> bool {
+        if self.binary(engine).is_none() {
+            return false;
+        }
+        let mut cache = lock(&self.slot(engine).models);
+        match cache.failure.as_mut() {
+            Some(failure) if failure.retry_at <= now => {
+                failure.retry_at = now + discovery_retry_delay(failure.attempts);
+                true
+            }
+            Some(_) | None => false,
+        }
+    }
+
     fn invalidate_models(&self, engine: EngineId) {
         let mut cache = lock(&self.slot(engine).models);
         cache.generation = cache.generation.wrapping_add(1);
         cache.listing = None;
-        cache.error = None;
+        cache.failure = None;
         cache.discovery = artisan_api::DiscoveryState::Unknown;
     }
 
@@ -814,7 +883,7 @@ fn commit_model_refresh(
             let discovery = artisan_api::DiscoveryState::Fresh {
                 observed_at: artisan_api::now(),
             };
-            cache.error = None;
+            cache.failure = None;
             cache.discovery = discovery.clone();
             cache.listing = Some(listing);
             let discovery_only = (!(listing_changed || commands_changed)).then_some(discovery);
@@ -827,7 +896,15 @@ fn commit_model_refresh(
             let error = Arc::new(error);
             let discovery = cache.discovery.failed(&diagnostics::chain(&*error));
             cache.discovery = discovery.clone();
-            cache.error = Some(Arc::clone(&error));
+            let attempts = cache
+                .failure
+                .as_ref()
+                .map_or(1, |failure| failure.attempts.saturating_add(1));
+            cache.failure = Some(DiscoveryFailure {
+                error: Arc::clone(&error),
+                attempts,
+                retry_at: tokio::time::Instant::now() + discovery_retry_delay(attempts),
+            });
             Some(ModelRefreshOutcome {
                 result: Err(RefreshModelsError {
                     engine,
@@ -871,13 +948,13 @@ mod install_resolved;
 
 fn with_plan(
     sign_in: artisan_api::SignInState,
-    plan: Option<&'static str>,
+    plan: Option<artisan_api::PlanReading>,
 ) -> artisan_api::SignInState {
     match (sign_in, plan) {
         (artisan_api::SignInState::SignedIn { account, .. }, Some(plan)) => {
             artisan_api::SignInState::SignedIn {
                 account,
-                plan: Some(plan.to_owned()),
+                plan: Some(plan),
             }
         }
         (sign_in, _) => sign_in,

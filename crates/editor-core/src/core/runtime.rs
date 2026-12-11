@@ -1,28 +1,14 @@
-use std::sync::OnceLock;
-use tokio::runtime::{Builder, Runtime};
+#[cfg(target_arch = "wasm32")]
+pub use artisan_runtime::AbortOnDropHandle;
+pub use artisan_runtime::runtime;
+#[cfg(not(target_arch = "wasm32"))]
+pub use tokio_util::task::AbortOnDropHandle;
 
-#[expect(
-    clippy::expect_used,
-    reason = "the Editor cannot reach Forge without this runtime"
-)]
-pub fn runtime() -> &'static Runtime {
-    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-    RUNTIME.get_or_init(|| {
-        Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("forge-net")
-            .enable_all()
-            .build()
-            .expect(
-                "invariant: the OS starts the two network threads, as std::thread::spawn assumes",
-            )
-    })
-}
-
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn run_http<T: Send + 'static>(
     future: impl Future<Output = Result<T, artisan_account::network::NetworkError>> + Send + 'static,
 ) -> Result<T, artisan_account::network::NetworkError> {
-    match tokio_util::task::AbortOnDropHandle::new(runtime().spawn(future)).await {
+    match AbortOnDropHandle::new(runtime().spawn(future)).await {
         Ok(result) => result,
         Err(error) => {
             tracing::warn!("Core request task did not finish: {error}");
@@ -33,3 +19,39 @@ pub(crate) async fn run_http<T: Send + 'static>(
         }
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn run_http<T>(
+    future: impl Future<Output = Result<T, artisan_account::network::NetworkError>>,
+) -> Result<T, artisan_account::network::NetworkError> {
+    future.await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use futures::future::BoxFuture;
+#[cfg(target_arch = "wasm32")]
+pub use futures::future::LocalBoxFuture as BoxFuture;
+
+pub use artisan_runtime::{sleep, timeout};
+
+#[cfg(target_arch = "wasm32")]
+pub use artisan_runtime::{
+    AbortHandle, Task as JoinHandle, TaskError as JoinError, spawn_blocking,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use tokio::task::{AbortHandle, JoinError, JoinHandle, spawn_blocking};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub trait TaskFuture<T>: Future<Output = T> + Send + 'static {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T, F: Future<Output = T> + Send + 'static> TaskFuture<T> for F {}
+
+#[cfg(target_arch = "wasm32")]
+pub trait TaskFuture<T>: Future<Output = T> + 'static {}
+#[cfg(target_arch = "wasm32")]
+impl<T, F: Future<Output = T> + 'static> TaskFuture<T> for F {}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tokio::time::Instant as TimerInstant;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web_time::Instant as TimerInstant;

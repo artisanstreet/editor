@@ -7,7 +7,7 @@ use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::{KeyHash, hash_key};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::Instant;
+use web_time::Instant;
 
 const LAYER: &str = "kit-hover-layer";
 const SELECTED: &str = "kit-hover-layer-selected";

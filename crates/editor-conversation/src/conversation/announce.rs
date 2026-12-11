@@ -9,7 +9,7 @@ use artisan_api::{
     RunState, TextContent, ThreadId, Timestamp,
 };
 use editor_core::client::RangeError;
-use tokio_util::task::AbortOnDropHandle;
+use editor_core::runtime::AbortOnDropHandle;
 
 pub const ANNOUNCER_KEY: &str = "conversation-announcer";
 const REPLY_TAIL_CHARS: usize = 4096;
@@ -362,6 +362,7 @@ fn turn(conversation: &Conversation, now: Timestamp) -> Turn {
                 | Phase::Thinking
                 | Phase::Working
                 | Phase::Compacting
+                | Phase::Background
                 | Phase::Settled(_),
             )
             | None => Turn::Working { engine },

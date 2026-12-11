@@ -55,3 +55,74 @@ fn a_watched_reply_stays_new_for_two_seconds_of_the_conversation_clock() {
         "two seconds on the conversation clock later the reply is shown as settled"
     );
 }
+
+#[test]
+fn a_sent_message_arrives_once_when_it_first_shows_and_not_again_when_forge_echoes_it() {
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let (_directory, _listener, mut core, mut conversation) = fixture_at(clock.clock());
+    finish_tail(&mut conversation, &mut core);
+    clock.advance(LANDING_SETTLE);
+    assert!(conversation.expire_landing());
+    let (host, thread) = conversation.open.clone().unwrap();
+    let sent = ItemId("sent".into());
+    let forge = core.host_mut(&host).unwrap();
+    let attempt = forge.send_receipt().attempt();
+    forge.begin_send(editor_core::LocalSend {
+        attempt,
+        thread: thread.clone(),
+        message: sent.clone(),
+        text: "hello".into(),
+        images: Vec::new(),
+        create: None,
+    });
+    forge.settle_send(attempt, editor_core::SendSettlement::Accepted);
+    let shown_at = conversation.clock().now();
+    core.drain_with(|core, event| conversation.core_event(core, &event, true));
+    let arrived = |conversation: &Conversation| {
+        conversation
+            .view
+            .as_ref()
+            .unwrap()
+            .ui
+            .get(&sent)
+            .and_then(|ui| ui.arrived)
+    };
+    assert!(
+        conversation
+            .rows
+            .iter()
+            .any(|(row, _)| row.anchor() == Some(&sent)),
+        "the accepted message shows before Forge streams it"
+    );
+    assert_eq!(
+        arrived(&conversation),
+        Some(shown_at),
+        "the bubble starts arriving the moment it shows"
+    );
+
+    clock.advance(Duration::from_millis(120));
+    let echoed = Arc::new(Item {
+        id: sent.clone(),
+        thread_id: thread,
+        position: 2,
+        seq: 2,
+        run_id: None,
+        parent_id: None,
+        status: Status::Done,
+        created_at: 0,
+        updated_at: 0,
+        kind: ItemKind::UserMessage {
+            text: "hello".into(),
+            images: Vec::new(),
+            steer: false,
+            from_agent: None,
+            sender: None,
+        },
+    });
+    conversation.host_event(&core, &HostEvent::Item(echoed), true);
+    assert_eq!(
+        arrived(&conversation),
+        Some(shown_at),
+        "Forge's copy of the message does not restart the bubble's arrival"
+    );
+}

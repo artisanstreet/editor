@@ -7,6 +7,7 @@ mod event;
 mod extensions;
 mod failure;
 mod ids;
+mod image;
 mod item;
 mod model;
 mod reassembly;
@@ -16,7 +17,7 @@ mod secret;
 mod settings;
 mod source_index;
 mod thread;
-#[cfg(feature = "tls")]
+#[cfg(all(feature = "tls", not(target_arch = "wasm32")))]
 pub mod tls;
 mod tunnel;
 
@@ -30,10 +31,12 @@ pub use content::{
     TextContent,
 };
 pub use engine::{
-    ContextWindow, EffortNote, EngineConfig, EngineId, EngineStatus, HARNESS_CONFIGS_KEY,
-    InstallState, Integrity, LAST_PROJECT_KEY, MODEL_CONFIGS_KEY, MODEL_GROUPS_KEY, Model,
-    Permissions, PublishedVersion, SignInState, SlashCommand, Speed, SpendLine, UsageCadence,
-    UsageLimits, UsageSpend, UsageWindow, Variant, model_config_key, saved_model_config,
+    AccountId, AccountStatus, Capacity, ContextWindow, EffortNote, EngineConfig, EngineId,
+    EngineStatus, ForecastBasis, ForecastLatest, HARNESS_CONFIGS_KEY, InstallState, Integrity,
+    LAST_PROJECT_KEY, MODEL_CONFIGS_KEY, MODEL_GROUPS_KEY, Model, Permissions, Plan, PlanReading,
+    Pooling, PublishedVersion, Seat, SignInState, SlashCommand, Speed, SpendLine, UsageCadence,
+    UsageForecast, UsageLimits, UsageSpend, UsageWindow, Variant, model_config_key,
+    saved_model_config,
 };
 pub use event::{Envelope, Event, LiveCoverage, LiveTarget};
 pub use extensions::{
@@ -48,10 +51,12 @@ pub use failure::{
     SettingFailure, ThreadFailure,
 };
 pub use ids::{BlobHash, DeviceId, ItemId, ProjectId, RunId, Seq, ThreadId};
+pub use image::{Edge, ImageSize};
 pub use item::{
     AgentAction, Approval, ApprovalRequest, Decision, ErrorKind, FileChange, FileOp, Item,
     ItemKind, MessageDirection, ModelSwitch, NamedModel, NoticeKind, Output, Phase, PlanStep,
-    Question, QuestionAnswer, QuestionOption, SearchMode, Sender, Status, StepStatus, ToolKind,
+    Question, QuestionAnswer, QuestionOption, SearchMode, Sender, SenderMachine, Status,
+    StepStatus, ToolKind,
 };
 pub use model::{
     Capability, ChoiceSemantic, ConfigBinding, CustomizationScope, DiscoveryState, FieldSource,
@@ -62,19 +67,19 @@ pub use model::{
 };
 pub use reassembly::{Reassembly, ReassemblyError};
 pub use request::{
-    Account, Answer, BlobRef, CreateProject, CreateThread, DatabaseRollback, DirEntry, DirListing,
-    DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode, InspectorAgent,
-    InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow, ItemsPage, ItemsQuery,
-    ModelGroup, OutlineEntry, PairRequest, PairResponse, PendingItem, ProjectRepository,
-    SendMessage, SettleThread, Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState,
-    ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, WorkSpan,
-    WriteDraft,
+    Account, AgentState, Answer, BlobRef, CreateProject, CreateThread, DatabaseRollback, DirEntry,
+    DirListing, DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode,
+    InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow,
+    ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerAgent,
+    PeerMessage, PeerRead, PeerWatch, PendingItem, ProjectRepository, SendMessage, SettleThread,
+    Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
+    ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, WorkSpan, WriteDraft,
 };
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{
     EditorCall, EditorReply, SETTINGS, SHOW_ALL_MODELS_KEY, SettingDecl, SettingKind, SettingOwner,
-    SettingSaved, SettingValueError, Switch, THREAD_RETENTION_DAYS_KEY, choice_values,
+    SettingSaved, SettingValueError, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values,
     setting_decl, switch_decl,
 };
 pub use source_index::{
@@ -95,14 +100,16 @@ pub type Timestamp = i64;
 
 #[must_use]
 pub fn now() -> Timestamp {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         })
 }
 
 pub const PROTOCOL_VERSION: u32 = 7;
+
+pub const UPDATE_PATH: &str = "/update";
 
 mod collection;
 pub use collection::{

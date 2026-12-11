@@ -376,6 +376,7 @@ async fn publish_delta_workload(store: &forge_store::Store, ids: &DeltaIds) {
             seq: 0,
             started_at: 1,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         };
     let done = artisan_api::RunState::Finished {
         outcome: artisan_api::RunOutcome::Done,
@@ -453,4 +454,57 @@ async fn publish_delta_workload(store: &forge_store::Store, ids: &DeltaIds) {
         key: "delta_done".to_owned(),
         value: serde_json::Value::Bool(true),
     });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settling_a_thread_updates_the_settled_count_of_editors_that_ask_for_it() {
+    use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId};
+
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "laptop").await;
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work".to_owned(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Claude),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let response = editor
+        .http()
+        .get(editor.url(&format!("/events?since={}&settled=true", store.head())))
+        .send()
+        .await
+        .unwrap();
+    let settle = |envelope: &Envelope| {
+        if envelope.event == (Event::SettledThreads { count: 0 }) {
+            let (store, id) = (store.clone(), thread.id.clone());
+            tokio::spawn(async move { store.settle_thread(&id, store.head()).await.unwrap() });
+        }
+        envelope.event == (Event::SettledThreads { count: 1 })
+    };
+    let events = read_events(response, "the count after settling", settle).await;
+    let counts: Vec<_> = events
+        .iter()
+        .filter(|envelope| matches!(envelope.event, Event::SettledThreads { .. }))
+        .map(|envelope| envelope.event.clone())
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            Event::SettledThreads { count: 0 },
+            Event::SettledThreads { count: 1 }
+        ]
+    );
 }

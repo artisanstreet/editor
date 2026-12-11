@@ -1,3 +1,5 @@
+#[path = "core/account.rs"]
+mod account;
 #[path = "core/agent_calls.rs"]
 mod agent_calls;
 #[path = "core/host/browsers.rs"]
@@ -20,6 +22,8 @@ mod host;
 mod host_wsl;
 #[path = "core/hosts.rs"]
 mod hosts;
+#[path = "core/host/images.rs"]
+mod images;
 #[path = "core/host/inspector_outline.rs"]
 mod inspector_outline;
 #[path = "core/mcp_sign_in.rs"]

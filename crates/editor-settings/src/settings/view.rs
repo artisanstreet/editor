@@ -43,6 +43,8 @@ pub enum ViewAction {
     Gear(Option<Gear>),
     EngineUse(artisan_api::EngineId, String),
     EngineCode(artisan_api::EngineId),
+    PooledCode(artisan_api::EngineId, artisan_api::AccountId),
+    AddAccount(artisan_api::EngineId),
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
@@ -100,11 +102,13 @@ pub enum ViewAction {
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
     SetHighContrast(Option<bool>),
-    TextSizeMenu(bool),
+    ZoomMenu(bool),
     ContrastMenu(bool),
-    SetTextScale(Option<u32>),
+    SetZoom(u32),
     StreamingMenu(bool),
     SetStreaming(&'static str),
+    ArtworkMenu(bool),
+    SetArtwork(editor_core::DisplayedArtwork),
     SetFrameRate(bool),
     SetVsync(bool),
     SetNotifications(bool),
@@ -218,6 +222,22 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 );
             }
         }
+        ViewAction::PooledCode(engine, account) => {
+            if let Some(code) = controller.engines.login_code(engine) {
+                controller.engine_action(
+                    core,
+                    engine,
+                    artisan_api::EngineCommand::AccountLoginCode { account, code },
+                );
+            }
+        }
+        ViewAction::AddAccount(engine) => {
+            let command = super::engine_view::add_account_command(
+                core.active_host()
+                    .and_then(|host| host.engines.get(&engine)),
+            );
+            controller.engine_action(core, engine, command);
+        }
         ViewAction::AccountRequestLink => controller.sign_in.request_link(core),
         ViewAction::AccountFinish => controller.sign_in.finish_sign_in(core),
         ViewAction::AccountDismiss => core.account_mut().dismiss_error(),
@@ -314,7 +334,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::FontMenu(open) => controller.reported_menus.report(Menu::Font, open),
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
-        ViewAction::TextSizeMenu(open) => controller.reported_menus.report(Menu::TextSize, open),
+        ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
+        ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
         ViewAction::ContrastMenu(open) => controller.reported_menus.report(Menu::Contrast, open),
         ViewAction::SetFont(font) => controller.set_editor_setting(core, "font_set", font.into()),
         ViewAction::SetDarkMode(enabled) => {
@@ -346,15 +367,14 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 choice.map_or(serde_json::Value::Null, serde_json::Value::Bool),
             );
         }
-        ViewAction::SetTextScale(percent) => {
-            controller.set_editor_setting(
-                core,
-                "text_scale",
-                percent.map_or(serde_json::Value::Null, serde_json::Value::from),
-            );
+        ViewAction::SetZoom(percent) => {
+            controller.set_editor_setting(core, artisan_api::ZOOM_KEY, percent.into());
         }
         ViewAction::SetStreaming(mode) => {
             controller.set_editor_setting(core, "streaming_mode", mode.into());
+        }
+        ViewAction::SetArtwork(artwork) => {
+            controller.set_editor_setting(core, "displayed_artwork", artwork.key().into());
         }
         ViewAction::SetFrameRate(enabled) => {
             controller.set_editor_setting(core, "lower_refresh_rate", enabled.into());
@@ -444,6 +464,7 @@ pub fn build_with_account(
             theme,
             results,
             "settings-search-results".to_owned(),
+            Fit::Content,
         );
     }
     let forge_backed = matches!(
@@ -469,6 +490,7 @@ pub fn build_with_account(
                 ),
             ),
             format!("settings-screen-{page:?}"),
+            Fit::Content,
         );
     }
     if page == SettingsPage::GlobalPrompt && core.active_host().is_some() {
@@ -477,6 +499,7 @@ pub fn build_with_account(
             theme,
             prompt(controller, core, theme, emit),
             format!("settings-screen-{page:?}"),
+            Fit::Viewport,
         );
     }
     let emit_for_error = Rc::clone(&emit);
@@ -586,6 +609,7 @@ pub fn build_with_account(
             super::account_view::page(controller, core, theme, account, &emit)
         }
         (SettingsPage::About, _) => about(controller, theme, build_info, &emit),
+        (SettingsPage::Speech, _) => super::speech_view::page(controller, core, theme),
         (SettingsPage::Hosts, _) => hosts(controller, theme, core, &emit),
         _ => ui::section(
             theme,
@@ -632,7 +656,14 @@ pub fn build_with_account(
         theme,
         content,
         format!("settings-screen-{page:?}"),
+        Fit::Content,
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    Content,
+    Viewport,
 }
 
 fn frame(
@@ -640,7 +671,12 @@ fn frame(
     theme: &ArtisanTheme,
     content: Element,
     key: String,
+    fit: Fit,
 ) -> Element {
+    let page_height = match fit {
+        Fit::Content => Style::new(),
+        Fit::Viewport => Style::new().min_height(Length::Pct(100.0)),
+    };
     let scroll = Scroll::new()
         .preserve_offset(true)
         .width(Length::Pct(100.0))
@@ -654,6 +690,7 @@ fn frame(
                         .justify(JustifyContent::CENTER)
                         .flex_shrink(0.0),
                 )
+                .style(page_height)
                 .child(ui::page_body().child(content).build())
                 .build(),
         )
@@ -932,7 +969,7 @@ const fn unavailable(outage: &editor_core::Outage) -> &'static str {
         editor_core::Outage::Unauthorized => {
             "Forge didn't recognise this Editor. Pair it again under Forges to use this page."
         }
-        editor_core::Outage::Incompatible => {
+        editor_core::Outage::Incompatible(_) => {
             "Forge and the Editor are on different versions. Update both to use this page."
         }
         editor_core::Outage::WslHung { .. }
@@ -1303,7 +1340,6 @@ fn host_switch(
     let host_id = host.id.clone();
     let instance = host.instance();
     let control = Switch::new(id.to_owned(), *theme, host.switch(switch), label.to_owned())
-        .recessed()
         .on_change(move |enabled| {
             send(ViewAction::SetHostSetting(
                 host_id.clone(),
@@ -1415,7 +1451,6 @@ fn skill_row(
         skill.enabled,
         skill.name.clone(),
     )
-    .recessed()
     .disabled(controller.skill_pending.contains(&skill.id))
     .on_change(move |enabled| send(ViewAction::SkillToggle(instance, id.clone(), enabled)))
     .build();
@@ -1521,9 +1556,12 @@ fn prompt(
     let setting_failures = core
         .active_host()
         .and_then(|host| host_setting_failures(controller, host, theme, &emit));
-    let page = ui::column().children(setting_failures).children(
-        built_in.map(|row| ui::section(theme, "Built-in", None, ui::card(theme, vec![row]))),
-    );
+    let page = ui::column()
+        .style(Style::new().flex_grow(1.0))
+        .children(setting_failures)
+        .children(
+            built_in.map(|row| ui::section(theme, "Built-in", None, ui::card(theme, vec![row]))),
+        );
     let field = Scroll::new()
         .preserve_offset(true)
         .width(Length::Pct(100.0))
@@ -1552,7 +1590,7 @@ fn prompt(
     }) {
         above = above.child(ui::problem(theme, "settings-global-prompt-error", problem).build());
     }
-    let body = ui::prompt_body(theme, above.build(), field);
+    let body = ui::prompt_body(theme, above.build(), field, &controller.prompt_edges);
     let mut actions = ui::actions();
     if core
         .active_host()
@@ -1579,7 +1617,9 @@ fn prompt(
             move || send(ViewAction::LoadLatestPrompt),
         ));
     }
-    let dirty = controller.prompt_editor.borrow().text() != form.saved;
+    let text = controller.prompt_editor.borrow().text().to_owned();
+    let dirty = text != form.saved;
+    let status = ui::desc(theme, form.status(&text)).with_key("settings-global-prompt-status");
     actions = actions.child(ui::button(
         theme,
         "settings-global-prompt-save",
@@ -1588,14 +1628,12 @@ fn prompt(
         !form.loaded || !dirty || form.pending || form.newer,
         move || emit(ViewAction::SavePrompt),
     ));
-    let card = ui::card(
+    let card = ui::filled_card(
         theme,
-        vec![
-            body,
-            ui::row_of(theme, Container::new().build(), Some(actions.build()), true),
-        ],
+        body,
+        ui::row_of(theme, status, Some(actions.build()), true),
     );
-    page.child(ui::section(theme, "Global Prompt", None, card))
+    page.child(ui::filled_section(theme, "Global Prompt", card))
         .build()
 }
 
@@ -1790,7 +1828,6 @@ fn performance_rows(
         preferences.graphics_vsync.on(),
         "V-Sync",
     )
-    .recessed()
     .on_change(move |on| emit(ViewAction::SetVsync(on)))
     .build();
     [
@@ -1872,6 +1909,69 @@ fn streaming_row(
     ui::row(theme, "Text streaming", "", Some(ui::fixed(select)))
 }
 
+pub type ArtworkPictures<'a> = &'a dyn Fn(editor_core::Artwork) -> Option<aqua_core::ImageRef>;
+
+fn artwork_entries(
+    pictures: ArtworkPictures<'_>,
+) -> Vec<SelectEntry<editor_core::DisplayedArtwork>> {
+    std::iter::once(SelectEntry::item(
+        editor_core::DisplayedArtwork::None,
+        "None",
+    ))
+    .chain(editor_core::Artwork::ALL.into_iter().map(|artwork| {
+        let entry = SelectEntry::item(
+            editor_core::DisplayedArtwork::Shown(artwork),
+            artwork.title(),
+        );
+        match pictures(artwork) {
+            Some(picture) => entry.with_picture(picture),
+            None => entry,
+        }
+    }))
+    .collect()
+}
+
+pub fn artwork_menu(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+    pictures: ArtworkPictures<'_>,
+) -> SelectMenu<editor_core::DisplayedArtwork> {
+    let change = Rc::clone(&emit);
+    SelectMenu::new(
+        *theme,
+        Some(core.settings().preferences().displayed_artwork),
+        artwork_entries(pictures),
+        Rc::clone(&controller.artwork_select),
+        ui::CONTROL_WIDTH,
+    )
+    .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
+    .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
+}
+
+fn artwork_row(
+    controller: &SettingsController,
+    theme: &ArtisanTheme,
+    core: &Core,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let change = Rc::clone(&emit);
+    let chosen = core.settings().preferences().displayed_artwork;
+    let select = Select::new(
+        "settings-displayed-artwork",
+        *theme,
+        Some(chosen),
+        artwork_entries(&|_| None),
+        Rc::clone(&controller.artwork_select),
+    )
+    .label("Displayed artwork")
+    .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
+    .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
+    .build();
+    ui::row(theme, "Displayed artwork", "", Some(ui::fixed(select)))
+}
+
 fn interface(
     controller: &SettingsController,
     theme: &ArtisanTheme,
@@ -1892,7 +1992,7 @@ fn interface_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 3] {
+) -> [(&'static str, Element); 4] {
     let preferences = core.settings().preferences();
     let notify = Rc::clone(&emit);
     let notifications = Switch::new(
@@ -1901,7 +2001,6 @@ fn interface_rows(
         preferences.notifications.on(),
         "System notifications",
     )
-    .recessed()
     .on_change(move |value| notify(ViewAction::SetNotifications(value)))
     .build();
     let curated = Switch::new(
@@ -1910,7 +2009,6 @@ fn interface_rows(
         !preferences.show_all_models.on() && preferences.hide_bad_model_options.on(),
         "Curated models",
     )
-    .recessed()
     .on_change({
         let emit = Rc::clone(&emit);
         move |value| emit(ViewAction::SetCuratedModels(value))
@@ -1919,7 +2017,11 @@ fn interface_rows(
     [
         (
             "text streaming smooth swift",
-            streaming_row(controller, theme, core, emit),
+            streaming_row(controller, theme, core, Rc::clone(&emit)),
+        ),
+        (
+            "displayed artwork painting photograph picture engraving background",
+            artwork_row(controller, theme, core, emit),
         ),
         (
             "system notifications notify alerts",
@@ -2038,15 +2140,15 @@ fn appearance_rows(
             ui::row(theme, "Fonts", "", Some(ui::fixed(fonts))),
         ),
         (
-            "text size font scale zoom bigger accessibility",
+            "scaling zoom scale size text bigger smaller accessibility",
             ui::row(
                 theme,
-                "Text size",
+                "Scaling",
                 "",
-                Some(ui::fixed(text_size(
+                Some(ui::fixed(zoom_select(
                     controller,
                     theme,
-                    preferences.text_percent,
+                    preferences.zoom_percent,
                     emit,
                 ))),
             ),
@@ -2074,7 +2176,6 @@ fn contrast_switch(
         chosen.unwrap_or(theme.colors.contrast == editor_ui::theme::Contrast::High),
         "Higher contrast",
     )
-    .recessed()
     .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(Some(enabled))))
     .build();
     if chosen.is_some() {
@@ -2095,58 +2196,48 @@ fn contrast_switch(
     }
 }
 
-fn text_size_entries() -> Vec<SelectEntry<Option<u32>>> {
-    let sizes = artisan_api::choice_values("text_scale");
-    sizes
-        .iter()
-        .map(|size| match size {
-            None => SelectEntry::item(None, "Match system"),
-            Some(80) => SelectEntry::item(Some(80), "Smallest"),
-            Some(90) => SelectEntry::item(Some(90), "Small"),
-            Some(100) => SelectEntry::item(Some(100), "Balanced"),
-            Some(125) => SelectEntry::item(Some(125), "Bigger"),
-            Some(150) => SelectEntry::item(Some(150), "Biggest"),
-            Some(percent) => SelectEntry::item(Some(*percent), format!("{percent}%")),
-        })
+fn zoom_entries() -> Vec<SelectEntry<u32>> {
+    editor_ui::preferences::Zoom::offered()
+        .map(|zoom| SelectEntry::item(zoom.percent(), format!("{}%", zoom.percent())))
         .collect()
 }
 
-pub fn text_size_menu(
+pub fn zoom_menu(
     controller: &SettingsController,
     core: &Core,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> SelectMenu<Option<u32>> {
-    let chosen = core.settings().preferences().text_percent;
+) -> SelectMenu<u32> {
+    let chosen = core.settings().preferences().zoom_percent;
     let change = Rc::clone(&emit);
     SelectMenu::new(
         *theme,
         Some(chosen),
-        text_size_entries(),
-        Rc::clone(&controller.text_size_select),
+        zoom_entries(),
+        Rc::clone(&controller.zoom_select),
         ui::CONTROL_WIDTH,
     )
-    .on_change(move |percent| change(ViewAction::SetTextScale(percent)))
-    .on_open_change(move |open| emit(ViewAction::TextSizeMenu(open)))
+    .on_change(move |percent| change(ViewAction::SetZoom(percent)))
+    .on_open_change(move |open| emit(ViewAction::ZoomMenu(open)))
 }
 
-fn text_size(
+fn zoom_select(
     controller: &SettingsController,
     theme: &ArtisanTheme,
-    chosen: Option<u32>,
+    chosen: u32,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let change = Rc::clone(&emit);
     Select::new(
-        "settings-text-size",
+        "settings-zoom",
         *theme,
         Some(chosen),
-        text_size_entries(),
-        Rc::clone(&controller.text_size_select),
+        zoom_entries(),
+        Rc::clone(&controller.zoom_select),
     )
-    .label("Text size")
-    .on_change(move |percent| change(ViewAction::SetTextScale(percent)))
-    .on_open_change(move |open| emit(ViewAction::TextSizeMenu(open)))
+    .label("Scaling")
+    .on_change(move |percent| change(ViewAction::SetZoom(percent)))
+    .on_open_change(move |open| emit(ViewAction::ZoomMenu(open)))
     .build()
 }
 
@@ -2221,7 +2312,7 @@ type ShownPreferences = (
     [bool; 6],
     [Option<bool>; 2],
     editor_core::ThemePreference,
-    Option<u32>,
+    u32,
     editor_core::Fonts,
     editor_core::Streaming,
     editor_core::Browser,
@@ -2239,7 +2330,7 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
         ],
         [preferences.reduced_motion, preferences.high_contrast],
         preferences.theme,
-        preferences.text_percent,
+        preferences.zoom_percent,
         preferences.fonts,
         preferences.streaming,
         preferences.browser.clone(),
@@ -2456,7 +2547,9 @@ pub fn gear_menu(
             })
             .into_iter()
             .collect(),
-        Gear::Account(_) | Gear::AddAccount(_) => super::engine_view::gear_entries(&gear),
+        Gear::Account(_) | Gear::PooledAccount(..) | Gear::AddAccount(_) => {
+            super::engine_view::gear_entries(&gear)
+        }
     };
     let pick = Rc::clone(&emit);
     Some((

@@ -20,6 +20,23 @@ pub(crate) fn image_caption(
         .build()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Placement {
+    Transcript { width: f32 },
+    Attached { index: usize, edge: f32 },
+    Message,
+}
+
+impl Placement {
+    const fn sent(self) -> Option<usize> {
+        match self {
+            Self::Transcript { .. } => None,
+            Self::Attached { index, .. } => Some(index),
+            Self::Message => Some(0),
+        }
+    }
+}
+
 impl RowFactory {
     pub(super) fn user_attachments(
         &self,
@@ -28,13 +45,18 @@ impl RowFactory {
     ) -> Option<aqua_ui::element::Element> {
         use aqua_ui::element::Container;
         use aqua_ui::style::{Length, Style};
-        let ItemKind::UserMessage { images, .. } = &item.kind else {
+        use editor_ui::media_frame::MediaFrame;
+        let ItemKind::UserMessage { text, images, .. } = &item.kind else {
             return None;
         };
         if images.is_empty() {
             return None;
         }
-        let mut row = Container::row().spaced(Space::S8).style(
+        if let ([hash], true) = (images.as_slice(), text.byte_len() == 0) {
+            return Some(self.blob_frame(owner, item, hash, Placement::Message));
+        }
+        let width = MediaFrame::sent_attachment_edge(text.byte_len() != 0, images.len());
+        let mut row = Container::row().spaced(Space::S2).style(
             Style::new()
                 .wrap(true)
                 .max_width(Length::Px(
@@ -43,7 +65,12 @@ impl RowFactory {
                 .justify(aqua_ui::JustifyContent::END),
         );
         for (index, hash) in images.iter().enumerate() {
-            row = row.child(self.blob_frame(owner, item, hash, Some(index), 96.0));
+            row = row.child(self.blob_frame(
+                owner,
+                item,
+                hash,
+                Placement::Attached { index, edge: width },
+            ));
         }
         Some(row.build())
     }
@@ -57,16 +84,25 @@ impl RowFactory {
         owner: &super::super::row_cache::RowOwner,
         item: &artisan_api::Item,
         hash: &artisan_api::BlobHash,
-        attachment: Option<usize>,
-        width: f32,
+        placement: Placement,
     ) -> aqua_ui::element::Element {
         use aqua_core::image::ImageFit;
         use aqua_ui::element::{Container, Media};
         use aqua_ui::style::{Length, Style};
         use editor_core::host::BlobImage;
         use editor_ui::media_frame::MediaFrame;
+        let attachment = placement.sent();
         let resources = &self.blob_images;
-        let state = resources.images.lookup(hash);
+        let edge = match placement {
+            Placement::Attached { edge, .. } => {
+                artisan_api::Edge::covering(edge * 2.0, resources.scale)
+            }
+            Placement::Transcript { .. } | Placement::Message => artisan_api::Edge::covering(
+                editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,
+                resources.scale,
+            ),
+        };
+        let state = resources.images.lookup(hash, edge);
         if !matches!(&state, Some(BlobImage::Ready(_))) {
             self.unsettled.set(true);
         }
@@ -82,6 +118,13 @@ impl RowFactory {
             now,
         );
         let content = match (&state, &image) {
+            (_, Some(image)) if matches!(placement, Placement::Message) => {
+                Media::new(image.clone())
+                    .width(Length::Pct(100.0))
+                    .height(Length::Pct(100.0))
+                    .fit(ImageFit::Cover)
+                    .build()
+            }
             (_, Some(image)) if attachment.is_some() => Media::new(image.clone())
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0))
@@ -107,6 +150,7 @@ impl RowFactory {
                                 seq,
                                 BlobAction::Load {
                                     hash: retry_hash.clone(),
+                                    edge,
                                     retry: true,
                                 },
                             );
@@ -150,10 +194,7 @@ impl RowFactory {
                 }
             }
             _ if attachment.is_none() => MediaFrame::placeholder(&self.theme),
-            _ => Container::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .build(),
+            _ => MediaFrame::sent_attachment_placeholder(&self.theme),
         };
         let content = match arrival {
             Some(progress) => super::super::motion::arrived(content, progress),
@@ -174,10 +215,18 @@ impl RowFactory {
                 | aqua::images::ImageStatus::Cancelled => None,
             })
             .unwrap_or(16.0 / 9.0);
-        let mut frame = if attachment.is_some() {
-            MediaFrame::sent_attachment(self.theme, content)
-        } else {
-            MediaFrame::transcript_image(self.theme, aspect, width, content)
+        let mut frame = match placement {
+            Placement::Transcript { width } => {
+                MediaFrame::transcript_image(self.theme, aspect, width, content)
+            }
+            Placement::Attached { edge, .. } => {
+                MediaFrame::sent_attachment(self.theme, content).sent_attachment_width(edge)
+            }
+            Placement::Message => MediaFrame::message_image(
+                self.theme,
+                image.as_ref().map_or(1.0, |_| aspect),
+                content,
+            ),
         };
         let emit = Rc::clone(&resources.emit);
         let active = Rc::clone(&self.active);
@@ -191,6 +240,7 @@ impl RowFactory {
                     seq,
                     BlobAction::Load {
                         hash: visible_hash.clone(),
+                        edge,
                         retry: false,
                     },
                 );
@@ -232,16 +282,27 @@ impl RowFactory {
             );
         }
         let frame = frame.build();
-        if attachment.is_some() {
-            frame
-        } else {
-            Container::new()
+        match placement {
+            Placement::Attached { index, edge } => {
+                let ItemKind::UserMessage { images, .. } = &item.kind else {
+                    unreachable!(
+                        "invariant: sent attachment {index} of item {} belongs to a user message",
+                        item.id
+                    )
+                };
+                let count = images.len();
+                frame.style(
+                    Style::new().transform(MediaFrame::sent_attachment_tilt(index, count, edge)),
+                )
+            }
+            Placement::Message => frame,
+            Placement::Transcript { .. } => Container::new()
                 .width(Length::Pct(100.0))
                 .style(Style::new().max_width(Length::Px(
                     editor_ui::chat_bubble::ChatBubbleSegment::MAX_WIDTH,
                 )))
                 .child(frame)
-                .build()
+                .build(),
         }
     }
 }

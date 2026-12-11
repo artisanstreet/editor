@@ -124,21 +124,12 @@ impl RowFactory {
                 batches.borrow_mut().extend(row.batches);
                 return Ok(row.element);
             }
-            let mut element = super::super::request::field_role(
-                field == crate::conversation::content::SourceField::ApprovalCommand,
-            )
-            .text(&theme, text.clone());
-            if matches!(
-                field,
-                crate::conversation::content::SourceField::Question(_)
-            ) {
-                element = element.wrap(true).style(
-                    aqua_ui::style::Style::new()
-                        .width(aqua_ui::style::Length::Pct(100.0))
-                        .min_width(aqua_ui::style::Length::Pct(0.0)),
-                );
-            }
-            return Ok(element.build());
+            return Ok(super::super::wrapped(
+                super::super::request::field_role(
+                    field == crate::conversation::content::SourceField::ApprovalCommand,
+                )
+                .text(&theme, text.clone()),
+            ));
         }
         let services = &self.source_resources;
         if !services.provider.is_available() {

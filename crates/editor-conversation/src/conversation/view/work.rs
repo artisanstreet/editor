@@ -88,7 +88,7 @@ pub(crate) fn header(
         return None;
     }
     let summary = summary?;
-    let controlled = !summary.live() && run.is_some() && has_work;
+    let controlled = (summary.phase.answered() || !summary.live()) && run.is_some() && has_work;
     let mut near = Container::row()
         .spaced(Space::S4)
         .style(
@@ -180,7 +180,13 @@ pub(crate) fn agent(
     truncate: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
     dispatch: Dispatch,
 ) -> Option<Element> {
-    let ItemKind::Agent { description, .. } = &item.kind else {
+    let ItemKind::Agent {
+        description,
+        thread,
+        machine,
+        ..
+    } = &item.kind
+    else {
         return None;
     };
     let task = match description {
@@ -188,7 +194,7 @@ pub(crate) fn agent(
         TextContent::Stored(_) => "Stored task. Open the agent to read it.".to_owned(),
     };
     let id = item.id.clone();
-    let content = Container::row()
+    let mut content = Container::row()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(
@@ -205,14 +211,28 @@ pub(crate) fn agent(
         .child(truncate(
             task,
             theme.colors.text_muted.to_reference_text_color(),
-        ))
-        .build();
+        ));
+    let open = match machine.as_ref().zip(thread.as_ref()) {
+        Some((machine, thread)) => {
+            content = content.child(label(
+                format!("on {}", machine.label),
+                theme,
+                theme.colors.text_muted.to_reference_text_color(),
+                false,
+            ));
+            Action::OpenThread {
+                host: editor_core::HostId(machine.id.clone()),
+                thread: thread.clone(),
+            }
+        }
+        None => Action::OpenAgent(id.clone()),
+    };
     Some(activator(
         theme,
         format!("work-agent-{id}"),
         "Open agent",
-        content,
-        move || dispatch(Action::OpenAgent(id.clone())),
+        content.build(),
+        move || dispatch(open.clone()),
     ))
 }
 
@@ -302,10 +322,13 @@ pub(crate) fn activity_row<E>(
                         .width(Length::Pct(100.0))
                         .child(match error {
                             TextContent::Stored(_) => stored_failure()?,
-                            TextContent::Inline(error) => TextRole::Label
-                                .text(theme, error.trim().to_owned())
-                                .hsl_color(theme.colors.destructive_text.to_reference_text_color())
-                                .build(),
+                            TextContent::Inline(error) => super::wrapped(
+                                TextRole::Label
+                                    .text(theme, error.trim().to_owned())
+                                    .hsl_color(
+                                        theme.colors.destructive_text.to_reference_text_color(),
+                                    ),
+                            ),
                         })
                         .child(spacer(FAILURE_TAIL))
                         .build(),

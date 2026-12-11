@@ -33,6 +33,7 @@ fn summary(thread: &ThreadId, read_seq: Seq, seq: Seq) -> Thread {
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     }
 }
 
@@ -84,6 +85,7 @@ impl ReadScene {
             seq: RUN_SEQ,
             started_at: 0,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         });
         state.head = RUN_SEQ;
         let forge = editor_aqua::core::runtime::runtime()

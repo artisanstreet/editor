@@ -1,6 +1,7 @@
 mod browsers;
 mod database_rollback;
 mod expected;
+mod forge_update;
 mod images;
 mod overlay;
 mod pages;
@@ -19,12 +20,14 @@ mod snapshot;
 pub mod stopping;
 mod wsl;
 pub use database_rollback::RollbackNotice;
+pub use forge_update::ForgeUpdate;
 pub use overlay::{EditReport, EditThreadError, PostGate, ThreadEdit};
 pub use pages::{LoadThreadError, ThreadPage, ThreadPageDirection, ThreadUnavailable};
 pub use sending::{HandBack, LocalSend, NewThread, SendAttempt, SendReceipt, SendSettlement};
 pub use snapshot::ThreadSnapshot;
 pub use wsl::{Outage, WslMachine, WslRecovery, WslStatus};
 
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{
     ForgeClient,
     connection::{self, ConnectionStatus, Update},
@@ -44,7 +47,6 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::{Notify, watch};
-use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HostInstance(u64);
@@ -79,7 +81,7 @@ impl ScopedSourceProvider {
         offset: Option<u64>,
         limit: u32,
     ) -> Option<
-        futures::future::BoxFuture<
+        crate::core::runtime::BoxFuture<
             'static,
             Result<artisan_api::SourceIndexRange, crate::core::client::RangeError>,
         >,
@@ -98,7 +100,7 @@ impl ScopedSourceProvider {
         offset: u64,
         limit: u32,
     ) -> Option<
-        futures::future::BoxFuture<
+        crate::core::runtime::BoxFuture<
             'static,
             Result<artisan_api::ContentRange, crate::core::client::RangeError>,
         >,
@@ -151,15 +153,31 @@ pub enum HostEvent {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Attention {
-    pub waiting: usize,
+    pub questions: usize,
     pub stopped: usize,
 }
 impl std::ops::Add for Attention {
     type Output = Self;
     fn add(self, rhs: Self) -> Self {
         Self {
-            waiting: self.waiting + rhs.waiting,
+            questions: self.questions + rhs.questions,
             stopped: self.stopped + rhs.stopped,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    Questions(usize),
+    Stopped(usize),
+}
+
+impl Attention {
+    pub fn badge(self) -> Option<Badge> {
+        match (self.questions, self.stopped) {
+            (0, 0) => None,
+            (0, stopped) => Some(Badge::Stopped(stopped)),
+            (questions, _) => Some(Badge::Questions(questions)),
         }
     }
 }
@@ -187,7 +205,7 @@ struct ObservedSummary {
 
 struct RepositoryEntry {
     value: Option<artisan_api::ProjectRepository>,
-    checked: std::time::Instant,
+    checked: web_time::Instant,
     failed: bool,
 }
 
@@ -232,7 +250,7 @@ pub(super) enum HostCompletion {
     SendSettled(SendAttempt, SendSettlement),
     SettingReleased(String, StageId),
     DecodedImage(
-        artisan_api::BlobHash,
+        images::BlobRequest,
         u64,
         Result<Arc<aqua::images::ImageHandle>, String>,
     ),
@@ -242,7 +260,7 @@ pub(super) enum HostCompletion {
         Result<Option<artisan_api::BlobHash>, crate::core::client::CallError>,
     ),
     Image(
-        artisan_api::BlobHash,
+        images::BlobRequest,
         u64,
         Result<Vec<u8>, crate::core::client::CallError>,
     ),
@@ -259,6 +277,7 @@ pub(super) enum HostCompletion {
     ),
     WslStarted(String, Result<(), crate::core::hosts::RecoverWslError>),
     RollbackDismissed(Result<(), crate::core::client::CallError>),
+    ForgeUpdate(Result<(), crate::core::client::CallError>),
     ThreadPage {
         archived: bool,
         direction: ThreadPageDirection,
@@ -366,6 +385,7 @@ pub struct HostData {
     pub forge_version: Option<String>,
     cached_snapshot: bool,
     rollback_notice: RollbackNotice,
+    forge_update: ForgeUpdate,
     pub projects: BTreeMap<ProjectId, Project>,
     pub threads: HashMap<ThreadId, Thread>,
     pub runs: HashMap<ThreadId, Run>,
@@ -402,7 +422,7 @@ pub struct HostData {
     wsl_awake: Option<Box<dyn crate::core::wsl::WslAwake>>,
     wsl_control: crate::core::wsl::Wsl,
     wsl_generation: u64,
-    wsl_attempted: Option<std::time::Instant>,
+    wsl_attempted: Option<web_time::Instant>,
     remote: bool,
     last_fault: Option<crate::core::client::ForgeFault>,
     live: HashMap<ThreadId, HashMap<LiveTarget, LiveSnapshot>>,
@@ -482,6 +502,7 @@ impl HostData {
             forge_version: None,
             cached_snapshot: false,
             rollback_notice: RollbackNotice::Hidden,
+            forge_update: ForgeUpdate::Idle,
             projects: BTreeMap::new(),
             threads: HashMap::new(),
             runs: HashMap::new(),
@@ -545,9 +566,17 @@ impl HostData {
     }
 
     pub fn is_working(&self, thread: &ThreadId) -> bool {
+        self.has_live_run(thread) || self.has_background_work(thread)
+    }
+    pub fn has_live_run(&self, thread: &ThreadId) -> bool {
         self.runs
             .get(thread)
             .is_some_and(|run| run.status().is_live())
+    }
+    pub fn has_background_work(&self, thread: &ThreadId) -> bool {
+        self.threads
+            .get(thread)
+            .is_some_and(|thread| thread.background_work)
     }
     pub fn can_continue(&self, thread: &ThreadId) -> bool {
         self.runs
@@ -600,9 +629,10 @@ impl HostData {
     }
     fn thread_attention(&self, thread: &Thread) -> Attention {
         let settled = thread.settled_seq > 0 && thread.settled_seq >= thread.activity_seq;
-        if self.is_waiting(&thread.id) {
+        let questions = self.waiting.get(&thread.id).map_or(0, BTreeSet::len);
+        if questions > 0 {
             Attention {
-                waiting: 1,
+                questions,
                 stopped: 0,
             }
         } else if !self.is_working(&thread.id)
@@ -611,7 +641,7 @@ impl HostData {
             && !settled
         {
             Attention {
-                waiting: 0,
+                questions: 0,
                 stopped: 1,
             }
         } else {
@@ -944,6 +974,7 @@ impl HostData {
             | Event::EngineSignIn { .. }
             | Event::EditorCall { .. }
             | Event::Browsers { .. }
+            | Event::SettledThreads { .. }
             | Event::Reset => false,
         };
         if !relevant {
@@ -1161,6 +1192,7 @@ impl HostData {
                         self.engine_commands_reads.clear();
                     }
                     self.summary_connection_changed();
+                    self.forge_update_connection_changed();
                     self.wsl_connection_changed();
                     events.push(HostEvent::Changed);
                 }
@@ -1314,6 +1346,10 @@ impl HostData {
             }
             HostCompletion::RollbackDismissed(result) => {
                 self.finish_rollback_dismissal(result);
+                events.push(HostEvent::Changed);
+            }
+            HostCompletion::ForgeUpdate(result) => {
+                self.finish_forge_update(result);
                 events.push(HostEvent::Changed);
             }
             HostCompletion::ThreadPage {
@@ -1730,7 +1766,7 @@ impl HostData {
                 self.learn_browsers(browsers);
                 events.push(HostEvent::Changed);
             }
-            Event::Reset => {}
+            Event::SettledThreads { .. } | Event::Reset => {}
         }
     }
     fn apply_engine_install(

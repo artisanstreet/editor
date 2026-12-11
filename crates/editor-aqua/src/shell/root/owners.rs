@@ -38,7 +38,7 @@ pub(super) struct TranscriptViews {
     pub(super) row_settled: Rc<RefCell<HashMap<crate::conversation::fold::RowKey, u64>>>,
     pub(super) row_style: Option<(crate::ui::theme::ArtisanTheme, bool, bool, u32)>,
     pub(super) row_style_epoch: u64,
-    pub(super) motion_epoch: Option<std::time::Instant>,
+    pub(super) motion_epoch: Option<web_time::Instant>,
     pub(super) conversation_actions: Rc<RefCell<VecDeque<ConversationAction>>>,
 }
 
@@ -53,6 +53,7 @@ pub(super) struct MediaViews {
 #[derive(Default)]
 pub(super) struct SidebarViews {
     pub(super) sidebar: crate::frame::sidebar::Sidebar,
+    pub(super) search_motion: RefCell<crate::frame::search::SearchMotion>,
     pub(super) seam: Rc<RefCell<crate::frame::seam::motion::Motion>>,
     pub(super) avatar: crate::frame::avatar::Avatar,
     pub(super) account_popup: crate::frame::popup::Popup,
@@ -69,6 +70,7 @@ pub(super) struct ScrollState {
     pub(super) overview_edges: crate::ui::scroll_edge::ScrollEdges,
     pub(super) transcript_viewport: Option<aqua_ui::collection_runtime::CollectionViewport>,
     pub(super) scroll_request: Option<crate::conversation::controller::ScrollAction>,
+    pub(super) zoom_wheel: crate::shell::zoom::ZoomWheel,
 }
 
 #[derive(Default)]

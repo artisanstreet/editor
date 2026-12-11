@@ -7,8 +7,11 @@ use crate::shell::layout::{self, Size};
 use crate::ui::carved::face::outline_layer;
 use crate::ui::carved::glyph::{Icon, glyph};
 use crate::ui::carved::{Carve, RADIUS_CARD, RADIUS_SHELL, RADIUS_SM, Type};
-use crate::ui::chrome::card::hex;
 use crate::ui::theme::ArtisanTheme;
+use aqua_core::{
+    BackgroundPaint, Point, Rect, Transform2D,
+    vector::{FillRule, PathCommand, PathPaint, VectorPath},
+};
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Container, Element},
@@ -26,7 +29,7 @@ pub fn settings_dialog(
     let panel = settings_panel(theme, viewport, sidebar, page, &dismiss);
     crate::ui::dialog::Dialog::new("settings-dialog", *theme, "Settings", panel)
         .bare()
-        .soft_backdrop()
+        .soft_backdrop(layout::caption_controls(theme))
         .max_width(dimensions.size.width)
         .on_dismiss(move |_| dismiss())
 }
@@ -128,41 +131,124 @@ pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: E
 const LIP_HEIGHT: f32 = 34.0;
 const STRIP_HEIGHT: f32 = 38.0;
 const FILLET: f32 = 10.0;
+const TITLE: &str = "settings-title-lip";
 
-fn fillet(carve: &Carve) -> Element {
-    let source = {
-        let (bg, line) = (hex(carve.bg), hex(carve.line));
-        let circle = |r: f32| {
-            format!(
-                "M{} 0A{r} {r} 0 1 0 {} 0A{r} {r} 0 1 0 {} 0Z",
-                FILLET - r,
-                FILLET + r,
-                FILLET - r
-            )
-        };
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><clipPath id="s"><rect width="10" height="10"/></clipPath></defs><path clip-path="url(#s)" fill-rule="evenodd" fill="{bg}" d="M0 0H10V10H0Z {}"/><path clip-path="url(#s)" fill-rule="evenodd" fill="{line}" d="{} {}"/></svg>"#,
-            circle(10.2),
-            circle(10.2),
-            circle(9.2),
-        )
-    };
-    let source: std::sync::Arc<str> = source.into();
+fn page_outline(carve: &Carve) -> Element {
+    let title = std::rc::Rc::new(std::cell::Cell::new(None));
+    let measured = std::rc::Rc::clone(&title);
+    let fill = BackgroundPaint::Solid(carve.bg.to_reference_paint());
+    let outline = carve.outline();
     aqua_ui::element::Canvas::new()
-        .width(FILLET)
-        .height(FILLET)
-        .style(Style::new().absolute_at(None, None, Some(-FILLET), Some(0.0)))
-        .scroll_stable()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_prepaint(move |tree, canvas| {
+            measured.set(None);
+            let Some(parent) = tree.get(canvas).and_then(|node| node.parent) else {
+                return;
+            };
+            let mut nodes = vec![parent];
+            while let Some(node) = nodes.pop() {
+                let Some(record) = tree.get(node) else {
+                    continue;
+                };
+                if record.debug_selector.as_deref() == Some(TITLE) {
+                    measured.set(tree.rect(node));
+                    break;
+                }
+                nodes.extend(record.children.iter().copied());
+            }
+        })
         .on_paint(move |bounds| {
-            vec![aqua_core::DisplayItem::SvgMask {
-                bounds,
-                source: std::sync::Arc::clone(&source),
-                tint: None,
-                opacity: 1.0,
-            }]
+            let lip = title
+                .get()
+                .map(|rect: Rect| (rect.right() - bounds.x, rect.y - bounds.y));
+            let trace = |inset| trace_page(bounds.w, bounds.h, lip, inset);
+            let Some(commands_local) = trace(0.0) else {
+                return Vec::new();
+            };
+            let path = std::sync::Arc::new(VectorPath {
+                commands_local,
+                origin_window_logical: bounds.origin(),
+                element_transform: Transform2D::IDENTITY,
+                style: PathPaint::Fill {
+                    rule: FillRule::NonZero,
+                },
+                background: fill,
+            });
+            std::iter::once(path)
+                .chain(outline.paths(bounds, trace))
+                .map(|path| aqua_core::DisplayItem::VectorPath {
+                    transformed_window_logical_bounds: bounds,
+                    path,
+                })
+                .collect()
         })
         .build()
         .exclude_from_hit_testing()
+}
+
+fn trace_page(
+    width: f32,
+    height: f32,
+    lip: Option<(f32, f32)>,
+    inset: f32,
+) -> Option<Vec<PathCommand>> {
+    use PathCommand::{Close, Line, Move};
+    let left = inset;
+    let right = width - inset;
+    let bottom = height - inset;
+    let top = STRIP_HEIGHT + inset;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let radius = (RADIUS_CARD - inset)
+        .min((bottom - top) * 0.5)
+        .min((right - left) * 0.5);
+    let line = |x, y| Line(Point::new(x, y));
+    let arc = |radius, sweep, x, y| {
+        if radius <= 0.0 {
+            return line(x, y);
+        }
+        PathCommand::Arc {
+            radii: Point::new(radius, radius),
+            rotation_radians: 0.0,
+            large: false,
+            sweep,
+            to: Point::new(x, y),
+        }
+    };
+    let lip = lip.and_then(|(edge, y)| {
+        let lip_top = y + inset;
+        let lip_right = (edge - inset).min(right - radius);
+        let height = top - lip_top;
+        let width = lip_right - left;
+        (height > 0.0 && width > 0.0).then_some((lip_top, lip_right, height, width))
+    });
+    let mut path = if let Some((lip_top, lip_right, height, width)) = lip {
+        let cap = (FILLET - inset).min(width * 0.5).min(height * 0.5);
+        let shoulder = (FILLET + inset)
+            .min(height - cap)
+            .min(right - radius - lip_right);
+        vec![
+            Move(Point::new(left, lip_top + cap)),
+            arc(cap, true, left + cap, lip_top),
+            line(lip_right - cap, lip_top),
+            arc(cap, true, lip_right, lip_top + cap),
+            line(lip_right, top - shoulder),
+            arc(shoulder, false, lip_right + shoulder, top),
+        ]
+    } else {
+        vec![Move(Point::new(left, top))]
+    };
+    path.extend([
+        line(right - radius, top),
+        arc(radius, true, right, top + radius),
+        line(right, bottom - radius),
+        arc(radius, true, right - radius, bottom),
+        line(left + radius, bottom),
+        arc(radius, true, left, bottom - radius),
+        Close,
+    ]);
+    Some(path)
 }
 
 pub(crate) fn settings_title(
@@ -209,29 +295,13 @@ pub(crate) fn settings_title(
                     right: 16.0,
                     top: 0.0,
                     bottom: 1.0,
-                })
-                .background(carve.bg.to_paint())
-                .corners(aqua_core::CornerRadii {
-                    top_left: 10.0,
-                    top_right: 10.0,
-                    bottom_right: 0.0,
-                    bottom_left: 0.0,
-                })
-                .border_edges(
-                    aqua_core::Insets {
-                        left: 1.0,
-                        right: 1.0,
-                        top: 1.0,
-                        bottom: 0.0,
-                    },
-                    carve.line.to_paint(),
-                ),
+                }),
         )
         .children(scope)
         .children(separator)
         .child(words(page, carve.ink).role(aqua_core::Role::Heading(1)))
-        .child(fillet(&carve))
         .build()
+        .debug_selector(TITLE)
 }
 
 fn strip(theme: &ArtisanTheme, title: Element, dismiss: &std::rc::Rc<dyn Fn()>) -> Element {
@@ -294,15 +364,12 @@ pub(crate) fn settings_panel_with_title(
         .style(
             Style::new()
                 .absolute_at(Some(0.0), Some(STRIP_HEIGHT), Some(0.0), Some(0.0))
-                .background(carve.bg.to_paint())
-                .border_of(1.0, carve.line.to_paint())
                 .corners(aqua_core::CornerRadii {
                     top_left: 0.0,
                     top_right: RADIUS_CARD,
                     bottom_right: RADIUS_CARD,
                     bottom_left: RADIUS_CARD,
-                })
-                .shadows(carve.rest()),
+                }),
         )
         .clip(true)
         .child(page)
@@ -316,7 +383,7 @@ pub(crate) fn settings_panel_with_title(
             Style::new()
                 .radius(Length::Px(RADIUS_SHELL))
                 .background(carve.frame.to_paint())
-                .border_of(1.0, carve.line.to_paint())
+                .border_of(1.0, aqua_core::Oklch::TRANSPARENT)
                 .shadows(carve.overlay())
                 .padding_insets(aqua_core::Insets {
                     left: 0.0,
@@ -342,9 +409,11 @@ pub(crate) fn settings_panel_with_title(
                         .min_width(Length::Pct(0.0))
                         .min_height(Length::Pct(0.0)),
                 )
+                .child(page_outline(&carve))
                 .child(card)
                 .child(strip)
                 .build(),
         )
+        .child(outline_layer(&carve, RADIUS_SHELL))
         .build()
 }

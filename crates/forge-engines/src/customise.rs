@@ -549,6 +549,19 @@ pub enum LaunchError {
 const CLAUDE_MCP_CONFIG: &str = ".artisan/claude-mcp.json";
 const CODEX_CONFIG: &str = ".codex/config.toml";
 const PRIVATE_FILE: u32 = 0o600;
+const CLAUDE_MEMORY_OFF: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
+fn without_codex_memories(config: &mut toml::Table) {
+    let features = config
+        .entry("features")
+        .or_insert_with(|| toml::Table::new().into());
+    match features.as_table_mut() {
+        Some(table) => {
+            table.insert("memories".into(), false.into());
+        }
+        None => *features = toml::toml! { memories = false }.into(),
+    }
+}
 
 fn codex_server(server: &McpServer) -> toml::Table {
     let mut entry = toml::Table::new();
@@ -600,6 +613,8 @@ fn launch(engine: EngineId, home: &Path, servers: &[McpServer]) -> Result<Launch
     };
     match engine {
         EngineId::Claude => {
+            let (key, value) = CLAUDE_MEMORY_OFF;
+            launch.env.push((key.to_owned(), value.to_owned()));
             let path = home.join(CLAUDE_MCP_CONFIG);
             let configuring = |source| LaunchError::Config { engine, source };
             if servers.is_empty() {
@@ -656,6 +671,7 @@ fn launch(engine: EngineId, home: &Path, servers: &[McpServer]) -> Result<Launch
                 entries.insert(server.name.clone(), codex_server(server).into());
             }
             config.insert("mcp_servers".into(), entries.into());
+            without_codex_memories(&mut config);
             let text =
                 toml::to_string_pretty(&config).map_err(|source| LaunchError::EncodeToml {
                     path: path.clone(),

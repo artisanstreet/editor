@@ -363,11 +363,12 @@ impl RowFactory {
             fold::PlainSection::ImageCaption => self.theme.colors.text_muted,
             fold::PlainSection::Error => self.theme.colors.text,
         };
-        let element = TextRole::Label
-            .text(&self.theme, visible.clone())
-            .hsl_color(color.to_reference_text_color())
-            .selection_source_in(document, editor_sources::source_slice(id, 0..visible.len()))
-            .build();
+        let element = super::super::wrapped(
+            TextRole::Label
+                .text(&self.theme, visible.clone())
+                .hsl_color(color.to_reference_text_color())
+                .selection_source_in(document, editor_sources::source_slice(id, 0..visible.len())),
+        );
         let view = editor_sources::ContentView {
             element,
             selection: Some(selection.source().clone()),

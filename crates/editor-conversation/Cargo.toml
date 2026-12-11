@@ -13,6 +13,7 @@ qualification = ["test-support"]
 test-support = ["editor-ui/test-support", "editor-sources/test-support", "editor-composer/test-support"]
 
 [dependencies]
+web-time = "1"
 aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-text = { workspace = true }
@@ -27,7 +28,6 @@ serde_json.workspace = true
 tracing.workspace = true
 ropey.workspace = true
 tokio = { workspace = true, features = ["time"] }
-tokio-util.workspace = true
 editor-core.workspace = true
 editor-ui.workspace = true
 editor-sources.workspace = true

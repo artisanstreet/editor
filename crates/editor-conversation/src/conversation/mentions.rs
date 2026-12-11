@@ -2,11 +2,12 @@ use aqua::mailbox::{Mailbox, SendError};
 use artisan_api::{CatalogSkill, ThreadId};
 use artisan_mentions::MessageVocabulary;
 use editor_core::HostData;
+use editor_core::runtime::AbortOnDropHandle;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio_util::task::AbortOnDropHandle;
+use std::time::Duration;
+use web_time::Instant;
 
 pub(crate) const TITLE_RECHECK: Duration = Duration::from_secs(1);
 
@@ -97,6 +98,7 @@ impl MentionSources {
 }
 
 pub struct MentionRecheck {
+    #[cfg(not(target_arch = "wasm32"))]
     timers: tokio::runtime::Handle,
     wake: Mailbox<()>,
     armed: Option<(Instant, AbortOnDropHandle<()>)>,
@@ -112,12 +114,19 @@ impl std::fmt::Debug for MentionRecheck {
 
 impl Default for MentionRecheck {
     fn default() -> Self {
-        Self::on(editor_core::runtime::runtime().handle().clone())
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self::on(editor_core::runtime::runtime().handle().clone());
+        #[cfg(target_arch = "wasm32")]
+        Self {
+            wake: Mailbox::new(NonZeroUsize::MIN),
+            armed: None,
+        }
     }
 }
 
 impl MentionRecheck {
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn on(timers: tokio::runtime::Handle) -> Self {
         Self {
             timers,
@@ -136,15 +145,21 @@ impl MentionRecheck {
         }
         let sender = self.wake.sender();
         let wait = due.saturating_duration_since(now);
-        let task = self.timers.spawn(async move {
-            tokio::time::sleep(wait).await;
+        let recheck = async move {
+            editor_core::runtime::sleep(wait)
+                .await
+                .expect("invariant: Editor timers remain available");
             match sender.send(()) {
                 Ok(()) | Err(SendError::Full(())) => {}
                 Err(SendError::Closed(())) => {
                     tracing::debug!("the transcript closed before its mention recheck");
                 }
             }
-        });
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let task = self.timers.spawn(recheck);
+        #[cfg(target_arch = "wasm32")]
+        let task = editor_core::runtime::runtime().spawn(recheck);
         self.armed = Some((due, AbortOnDropHandle::new(task)));
     }
 

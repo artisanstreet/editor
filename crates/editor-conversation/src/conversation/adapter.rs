@@ -7,11 +7,15 @@ use artisan_api::{Answer, Item, ItemId, LiveTarget, RunId, Seq};
 use editor_core::Core;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 #[derive(Debug, Clone)]
 pub enum Action {
     OpenAgent(ItemId),
+    OpenThread {
+        host: editor_core::HostId,
+        thread: artisan_api::ThreadId,
+    },
     ToggleWork {
         run: RunId,
         open: bool,
@@ -73,6 +77,23 @@ impl ScopedAction {
         Some(ActionScope::new(conversation)?.bind(action))
     }
 
+    #[must_use]
+    pub fn thread_to_open(&self) -> Option<(editor_core::HostId, artisan_api::ThreadId)> {
+        match &self.action {
+            Action::OpenThread { host, thread } => Some((host.clone(), thread.clone())),
+            Action::OpenAgent(_)
+            | Action::ToggleWork { .. }
+            | Action::ToggleChain { .. }
+            | Action::ToggleItem { .. }
+            | Action::Answer { .. }
+            | Action::Jump(_)
+            | Action::JumpLatest
+            | Action::LoadNewer
+            | Action::LoadEarlierWork(_)
+            | Action::RetryStoredPage { .. } => None,
+        }
+    }
+
     pub fn dispatch(
         self,
         conversation: &mut Conversation,
@@ -88,6 +109,7 @@ impl ScopedAction {
             return false;
         }
         match self.action {
+            Action::OpenThread { .. } => false,
             Action::OpenAgent(id) => {
                 let before = conversation.agent.clone();
                 conversation.open_agent(core, Some(id));
@@ -257,27 +279,8 @@ impl RowLayout<'_> {
         &'b self,
         row: &'b Row,
     ) -> impl Iterator<Item = (&'b ItemId, Option<&'b ItemUi>, Option<AnswerState>)> {
-        row_ids(row).map(|id| (id, self.view.ui.get(id), self.view.answer_state(id)))
+        fold::row_ids(row).map(|id| (id, self.view.ui.get(id), self.view.answer_state(id)))
     }
-}
-
-fn row_ids(row: &Row) -> impl Iterator<Item = &ItemId> {
-    let (chain, anchor) = match row {
-        Row::Work { .. } | Row::WorkHeader(_) => (None, None),
-        Row::Chain { ids, .. } => (Some(ids.as_slice()), None),
-        other @ (Row::Projected { .. }
-        | Row::EarlierWork { .. }
-        | Row::WorkEntry { .. }
-        | Row::Text { .. }
-        | Row::Prompt(_)
-        | Row::Compaction(_)
-        | Row::Image(_)
-        | Row::Gap
-        | Row::Status(_)
-        | Row::AgentResult(_)
-        | Row::AgentStatus(..)) => (None, other.anchor()),
-    };
-    chain.into_iter().flatten().chain(anchor)
 }
 
 pub fn row_model(
@@ -302,7 +305,7 @@ fn row_model_from(
 ) -> Option<RowModel> {
     let view = layout.view;
     let (row, version) = layout.rows.get(index)?;
-    let items: HashMap<ItemId, Arc<Item>> = row_ids(row)
+    let items: HashMap<ItemId, Arc<Item>> = fold::row_ids(row)
         .filter_map(|id| Some((id.clone(), view.shared_item(id)?)))
         .collect();
     let mut ui = HashMap::new();
@@ -451,7 +454,7 @@ pub(crate) fn read_boundary(conversation: &Conversation, core: &Core) -> Option<
     if conversation.agent.is_some() || view.viewport.gap.is_some() {
         return None;
     }
-    let rowed = || view.shown().filter(|item| !fold::in_composer_strip(item));
+    let rowed = || view.shown().filter(|item| !fold::composer_only(item));
     let last = rowed().max_by_key(|item| item.position)?;
     let newest = rowed().map(|item| item.seq).max()?;
     let run = core.host(host)?.runs.get(thread)?;

@@ -76,11 +76,15 @@ fn hierarchy_labels_grow_with_the_text_size() {
             outline_text: true,
             reduced_motion: None,
             high_contrast: None,
-            text_scale: Some(text_scale),
+            zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,
             streaming: editor_aqua::ui::preferences::StreamingMode::Smooth,
             lower_frame_rate: false,
             vsync: true,
-            system: SystemAccess::default(),
+            artwork: editor_core::DisplayedArtwork::None,
+            system: SystemAccess {
+                text_scale,
+                ..SystemAccess::default()
+            },
         }
         .theme()
     };

@@ -65,7 +65,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aqua_core::{
-    BackgroundPaint, CornerRadii, DisplayItem, InputEvent, Insets, Key as InputKey, NamedKey,
+    BackgroundPaint, CornerRadii, DisplayItem, InputEvent, Key as InputKey, NamedKey,
     NumericRangeSemantics, Oklch as PaintColor, PointerButton, Rect, Role,
 };
 use aqua_ui::{
@@ -218,7 +218,7 @@ impl Slider {
                     w: 12.0,
                     h: 12.0,
                 };
-                vec![
+                let mut items = vec![
                     bar(bounds.x, bounds.w, theme.colors.line.to_reference_paint()),
                     bar(bounds.x, bounds.w * fraction, accent),
                     DisplayItem::BackgroundPaint {
@@ -228,14 +228,11 @@ impl Slider {
                             theme.colors.background.to_reference_paint(),
                         ),
                     },
-                    DisplayItem::HslaBorder {
-                        bounds: thumb_bounds,
-                        corners: CornerRadii::uniform(6.0),
-                        widths: Insets::uniform(2.0),
-                        color: accent,
-                        dashed: false,
-                    },
-                ]
+                ];
+                let outline =
+                    super::carved::face::Outline::of(&theme).with_rim(theme.colors.amber.solid);
+                items.extend(outline.item(thumb_bounds, 6.0));
+                items
             })
             .build()
             .with_key(self.id)

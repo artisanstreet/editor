@@ -11,6 +11,8 @@ use test_support::editor::account::{email_of, fail_syncs, hold_syncs};
 use test_support::editor::core::{connect, stub_host, test_core};
 use test_support::editor::forge::{StubForge, empty_state, png};
 
+const SHOWN: artisan_api::Edge = artisan_api::Edge::fit(768);
+
 const SETTLED_WITHIN: Duration = Duration::from_secs(10);
 
 fn host(core: &mut Core, id: &str) -> (HostId, StubForge) {
@@ -160,8 +162,12 @@ fn hosts_and_image_completions_expose_each_admitted_state() {
     let (second, second_forge) = host(&mut core, "second");
     let a = BlobHash("a".into());
     let b = BlobHash("b".into());
-    core.host_mut(&first).unwrap().load_image(a.clone(), false);
-    core.host_mut(&first).unwrap().load_image(b.clone(), false);
+    core.host_mut(&first)
+        .unwrap()
+        .load_image(a.clone(), SHOWN, false);
+    core.host_mut(&first)
+        .unwrap()
+        .load_image(b.clone(), SHOWN, false);
     flush_initial(&mut core);
     let a_request = first_forge.take("GET", "/blobs/a");
     let b_request = first_forge.take("GET", "/blobs/b");
@@ -195,8 +201,8 @@ fn hosts_and_image_completions_expose_each_admitted_state() {
                 let image_host = core.host(&first).unwrap();
                 snapshots.push((
                     host,
-                    matches!(image_host.image(&a), Some(BlobImage::Failed(_))),
-                    matches!(image_host.image(&b), Some(BlobImage::Failed(_))),
+                    matches!(image_host.image(&a, SHOWN), Some(BlobImage::Failed(_))),
+                    matches!(image_host.image(&b, SHOWN), Some(BlobImage::Failed(_))),
                 ));
             }
         });
@@ -220,7 +226,7 @@ fn hosts_and_image_completions_expose_each_admitted_state() {
 fn decode(core: &mut Core, forge: &StubForge, id: &HostId, hash: &BlobHash, shade: u8) {
     core.host_mut(id)
         .expect("the test host is connected")
-        .load_image(hash.clone(), false);
+        .load_image(hash.clone(), SHOWN, false);
     forge
         .take("GET", &format!("/blobs/{hash}"))
         .respond_bytes("image/png", png(shade));
@@ -228,7 +234,7 @@ fn decode(core: &mut Core, forge: &StubForge, id: &HostId, hash: &BlobHash, shad
     while !matches!(
         core.host(id)
             .expect("the test host is connected")
-            .image(hash),
+            .image(hash, SHOWN),
         Some(BlobImage::Ready(_))
     ) {
         assert!(Instant::now() < deadline, "image {hash} never decoded");
@@ -245,19 +251,24 @@ fn image_facade_observes_current_results_without_retaining_host_or_evicted_image
     flush_initial(&mut core);
     let facade = core.host(&id).unwrap().blob_images();
     let first = BlobHash("first".into());
-    assert!(facade.lookup(&first).is_none());
-    core.host_mut(&id).unwrap().load_image(first.clone(), false);
-    assert!(matches!(facade.lookup(&first), Some(BlobImage::Loading)));
+    assert!(facade.lookup(&first, SHOWN).is_none());
+    core.host_mut(&id)
+        .unwrap()
+        .load_image(first.clone(), SHOWN, false);
+    assert!(matches!(
+        facade.lookup(&first, SHOWN),
+        Some(BlobImage::Loading)
+    ));
     forge
         .take("GET", "/blobs/first")
         .respond_bytes("image/png", png(10));
     let deadline = Instant::now() + SETTLED_WITHIN;
-    while matches!(facade.lookup(&first), Some(BlobImage::Loading)) {
+    while matches!(facade.lookup(&first, SHOWN), Some(BlobImage::Loading)) {
         assert!(Instant::now() < deadline, "first image did not arrive");
         core.drain_with(|_, _| {});
         std::thread::yield_now();
     }
-    let Some(BlobImage::Ready(first_image)) = facade.lookup(&first) else {
+    let Some(BlobImage::Ready(first_image)) = facade.lookup(&first, SHOWN) else {
         panic!("the first image decoded");
     };
     for index in 0..32 {
@@ -269,17 +280,23 @@ fn image_facade_observes_current_results_without_retaining_host_or_evicted_image
             30,
         );
     }
-    assert!(matches!(facade.lookup(&first), Some(BlobImage::Ready(_))));
+    assert!(matches!(
+        facade.lookup(&first, SHOWN),
+        Some(BlobImage::Ready(_))
+    ));
     drop(first_image);
-    assert!(facade.lookup(&first).is_none());
+    assert!(facade.lookup(&first, SHOWN).is_none());
     let last = BlobHash("other-31".into());
-    assert!(matches!(facade.lookup(&last), Some(BlobImage::Ready(_))));
+    assert!(matches!(
+        facade.lookup(&last, SHOWN),
+        Some(BlobImage::Ready(_))
+    ));
     core.remove_host(&id).unwrap();
-    assert!(facade.lookup(&last).is_none());
+    assert!(facade.lookup(&last, SHOWN).is_none());
     let (_, _replacement_forge) = host(&mut core, "images");
-    assert!(facade.lookup(&last).is_none());
+    assert!(facade.lookup(&last, SHOWN).is_none());
     let replacement = core.host(&id).unwrap().blob_images();
-    assert!(replacement.lookup(&last).is_none());
+    assert!(replacement.lookup(&last, SHOWN).is_none());
 }
 
 fn wait_gate(core: &mut Core, ready: bool, what: &str) {

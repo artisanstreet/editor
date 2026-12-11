@@ -1,3 +1,4 @@
+use crate::core::runtime::AbortOnDropHandle;
 use crate::core::runtime::runtime;
 use futures::future::BoxFuture;
 use std::hash::{Hash as _, Hasher as _};
@@ -6,7 +7,6 @@ use std::{
     sync::{Arc, LazyLock},
     time::Duration,
 };
-use tokio_util::task::AbortOnDropHandle;
 
 const MAX_BODY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -32,6 +32,7 @@ impl AddressPolicy for PublicInternet {
 
 #[derive(Debug)]
 pub struct MediaHttpClient {
+    #[cfg(not(target_arch = "wasm32"))]
     http: reqwest::Client,
     policy: Arc<dyn AddressPolicy>,
 }
@@ -104,6 +105,10 @@ pub enum RedirectError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaFetchError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("external media requires an approved proxy in the web Editor")]
+    BrowserProxyUnavailable,
+
     #[error("{url} is not a URL")]
     Url {
         url: UrlIdentity,
@@ -138,12 +143,15 @@ pub enum MediaFetchError {
 
 #[derive(Debug, thiserror::Error)]
 #[error("{host} has no address on the public internet")]
+#[cfg(not(target_arch = "wasm32"))]
 struct NoPublicAddress {
     host: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct PublicAddresses;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl reqwest::dns::Resolve for PublicAddresses {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
@@ -163,6 +171,7 @@ impl reqwest::dns::Resolve for PublicAddresses {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -171,6 +180,7 @@ fn builder() -> reqwest::ClientBuilder {
         .timeout(Duration::from_secs(30))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn public_client() -> reqwest::Client {
     builder()
         .no_proxy()
@@ -190,11 +200,13 @@ impl MediaHttpClient {
     #[must_use]
     pub fn new(policy: impl AddressPolicy + 'static) -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             http: public_client(),
             policy: Arc::new(policy),
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn get(
         &self,
         url: &str,
@@ -249,6 +261,33 @@ impl MediaHttpClient {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl MediaHttpClient {
+    pub fn get(
+        &self,
+        url: &str,
+        _follow_redirects: bool,
+    ) -> BoxFuture<'static, Result<MediaResponse, MediaFetchError>> {
+        let result = url::Url::parse(url).map_err(|source| MediaFetchError::Url {
+            url: UrlIdentity::unparsed(url),
+            source,
+        });
+        let policy = Arc::clone(&self.policy);
+        Box::pin(async move {
+            let url = result?;
+            let requested = UrlIdentity::of(&url);
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err(MediaFetchError::Scheme { url: requested });
+            }
+            if !policy.admits(&url) {
+                return Err(MediaFetchError::NotPublic { url: requested });
+            }
+            Err(MediaFetchError::BrowserProxyUnavailable)
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn without_url(error: crate::core::client::ReadBodyError) -> crate::core::client::ReadBodyError {
     match error {
         crate::core::client::ReadBodyError::Chunk(source) => {

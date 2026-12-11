@@ -203,3 +203,29 @@ fn ae_removing_itself_keeps_an_install_folder_that_still_holds_data() {
     assert!(dir.join("data").exists(), "the kept data stays");
     assert!(removal.pointer.exists(), "a root still in use stays chosen");
 }
+
+#[test]
+fn an_update_reopens_the_editor_it_closed_whether_it_landed_or_rolled_back() {
+    for installed in [true, false] {
+        assert!(opens_editor(
+            OpenEditor::IfClosed,
+            RunningEditor::Closed,
+            installed
+        ));
+        assert!(!opens_editor(
+            OpenEditor::IfClosed,
+            RunningEditor::Untouched,
+            installed
+        ));
+    }
+    assert!(opens_editor(
+        OpenEditor::Always,
+        RunningEditor::Untouched,
+        true
+    ));
+    assert!(!opens_editor(
+        OpenEditor::Always,
+        RunningEditor::Untouched,
+        false
+    ));
+}

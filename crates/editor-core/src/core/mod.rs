@@ -26,6 +26,7 @@ pub mod wsl;
 pub use access::EntryGate;
 pub use account::{
     AUTH_ORIGIN, Account, AccountEvent, AccountLink, AccountMachine, AccountPhase, LocalForge,
+    sign_in_destination,
 };
 pub use ae::{Ae, AeError, RunAe};
 pub use client::ForgeClient;
@@ -33,17 +34,17 @@ pub use clock::{Clock, TimeSource};
 pub use completion::{CompletionKey, CompletionScope, CompletionSlot};
 pub use connection::ConnectionStatus;
 pub use host::{
-    Adoption, Attention, BlobImage, BrowserPairing, BrowserRemoval, CatalogMark, CatalogRead,
-    DEFAULT_ENGINE_CONFIG_KEY, EditReport, EditThreadError, ForgeLocation, HandBack, HostData,
-    HostEvent, HostInstance, HostSettingError, HostSettings, HostSwitch, LiveSnapshot,
+    Adoption, Attention, Badge, BlobImage, BrowserPairing, BrowserRemoval, CatalogMark,
+    CatalogRead, DEFAULT_ENGINE_CONFIG_KEY, EditReport, EditThreadError, ForgeLocation, HandBack,
+    HostData, HostEvent, HostInstance, HostSettingError, HostSettings, HostSwitch, LiveSnapshot,
     LoadThreadError, LocalSend, MCP_SERVERS_KEY, McpServersError, NewThread, Outage, PostGate,
     ProjectionLoad, Restaged, SendAttempt, SendReceipt, SendSettlement, Staging, ThreadEdit,
     ThreadPage, ThreadPageDirection, ThreadSummary, ThreadUnavailable, WslMachine, WslRecovery,
     WslStatus,
 };
-pub use hosts::{
-    DataDirError, EditorFiles, EditorSettings, HostConfig, HostId, HostKind, IdentityError,
-};
+#[cfg(not(target_arch = "wasm32"))]
+pub use hosts::IdentityError;
+pub use hosts::{DataDirError, EditorFiles, EditorSettings, HostConfig, HostId, HostKind};
 pub use mcp_sign_in::{McpSignIn, McpSignInPhase};
 pub use problem::Problem;
 pub use range_window::{CollectionWindow, ContentWindow, RangePage, RangeState, RangeWindow};
@@ -52,8 +53,8 @@ pub use resident::ResidentBytes;
 pub use screen::{DeepLinkError, DraggedThread, Screen, SettingsPage, SettingsSection};
 pub use services::{DialRelay, RelayDialRequest, RelayRoute, Services};
 pub use settings::{
-    Browser, EditorPreferences, Fonts, SetSettingError, Settings, StoredSettingError, Streaming,
-    ThemePreference,
+    Artwork, Browser, DisplayedArtwork, EditorPreferences, Fonts, SetSettingError, Settings,
+    StoredSettingError, Streaming, ThemePreference,
 };
 pub use settings_writer::{SettingsSave, SettingsShutdown, drain_settings};
 pub use store::{Core, CoreEvent, OpenCoreError, StartupPrefetch};

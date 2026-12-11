@@ -1,20 +1,21 @@
 use std::rc::Rc;
 
 use aqua_ui::{
-    AlignItems, JustifyContent,
+    AlignItems, AlignSelf, JustifyContent,
     element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
 use editor_ui::{
     kit::{
-        Button, ButtonTone, Finish, IconButton, IconButtonSize, IconSize, Inset, Key, KeyFace,
-        KeySize, Lead, Space, Spaced, TextRole, Trigger, TriggerSize,
+        Button, ButtonTone, Finish, IconButton, IconButtonSize, IconSize, Inset, KeySize, Lead,
+        Space, Spaced, TextRole, Trigger, TriggerSize,
     },
     theme::ArtisanTheme,
 };
 mod answers;
 mod dispatch;
+mod host;
 mod mentions;
 mod model_menu;
 mod motion;
@@ -23,11 +24,12 @@ mod project;
 mod questionnaire;
 mod surface;
 mod switch_dialog;
+pub use self::host::host_menu;
+use self::host::host_tab;
 pub(crate) use self::model_menu::model_menu;
 use self::model_menu::{
-    MODEL_BAR_GAP, MODEL_BAR_HEIGHT, MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, MODEL_ITEM_GAP,
-    MODEL_LIST_HEIGHT, axis_options, choose_axis_config, engine_icon, model_item_height,
-    model_menu_items,
+    MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, MODEL_LIST_HEIGHT, PickerMotion, TUNING_AXES, axis_options,
+    choose_axis_config, engine_icon,
 };
 pub use self::project::project_menu;
 pub(crate) use self::project::project_tab;
@@ -39,6 +41,8 @@ const MENTION_ROWS_SHOWN: f32 = 9.5;
 const PROJECT_MENU_WIDTH: f32 = 320.0;
 const PROJECT_TAB_WIDTH: f32 = 240.0;
 const PROJECT_ROWS_SHOWN: usize = 8;
+const HOST_MENU_WIDTH: f32 = 280.0;
+const HOST_TAB_WIDTH: f32 = 200.0;
 const MENU_VIEWPORT_MARGIN: f32 = 32.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +66,7 @@ pub enum ComposerAction {
     Continue,
     ToggleModel,
     ToggleProject,
+    ToggleHost,
     JumpEngine(artisan_api::EngineId),
     OpenEngineSettings(artisan_api::EngineId),
     ToggleModelGroup {
@@ -91,6 +96,7 @@ pub enum ComposerAction {
     },
     ChooseProject(artisan_api::ProjectId),
     NewProject,
+    ChooseHost(editor_core::HostId),
     SelectMention(usize),
     HoverMention(usize, bool),
     RemoveImage(u64),
@@ -133,71 +139,64 @@ pub(crate) const PROMPT_NAME: &str = "Message";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Primary {
     Send,
+    Sending,
     InterruptSteer,
     Stop,
     Continue,
 }
 
-const fn primary_icon(face: Primary) -> AssetId {
+pub(super) const fn primary_icon(face: Primary) -> AssetId {
     match face {
         Primary::Stop => AssetId::TABLER_PLAYER_STOP_FILLED,
         Primary::Continue => AssetId::TABLER_PLAYER_PLAY_FILLED,
         Primary::Send | Primary::InterruptSteer => AssetId::TABLER_ARROW_UP,
+        Primary::Sending => AssetId::TABLER_LOADER_2,
     }
 }
 
 pub(crate) fn primary(
     theme: &ArtisanTheme,
     face: Primary,
-    outgoing: Option<super::swap::SwapFrame>,
-    solar: f32,
+    swap: super::swap::PrimarySwap,
+    now: web_time::Instant,
     disabled: bool,
     dispatch: Dispatch,
 ) -> Element {
-    let (icon, label, id, action) = match face {
-        Primary::Stop => (
-            AssetId::TABLER_PLAYER_STOP_FILLED,
-            "Stop",
-            "composer-stop",
-            ComposerAction::Stop,
-        ),
+    let (label, id, action) = match face {
+        Primary::Stop => ("Stop", "composer-stop", Some(ComposerAction::Stop)),
         Primary::Continue => (
-            AssetId::TABLER_PLAYER_PLAY_FILLED,
             "Continue where it stopped",
             "composer-continue",
-            ComposerAction::Continue,
+            Some(ComposerAction::Continue),
         ),
-        Primary::Send => (
-            AssetId::TABLER_ARROW_UP,
-            "Send message",
-            "composer-send",
-            ComposerAction::Send,
-        ),
+        Primary::Send => ("Send message", "composer-send", Some(ComposerAction::Send)),
         Primary::InterruptSteer => (
-            AssetId::TABLER_ARROW_UP,
             "Interrupt and steer",
             "composer-send",
-            ComposerAction::Send,
+            Some(ComposerAction::Send),
         ),
+        Primary::Sending => ("Sending message", "composer-send", None),
     };
-    let content = super::swap::face(
-        icon,
-        super::swap::ink(face),
-        outgoing.map(|frame| {
-            (
-                primary_icon(frame.previous),
-                super::swap::ink(frame.previous),
-                frame,
-            )
-        }),
+    let content = super::swap::face(face, swap, now);
+    let key = IconButton::new(
+        id,
+        *theme,
+        primary_icon(face),
+        label,
+        IconButtonSize::Md,
+        Finish::Plain,
     );
-    Key::new(id, *theme, label, KeySize::Md, KeyFace::Content(content))
-        .primary()
-        .solar_overlay(super::swap::SOLAR_FACE, solar)
-        .disabled(disabled)
-        .on_activate(move |_| dispatch(action.clone()))
-        .build()
-        .debug_selector(id)
+    let button = match action {
+        Some(action) => key
+            .disabled(disabled)
+            .on_activate(move |_| dispatch(action.clone()))
+            .build_with_glyph(content),
+        None => key
+            .build_with_glyph(content)
+            .disabled(true)
+            .focusable(false),
+    };
+    surface::action_card(theme, button.debug_selector(id), swap.solar_level(now))
 }
 
 fn frame(theme: &ArtisanTheme, nested: bool, content: Element) -> Element {
@@ -210,7 +209,7 @@ pub(crate) fn model_trigger(
     theme: &ArtisanTheme,
     config: Option<&artisan_api::EngineConfig>,
     model: Option<&artisan_api::Model>,
-    dispatch: Dispatch,
+    dispatch: Option<Dispatch>,
 ) -> Element {
     let migrated = model.and_then(|model| config.and_then(|config| model.migrate_config(config)));
     let config = migrated.as_ref().or(config);
@@ -226,21 +225,26 @@ pub(crate) fn model_trigger(
     let details = config
         .map(|config| model_details(config, model))
         .unwrap_or_default();
-    let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name)
-        .on_activate(move || dispatch(ComposerAction::ToggleModel));
+    let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name);
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
     }
     if let Some(config) = config {
         trigger = trigger.lead(Lead::Glyph(engine_icon(theme, config.engine)));
     }
+    let trigger = match dispatch {
+        Some(dispatch) => trigger
+            .on_activate(move || dispatch(ComposerAction::ToggleModel))
+            .build(),
+        None => trigger.build().disabled(true).focusable(false),
+    };
     Container::new()
         .style(
             Style::new()
                 .min_width(Length::Pct(0.0))
                 .max_width(Length::Px(MODEL_TRIGGER_WIDTH)),
         )
-        .child(trigger.build())
+        .child(trigger)
         .build()
 }
 
@@ -301,10 +305,10 @@ fn model_details(
 
 fn controls(primary: Element) -> Element {
     Container::new()
-        .height(KeySize::Md.edge())
         .spaced(Space::S8)
         .style(
             Style::new()
+                .min_height(Length::Px(KeySize::Md.edge()))
                 .flex_shrink(0.0)
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::END),
@@ -318,6 +322,7 @@ pub const MENTION_SCROLL: &str = "composer-mention-scroll";
 
 pub(crate) struct CardParts {
     prompt: Element,
+    prompt_alignment: AlignSelf,
     primary: Element,
     questionnaires: Option<Element>,
     attachments: Option<Element>,
@@ -373,6 +378,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
             Container::column()
                 .style(
                     Style::new()
+                        .align_self(parts.prompt_alignment)
                         .flex_grow(1.0)
                         .flex_shrink(1.0)
                         .min_width(Length::Pct(0.0))
@@ -385,8 +391,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
                         }),
                 )
                 .child(parts.prompt.style(Style::new().width(Length::Auto)))
-                .build()
-                .with_key(super::swap::PROMPT),
+                .build(),
         )
         .child(controls(parts.primary))
         .build()
@@ -636,23 +641,24 @@ pub(crate) fn goal_label(
 pub struct ComposerOwner {
     pub controller: Rc<std::cell::RefCell<super::controller::Composer>>,
     pub editor: editor_ui::text::mount::EditorController,
+    pending_editor: editor_ui::text::mount::EditorController,
     dispatch: Dispatch,
     answers: editor_core::delivery::Delivery<AnswerCompletion>,
     reduced_motion: bool,
     model_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     mention_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     project_popup: Option<editor_ui::popover::AnimatedPickerHost>,
-    engine_light: std::cell::RefCell<super::engine_light::EngineLight>,
-    engine_light_image: std::cell::RefCell<super::engine_light::EngineLightImage>,
+    host_popup: Option<editor_ui::popover::AnimatedPickerHost>,
+    picker_motion: std::cell::RefCell<PickerMotion>,
     tab_geometry: Rc<std::cell::RefCell<editor_ui::tab_card::GeometryCache>>,
     strip_moving: std::cell::Cell<bool>,
     note_ticker: std::cell::RefCell<editor_ui::marquee::Marquee>,
     primary_swap: std::cell::Cell<super::swap::PrimarySwap>,
+    feedback_thread: std::cell::RefCell<Option<artisan_api::ThreadId>>,
     model_menu_serial: std::cell::Cell<u64>,
     prompt_edges: editor_ui::scroll_edge::ScrollEdges,
     model_scroll: std::cell::RefCell<super::model_list::ModelScroll>,
     model_layout: std::cell::RefCell<Option<super::model_list::ListLayout>>,
-    model_tab: std::cell::RefCell<super::sliding_tab::SlidingTab>,
     last_visible: std::cell::RefCell<ComposerVisible>,
     tooltip: std::cell::RefCell<super::picker::PickerTooltip>,
     switch_dialog: Option<(
@@ -738,13 +744,13 @@ type AttachmentMark = (
     Option<String>,
     bool,
     bool,
-    Option<std::time::Instant>,
+    Option<web_time::Instant>,
     bool,
 );
 
 type AttachmentsMark = (
     Vec<AttachmentMark>,
-    Option<(u64, std::time::Instant)>,
+    Option<(u64, web_time::Instant)>,
     Option<editor_core::Problem>,
 );
 
@@ -758,7 +764,7 @@ struct ComposerRest {
     project: Option<artisan_api::ProjectId>,
     attachments: Option<AttachmentsMark>,
     files: Vec<(u64, std::path::PathBuf, bool)>,
-    file_shake: Option<(u64, std::time::Instant)>,
+    file_shake: Option<(u64, web_time::Instant)>,
     notice: Option<editor_core::Problem>,
     refused: Option<super::controller::SendRefusal>,
     session: Option<(bool, bool, Option<editor_core::Problem>, bool)>,
@@ -826,7 +832,7 @@ impl ComposerVisible {
 
 impl ComposerRest {
     fn capture(composer: &super::controller::Composer) -> Self {
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let mut picker = composer.picker.clone();
         picker.axis_cursor = picker
             .axis_cursor
@@ -911,10 +917,14 @@ impl ComposerOwner {
         let editor = controller
             .borrow()
             .mount_editor(move |event| send(ComposerAction::Editor(event)));
+        let mut pending =
+            editor_ui::text::editor::Editor::new("", editor_ui::text::editor::Mode::Prompt);
+        pending.set_disabled(true);
         let last_visible = ComposerVisible::capture(&controller.borrow());
         Self {
             controller,
             editor,
+            pending_editor: editor_ui::text::mount::EditorController::new(pending, |_| {}),
             dispatch,
             answers: editor_core::delivery::Delivery::new(
                 std::num::NonZeroUsize::new(16)
@@ -924,10 +934,8 @@ impl ComposerOwner {
             model_popup: None,
             mention_popup: None,
             project_popup: None,
-            engine_light: std::cell::RefCell::new(super::engine_light::EngineLight::default()),
-            engine_light_image: std::cell::RefCell::new(
-                super::engine_light::EngineLightImage::default(),
-            ),
+            host_popup: None,
+            picker_motion: std::cell::RefCell::new(PickerMotion::default()),
             tab_geometry: Rc::new(std::cell::RefCell::new(
                 editor_ui::tab_card::GeometryCache::default(),
             )),
@@ -937,11 +945,11 @@ impl ComposerOwner {
                 "",
             )),
             primary_swap: std::cell::Cell::new(super::swap::PrimarySwap::default()),
+            feedback_thread: std::cell::RefCell::new(None),
             model_menu_serial: std::cell::Cell::new(0),
             prompt_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             model_scroll: std::cell::RefCell::default(),
             model_layout: std::cell::RefCell::default(),
-            model_tab: std::cell::RefCell::new(super::sliding_tab::SlidingTab::new(0.0, 0.0)),
             last_visible: std::cell::RefCell::new(last_visible),
             tooltip: std::cell::RefCell::new(super::picker::PickerTooltip::default()),
             switch_dialog: None,
@@ -963,8 +971,19 @@ impl ComposerOwner {
                     != controller.host_instance()
         };
         if changed {
+            let follows_send = matches!(
+                &target,
+                super::controller::ComposerTarget::Thread { host, thread }
+                    if self.controller.borrow().target.host() == host
+                        && self.controller.borrow().host_instance() == core.host(host).map(editor_core::HostData::instance)
+                        && self.feedback_thread.borrow().as_ref() == Some(thread)
+            );
+            if !follows_send {
+                self.primary_swap.set(super::swap::PrimarySwap::default());
+                self.feedback_thread.borrow_mut().take();
+            }
             self.tooltip.borrow_mut().clear();
-            *self.engine_light.borrow_mut() = super::engine_light::EngineLight::default();
+            self.picker_motion.borrow_mut().reset();
             *self.tab_geometry.borrow_mut() = editor_ui::tab_card::GeometryCache::default();
             self.strip_moving.set(false);
             *self.note_ticker.borrow_mut() =
@@ -1040,7 +1059,7 @@ fn attachment_problem(image: &super::attachment::Attachment) -> Option<editor_co
 pub fn attachments(
     theme: &ArtisanTheme,
     controller: &super::controller::Composer,
-    now: std::time::Instant,
+    now: web_time::Instant,
     reduced_motion: bool,
     dispatch: &Dispatch,
 ) -> Option<Element> {
@@ -1151,41 +1170,22 @@ const PROJECT_EDGE_BOTTOM: &str = "composer-project-edge-bottom";
 pub enum PopupKind {
     Model,
     Project,
+    Host,
     Mentions,
 }
 impl PopupKind {
     const fn gap(self) -> f32 {
         match self {
-            Self::Project | Self::Model | Self::Mentions => Space::S8.px(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelMenuItem {
-    pane: Option<super::picker::Axis>,
-    label: &'static str,
-    value: String,
-    locked: bool,
-}
-
-impl ModelMenuItem {
-    fn name(&self) -> String {
-        if self.value.is_empty() {
-            self.label.to_owned()
-        } else {
-            format!("{}: {}", self.label, self.value)
+            Self::Project | Self::Host | Self::Model | Self::Mentions => Space::S8.px(),
         }
     }
 }
 
 pub(crate) struct ModelMenuFrame {
-    items: Vec<ModelMenuItem>,
-    pane: Option<super::picker::Axis>,
     scroll: f32,
     spied: Option<artisan_api::EngineId>,
-    tab: super::sliding_tab::SlidingTab,
-    engine_light: Option<Element>,
+    engine_pill_x: Option<f32>,
+    axis_thumbs: Vec<(super::picker::Axis, f32)>,
 }
 
 #[cfg(test)]

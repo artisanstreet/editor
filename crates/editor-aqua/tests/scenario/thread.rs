@@ -42,7 +42,12 @@ fn a_message_sent_from_the_composer_streams_its_reply_into_the_thread() {
         })
     );
     editor.click(Role::Button, "Send message");
-    editor.settle("the turn to start", |view| view.shows("Say hello"));
+    editor.settle("the sent message to leave the composer", |view| {
+        view.shows("Say hello")
+            && view
+                .find(Role::TextInput, COMPOSER)
+                .is_some_and(|composer| !composer.disabled)
+    });
     assert_focus_returns_to_the_composer(&editor, "Send");
     insta::assert_snapshot!(
         "replied",
@@ -147,7 +152,7 @@ fn stopping_returns_a_queued_message_to_the_composer_instead_of_dropping_it() {
     editor.click(Role::Button, "Stop");
     editor.settle("the queued message to come back", |view| {
         view.shows("Stopped after")
-            && view.shows("Not sent")
+            && !view.shows("Not sent")
             && view
                 .find(Role::TextInput, COMPOSER)
                 .is_some_and(|composer| composer.value.as_deref() == Some("Also rename the module"))
@@ -174,6 +179,7 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
             view.find(Role::Button, "Approve").is_some()
                 && view.shows("Waiting for you")
                 && view.shows("OpenCode is waiting for you")
+                && view.find(Role::Button, "Stop").is_some()
         })
     );
     editor.click(Role::Button, "Always allow");

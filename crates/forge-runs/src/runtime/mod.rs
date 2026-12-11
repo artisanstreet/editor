@@ -24,8 +24,8 @@ pub enum Command {
     Stop,
     Accept {
         thread: ThreadId,
-        message: SendMessage,
-        acceptance: Acceptance,
+        message: Box<SendMessage>,
+        acceptance: Box<Acceptance>,
     },
     Answer {
         item: ItemId,
@@ -373,7 +373,7 @@ impl crate::Hub {
                 acceptance,
             } => encode(
                 name,
-                self.accept_here(&thread, message, acceptance)
+                self.accept_here(&thread, *message, *acceptance)
                     .await
                     .map_err(|error| ControlError::Accept(Box::new(error)))?,
             ),

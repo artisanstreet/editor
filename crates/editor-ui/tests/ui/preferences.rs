@@ -1,5 +1,5 @@
 use editor_ui::kit::TextRole;
-use editor_ui::preferences::{Preferences, StreamingMode, SystemAccess};
+use editor_ui::preferences::{Preferences, StreamingMode, SystemAccess, Zoom, ZoomStep};
 use editor_ui::theme::{ArtisanTheme, Contrast, FontSet, Motion, ThemeMode};
 
 fn preferences(system: SystemAccess) -> Preferences {
@@ -9,10 +9,11 @@ fn preferences(system: SystemAccess) -> Preferences {
         outline_text: true,
         reduced_motion: None,
         high_contrast: None,
-        text_scale: None,
+        zoom: Zoom::ACTUAL,
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,
         vsync: true,
+        artwork: editor_core::DisplayedArtwork::None,
         system,
     }
 }
@@ -32,13 +33,40 @@ fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
     let overridden = Preferences {
         reduced_motion: Some(false),
         high_contrast: Some(false),
-        text_scale: Some(1.25),
+        zoom: Zoom::from_percent(150),
         ..preferences(system)
     }
     .theme();
     assert_eq!(overridden.colors.contrast, Contrast::Standard);
     assert_eq!(overridden.interaction.motion, Motion::Full);
-    assert!((overridden.typography.scale - 1.25).abs() < f32::EPSILON);
+    assert!(
+        (overridden.typography.scale - 1.5).abs() < f32::EPSILON,
+        "scaling zooms the window, so the text keeps the system's text size"
+    );
+}
+
+#[test]
+fn zoom_steps_walk_the_offered_scalings_and_stop_at_either_end() {
+    let percent = |start: u32, steps: &[ZoomStep]| {
+        steps
+            .iter()
+            .fold(Zoom::from_percent(start), |zoom, step| zoom.stepped(*step))
+            .percent()
+    };
+    assert_eq!(percent(100, &[ZoomStep::In]), 110);
+    assert_eq!(
+        percent(100, &[ZoomStep::In, ZoomStep::In, ZoomStep::In]),
+        150
+    );
+    assert_eq!(percent(100, &[ZoomStep::Out, ZoomStep::Out]), 80);
+    assert_eq!(percent(200, &[ZoomStep::In]), 200);
+    assert_eq!(percent(67, &[ZoomStep::Out]), 67);
+    assert_eq!(percent(175, &[ZoomStep::Reset]), 100);
+    assert_eq!(
+        percent(105, &[ZoomStep::In]),
+        110,
+        "a scaling between two offered ones steps to the next offered one"
+    );
 }
 
 #[test]
@@ -90,7 +118,7 @@ fn label(theme: &ArtisanTheme) -> aqua_ui::element::Element {
 
 fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
     use editor_ui::chrome::account::{Account, Identity, Sheet, menu};
-    use editor_ui::chrome::limits::{EngineLimits, Gauge, Limit};
+    use editor_ui::chrome::limits::{Accounts, EngineLimits, Gauge, Limit};
     let account = Account {
         identity: Identity::of("Ada Lovelace", "ada@example.com", None),
         avatar: None,
@@ -102,6 +130,8 @@ fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
                 scope: None,
                 used_percent: 40.0,
                 resets_at: None,
+                forecast: None,
+                accounts: Accounts::One,
             }]),
         }],
     };
@@ -148,6 +178,5 @@ fn a_larger_text_size_reflows_labels() {
         "Larger text wraps onto more lines in the same column",
     );
     grows(account_menu, "Ada Lovelace");
-    grows(account_menu, "Week");
     grows(suggested_prompt, "Tab");
 }

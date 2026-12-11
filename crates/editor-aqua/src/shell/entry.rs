@@ -105,7 +105,7 @@ impl Entry {
                 Event::Provider(provider) if !model::locked(&view) => {
                     self.sign_in.problem = None;
                     if let Some(url) = core.account_mut().sign_in_with(provider, AUTH_ORIGIN) {
-                        effects.push(crate::shell::workspace::SettingsPlatformEffect::OpenUrl(
+                        effects.push(crate::shell::workspace::SettingsPlatformEffect::sign_in(
                             url,
                         ));
                     }

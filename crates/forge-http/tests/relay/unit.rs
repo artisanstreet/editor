@@ -156,7 +156,10 @@ async fn a_tunneled_call_with_a_broken_bytes_body_is_refused_with_the_reason() {
 
 pub(super) fn test_app() -> crate::routes::App {
     let dir = tempfile::tempdir().unwrap();
-    let dir = Box::leak(Box::new(dir)).path().to_owned();
+    app_in(Box::leak(Box::new(dir)).path().to_owned())
+}
+
+pub(super) fn app_in(dir: std::path::PathBuf) -> crate::routes::App {
     let store = forge_store::Store::open(&dir).unwrap();
     let engines = forge_engines::Engines::new(&dir);
     let hub = forge_runs::Hub::new(store, engines, dir);
@@ -171,5 +174,6 @@ pub(super) fn test_app() -> crate::routes::App {
         icons: Arc::default(),
         pair_limiter: Arc::default(),
         browsers,
+        updates: Arc::new(crate::update::Updates::new(crate::update::Detached)),
     }
 }

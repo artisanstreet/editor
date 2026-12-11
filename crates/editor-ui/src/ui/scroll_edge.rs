@@ -5,7 +5,7 @@ use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::style::{LayoutStyle, Length, Style};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 const SCROLL_EDGE_HEIGHT: f32 = 24.0;
 const INSET_SHADOW_BLUR: f32 = 18.0;

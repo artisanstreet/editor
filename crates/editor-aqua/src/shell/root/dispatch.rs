@@ -49,6 +49,15 @@ impl RootViews {
             changed |= Self::finish_source_dialog(shell, export, result);
         }
         let row_actions = std::mem::take(&mut *self.transcript.row_actions.borrow_mut());
+        if let Some((host, thread)) = row_actions
+            .iter()
+            .find_map(crate::conversation::adapter::ScopedAction::thread_to_open)
+        {
+            shell
+                .core
+                .navigate(crate::core::Screen::Thread { host, thread });
+            changed = true;
+        }
         if let Some(workspace) = shell.entry.workspace_mut() {
             let reduced =
                 ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;

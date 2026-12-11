@@ -295,6 +295,7 @@ fn finished_run(
         seq: 0,
         started_at: 100,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

@@ -52,7 +52,7 @@ impl Kept {
 struct Shared {
     state: DraftSession,
     viewers: Vec<Weak<Viewer>>,
-    timer: Option<tokio::task::AbortHandle>,
+    timer: Option<editor_core::runtime::AbortHandle>,
     version: u64,
     forgetting: bool,
     outgoing: Outgoing,
@@ -359,6 +359,28 @@ enum Unsaved {
     NotInForge,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn settled_on_device<T>(settled: Result<T, editor_core::runtime::JoinError>) -> Option<T> {
+    match settled {
+        Ok(device) => Some(device),
+        Err(stopped) => std::panic::resume_unwind(stopped.into_panic()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn settled_on_device<T>(settled: Result<T, editor_core::runtime::JoinError>) -> Option<T> {
+    match settled {
+        Ok(device) => Some(device),
+        Err(stopped) => {
+            tracing::error!(
+                error = %diagnostics::chain(&stopped),
+                "the draft persistence task stopped"
+            );
+            None
+        }
+    }
+}
+
 pub async fn drain_pending(limits: ShutdownLimits) -> ShutdownOutcome {
     let sessions = std::mem::take(&mut *pending_shutdown());
     let deadline = tokio::time::Instant::now() + limits.forge;
@@ -408,8 +430,7 @@ pub async fn drain_pending(limits: ShutdownLimits) -> ShutdownOutcome {
     let deadline = tokio::time::Instant::now() + limits.device;
     for (unsaved, kept) in keeping {
         let device = match tokio::time::timeout_at(deadline, kept).await {
-            Ok(Ok(device)) => Some(device),
-            Ok(Err(stopped)) => std::panic::resume_unwind(stopped.into_panic()),
+            Ok(settled) => settled_on_device(settled),
             Err(_elapsed) => None,
         };
         match (device, unsaved) {
@@ -803,6 +824,8 @@ fn kept_beside(
                 );
                 match error {
                     KeptBesideError::List { .. } => {}
+                    #[cfg(target_arch = "wasm32")]
+                    KeptBesideError::BrowserRead(_) => {}
                     KeptBesideError::SetAside { set_aside, .. } => {
                         unrecovered.push(Unrecovered::SetAside(set_aside));
                     }
@@ -843,6 +866,10 @@ fn recover_spooled(
                 "a draft kept locally at shutdown is unreadable"
             );
             match error {
+                #[cfg(target_arch = "wasm32")]
+                TakeSpooledDraftError::BrowserRead { path, .. } => {
+                    unrecovered.push(Unrecovered::Unchecked(path));
+                }
                 TakeSpooledDraftError::List { path, .. }
                 | TakeSpooledDraftError::Unclaimed { lock: path, .. } => {
                     unrecovered.push(Unrecovered::Unchecked(path));
@@ -1107,7 +1134,7 @@ impl DraftHandle {
         let bytes = match image {
             AdoptedImage::Read(bytes) => bytes,
             AdoptedImage::Unread(upload) => {
-                let bytes: Arc<[u8]> = tokio::task::spawn_blocking(move || upload.read())
+                let bytes: Arc<[u8]> = editor_core::runtime::spawn_blocking(move || upload.read())
                     .await
                     .map_err(AdoptImageError::ReadTask)?
                     .map_err(AdoptImageError::Read)?
@@ -1204,7 +1231,7 @@ impl DraftHandle {
         self.read(DraftSession::keepable) || *self.0.kept() != Kept::Nothing
     }
 
-    fn settle_on_device(&self) -> tokio::task::JoinHandle<Result<bool, KeepLocallyError>> {
+    fn settle_on_device(&self) -> editor_core::runtime::JoinHandle<Result<bool, KeepLocallyError>> {
         let turn = self.0.spool.turn(&self.0.host, &self.0.scope);
         let session = self.clone();
         runtime().spawn_blocking(move || session.settle_within(&turn.wait()))
@@ -1304,7 +1331,9 @@ impl DraftHandle {
         }
         let session = self.clone();
         let task = runtime().spawn(async move {
-            tokio::time::sleep(SAVE_DELAY).await;
+            editor_core::runtime::sleep(SAVE_DELAY)
+                .await
+                .expect("invariant: Editor timers remain available");
             session.flush();
         });
         shared.timer = Some(task.abort_handle());

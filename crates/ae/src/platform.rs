@@ -4,6 +4,9 @@ use artisan_paths::{App, EnvPathError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 const DESKTOP_FILE: &str = "artisan-editor.desktop";
 const EDITOR_ICON: &str = include_str!("../../editor-assets/app/artisan-editor.svg");
 const SHORTCUT: &str = "Artisan Editor.lnk";
@@ -84,6 +87,9 @@ pub(crate) enum IntegrateEditorError {
     PowerShell(#[source] RunError),
     #[error(transparent)]
     Write(#[from] WriteError),
+    #[cfg(target_os = "macos")]
+    #[error("install the Editor's app bundle")]
+    Bundle(#[from] macos::InstallBundleError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -98,6 +104,9 @@ pub(crate) enum RemoveEditorIntegrationError {
     PowerShell(#[source] RunError),
     #[error(transparent)]
     Remove(#[from] RemoveError),
+    #[cfg(target_os = "macos")]
+    #[error("remove the Editor's app bundle")]
+    Bundle(#[from] macos::RemoveBundleError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +125,9 @@ pub(crate) enum RegisterUninstallError {
 pub(crate) enum LaunchEditorError {
     #[error(transparent)]
     Locate(#[from] LocateError),
+    #[cfg(target_os = "macos")]
+    #[error("find the home folder")]
+    Home(#[source] EnvPathError),
     #[error(transparent)]
     Spawn(#[from] SpawnError),
 }
@@ -419,6 +431,8 @@ pub(crate) fn integrate_editor() -> Result<(), IntegrateEditorError> {
         }
         Ok(())
     } else {
+        #[cfg(target_os = "macos")]
+        macos::install_bundle()?;
         Ok(())
     }
 }
@@ -449,6 +463,8 @@ pub(crate) fn remove_editor_integration() -> Result<(), RemoveEditorIntegrationE
             &desktop_file().map_err(RemoveEditorIntegrationError::Data)?,
         )?)
     } else {
+        #[cfg(target_os = "macos")]
+        macos::remove_bundle()?;
         Ok(())
     }
 }
@@ -526,9 +542,11 @@ pub(crate) fn unregister_uninstall(app: App) -> Result<(), RunError> {
 }
 
 pub(crate) fn launch_editor() -> Result<(), LaunchEditorError> {
-    let editor = paths::binary(App::Editor)?;
+    let editor = launched_editor()?;
     if cfg!(windows) {
         sys::spawn_detached(std::process::Command::new("explorer.exe").arg(&editor))?;
+    } else if cfg!(target_os = "macos") {
+        sys::spawn_detached(std::process::Command::new("open").arg(&editor))?;
     } else {
         sys::spawn_detached(
             std::process::Command::new(&editor)
@@ -537,6 +555,16 @@ pub(crate) fn launch_editor() -> Result<(), LaunchEditorError> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn launched_editor() -> Result<PathBuf, LaunchEditorError> {
+    macos::bundle().map_err(LaunchEditorError::Home)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn launched_editor() -> Result<PathBuf, LaunchEditorError> {
+    Ok(paths::binary(App::Editor)?)
 }
 
 const CLOSE_DEADLINE: Duration = Duration::from_secs(10);

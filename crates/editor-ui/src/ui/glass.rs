@@ -77,8 +77,11 @@ fn elevation_shadow(layer: ShadowLayer) -> GlassShadow {
 }
 
 pub(crate) fn card_shadows(theme: &ArtisanTheme) -> Vec<GlassShadow> {
-    std::iter::once(theme.elevation.hairline)
-        .chain(theme.elevation.drops(Elevation::Raised).iter().copied())
+    theme
+        .elevation
+        .drops(Elevation::Raised)
+        .iter()
+        .copied()
         .map(elevation_shadow)
         .collect()
 }

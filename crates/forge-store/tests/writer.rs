@@ -282,6 +282,7 @@ fn agent_item(
             label: None,
             engine: Some(EngineId::Codex),
             thread: Some(child.clone()),
+            machine: None,
         },
     }
 }

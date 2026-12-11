@@ -3,10 +3,10 @@ use artisan_account::network::{CoreSessionClient, SessionToken};
 use crate::core::ae::{Ae, InstalledAe};
 use crate::core::client::{ForgeClient, RelayClientError};
 use crate::core::clock::Clock;
+use crate::core::runtime::BoxFuture;
 use crate::core::runtime::run_http;
 use crate::core::wsl::{InstalledWsl, Wsl};
 use artisan_account::network::MachineEntry as AccountMachine;
-use futures::future::BoxFuture;
 use std::sync::Arc;
 
 const RELAY_URL_DEFAULT: &str = "wss://relay.editor.artisan.st";
@@ -65,6 +65,12 @@ impl RelayRoute {
 impl Services {
     #[must_use]
     pub(crate) fn installed() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let relay = RelayRoute::dial(HostedRelay {
+            url: crate::core::account::loopback_origin()
+                .unwrap_or_else(|| RELAY_URL_DEFAULT.to_owned()),
+        });
+        #[cfg(not(target_arch = "wasm32"))]
         let relay = match std::env::var("AST_RELAY_URL") {
             Ok(url) if url.trim().is_empty() => RelayRoute::Off,
             Ok(url) => RelayRoute::dial(HostedRelay {

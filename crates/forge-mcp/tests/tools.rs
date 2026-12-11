@@ -79,7 +79,7 @@ async fn listing_mcp_servers_keeps_their_credentials_from_the_model() {
         Engines::new(directory.path()),
         directory.path().to_path_buf(),
     );
-    let mcp = ArtisanMcp::new(hub.clone());
+    let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
     let reply = server::handle(
         &mcp,
         &forge_runs::GatewayCaller { thread: thread.clone(), ended: tokio_util::sync::CancellationToken::new(), acting: forge_runs::Acting::Run { stopped: tokio_util::sync::CancellationToken::new() } },
@@ -149,7 +149,7 @@ async fn a_sign_in_the_editor_started_without_a_link_fails_instead_of_offering_a
         Engines::new(directory.path()),
         directory.path().to_path_buf(),
     );
-    let mcp = ArtisanMcp::new(hub.clone());
+    let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
     let calling = tokio::spawn(async move {
         server::handle(
             &mcp,
@@ -273,7 +273,7 @@ async fn installing_a_new_skill_or_adding_a_project_or_host_requires_user_approv
         Engines::new(directory.path()),
         directory.path().to_path_buf(),
     );
-    let mcp = ArtisanMcp::new(hub.clone());
+    let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
 
     for (name, arguments) in [
         (

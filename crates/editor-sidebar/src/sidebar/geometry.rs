@@ -1,4 +1,4 @@
-use super::list::{HitRow, Lists, RowData};
+use super::list::{FaceLists, HitRow, Lists, RowData};
 use editor_ui::kit::{Density, Divider, Row, Space, Surface};
 use editor_ui::theme::ArtisanTheme;
 
@@ -60,9 +60,9 @@ impl Entry {
     }
 }
 
-pub fn entries(lists: &Lists, history_visible: bool) -> Vec<Entry> {
+fn append_project_groups(entries: &mut Vec<Entry>, rows: &[RowData]) {
     let mut groups: Vec<(&artisan_api::ProjectId, Vec<&RowData>)> = Vec::new();
-    for row in &lists.inbox {
+    for row in rows {
         match groups
             .iter_mut()
             .find(|(project, _)| *project == &row.project)
@@ -71,7 +71,6 @@ pub fn entries(lists: &Lists, history_visible: bool) -> Vec<Entry> {
             None => groups.push((&row.project, vec![row])),
         }
     }
-    let mut entries = Vec::new();
     for (index, (project, rows)) in groups.into_iter().enumerate() {
         if index > 0 {
             entries.push(Entry::Gap(GROUP_GAP.px()));
@@ -87,18 +86,34 @@ pub fn entries(lists: &Lists, history_visible: bool) -> Vec<Entry> {
             entries.push(Entry::Thread(row.clone(), ThreadLayout::Grouped));
         }
     }
-    if !lists.hits.is_empty() {
+}
+
+fn append_hits(entries: &mut Vec<Entry>, hits: &[HitRow]) {
+    if !hits.is_empty() {
         if !entries.is_empty() {
             entries.push(Entry::Gap(GROUP_GAP.px()));
         }
         entries.push(Entry::Heading("In messages"));
-        for (index, hit) in lists.hits.iter().enumerate() {
+        for (index, hit) in hits.iter().enumerate() {
             if index > 0 {
                 entries.push(Entry::Gap(ROW_GAP.px()));
             }
             entries.push(Entry::Hit(hit.clone()));
         }
     }
+}
+
+pub fn face_entries(lists: &FaceLists) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    append_project_groups(&mut entries, &lists.inbox);
+    append_hits(&mut entries, &lists.hits);
+    entries
+}
+
+pub fn entries(lists: &Lists, history_visible: bool) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    append_project_groups(&mut entries, &lists.inbox);
+    append_hits(&mut entries, &lists.hits);
     if !lists.history.is_empty() {
         entries.push(Entry::Spacer);
         entries.push(Entry::History);
@@ -220,6 +235,7 @@ pub struct PageState {
 pub enum ThreadPane {
     Inbox,
     History,
+    Settled,
 }
 
 impl ThreadPane {
@@ -227,6 +243,7 @@ impl ThreadPane {
         match self {
             Self::Inbox => "sidebar-threads",
             Self::History => "sidebar-history-threads",
+            Self::Settled => "sidebar-settled-threads",
         }
     }
 }
@@ -242,6 +259,7 @@ pub struct PaneDistances {
 pub struct PaneViewports {
     inbox: Option<PaneDistances>,
     history: Option<PaneDistances>,
+    settled: Option<PaneDistances>,
 }
 
 impl PaneViewports {
@@ -249,6 +267,7 @@ impl PaneViewports {
         match pane {
             ThreadPane::Inbox => &mut self.inbox,
             ThreadPane::History => &mut self.history,
+            ThreadPane::Settled => &mut self.settled,
         }
     }
 
@@ -258,6 +277,15 @@ impl PaneViewports {
 
     pub const fn forget(&mut self, pane: ThreadPane) {
         *self.slot(pane) = None;
+    }
+
+    pub(crate) fn direction_on(&self, pane: ThreadPane, state: PageState) -> Option<PageDirection> {
+        let distances = match pane {
+            ThreadPane::Inbox => self.inbox,
+            ThreadPane::History => self.history,
+            ThreadPane::Settled => self.settled,
+        };
+        page_direction(distances?, state)
     }
 
     pub fn direction(&self, state: PageState) -> Option<PageDirection> {

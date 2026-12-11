@@ -1,46 +1,15 @@
 use super::{ClaudeDecoder, EXIT_GRACE, InputGrace, counted_down};
 use crate::process::EngineProcess;
-use crate::{EngineEvent, Launch, Lodging, Residency, ResidentNews, Turn};
-use artisan_api::{EngineConfig, Status, ThreadId};
+pub(super) use crate::resident::{
+    Handover, Heard, Launched, Leaving, Pool, Stay, hand_over, settled_statuses,
+};
+use crate::{EngineEvent, Lodging, Residency, ResidentNews};
+use artisan_api::{EngineId, Status, ThreadId};
 use futures::future::BoxFuture;
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock};
 use tokio::sync::{mpsc, oneshot};
 
-static RESIDENTS: LazyLock<Mutex<HashMap<ThreadId, Room>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-struct Room {
-    lodging: Lodging,
-    claims: mpsc::Sender<oneshot::Sender<Handover>>,
-}
-
-enum Handover {
-    Held(Box<Held>),
-    Gone,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Launched {
-    binary: PathBuf,
-    home: PathBuf,
-    cwd: PathBuf,
-    config: EngineConfig,
-    launch: Launch,
-}
-
-impl Launched {
-    pub(super) fn of(turn: &Turn) -> Self {
-        Self {
-            binary: turn.binary.clone(),
-            home: turn.home.clone(),
-            cwd: turn.cwd.clone(),
-            config: turn.config.clone(),
-            launch: turn.launch.clone(),
-        }
-    }
-}
+static POOL: LazyLock<Pool<Held>> = LazyLock::new(|| Pool::new(EngineId::Claude));
 
 pub(super) struct Held {
     pub(super) engine: EngineProcess,
@@ -49,54 +18,11 @@ pub(super) struct Held {
     pub(super) heard: Vec<EngineEvent>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stay {
-    Working,
-    Settling,
-    Woken,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Heard {
-    pub in_turn: bool,
-    pub replied: bool,
-    pub background: bool,
-}
-
-impl Heard {
-    fn of(decoder: &ClaudeDecoder) -> Self {
-        Self {
-            in_turn: decoder.in_turn(),
-            replied: decoder.result_arrived(),
-            background: decoder.background_running(),
-        }
+fn heard(decoder: &ClaudeDecoder) -> Heard {
+    Heard {
+        turn_active: decoder.in_turn() || decoder.result_arrived(),
+        background: decoder.background_running(),
     }
-}
-
-impl Stay {
-    #[must_use]
-    pub(super) const fn after(self, heard: Heard) -> Self {
-        match (self, heard) {
-            (Self::Woken, _) | (_, Heard { in_turn: true, .. } | Heard { replied: true, .. }) => {
-                Self::Woken
-            }
-            (
-                _,
-                Heard {
-                    background: true, ..
-                },
-            ) => Self::Working,
-            (_, Heard { .. }) => Self::Settling,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Leaving {
-    Settled,
-    Exited,
-    Broken,
-    Released,
 }
 
 pub(super) fn park(
@@ -106,12 +32,7 @@ pub(super) fn park(
     grace: Arc<dyn InputGrace>,
     residency: &Residency,
 ) {
-    let (claims, claimed) = mpsc::channel(1);
-    let previous = residents().insert(thread.clone(), Room { lodging, claims });
-    assert!(
-        previous.is_none(),
-        "invariant: thread {thread} parks one Claude session at a time"
-    );
+    let claimed = POOL.lodge(thread.clone(), lodging);
     residency.lodge(keep(
         thread,
         lodging,
@@ -123,56 +44,27 @@ pub(super) fn park(
 }
 
 pub(super) async fn claim(thread: &ThreadId) -> Option<Held> {
-    let room = residents().remove(thread)?;
-    let (reply, answer) = oneshot::channel();
-    if room.claims.send(reply).await.is_err() {
-        return None;
-    }
-    match answer.await.unwrap_or_else(|_| {
-        unreachable!(
-            "invariant: the parked session of thread {thread} answers every claim it receives"
-        )
-    }) {
-        Handover::Held(held) => Some(*held),
-        Handover::Gone => None,
-    }
+    POOL.claim(thread).await
 }
 
 pub(super) fn release(thread: &ThreadId, lodging: Lodging) {
-    forget(thread, lodging);
+    POOL.forget(thread, lodging);
 }
 
 pub(super) fn lodges(thread: &ThreadId, lodging: Lodging) -> bool {
-    residents()
-        .get(thread)
-        .is_some_and(|room| room.lodging == lodging)
-}
-
-fn residents() -> std::sync::MutexGuard<'static, HashMap<ThreadId, Room>> {
-    RESIDENTS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn forget(thread: &ThreadId, lodging: Lodging) -> bool {
-    let mut residents = residents();
-    match residents.get(thread) {
-        Some(room) if room.lodging == lodging => {
-            residents.remove(thread);
-            true
-        }
-        Some(_) | None => false,
-    }
+    POOL.lodges(thread, lodging)
 }
 
 async fn keep(
     thread: ThreadId,
     lodging: Lodging,
     mut held: Held,
-    mut claims: mpsc::Receiver<oneshot::Sender<Handover>>,
+    mut claims: mpsc::Receiver<oneshot::Sender<Handover<Held>>>,
     grace: Arc<dyn InputGrace>,
     residency: Residency,
 ) {
     let carried = held.decoder.live_keys();
-    let mut stay = Stay::Working.after(Heard::of(&held.decoder));
+    let mut stay = Stay::Working.after(heard(&held.decoder));
     let mut settle: Option<BoxFuture<'static, ()>> =
         (stay == Stay::Settling).then(|| grace.countdown());
     held.engine.note(&format!(
@@ -185,7 +77,7 @@ async fn keep(
             claim = claims.recv() => match claim {
                 Some(reply) => {
                     held.engine.note("a new run takes over the parked session");
-                    hand_over(reply, held);
+                    hand_over(EngineId::Claude, reply, held);
                     return;
                 }
                 None => break Leaving::Released,
@@ -214,13 +106,14 @@ async fn keep(
                         tracing::warn!(%thread, "answering the parked Claude session: {error:#}");
                     }
                 }
-                let next = stay.after(Heard::of(&held.decoder));
+                let next = stay.after(heard(&held.decoder));
                 match (stay, next) {
                     (Stay::Woken, _) | (Stay::Settling, Stay::Settling) => {}
                     (_, Stay::Woken) => {
                         settle = None;
                         held.engine.note("Claude started a turn of its own; asking Forge for a run");
                         residency.tell(ResidentNews::Woke {
+                            engine: EngineId::Claude,
                             thread: thread.clone(),
                             lodging,
                         });
@@ -233,12 +126,12 @@ async fn keep(
             () = counted_down(&mut settle), if settle.is_some() => break Leaving::Settled,
         }
     };
-    if !forget(&thread, lodging) {
+    if !POOL.forget(&thread, lodging) {
         match (leaving, claims.recv().await) {
             (Leaving::Settled, Some(reply)) => {
                 held.engine
                     .note("a new run takes over the parked session as it settled");
-                hand_over(reply, held);
+                hand_over(EngineId::Claude, reply, held);
                 return;
             }
             (Leaving::Exited | Leaving::Broken | Leaving::Released, Some(reply)) => {
@@ -256,14 +149,6 @@ async fn keep(
         carried,
         settled,
     });
-}
-
-fn hand_over(reply: oneshot::Sender<Handover>, held: Held) {
-    if reply.send(Handover::Held(Box::new(held))).is_err() {
-        tracing::warn!(
-            "the run that claimed the parked session stopped waiting; the session ends with it"
-        );
-    }
 }
 
 async fn close(
@@ -298,33 +183,4 @@ async fn finish_within_grace(held: &mut Held) {
     {
         held.engine.kill().await;
     }
-}
-
-pub(super) fn settled_statuses(
-    events: impl IntoIterator<Item = EngineEvent>,
-) -> Vec<(String, Status)> {
-    let mut latest: Vec<(String, Status)> = Vec::new();
-    for event in events {
-        let (key, status) = match event {
-            EngineEvent::Status { key, status } | EngineEvent::Item { key, status, .. } => {
-                (key, status)
-            }
-            EngineEvent::Session { .. }
-            | EngineEvent::SessionGone
-            | EngineEvent::Model { .. }
-            | EngineEvent::Title { .. }
-            | EngineEvent::Image { .. }
-            | EngineEvent::Live { .. }
-            | EngineEvent::Usage(_)
-            | EngineEvent::Commands(_)
-            | EngineEvent::InputAccepted { .. }
-            | EngineEvent::Parked { .. } => continue,
-        };
-        match latest.iter_mut().find(|(seen, _)| *seen == key) {
-            Some(entry) => entry.1 = status,
-            None => latest.push((key, status)),
-        }
-    }
-    latest.retain(|(_, status)| status.is_terminal());
-    latest
 }

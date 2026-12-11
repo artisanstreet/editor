@@ -169,12 +169,16 @@ impl ModelAssets {
                         let scope = provider.scope().to_owned();
                         MediaFetcher::new(scope, move |request| provider.fetch(request))
                     });
-                    let loaded =
-                        source::load_image_bytes(&source, fetcher.as_ref(), &media_http::client())
-                            .await;
+                    let loaded = source::load_image_bytes(
+                        &source,
+                        fetcher.as_ref(),
+                        &media_http::client(),
+                        artisan_api::ImageSize::Original,
+                    )
+                    .await;
                     match loaded {
                         Err(error) => Err(error.to_string()),
-                        Ok(bytes) => tokio::task::spawn_blocking(move || {
+                        Ok(bytes) => editor_core::runtime::spawn_blocking(move || {
                             let _permit = bytes.permit;
                             parse(&bytes.bytes, format, up)
                                 .map(|model| Arc::new(LoadedModel::from_model(model, renderer)))

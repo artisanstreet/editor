@@ -1,5 +1,5 @@
 ---
-source: crates/forge-engines/src/customise.rs
+source: crates/forge-engines/src/../tests/customise/unit.rs
 expression: report
 ---
 [
@@ -20,7 +20,12 @@ expression: report
             "--mcp-config",
             "<root>/claude/.artisan/claude-mcp.json",
         ],
-        [],
+        [
+            (
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+                "1",
+            ),
+        ],
         Some(
             "{\n  \"mcpServers\": {\n    \"files\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",\n      \"args\": [\n        \"-y\",\n        \"@mcp/files\"\n      ],\n      \"env\": {\n        \"ROOT\": \"/srv \\\"x\\\"\"\n      }\n    },\n    \"docs.web\": {\n      \"type\": \"http\",\n      \"url\": \"https://mcp.example/docs\"\n    }\n  }\n}",
         ),

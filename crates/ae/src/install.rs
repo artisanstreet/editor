@@ -814,16 +814,33 @@ enum EditorTarget {
     Nowhere,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenEditor {
+    Always,
+    IfClosed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunningEditor {
+    Untouched,
+    Closed,
+}
+
+const fn opens_editor(open: OpenEditor, running: RunningEditor, installed: bool) -> bool {
+    matches!(running, RunningEditor::Closed) || (installed && matches!(open, OpenEditor::Always))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     editor: EditorTarget,
+    open_editor: OpenEditor,
     forge_here: bool,
     distros: Vec<String>,
 }
 
 impl Plan {
-    fn settle(editor: &EditorPlace, forge: &ForgePlace) -> Result<Self, InstalledError> {
-        let editor = match editor {
+    fn settle(editor_place: &EditorPlace, forge: &ForgePlace) -> Result<Self, InstalledError> {
+        let editor = match editor_place {
             EditorPlace::Here => EditorTarget::Here,
             EditorPlace::Windows => EditorTarget::Windows,
             EditorPlace::Keep => {
@@ -835,6 +852,10 @@ impl Plan {
             }
             EditorPlace::Skip => EditorTarget::Nowhere,
         };
+        let open_editor = match editor_place {
+            EditorPlace::Here => OpenEditor::Always,
+            EditorPlace::Windows | EditorPlace::Keep | EditorPlace::Skip => OpenEditor::IfClosed,
+        };
         let (forge_here, distros) = match forge {
             ForgePlace::Here => (true, Vec::new()),
             ForgePlace::Wsl(distro) => (false, vec![distro.clone()]),
@@ -843,6 +864,7 @@ impl Plan {
         };
         Ok(Self {
             editor,
+            open_editor,
             forge_here,
             distros,
         })
@@ -1390,20 +1412,10 @@ fn apply(
     yes: bool,
     replaceable: &platform::Replaceable,
 ) -> Result<(), ApplyError> {
-    let installing = install_lock()?;
-    recover_holding(&installing)?;
-    artisan_paths::migrate_location().map_err(ApplyError::Location)?;
-    let here = plan.here();
-    let earlier = legacy::migrate(&here)?;
-    install_here(release, origin, &here, replaceable)?;
-    earlier.retire().map_err(ApplyError::Retire)?;
-    for distro in &plan.distros {
-        install_in_wsl(release, source, origin, distro, yes)?;
-    }
-    if plan.editor == EditorTarget::Windows {
-        install_in_windows(release, source)?;
-    }
-    if plan.editor == EditorTarget::Here {
+    let mut editor = RunningEditor::Untouched;
+    let applied = apply_all(release, source, origin, plan, yes, replaceable, &mut editor);
+    if plan.editor == EditorTarget::Here && opens_editor(plan.open_editor, editor, applied.is_ok())
+    {
         match platform::launch_editor() {
             Ok(()) => ui::success("Opened the Editor"),
             Err(error) => ui::warning(format!(
@@ -1411,6 +1423,31 @@ fn apply(
                 diagnostics::chain(&error)
             )),
         }
+    }
+    applied
+}
+
+fn apply_all(
+    release: &Release,
+    source: &Source,
+    origin: &Origin,
+    plan: &Plan,
+    yes: bool,
+    replaceable: &platform::Replaceable,
+    editor: &mut RunningEditor,
+) -> Result<(), ApplyError> {
+    let installing = install_lock()?;
+    recover_holding(&installing)?;
+    artisan_paths::migrate_location().map_err(ApplyError::Location)?;
+    let here = plan.here();
+    let earlier = legacy::migrate(&here)?;
+    install_here(release, origin, &here, replaceable, editor)?;
+    earlier.retire().map_err(ApplyError::Retire)?;
+    for distro in &plan.distros {
+        install_in_wsl(release, source, origin, distro, yes)?;
+    }
+    if plan.editor == EditorTarget::Windows {
+        install_in_windows(release, source)?;
     }
     Ok(())
 }
@@ -1698,10 +1735,11 @@ fn install_here(
     origin: &Origin,
     apps: &[App],
     replaceable: &platform::Replaceable,
+    editor: &mut RunningEditor,
 ) -> Result<(), InstallHereError> {
     let version = release.version(os())?;
     for app in apps {
-        install_app(release, origin, *app, &version, replaceable).map_err(|source| {
+        install_app(release, origin, *app, &version, replaceable, editor).map_err(|source| {
             InstallHereError::App {
                 app: *app,
                 version: version.clone(),
@@ -1718,6 +1756,7 @@ fn install_app(
     app: App,
     version: &str,
     replaceable: &platform::Replaceable,
+    editor: &mut RunningEditor,
 ) -> Result<(), InstallAppError> {
     let dir = paths::install_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|source| InstallAppError::CreateDir {
@@ -1729,6 +1768,12 @@ fn install_app(
     release.unpack(app, os(), incoming.path())?;
 
     let progress = ui::Progress::spinner(format!("Installing {} {version}", app.display_name()));
+    if app == App::Editor
+        && platform::close_processes(&[paths::binary(app)?]).map_err(InstallAppError::Close)? > 0
+    {
+        *editor = RunningEditor::Closed;
+        progress.message("Closed the running Editor");
+    }
     match put_in_place(
         origin,
         app,
@@ -1803,21 +1848,10 @@ fn put_in_place(
             Before::Forge { database }
         }
     });
-    match app {
-        App::Forge if !upgraded => {
-            progress.message("Stopping Forge");
-            service::prepare_bootstrap_stop().map_err(InstallAppError::PrepareStop)?;
-            service::stop()?;
-        }
-        App::Editor => {
-            if platform::close_processes(std::slice::from_ref(&binary))
-                .map_err(InstallAppError::Close)?
-                > 0
-            {
-                progress.message("Closed the running Editor");
-            }
-        }
-        App::Forge | App::Ae => {}
+    if app == App::Forge && !upgraded {
+        progress.message("Stopping Forge");
+        service::prepare_bootstrap_stop().map_err(InstallAppError::PrepareStop)?;
+        service::stop()?;
     }
     let replaced = match replace(dir, incoming, before) {
         Ok(replaced) => replaced,

@@ -14,10 +14,11 @@ usage() {
     cat <<'USAGE'
 Usage: nix run .#dev [-- COMMAND [OPTIONS]]
 
-run       Build and install Forge and the native Windows Aqua Editor.
+run       Build and install Forge and the native Aqua Editor (Windows from
+          WSL, or macOS).
 forge     Build and install Forge and ae. New turns use the replacement;
           existing turns keep running on their current generation.
-editor    Build and install the native Windows Aqua Editor and ae.
+editor    Build and install the native Aqua Editor and ae.
 build     Build without installing.
 
 --client-only  Build only Aqua and open a new client without installing.
@@ -39,7 +40,8 @@ build     Build without installing.
           the editor-aqua.exe it came from, and run
           tracy-update -r -p '.*\.exe;<that copy>' <capture> <resolved>
           with addr2line on PATH.
---linux   Forge-only builds on Linux; the Aqua Editor requires Windows.
+--linux   Forge-only builds on Linux; the Aqua Editor requires Windows or
+          macOS.
 
 Replacement readiness is checked before traffic is handed over. A failed
 candidate leaves the current Forge running. The first installation of the
@@ -66,8 +68,12 @@ while (($#)); do
     shift
 done
 
+macos=false
+if [[ "$(uname -s)" == Darwin ]]; then macos=true; fi
+native=linux
+if [[ "$macos" == true ]]; then native=macos; fi
 windows=false
-if [[ "$linux" == false ]] && [[ -e /proc/sys/fs/binfmt_misc/WSLInterop || -e /proc/sys/fs/binfmt_misc/WSLInterop-late ]]; then
+if [[ "$linux" == false && "$macos" == false ]] && [[ -e /proc/sys/fs/binfmt_misc/WSLInterop || -e /proc/sys/fs/binfmt_misc/WSLInterop-late ]]; then
     windows=true
 fi
 
@@ -78,7 +84,6 @@ case "${ARTISAN_DEV_PROFILE:-debug}" in
 esac
 
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 
 output_root="$root/target/dev"
 if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then
@@ -103,7 +108,7 @@ cargo_build() {
             "$builder" build --profile "$profile" --target-dir "$target_dir" "$@")
     fi
 }
-linux_out="$output_root/linux/$profile_dir"
+native_out="$output_root/$native/$profile_dir"
 windows_out="$output_root/windows/x86_64-pc-windows-gnu/$profile_dir"
 if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then windows_out="$root/target/dev/windows/x86_64-pc-windows-gnu/$profile_dir"; fi
 
@@ -114,24 +119,39 @@ case "$command" in
     editor) want_forge=false ;;
 esac
 
-linux_args=(-p ae --bin ae)
+native_args=(-p ae --bin ae)
 if [[ "$want_forge" == true ]]; then
-    linux_args+=(-p forge --bin forge)
-    if [[ "$dhat" == true ]]; then linux_args+=(--features forge/dhat-heap); fi
+    native_args+=(-p forge --bin forge)
+    if [[ "$dhat" == true ]]; then native_args+=(--features forge/dhat-heap); fi
 fi
 editor_args=(-p editor-aqua --bin editor-aqua)
 if [[ "$client_only" == false ]]; then editor_args+=(--features capture); fi
-if [[ "$want_editor" == true && "$windows" == false ]]; then die "the native Aqua Editor requires Windows; use 'forge' for a Forge-only build"; fi
+if [[ "$want_editor" == true && "$windows" == false && "$macos" == false ]]; then die "the native Aqua Editor requires Windows or macOS; use 'forge' for a Forge-only build"; fi
 if [[ "$dhat" == true && "$want_editor" == true ]]; then die "--dhat is supported only for Forge builds"; fi
 if [[ "$tracy" == true && "$want_editor" == false ]]; then die "--tracy profiles the Editor and cannot be combined with forge"; fi
 if [[ "$tracy" == true ]]; then
     editor_args+=(--features profile)
+fi
+if [[ "$tracy" == true && "$windows" == true ]]; then
     export CXXSTDLIB_x86_64_pc_windows_gnu=static:-bundle=stdc++
     export CXXFLAGS_x86_64_pc_windows_gnu=-DTRACY_SYMBOL_OFFLINE_RESOLVE
 fi
 
 if [[ "$client_only" == true ]]; then
     [[ "$command" != forge ]] || die "--client-only cannot be combined with forge"
+    if [[ "$macos" == true ]]; then
+        cargo_build cargo-macos macos "${editor_args[@]}"
+        if [[ "$command" == build ]]; then
+            say "client build complete; binary is in $native_out/editor-aqua"
+            exit 0
+        fi
+        [[ -f "$native_out/editor-aqua" ]] || die "native Aqua Editor build output is missing"
+        directory="$(mktemp -d "${TMPDIR:-/tmp}/artisan-editor-dev-XXXXXXXX")"
+        cp "$native_out/editor-aqua" "$directory/artisan-editor"
+        nohup "$directory/artisan-editor" > /dev/null 2>&1 &
+        say "opened client PID $! from $directory/artisan-editor"
+        exit 0
+    fi
     if [[ "$command" != build ]]; then
         command -v wslpath >/dev/null 2>&1 || die "--client-only requires wslpath"
         command -v powershell.exe >/dev/null 2>&1 || die "--client-only requires Windows PowerShell on PATH"
@@ -169,8 +189,11 @@ if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then
         if [[ "$dhat" == true ]]; then forge_args+=(--features forge/dhat-heap); fi
         cargo_build cargo-linux linux "${forge_args[@]}"
     fi
+elif [[ "$macos" == true ]]; then
+    if [[ "$want_editor" == true ]]; then native_args+=("${editor_args[@]}"); fi
+    cargo_build cargo-macos macos "${native_args[@]}"
 else
-    cargo_build cargo-linux linux "${linux_args[@]}"
+    cargo_build cargo-linux linux "${native_args[@]}"
 fi
 if [[ "$windows" == true && "$want_editor" == true ]]; then
     cargo_build cargo-windows windows -p ae --bin ae "${editor_args[@]}"
@@ -187,11 +210,15 @@ if ! git -C "$root" diff --quiet HEAD 2>/dev/null; then commit="$commit.dirty"; 
 mkdir -p "$output_root"
 stage="$(mktemp -d "$output_root/stage-XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/linux"
-echo "$version-dev+$commit" > "$stage/linux/VERSION"
+mkdir -p "$stage/$native"
+echo "$version-dev+$commit" > "$stage/$native/VERSION"
 for binary in ae forge; do
-    if [[ -f "$linux_out/$binary" ]]; then cp "$linux_out/$binary" "$stage/linux/"; fi
+    if [[ -f "$native_out/$binary" ]]; then cp "$native_out/$binary" "$stage/$native/"; fi
 done
+if [[ "$macos" == true && "$want_editor" == true ]]; then
+    [[ -f "$native_out/editor-aqua" ]] || die "native Aqua Editor build output is missing"
+    cp "$native_out/editor-aqua" "$stage/macos/artisan-editor"
+fi
 if [[ "$windows" == true && "$want_editor" == true ]]; then
     mkdir -p "$stage/windows"
     echo "$version-dev+$commit" > "$stage/windows/VERSION"
@@ -203,10 +230,11 @@ fi
 forge_place=none
 editor_place=none
 if [[ "$want_forge" == true ]]; then forge_place=here; fi
-if [[ "$want_editor" == true ]]; then editor_place=windows; fi
+if [[ "$want_editor" == true && "$macos" == true ]]; then editor_place=here; fi
+if [[ "$want_editor" == true && "$windows" == true ]]; then editor_place=windows; fi
 
 unset LD_LIBRARY_PATH
-install_args=("$stage/linux/ae" install --from "$stage" --forge "$forge_place" --editor "$editor_place" --yes)
+install_args=("$stage/$native/ae" install --from "$stage" --forge "$forge_place" --editor "$editor_place" --yes)
 if [[ "$want_forge" == true ]] && command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     say "installing through an independent update job; running agents stay with their current Forge generation"
     install_environment=(--setenv="PATH=$PATH")

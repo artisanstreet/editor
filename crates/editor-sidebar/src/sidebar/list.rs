@@ -85,7 +85,81 @@ pub struct Lists {
     pub next_tick: Option<Timestamp>,
 }
 
+#[derive(Debug, Default)]
+pub struct FaceLists {
+    pub(crate) inbox: Vec<RowData>,
+    pub(crate) hits: Vec<HitRow>,
+}
+
 impl Lists {
+    pub fn for_face(&self, host: &impl HostSnapshot, face: super::faces::Face) -> FaceLists {
+        use super::faces::Face;
+        use std::{cmp::Reverse, collections::HashMap};
+
+        let threads: HashMap<_, _> = host
+            .threads()
+            .into_iter()
+            .map(|thread| (&thread.id, thread))
+            .collect();
+        let mut recent_projects = HashMap::new();
+        for thread in threads.values().copied().filter(|thread| listed(thread)) {
+            let recent = recent_projects.entry(&thread.project_id).or_insert(0);
+            *recent = (*recent).max(thread.activity_seq);
+        }
+        let on_face = |id: &ThreadId| match threads.get(id) {
+            Some(thread) => {
+                !thread.archived
+                    && (settled(thread) && !live(row_state(host, thread)))
+                        == (face == Face::Settled)
+            }
+            None => face == Face::Working,
+        };
+        let order = |row: &RowData| {
+            (
+                Reverse(
+                    recent_projects
+                        .get(&row.project)
+                        .copied()
+                        .unwrap_or_default(),
+                ),
+                row.project.clone(),
+                Reverse(threads.get(&row.id).map_or(0, |thread| thread.activity_seq)),
+                Reverse(row.id.clone()),
+            )
+        };
+        let mut inbox = self
+            .inbox
+            .iter()
+            .filter(|row| on_face(&row.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if face == Face::Settled {
+            inbox.extend(self.history_rows().filter(|row| on_face(&row.id)).cloned());
+        }
+        inbox.sort_by_key(order);
+        FaceLists {
+            inbox,
+            hits: self
+                .hits
+                .iter()
+                .filter(|hit| on_face(&hit.thread))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    fn history_rows(&self) -> impl Iterator<Item = &RowData> {
+        self.history.iter().flat_map(|group| &group.rows)
+    }
+
+    pub(crate) fn has_working_history(&self, host: &editor_core::HostData) -> bool {
+        self.history_rows().any(|row| {
+            host.threads
+                .get(&row.id)
+                .is_none_or(|thread| !thread.archived && !settled(thread))
+        })
+    }
+
     #[must_use]
     pub fn working(&self) -> std::collections::HashSet<&ThreadId> {
         self.inbox
@@ -217,6 +291,17 @@ const fn listed(thread: &Thread) -> bool {
     !thread.archived && thread.parent_thread_id.is_none()
 }
 
+const fn settled(thread: &Thread) -> bool {
+    thread.settled_seq > 0 && thread.settled_seq >= thread.activity_seq
+}
+
+const fn live(state: RowState) -> bool {
+    matches!(
+        state,
+        RowState::Working | RowState::Waiting | RowState::Parked
+    )
+}
+
 pub fn row_state(host: &impl HostSnapshot, thread: &Thread) -> RowState {
     if host.is_waiting(&thread.id) {
         RowState::Waiting
@@ -251,12 +336,8 @@ pub fn lists(host: &impl HostSnapshot, open: Option<&ThreadId>, now: Timestamp) 
         };
         let state = row_state(host, thread);
         let elapsed = now.saturating_sub(thread.activity_at);
-        let settled = thread.settled_seq > 0 && thread.settled_seq >= thread.activity_seq;
-        let live = matches!(
-            state,
-            RowState::Working | RowState::Waiting | RowState::Parked
-        );
-        let inbox = live || (!settled && (state != RowState::Idle || elapsed < DAY));
+        let live = live(state);
+        let inbox = live || (!settled(thread) && (state != RowState::Idle || elapsed < DAY));
         let row = RowData {
             id: thread.id.clone(),
             title: thread

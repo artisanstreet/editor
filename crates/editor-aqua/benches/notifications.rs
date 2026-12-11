@@ -65,6 +65,7 @@ fn thread(id: &ThreadId) -> Thread {
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     }
 }
 
@@ -86,6 +87,7 @@ fn finished(id: &ThreadId) -> Run {
         seq: 1,
         started_at: 0,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

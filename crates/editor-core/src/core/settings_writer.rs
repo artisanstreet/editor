@@ -308,15 +308,19 @@ async fn write_queued(files: EditorFiles, writer: Arc<Writer>, saved: DeliverySe
             .map(|change| (change.key.clone(), change.revision))
             .collect();
         let files = files.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let save = move || {
             files.update_settings(|settings| {
                 for change in batch {
                     settings.insert(change.key, change.value);
                 }
             })
-        })
-        .await
-        .expect("invariant: saving settings.json does not panic");
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = tokio::task::spawn_blocking(save)
+            .await
+            .expect("invariant: saving settings.json does not panic");
+        #[cfg(target_arch = "wasm32")]
+        let result = save();
         if result.is_err() {
             writer.unseen_failures.fetch_add(1, Ordering::AcqRel);
         }

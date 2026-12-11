@@ -248,6 +248,7 @@ fn provisional_thread(id: ThreadId, create: NewThread, activity_seq: Seq) -> Thr
         parent_thread_id: None,
         spawned_by: None,
         parked_until: None,
+        background_work: false,
     }
 }
 
@@ -340,6 +341,9 @@ impl HostData {
             .and_then(|messages| messages.iter_mut().find(|local| &local.item.id == message))
         {
             local.posting = Posting::Accepted;
+            self.pending_events.push(HostEvent::ThreadChanged {
+                thread_id: thread.clone(),
+            });
         }
     }
 
@@ -409,6 +413,16 @@ impl HostData {
             .get(thread)
             .into_iter()
             .flatten()
+            .map(|local| &local.item)
+    }
+
+    pub fn acknowledged_messages(&self, thread: &ThreadId) -> impl Iterator<Item = &Arc<Item>> {
+        self.sends
+            .messages
+            .get(thread)
+            .into_iter()
+            .flatten()
+            .filter(|local| local.posting == Posting::Accepted)
             .map(|local| &local.item)
     }
 

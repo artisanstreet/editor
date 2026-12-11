@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 const ROW: Row = Row::Heading;
 pub(crate) fn height(theme: &ArtisanTheme) -> f32 {
-    ROW.height(theme)
+    ROW.height(theme).max(38.0)
 }
 
 pub(crate) fn bar_height(theme: &ArtisanTheme) -> f32 {
@@ -63,6 +63,11 @@ pub fn strip(
         .collect()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "the tab label is inset sideways only, and the kit spacing pads all four sides"
+)]
 fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)>) -> Element {
     let color = if tab.active {
         theme.colors.text
@@ -86,6 +91,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                 .hsl_text_color(color.to_reference_text_color())
                 .flex_grow(1.0)
                 .min_width(Length::Pct(0.0))
+                .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
                 .align(AlignItems::CENTER),
         )
         .children(
@@ -111,7 +117,13 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
     .body(content)
     .build();
     let area = HitArea::new(format!("artisan-tab-{}", tab.id), theme, Role::Group, label)
-        .child(row)
+        .child(
+            Container::column()
+                .height(height(theme))
+                .style(Style::new().justify(JustifyContent::CENTER))
+                .child(row)
+                .build(),
+        )
         .on_activate(move || emit(Event::Navigate(Command::Open(id.clone()))))
         .build();
     let area = if tab.active {
@@ -132,13 +144,7 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                 .max_width(Length::Px(MAX_WIDTH))
                 .flex_shrink(1.0),
         )
-        .child(
-            Container::column()
-                .height(height(theme))
-                .style(Style::new().width(Length::Pct(100.0)))
-                .child(area)
-                .build(),
-        )
+        .child(area)
         .build()
 }
 

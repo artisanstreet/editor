@@ -4,7 +4,8 @@ use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace};
 use aqua_ui::style::{HslaShadowLayer, Style};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 const SMOOTH_OUT: CubicBezier = CubicBezier::new(0.22, 1.0, 0.36, 1.0);
 const QUICK: Transition = Transition {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::time::Instant;
+use web_time::Instant;
 
 use artisan_api::{CatalogSkill, Listing, McpServer};
 
@@ -284,7 +284,9 @@ impl MarketplaceController {
         let sender = self.completion.sender();
         self.remote_search
             .spawn(&host.id, host.instance(), move |key| async move {
-                tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                runtime::sleep(deadline.saturating_duration_since(Instant::now()))
+                    .await
+                    .expect("invariant: Editor timers remain available");
                 let result = Marketplace::search(&client, &request).await;
                 sender.offer(Completion::Search(key, request, result)).await;
             });

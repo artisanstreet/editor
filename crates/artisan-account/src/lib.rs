@@ -16,14 +16,16 @@ pub use enrollment::{
 };
 pub use frames::{
     AuthenticateFrame, ChannelId, Frame, FrameError, FrameKind, HelloFrame, RelayErrorCode,
-    RelayRole, ServerFrame,
+    RelayHop, RelayRole, ServerFrame,
 };
 pub use machine_file::{KeyProblem, MachineAccount, MachineFileError};
 pub use machine_proof::{
-    MachineProof, MachineProofError, body_hash_hex, canonical_request, sign_proof,
-    verify_machine_proof,
+    MachineProof, MachineProofError, ProofHeadersError, machine_proof_headers, verify_machine_proof,
 };
-pub use network::{AccountProfile, CoreSessionClient, SessionToken};
+pub use network::{
+    AccountProfile, CoreMachineClient, CoreSessionClient, MachineCredential, ReachableMachine,
+    SessionToken,
+};
 pub use noise::{ChannelCtx, InitiatorConfirm, NoiseChannel, NoiseError, NoiseFailure, Phase};
 pub use pop::sign_relay_admission;
 

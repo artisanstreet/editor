@@ -1,5 +1,5 @@
 ---
-source: crates/forge-engines/src/usage.rs
+source: crates/forge-engines/src/../tests/usage/unit.rs
 expression: "(parse_codex_limits(&recorded), parse_codex_limits(&two_slots))"
 ---
 (
@@ -12,6 +12,7 @@ expression: "(parse_codex_limits(&recorded), parse_codex_limits(&two_slots))"
             resets_at: Some(
                 1792296124000,
             ),
+            forecast: None,
         },
     ],
     [
@@ -25,6 +26,7 @@ expression: "(parse_codex_limits(&recorded), parse_codex_limits(&two_slots))"
             resets_at: Some(
                 1791720000000,
             ),
+            forecast: None,
         },
         UsageWindow {
             label: "GPT-5 (Week)",
@@ -34,6 +36,7 @@ expression: "(parse_codex_limits(&recorded), parse_codex_limits(&two_slots))"
             ),
             used_percent: 100.0,
             resets_at: None,
+            forecast: None,
         },
     ],
 )

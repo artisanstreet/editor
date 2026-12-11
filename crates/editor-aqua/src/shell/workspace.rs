@@ -18,11 +18,23 @@ pub struct NotificationEffects {
 #[derive(Debug)]
 pub enum SettingsPlatformEffect {
     OpenUrl(String),
+    #[cfg(target_arch = "wasm32")]
+    BrowserSignIn(String),
     ExportDiagnostics,
     CopyText(String),
 }
 
 impl SettingsPlatformEffect {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) const fn sign_in(url: String) -> Self {
+        Self::BrowserSignIn(url)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const fn sign_in(url: String) -> Self {
+        Self::OpenUrl(url)
+    }
+
     pub(crate) fn of(action: &crate::settings::view::ViewAction) -> Option<Self> {
         use crate::settings::view::ViewAction;
         match action {
@@ -40,6 +52,8 @@ impl SettingsPlatformEffect {
             | ViewAction::Gear(_)
             | ViewAction::EngineUse(..)
             | ViewAction::EngineCode(_)
+            | ViewAction::PooledCode(..)
+            | ViewAction::AddAccount(_)
             | ViewAction::OpenApiKey
             | ViewAction::CancelApiKey
             | ViewAction::SaveApiKey
@@ -92,11 +106,13 @@ impl SettingsPlatformEffect {
             | ViewAction::SetShowAllModels(_)
             | ViewAction::SetHideBadModelOptions(_)
             | ViewAction::SetHighContrast(_)
-            | ViewAction::TextSizeMenu(_)
+            | ViewAction::ZoomMenu(_)
             | ViewAction::ContrastMenu(_)
-            | ViewAction::SetTextScale(_)
+            | ViewAction::SetZoom(_)
             | ViewAction::StreamingMenu(_)
             | ViewAction::SetStreaming(_)
+            | ViewAction::ArtworkMenu(_)
+            | ViewAction::SetArtwork(_)
             | ViewAction::SetFrameRate(_)
             | ViewAction::SetVsync(_)
             | ViewAction::SetNotifications(_)
@@ -182,6 +198,7 @@ pub struct Workspace {
     composer_editor_dirty: bool,
     composer_focus_pending: bool,
     composer_was_focused: bool,
+    composer_focus: PromptFocus,
     composer_mentions_dirty: bool,
     retiring_tooltips: Vec<crate::ui::hover_tooltip::TooltipHost>,
     composer_tooltip: Option<(
@@ -295,6 +312,7 @@ impl Workspace {
             composer_editor_dirty: false,
             composer_focus_pending: false,
             composer_was_focused: false,
+            composer_focus: PromptFocus::Elsewhere,
             composer_mentions_dirty: true,
             retiring_tooltips: Vec::new(),
             composer_tooltip: None,
@@ -607,7 +625,7 @@ impl Workspace {
         &mut self,
         ui: &mut aqua::UiApp,
         theme: &crate::ui::theme::ArtisanTheme,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> bool {
         use crate::composer::view::PopupKind;
         let Some(owner) = &self.composer else {
@@ -625,11 +643,16 @@ impl Workspace {
         self.retiring_tooltips.retain(|tooltip| tooltip.is_open(ui));
         let shown = owner.shown_tooltip();
         let node = shown.as_ref().and_then(|shown| {
-            [PopupKind::Model, PopupKind::Project, PopupKind::Mentions]
-                .into_iter()
-                .filter_map(|kind| owner.popup_root(kind, ui))
-                .find_map(|root| keyed_descendant(ui, root, shown.anchor.clone().into()))
-                .or_else(|| keyed_node(ui, shown.anchor.clone().into()))
+            [
+                PopupKind::Model,
+                PopupKind::Project,
+                PopupKind::Host,
+                PopupKind::Mentions,
+            ]
+            .into_iter()
+            .filter_map(|kind| owner.popup_root(kind, ui))
+            .find_map(|root| keyed_descendant(ui, root, shown.anchor.clone().into()))
+            .or_else(|| keyed_node(ui, shown.anchor.clone().into()))
         });
         if self
             .composer_tooltip
@@ -745,7 +768,7 @@ impl Workspace {
         &mut self,
         ctx: &mut aqua::AppCtx<'_>,
         window: aqua::prelude::AquaWindowId,
-        deadline: std::time::Instant,
+        deadline: web_time::Instant,
     ) {
         let delay = deadline.saturating_duration_since(self.clock.now());
         let at = ctx.now() + delay;
@@ -801,10 +824,16 @@ impl Workspace {
             let composer = owner.controller.borrow();
             (composer.picker.menu, !composer.mentions.rows.is_empty())
         };
-        for kind in [PopupKind::Model, PopupKind::Project, PopupKind::Mentions] {
+        for kind in [
+            PopupKind::Model,
+            PopupKind::Project,
+            PopupKind::Host,
+            PopupKind::Mentions,
+        ] {
             let desired = match kind {
                 PopupKind::Model => menu == Some(Menu::Model),
                 PopupKind::Project => menu == Some(Menu::Project),
+                PopupKind::Host => menu == Some(Menu::Host),
                 PopupKind::Mentions => mentions,
             };
             if !desired {
@@ -815,28 +844,9 @@ impl Workspace {
                 }
                 continue;
             }
-            let anchor_key = match kind {
-                PopupKind::Model => "composer-model".to_owned(),
-                PopupKind::Project => "composer-project".to_owned(),
-                PopupKind::Mentions => mention_anchor(ui).to_owned(),
-            };
+            let anchor_key = popup_anchor(kind, ui);
             let content = match kind {
-                PopupKind::Model => {
-                    match owner.model_menu(
-                        theme,
-                        host,
-                        viewport,
-                        crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
-                        assets,
-                        self.clock.now(),
-                    ) {
-                        Ok(content) => Some(content),
-                        Err(error) => {
-                            tracing::warn!(%error, "could not build composer model menu");
-                            None
-                        }
-                    }
-                }
+                PopupKind::Model => model_popup(owner, ui, theme, host, assets, self.clock.now()),
                 PopupKind::Project => {
                     let composer = owner.controller.borrow();
                     Some(view::project_menu(
@@ -848,6 +858,13 @@ impl Workspace {
                         &emit,
                     ))
                 }
+                PopupKind::Host => Some(view::host_menu(
+                    theme,
+                    &crate::composer::hosts::host_choices(core),
+                    &host_id,
+                    viewport,
+                    &emit,
+                )),
                 PopupKind::Mentions => {
                     let width = keyed_node(ui, aqua_ui::element::Key::from(mention_anchor(ui)))
                         .and_then(|node| ui.tree().rect(node))
@@ -1066,6 +1083,7 @@ impl Workspace {
         }
         let keep_focus = self.composer_was_focused || focused_now;
         self.composer_was_focused = false;
+        self.composer_focus = PromptFocus::Elsewhere;
         self.dispose_composer_popups(ui);
         self.images.clear();
         self.composer_actions.borrow_mut().clear();
@@ -1613,7 +1631,7 @@ impl Workspace {
         theme: &crate::ui::theme::ArtisanTheme,
         viewport: aqua_core::Size,
         reduced_motion: bool,
-        now: std::time::Instant,
+        now: web_time::Instant,
     ) -> aqua_ui::element::Element {
         let navigation = crate::sidebar::view::build(
             &self.settings_sidebar,
@@ -1819,8 +1837,7 @@ impl Workspace {
                 core.wake();
             }
             if core.workspace_screen().thread() == Some(&thread) {
-                self.conversation
-                    .jump(core, crate::conversation::viewport::Jump::Latest);
+                self.conversation.follow_sent(core);
             }
         }
         self.sync_question_pages(core);
@@ -1854,11 +1871,17 @@ impl Workspace {
             owner.editor.sync(ui.tree_mut(), node);
             self.composer_editor_dirty = false;
         }
+        self.composer_focus = self.composer_focus.observe(ui);
+        if self.composer_focus == PromptFocus::Returning {
+            self.composer_focus = PromptFocus::Elsewhere;
+            self.composer_focus_pending = true;
+        }
         if !self.composer_editor_dirty
             && self.composer_focus_pending
             && ui.focus_key("composer-prompt")
         {
             self.composer_focus_pending = false;
+            self.composer_focus = self.composer_focus.observe(ui);
         }
         if settings_visible {
             self.settings.sync_editors(ui);
@@ -2011,6 +2034,32 @@ impl Workspace {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptFocus {
+    Elsewhere,
+    Typing,
+    Parked,
+    Returning,
+}
+
+impl PromptFocus {
+    fn observe(self, ui: &aqua::UiApp) -> Self {
+        let prompt = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-prompt"));
+        let mounted = ui.tree().sole_node_with_key(prompt).is_some();
+        let focused = ui
+            .tree()
+            .focused()
+            .and_then(|node| ui.tree().get(node))
+            .is_some_and(|record| record.key == Some(prompt));
+        match (self, mounted, focused) {
+            (_, true, true) => Self::Typing,
+            (Self::Typing | Self::Parked, false, _) => Self::Parked,
+            (Self::Parked, true, false) => Self::Returning,
+            (Self::Elsewhere | Self::Typing | Self::Returning, _, _) => Self::Elsewhere,
+        }
+    }
+}
+
 fn keyed_node(ui: &aqua::UiApp, key: aqua_ui::element::Key) -> Option<aqua_core::NodeId> {
     let hash = aqua_ui::tree::hash_key(key);
     ui.tree().sole_node_with_key(hash)
@@ -2035,6 +2084,40 @@ fn keyed_descendant(
 }
 
 impl Workspace {}
+
+fn popup_anchor(kind: crate::composer::view::PopupKind, ui: &aqua::UiApp) -> &'static str {
+    use crate::composer::view::PopupKind;
+    match kind {
+        PopupKind::Model => "composer-model",
+        PopupKind::Project => "composer-project",
+        PopupKind::Host => "composer-host",
+        PopupKind::Mentions => mention_anchor(ui),
+    }
+}
+
+fn model_popup(
+    owner: &crate::composer::view::ComposerOwner,
+    ui: &aqua::UiApp,
+    theme: &crate::ui::theme::ArtisanTheme,
+    host: &editor_core::HostData,
+    assets: &aqua::images::ImageAssets,
+    now: std::time::Instant,
+) -> Option<aqua_ui::element::Element> {
+    match owner.model_menu(
+        theme,
+        host,
+        ui.viewport(),
+        crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
+        assets,
+        now,
+    ) {
+        Ok(content) => Some(content),
+        Err(error) => {
+            tracing::warn!(%error, "could not build composer model menu");
+            None
+        }
+    }
+}
 
 fn mention_anchor(ui: &aqua::UiApp) -> &'static str {
     match keyed_node(ui, "composer-tab-card-body".into()) {

@@ -44,6 +44,7 @@ fn settlement(run: &RunId, outcome: RunOutcome) -> Box<Settlement> {
         seq: 0,
         started_at: 0,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     };
     ended.finish(outcome, None, 1).unwrap();
     Box::new(Settlement {
@@ -55,6 +56,7 @@ fn settlement(run: &RunId, outcome: RunOutcome) -> Box<Settlement> {
             due_at: 60,
         }),
         note: None,
+        background_work: false,
     })
 }
 

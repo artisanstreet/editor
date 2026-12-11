@@ -62,6 +62,7 @@ fn run(thread: &ThreadId, status: RunStatus) -> Run {
         seq: 0,
         started_at: now(),
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 
@@ -147,6 +148,7 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::SettledThreads { .. }
         | Event::EditorCall { .. }
         | Event::Reset => true,
     }));

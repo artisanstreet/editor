@@ -8,6 +8,7 @@ pub mod usage;
 
 pub mod avatar;
 pub mod controller;
+pub mod faces;
 pub mod rail;
 pub mod row;
 pub mod settings_nav;
