@@ -21,6 +21,7 @@ mod retention;
 mod run;
 pub mod runtime;
 mod scratch;
+mod seat;
 mod side;
 mod turns;
 
@@ -1050,6 +1051,7 @@ impl Hub {
             &launch,
             forge_engines::UserInput::default(),
             lease.as_ref().map(|lease| lease.path().to_path_buf()),
+            &seat::kept(self.engines(), thread, latest.as_ref()),
         )
         .await
         .map_err(prepare_failed)?;

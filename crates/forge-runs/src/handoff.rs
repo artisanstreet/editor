@@ -490,6 +490,7 @@ async fn summarize(
             ..UserInput::default()
         },
         lease.as_ref().map(|lease| lease.path().to_path_buf()),
+        &crate::seat::kept(hub.engines(), &thread, source.session.as_ref()),
     )
     .await
     .map_err(|source| ContextError::Prepare {

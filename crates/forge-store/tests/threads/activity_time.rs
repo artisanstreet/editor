@@ -56,6 +56,7 @@ async fn only_accepted_activity_changes_thread_recency() {
             seq: 0,
             started_at: 20,
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         })
         .await
         .unwrap();

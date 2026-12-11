@@ -209,3 +209,12 @@ level = "expect"
 target = "cfg(windows)"
 reason = "only the Linux-only Forge simulation test starts Forge in a simulated environment"
 
+
+[[override]]
+lint = "hawk::unnecessary_public"
+crate = "forge_engines"
+item = "manager::accounts::<impl manager::Engines>::refresh_usage"
+kind = "inherent_method"
+level = "expect"
+target = "cfg(windows)"
+reason = "only the Unix pooled-continue test in forge_runs refreshes usage, so the Windows run cannot see the use"

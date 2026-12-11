@@ -202,6 +202,7 @@ fn reply_run(thread: &ThreadId, state: RunState) -> Run {
         seq: 2,
         started_at: FINISHED_AT,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

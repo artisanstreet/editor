@@ -4685,6 +4685,7 @@ async fn interrupted_agent(fixture: &Fixture) -> (ItemId, ThreadId) {
             seq: 0,
             started_at: artisan_api::now(),
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         })
         .await
         .unwrap();
@@ -5978,4 +5979,130 @@ async fn native_titles_replace_the_prompt_while_every_adapter_is_working() {
         fixture.hub.cancel(&fixture.thread_id).await.unwrap();
         fixture.settled().await;
     }
+}
+
+#[cfg(unix)]
+fn claude_with_two_accounts(data: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let engine_dir = data.join("engines").join("claude");
+    let entry = engine_dir
+        .join("versions/1.0.0")
+        .join(forge_engines::host_entry(EngineId::Claude).unwrap());
+    std::fs::write(
+        &entry,
+        r#"#!/bin/sh
+login="$CLAUDE_CONFIG_DIR/.credentials.json"
+case "$*" in
+ "auth status") printf '{"loggedIn":true,"email":"%s","subscriptionType":"pro"}\n' "$(head -n1 "$login")" ;;
+ "auth login") cp "$CLAUDE_CONFIG_DIR/next-login" "$login" ;;
+ "-p /usage"*) printf '{"result":"%s"}\n' "$(tail -n1 "$login")" ;;
+ *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = engine_dir.join("home/.claude");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join(".credentials.json"),
+        "first@example.test\nCurrent week (all models): 60% used \u{b7} resets Oct 13, 9:59pm (UTC)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("next-login"),
+        "second@example.test\nCurrent session: 0% used\n",
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_the_usage_limit_stopped_continues_at_once_on_another_pooled_account() {
+    let asked = Asked::default();
+    let homes: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let resets_at = artisan_api::now() + 3_600_000;
+    let limited = Outcome::retryable(
+        "You've hit your limit",
+        forge_engines::Retry::UsageLimit {
+            resets_at: Some(resets_at),
+        },
+    );
+    let scripted = failing_then_done(&asked, vec![limited]);
+    let recorded = Arc::clone(&homes);
+    let fixture = fixture(Arc::new(move |turn: Turn, io| {
+        recorded.lock().unwrap().push(turn.home.clone());
+        scripted(turn, io)
+    }))
+    .await;
+    claude_with_two_accounts(fixture.dir.path());
+    let engines = fixture.hub.engines().clone();
+    engines.check_sign_in(EngineId::Claude).await;
+    engines.refresh_usage(EngineId::Claude, true).await.unwrap();
+    let mut changes = engines.subscribe();
+    let added = engines.add_account(EngineId::Claude).unwrap();
+    test_support::wait::within(
+        "the pooled account to sign in and report its usage",
+        test_support::wait::LIVENESS,
+        async {
+            while engines.candidates(EngineId::Claude).len() < 2 {
+                changes.recv().await.unwrap();
+            }
+        },
+    )
+    .await;
+
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("refactor the parser"))
+        .await
+        .unwrap();
+    let continued = test_support::wait::while_progressing(
+        "the stopped turn to continue on the pooled account",
+        test_support::wait::LIVENESS,
+        || fixture.hub.store().head(),
+        || async {
+            if let Some(due) = fixture.thread().await.parked_until {
+                fixture.skip_to(due);
+            }
+            fixture
+                .hub
+                .store()
+                .latest_run(&fixture.thread_id)
+                .await
+                .unwrap()
+                .filter(|run| run.status() == RunStatus::Done)
+        },
+    )
+    .await;
+
+    let pooled = artisan_api::Seat::Pooled {
+        account: added.clone(),
+    };
+    assert_eq!(continued.seat, pooled);
+    let runs = fixture.runs().await;
+    assert_eq!(
+        runs[0].status(),
+        RunStatus::Failed,
+        "the usage limit stopped the first run"
+    );
+    assert!(
+        fixture.hub.store().now() < resets_at,
+        "another account takes the turn without waiting for the reset"
+    );
+    let homes = homes.lock().unwrap().clone();
+    assert_eq!(homes[0], engines.home(EngineId::Claude));
+    assert_eq!(
+        homes[1],
+        engines.seat_home(EngineId::Claude, &pooled).unwrap()
+    );
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked[1]
+            .0
+            .starts_with("The usage limit stopped this turn, so it continues on another account"),
+        "{}",
+        asked[1].0
+    );
+    assert_eq!(asked[1].1.as_deref(), Some("session"));
 }

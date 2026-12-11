@@ -377,6 +377,7 @@ async fn search_filters_items_by_the_engine_that_wrote_them() {
             seq: 0,
             started_at: now(),
             continuation: None,
+            seat: artisan_api::Seat::Primary,
         })
         .await
         .unwrap();

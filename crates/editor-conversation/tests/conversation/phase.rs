@@ -19,6 +19,7 @@ fn run() -> Run {
         seq: 1,
         started_at: 0,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod overlay;
+pub mod schedule;
 
 pub(crate) use overlay::{OverlayError, sync as sync_overlay};
 
@@ -11,12 +12,6 @@ const RETIRED_MARKER: &str = "retired";
 #[must_use]
 pub(crate) const fn pools(engine: EngineId) -> bool {
     engine.pools_accounts()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum AccountKey {
-    Primary,
-    Pooled(AccountId),
 }
 
 #[derive(Debug, thiserror::Error)]

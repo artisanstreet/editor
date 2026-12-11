@@ -205,6 +205,7 @@ fn run_usage_delta_updates_active_run_in_place() {
         seq: 1,
         started_at: 100,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     });
     let mut forge = StubbedHost::start(state, axum::Router::new());
     forge.forge.publish(Event::RunUsage {

@@ -188,6 +188,7 @@ fn run(thread: &str, seq: u64, state: artisan_api::RunState) -> artisan_api::Run
         seq,
         started_at: 1,
         continuation: None,
+        seat: artisan_api::Seat::Primary,
     }
 }
 

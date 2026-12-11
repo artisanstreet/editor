@@ -273,6 +273,23 @@ impl fmt::Display for AccountId {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Seat {
+    #[default]
+    Primary,
+    Pooled {
+        account: AccountId,
+    },
+}
+
+impl Seat {
+    #[must_use]
+    pub(crate) const fn is_primary(&self) -> bool {
+        matches!(self, Self::Primary)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccountStatus {
     pub id: AccountId,
