@@ -182,7 +182,9 @@ pub fn endpoint(
     .map_err(QuicConfigError::Endpoint)
 }
 
-pub(crate) fn client_config(forge_fingerprint: &str) -> Result<quinn::ClientConfig, QuicConfigError> {
+pub(crate) fn client_config(
+    forge_fingerprint: &str,
+) -> Result<quinn::ClientConfig, QuicConfigError> {
     let tls = artisan_api::tls::quic_client_config(forge_fingerprint)?;
     let crypto =
         quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(QuicConfigError::Cipher)?;

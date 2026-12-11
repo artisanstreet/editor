@@ -40,9 +40,9 @@ pub(crate) fn mapped_address(
     answer: &[u8],
     transaction: &TransactionId,
 ) -> Result<SocketAddr, StunDecodeError> {
-    let header = answer
-        .get(..HEADER)
-        .ok_or(StunDecodeError::Short { bytes: answer.len() })?;
+    let header = answer.get(..HEADER).ok_or(StunDecodeError::Short {
+        bytes: answer.len(),
+    })?;
     let kind = u16::from_be_bytes([header[0], header[1]]);
     if kind != BINDING_SUCCESS {
         return Err(StunDecodeError::NotSuccess { kind });

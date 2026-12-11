@@ -11,8 +11,8 @@ mod noise;
 mod pop;
 pub mod punch;
 pub mod relay_client;
-pub mod stun;
 mod signin;
+pub mod stun;
 
 pub use enrollment::{
     MachineKeyError, MachineKeypair, PairStatus, enrollment_confirm_body, enrollment_request_body,
