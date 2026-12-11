@@ -239,7 +239,6 @@ fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
     Preferences {
         theme: ThemeMode::Dark,
         fonts: FontSet::Spline,
-        outline_text: true,
         reduced_motion: None,
         high_contrast: None,
         zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,

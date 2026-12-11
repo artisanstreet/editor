@@ -185,7 +185,6 @@ impl ThemePreference {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorPreferences {
     pub theme: ThemePreference,
-    pub outline_text: Switch,
     pub notifications: Switch,
     pub lower_refresh_rate: Switch,
     pub graphics_vsync: Switch,
@@ -236,7 +235,6 @@ impl EditorPreferences {
                     .and_then(Value::as_bool)
                     .map_or(ThemePreference::System, ThemePreference::from_dark),
             },
-            outline_text: switch("outline_text"),
             notifications: switch("notifications"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),

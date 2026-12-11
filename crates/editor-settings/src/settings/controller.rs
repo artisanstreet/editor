@@ -76,7 +76,6 @@ pub(crate) enum Menu {
     Artwork,
     Retention,
     Zoom,
-    Contrast,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,7 +100,6 @@ pub struct SettingsController {
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
-    pub contrast_select: Rc<RefCell<editor_ui::select::SelectState<Option<bool>>>>,
     pub version_select: Rc<RefCell<editor_ui::select::SelectState<String>>>,
     pub(crate) gear: Option<Gear>,
     pub sign_in: super::sign_in::SignInForm,
@@ -149,9 +147,6 @@ impl Default for SettingsController {
                 web_time::Instant::now(),
             ))),
             zoom_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                web_time::Instant::now(),
-            ))),
-            contrast_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
             version_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(

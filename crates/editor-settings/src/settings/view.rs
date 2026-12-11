@@ -97,13 +97,11 @@ pub enum ViewAction {
     SetFont(&'static str),
     SetDarkMode(bool),
     SetTheme(editor_core::ThemePreference),
-    SetOutlineText(bool),
     SetShowAllModels(bool),
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
     SetHighContrast(Option<bool>),
     ZoomMenu(bool),
-    ContrastMenu(bool),
     SetZoom(u32),
     StreamingMenu(bool),
     SetStreaming(&'static str),
@@ -336,13 +334,9 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
         ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
         ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
-        ViewAction::ContrastMenu(open) => controller.reported_menus.report(Menu::Contrast, open),
         ViewAction::SetFont(font) => controller.set_editor_setting(core, "font_set", font.into()),
         ViewAction::SetDarkMode(enabled) => {
             controller.set_editor_setting(core, "dark_mode", enabled.into());
-        }
-        ViewAction::SetOutlineText(enabled) => {
-            controller.set_editor_setting(core, "outline_text", enabled.into());
         }
         ViewAction::SetShowAllModels(enabled) => {
             controller.set_editor_setting(core, artisan_api::SHOW_ALL_MODELS_KEY, enabled.into());
@@ -2086,7 +2080,7 @@ fn appearance_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 5] {
+) -> [(&'static str, Element); 4] {
     let preferences = core.settings().preferences();
     let send = Rc::clone(&emit);
     let appearance = SegmentedControl::new(
@@ -2117,19 +2111,6 @@ fn appearance_rows(
     .on_open_change(move |open| font_open(ViewAction::FontMenu(open)))
     .build();
     let contrast_controls = contrast_switch(theme, preferences.high_contrast, &emit);
-    let render_emit = Rc::clone(&emit);
-    let render_menu = Rc::clone(&emit);
-    let render = Select::new(
-        "settings-text-rendering",
-        *theme,
-        Some(Some(preferences.outline_text.on())),
-        render_entries(),
-        Rc::clone(&controller.contrast_select),
-    )
-    .label("Text rendering")
-    .on_change(move |choice| render_emit(ViewAction::SetOutlineText(choice == Some(true))))
-    .on_open_change(move |open| render_menu(ViewAction::ContrastMenu(open)))
-    .build();
     [
         (
             "theme dark light color",
@@ -2152,10 +2133,6 @@ fn appearance_rows(
                     emit,
                 ))),
             ),
-        ),
-        (
-            "text rendering outline raster vector system",
-            ui::row(theme, "Text rendering", "", Some(ui::fixed(render))),
         ),
         (
             "higher contrast borders accessibility",
@@ -2241,31 +2218,6 @@ fn zoom_select(
     .build()
 }
 
-fn render_entries() -> Vec<SelectEntry<Option<bool>>> {
-    vec![
-        SelectEntry::item(Some(false), "System"),
-        SelectEntry::item(Some(true), "Vector"),
-    ]
-}
-
-pub fn text_rendering_menu(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> SelectMenu<Option<bool>> {
-    let send = Rc::clone(&emit);
-    SelectMenu::new(
-        *theme,
-        Some(Some(core.settings().preferences().outline_text.on())),
-        render_entries(),
-        Rc::clone(&controller.contrast_select),
-        ui::CONTROL_WIDTH,
-    )
-    .on_change(move |choice| send(ViewAction::SetOutlineText(choice == Some(true))))
-    .on_open_change(move |open| emit(ViewAction::ContrastMenu(open)))
-}
-
 #[derive(PartialEq)]
 struct ViewSnapshot {
     screen: Screen,
@@ -2309,7 +2261,7 @@ type BrowserSnapshot = (
 );
 
 type ShownPreferences = (
-    [bool; 6],
+    [bool; 5],
     [Option<bool>; 2],
     editor_core::ThemePreference,
     u32,
@@ -2321,7 +2273,6 @@ type ShownPreferences = (
 fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
     (
         [
-            preferences.outline_text.on(),
             preferences.notifications.on(),
             preferences.lower_refresh_rate.on(),
             preferences.graphics_vsync.on(),
