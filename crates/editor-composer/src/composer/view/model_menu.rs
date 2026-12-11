@@ -7,8 +7,7 @@
 use super::{ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, ModelMenuFrame};
 use aqua::ShadowLayer;
 use aqua_core::{
-    BackgroundPaint, BackgroundStop, CornerRadii, CursorIcon, DisplayItem, GradientColorSpace,
-    Insets, Oklch, Point, Role,
+    BackgroundPaint, CornerRadii, CursorIcon, DisplayItem, Insets, Oklch, Point, Role,
 };
 use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
@@ -18,6 +17,7 @@ use aqua_ui::{
 };
 use editor_assets::{AssetId, Presentation};
 use editor_ui::{
+    carved::{Carve, tabs::selection},
     chrome::glide::{CubicBezier, Glide, Transition},
     kit::{Divider, Hover, IconSize, Link, LinkTone, Spaced, live},
     theme::{ArtisanTheme, Opacity},
@@ -174,14 +174,12 @@ struct PickerPalette {
     shell: Oklch,
     pane: Oklch,
     well: Oklch,
-    thumb: Oklch,
     row_active: Oklch,
     ink: Oklch,
     ink_dim: Oklch,
     ink_faint: Oklch,
     link: Oklch,
     shadow_tint: Oklch,
-    pill_glow_top: Oklch,
 }
 
 impl PickerPalette {
@@ -192,14 +190,12 @@ impl PickerPalette {
                 shell: Oklch::new(0.15, 0.0, 0.0).with_alpha(0.94),
                 pane: Oklch::new(0.178, 0.0, 0.0).with_alpha(0.96),
                 well: Oklch::new(0.13, 0.0, 0.0).with_alpha(0.88),
-                thumb: Oklch::new(0.265, 0.0, 0.0),
                 row_active: Oklch::new(0.623, 0.214, 259.815).with_alpha(0.14),
                 ink: WHITE,
                 ink_dim: Oklch::new(0.709, 0.0, 0.0),
                 ink_faint: Oklch::new(0.56, 0.0, 0.0),
                 link: Oklch::new(0.676, 0.075, 250.22),
                 shadow_tint: Oklch::new(0.1, 0.03, 265.0),
-                pill_glow_top: WHITE.with_alpha(0.42),
             }
         } else {
             Self {
@@ -207,14 +203,12 @@ impl PickerPalette {
                 shell: Oklch::new(0.955, 0.004, 262.0).with_alpha(0.96),
                 pane: Oklch::new(0.988, 0.003, 262.0).with_alpha(0.98),
                 well: Oklch::new(0.928, 0.005, 262.0).with_alpha(0.94),
-                thumb: WHITE,
                 row_active: Oklch::new(0.497, 0.106, 256.73).with_alpha(0.10),
                 ink: Oklch::new(0.14, 0.01, 260.0),
                 ink_dim: Oklch::new(0.45, 0.025, 260.0),
                 ink_faint: Oklch::new(0.55, 0.022, 260.0),
                 link: Oklch::new(0.497, 0.106, 256.73),
                 shadow_tint: Oklch::new(0.21, 0.034, 264.665),
-                pill_glow_top: WHITE.with_alpha(0.90),
             }
         }
     }
@@ -256,30 +250,6 @@ impl PickerPalette {
         vec![
             shadow(0.0, 1.0, 1.0, -0.5, true, self.shadow_tint.with_alpha(a1)),
             shadow(0.0, 3.0, 3.0, -1.5, true, self.shadow_tint.with_alpha(a2)),
-        ]
-    }
-
-    fn pill_shadows(self) -> Vec<ShadowLayer> {
-        let (top_hi, drop_a) = if self.dark {
-            (WHITE.with_alpha(0.16), 0.30)
-        } else {
-            (WHITE.with_alpha(0.90), 0.08)
-        };
-        vec![
-            shadow(0.0, 1.0, 0.0, 0.0, true, top_hi),
-            shadow(0.0, 1.0, 3.0, 0.0, false, BLACK.with_alpha(drop_a)),
-        ]
-    }
-
-    fn thumb_shadows(self) -> Vec<ShadowLayer> {
-        let (top_hi, drop_a) = if self.dark {
-            (WHITE.with_alpha(0.10), 0.24)
-        } else {
-            (WHITE.with_alpha(0.90), 0.08)
-        };
-        vec![
-            shadow(0.0, 1.0, 0.0, 0.0, true, top_hi),
-            shadow(0.0, 1.0, 2.0, 0.0, false, BLACK.with_alpha(drop_a)),
         ]
     }
 }
@@ -333,23 +303,6 @@ fn shadow(dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: Oklch) -
         spread,
         inset,
         color,
-    }
-}
-
-fn vertical_gradient(top: Oklch, bottom: Oklch) -> BackgroundPaint {
-    BackgroundPaint::LinearGradient {
-        angle: 180.0,
-        color_space: GradientColorSpace::Srgb,
-        stops: [
-            BackgroundStop {
-                percentage: 0.0,
-                color: to_hsla(top),
-            },
-            BackgroundStop {
-                percentage: 1.0,
-                color: to_hsla(bottom),
-            },
-        ],
     }
 }
 
@@ -483,36 +436,15 @@ fn model_engine_bar(
             .align(AlignItems::CENTER),
     );
     if let Some(x) = pill_x {
-        let glow = Container::new()
-            .style(
-                Style::new()
-                    .absolute_at(Some(6.0), Some(0.0), None, None)
-                    .width(Length::Px(24.0))
-                    .height(Length::Px(9.0))
-                    .radius(Length::Px(6.0))
-                    .background_paint(vertical_gradient(
-                        palette.pill_glow_top,
-                        WHITE.with_alpha(0.0),
-                    )),
-            )
-            .build()
-            .exclude_from_hit_testing();
-        let pill = Container::new()
-            .clip(true)
-            .style(
-                Style::new()
-                    .absolute_at(Some(ENG_BAR_PADDING + x), Some(ENG_BAR_PADDING), None, None)
-                    .width(Length::Px(ENG_BTN_WIDTH))
-                    .height(Length::Px(ENG_BTN_HEIGHT))
-                    .radius(Length::Px(ENG_BTN_RADIUS))
-                    .background(palette.thumb)
-                    .shadows(palette.pill_shadows()),
-            )
-            .child(glow)
-            .child(outline.layer(ENG_BTN_RADIUS))
-            .build()
-            .with_key("composer-engine-pill")
-            .exclude_from_hit_testing();
+        let pill = selection(
+            &Carve::of(theme),
+            ENG_BTN_RADIUS,
+            Style::new()
+                .absolute_at(Some(ENG_BAR_PADDING + x), Some(ENG_BAR_PADDING), None, None)
+                .width(Length::Px(ENG_BTN_WIDTH))
+                .height(Length::Px(ENG_BTN_HEIGHT)),
+        )
+        .with_key("composer-engine-pill");
         bar = bar.child(pill);
     }
     for status in engines {
@@ -591,7 +523,11 @@ pub(super) fn engine_tab(
                 .justify(JustifyContent::CENTER)
                 .opacity(opacity),
         )
-        .child(glyph(engine_icon(theme, engine), 16.0, palette.ink))
+        .child(glyph(
+            engine_icon(theme, engine),
+            16.0,
+            if active { WHITE } else { palette.ink },
+        ))
         .on_activate(move || action(ComposerAction::JumpEngine(engine)))
         .build()
         .with_key(format!("composer-engine-{engine}"))
@@ -934,24 +870,19 @@ fn vertical_track(
         let offset = divider.map_or(0.0, |index| {
             (position - super::rows(index - 1)).clamp(0.0, 1.0) * Divider::Rule.height(theme)
         });
-        let thumb = Container::new()
-            .style(
-                Style::new()
-                    .absolute_at(
-                        Some(TRACK_PADDING),
-                        Some(position.mul_add(OPT_HEIGHT, TRACK_PADDING + offset)),
-                        Some(TRACK_PADDING),
-                        None,
-                    )
-                    .height(Length::Px(OPT_HEIGHT))
-                    .radius(Length::Px(THUMB_RADIUS))
-                    .background(palette.thumb)
-                    .shadows(palette.thumb_shadows()),
-            )
-            .build()
-            .child(outline.layer(THUMB_RADIUS))
-            .with_key(format!("composer-tuning-{axis:?}-thumb"))
-            .exclude_from_hit_testing();
+        let thumb = selection(
+            &Carve::of(theme),
+            THUMB_RADIUS,
+            Style::new()
+                .absolute_at(
+                    Some(TRACK_PADDING),
+                    Some(position.mul_add(OPT_HEIGHT, TRACK_PADDING + offset)),
+                    Some(TRACK_PADDING),
+                    None,
+                )
+                .height(Length::Px(OPT_HEIGHT)),
+        )
+        .with_key(format!("composer-tuning-{axis:?}-thumb"));
         track = track.child(thumb);
     }
     for (index, option) in options.iter().enumerate() {
@@ -964,7 +895,7 @@ fn vertical_track(
         }
         let emit = Rc::clone(dispatch);
         let color = if option.selected {
-            palette.ink
+            WHITE
         } else {
             palette.ink_dim
         };
@@ -1029,31 +960,26 @@ fn horizontal_track(
             .align(AlignItems::CENTER),
     );
     if let Some(position) = thumb_index {
-        let thumb = Container::new()
-            .style(
-                Style::new()
-                    .absolute_at(
-                        Some(position.mul_add(col_width, TRACK_PADDING)),
-                        Some(TRACK_PADDING),
-                        None,
-                        None,
-                    )
-                    .width(Length::Px(col_width))
-                    .height(Length::Px(OPT_HEIGHT))
-                    .radius(Length::Px(THUMB_RADIUS))
-                    .background(palette.thumb)
-                    .shadows(palette.thumb_shadows()),
-            )
-            .build()
-            .child(outline.layer(THUMB_RADIUS))
-            .with_key(format!("composer-tuning-{axis:?}-thumb"))
-            .exclude_from_hit_testing();
+        let thumb = selection(
+            &Carve::of(theme),
+            THUMB_RADIUS,
+            Style::new()
+                .absolute_at(
+                    Some(position.mul_add(col_width, TRACK_PADDING)),
+                    Some(TRACK_PADDING),
+                    None,
+                    None,
+                )
+                .width(Length::Px(col_width))
+                .height(Length::Px(OPT_HEIGHT)),
+        )
+        .with_key(format!("composer-tuning-{axis:?}-thumb"));
         track = track.child(thumb);
     }
     for (index, option) in options.iter().enumerate() {
         let emit = Rc::clone(dispatch);
         let color = if option.selected {
-            palette.ink
+            WHITE
         } else {
             palette.ink_dim
         };
