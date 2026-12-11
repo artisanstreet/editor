@@ -621,7 +621,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    runs-on: windows-2025
+    runs-on: ${{ fromJSON(vars.WINDOWS_RUNNER || '"windows-2025"') }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
