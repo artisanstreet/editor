@@ -20,7 +20,8 @@ use crate::ids::is_valid_id;
 use crate::{
     AuthenticateFrame, ChannelCtx, ChannelId, CoreSessionClient, Frame, FrameError, FrameKind,
     HelloFrame, MachineKeyError, MachineKeypair, NoiseChannel, NoiseError, PROTOCOL_VERSION,
-    RelayErrorCode, ServerFrame, SessionToken, network::NetworkError, sign_relay_admission,
+    RelayErrorCode, ServerFrame, SessionToken, network::NetworkError, network::RelayTicket,
+    sign_relay_admission,
 };
 
 const OPEN_DEADLINE: Duration = Duration::from_secs(30);
@@ -217,6 +218,49 @@ pub struct RelayDialContext {
     pub session: SessionToken,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum DialRelayError {
+    #[error("make the channel key to dial a machine")]
+    Key(#[source] MachineKeyError),
+    #[error("get a Relay ticket to reach machine {machine}")]
+    Ticket {
+        machine: String,
+        #[source]
+        source: NetworkError,
+    },
+    #[error("open the Relay route to machine {machine}")]
+    Connect {
+        machine: String,
+        #[source]
+        source: Box<ConnectRelayError>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum TicketIssuer {
+    Person {
+        core: CoreSessionClient,
+        session: SessionToken,
+    },
+    Machine(crate::CoreMachineClient),
+}
+
+impl TicketIssuer {
+    async fn ticket(
+        &self,
+        target_machine_id: &str,
+        cnf_x_b64u: &str,
+    ) -> Result<RelayTicket, NetworkError> {
+        match self {
+            Self::Person { core, session } => {
+                core.issue_relay_ticket(session, target_machine_id, cnf_x_b64u)
+                    .await
+            }
+            Self::Machine(core) => core.dial_ticket(target_machine_id, cnf_x_b64u).await,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RelayClient {
     route: Arc<Route>,
@@ -226,10 +270,6 @@ pub struct RelayClient {
 }
 
 impl RelayClient {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the dial request's fields, kept as the consumers pass them"
-    )]
     pub async fn connect(
         relay_base_url: &str,
         account_id: &str,
@@ -237,8 +277,7 @@ impl RelayClient {
         ticket: &str,
         cnf_secret: &[u8; 32],
         forge_ed25519_b64u: &str,
-        core: CoreSessionClient,
-        session: SessionToken,
+        issuer: TicketIssuer,
     ) -> Result<Self, ConnectRelayError> {
         let forge_key = URL_SAFE_NO_PAD
             .decode(forge_ed25519_b64u)
@@ -251,8 +290,7 @@ impl RelayClient {
             account: account_id.to_owned(),
             machine: machine_id.to_owned(),
             forge_pub,
-            core,
-            session,
+            issuer,
         });
         let cancel = CancellationToken::new();
         let conn = route
@@ -264,6 +302,37 @@ impl RelayClient {
             unary: Arc::new(tokio::sync::Mutex::new(Some(conn))),
             cancel,
             exchange_deadline: EXCHANGE_DEADLINE,
+        })
+    }
+
+    pub async fn dial(
+        relay_base_url: &str,
+        account_id: &str,
+        machine_id: &str,
+        forge_ed25519_b64u: &str,
+        issuer: TicketIssuer,
+    ) -> Result<Self, DialRelayError> {
+        let keypair = MachineKeypair::generate().map_err(DialRelayError::Key)?;
+        let ticket = issuer
+            .ticket(machine_id, &keypair.public_b64u())
+            .await
+            .map_err(|source| DialRelayError::Ticket {
+                machine: machine_id.to_owned(),
+                source,
+            })?;
+        Self::connect(
+            relay_base_url,
+            account_id,
+            machine_id,
+            &ticket.ticket,
+            keypair.secret(),
+            forge_ed25519_b64u,
+            issuer,
+        )
+        .await
+        .map_err(|source| DialRelayError::Connect {
+            machine: machine_id.to_owned(),
+            source: Box::new(source),
         })
     }
 
@@ -488,8 +557,7 @@ struct Route {
     account: String,
     machine: String,
     forge_pub: [u8; 32],
-    core: CoreSessionClient,
-    session: SessionToken,
+    issuer: TicketIssuer,
 }
 
 impl Route {
@@ -502,8 +570,8 @@ impl Route {
         let keypair =
             MachineKeypair::generate().map_err(|source| opening(OpenFailure::Key(source)))?;
         let ticket = self
-            .core
-            .issue_relay_ticket(&self.session, &self.machine, &keypair.public_b64u())
+            .issuer
+            .ticket(&self.machine, &keypair.public_b64u())
             .await
             .map_err(|source| opening(OpenFailure::Ticket(source)))?;
         self.open_with(prefix, &ticket.ticket, keypair.secret(), parent)

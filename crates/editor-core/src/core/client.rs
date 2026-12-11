@@ -1189,8 +1189,10 @@ impl ForgeClient {
             &request.ticket,
             &request.cnf_secret,
             &request.forge_ed25519_b64u,
-            ctx.core.clone(),
-            ctx.session.clone(),
+            artisan_account::relay_client::TicketIssuer::Person {
+                core: ctx.core.clone(),
+                session: ctx.session.clone(),
+            },
         )
         .await
         .map_err(RelayClientError::Connect)?;

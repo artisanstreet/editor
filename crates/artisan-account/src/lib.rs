@@ -20,10 +20,13 @@ pub use frames::{
 };
 pub use machine_file::{KeyProblem, MachineAccount, MachineFileError};
 pub use machine_proof::{
-    MachineProof, MachineProofError, body_hash_hex, canonical_request, sign_proof,
-    verify_machine_proof,
+    MachineProof, MachineProofError, ProofHeadersError, body_hash_hex, canonical_request,
+    machine_proof_headers, sign_proof, verify_machine_proof,
 };
-pub use network::{AccountProfile, CoreSessionClient, SessionToken};
+pub use network::{
+    AccountProfile, CoreMachineClient, CoreSessionClient, MachineCredential, ReachableMachine,
+    SessionToken,
+};
 pub use noise::{ChannelCtx, InitiatorConfirm, NoiseChannel, NoiseError, NoiseFailure, Phase};
 pub use pop::sign_relay_admission;
 
