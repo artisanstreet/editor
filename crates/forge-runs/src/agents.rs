@@ -525,16 +525,6 @@ pub enum WatchThreadError {
     View(#[from] AgentViewError),
 }
 
-impl WatchThreadError {
-    #[must_use]
-    pub const fn class(&self) -> ErrorClass {
-        match self {
-            Self::NoThread { .. } => ErrorClass::NotFound,
-            Self::ReadThread(_) | Self::View(_) => ErrorClass::Internal,
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum SettleAgentError {
     #[error(transparent)]

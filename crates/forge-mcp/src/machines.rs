@@ -87,7 +87,7 @@ impl Machines {
         }
     }
 
-    pub async fn reach(&self, id: &str) -> Result<Option<ReachableMachine>, MachinesError> {
+    pub(crate) async fn reach(&self, id: &str) -> Result<Option<ReachableMachine>, MachinesError> {
         Ok(self
             .list()
             .await?
@@ -96,7 +96,7 @@ impl Machines {
             .map(|(machine, _)| machine))
     }
 
-    pub async fn watch_agent(
+    pub(crate) async fn watch_agent(
         &self,
         machine: &ReachableMachine,
         thread: &artisan_api::ThreadId,
@@ -118,7 +118,7 @@ impl Machines {
         .await
     }
 
-    pub fn follow(&self, hub: &Hub, agent: WatchedAgent) {
+    pub(crate) fn follow(&self, hub: &Hub, agent: WatchedAgent) {
         let Self::Enrolled(enrolled) = self else {
             unreachable!(
                 "agent {} runs on machine {} though this Forge has no account",
