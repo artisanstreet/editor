@@ -42,7 +42,7 @@ pub struct Carve {
     pub frame: Oklch,
     pub bg: Oklch,
     bg_raised: Oklch,
-    pub(crate) line: Oklch,
+    line: Oklch,
     line_soft: Oklch,
     pub card: Oklch,
     pub well: Oklch,
