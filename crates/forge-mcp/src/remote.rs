@@ -1,0 +1,345 @@
+use crate::machines::{Machines, Target};
+use crate::tools::{CallToolError, args};
+use artisan_account::ReachableMachine;
+use artisan_api::{
+    CreateThread, Item, ItemId, PeerMessage, PeerRead, Project, ProjectId, Sender, SenderMachine,
+    Thread, ThreadId,
+};
+use forge_runs::{Hub, error::Refused};
+use serde::Deserialize;
+use serde_json::Value;
+
+type Result<T> = std::result::Result<T, CallToolError>;
+
+const THREAD_LINK: &str = "artisan://thread/";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadRef {
+    Local(ThreadId),
+    OnMachine { machine: String, thread: ThreadId },
+}
+
+pub(crate) fn thread_ref(value: &str) -> ThreadRef {
+    let trimmed = value.trim();
+    match trimmed
+        .strip_prefix(THREAD_LINK)
+        .map(|rest| rest.trim_end_matches('/').split('/').collect::<Vec<_>>())
+        .as_deref()
+    {
+        Some([machine, thread]) if !machine.is_empty() && !thread.is_empty() => {
+            ThreadRef::OnMachine {
+                machine: (*machine).to_owned(),
+                thread: ThreadId::from(*thread),
+            }
+        }
+        Some([.., thread]) => ThreadRef::Local(ThreadId::from(*thread)),
+        Some([]) | None => ThreadRef::Local(ThreadId::from(trimmed)),
+    }
+}
+
+pub(crate) fn thread_link(machine: &str, thread: &ThreadId) -> String {
+    format!("{THREAD_LINK}{machine}/{thread}")
+}
+
+pub(crate) async fn call(
+    hub: &Hub,
+    machines: &Machines,
+    caller: &ThreadId,
+    name: &str,
+    arguments: &mut Value,
+) -> Result<Option<String>> {
+    match name {
+        "list_hosts" => list_hosts(machines).await,
+        "create_thread" => {
+            let host = take_string(arguments, "host").ok_or_else(|| {
+                Refused("Name the machine with `host`; list_hosts shows them.".to_owned())
+            })?;
+            match resolve(machines, &host).await? {
+                Target::Here => Ok(None),
+                Target::There(machine) => {
+                    create_there(hub, machines, caller, &machine, arguments.take())
+                        .await
+                        .map(Some)
+                }
+            }
+        }
+        "message_thread" | "read_thread" => {
+            let Some(ThreadRef::OnMachine { machine, thread }) = arguments
+                .get("thread")
+                .and_then(Value::as_str)
+                .map(thread_ref)
+            else {
+                return Ok(None);
+            };
+            match resolve(machines, &machine).await? {
+                Target::Here => {
+                    arguments["thread"] = Value::String(thread.to_string());
+                    Ok(None)
+                }
+                Target::There(machine) => {
+                    if name == "message_thread" {
+                        message_there(hub, machines, caller, &machine, &thread, arguments.take())
+                            .await
+                            .map(Some)
+                    } else {
+                        read_there(machines, &machine, &thread, arguments.take())
+                            .await
+                            .map(Some)
+                    }
+                }
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn take_string(arguments: &mut Value, field: &str) -> Option<String> {
+    arguments
+        .as_object_mut()
+        .and_then(|object| object.remove(field))
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .filter(|value| !value.trim().is_empty())
+}
+
+async fn resolve(machines: &Machines, host: &str) -> Result<Target> {
+    match machines {
+        Machines::Unenrolled => Ok(Target::Here),
+        Machines::Enrolled(_) => machines.resolve(host).await?.ok_or_else(|| {
+            Refused(format!(
+                "No machine on this account is called {host}; list_hosts shows them."
+            ))
+            .into()
+        }),
+    }
+}
+
+async fn list_hosts(machines: &Machines) -> Result<Option<String>> {
+    if matches!(machines, Machines::Unenrolled) {
+        return Ok(None);
+    }
+    let lines: Vec<String> = machines
+        .list()
+        .await?
+        .into_iter()
+        .map(|(machine, here)| {
+            format!(
+                "- **{}**{} `{}`",
+                machine.label,
+                if here {
+                    " · this thread's machine"
+                } else {
+                    ""
+                },
+                machine.id,
+            )
+        })
+        .collect();
+    Ok(Some(if lines.is_empty() {
+        "No machines.".to_owned()
+    } else {
+        lines.join("\n")
+    }))
+}
+
+async fn here(machines: &Machines) -> Result<SenderMachine> {
+    machines
+        .list()
+        .await?
+        .into_iter()
+        .find_map(|(machine, here)| {
+            here.then_some(SenderMachine {
+                id: machine.id,
+                label: machine.label,
+            })
+        })
+        .ok_or_else(|| {
+            Refused("This machine is no longer active on its Artisan account.".to_owned()).into()
+        })
+}
+
+async fn sender(hub: &Hub, machines: &Machines, caller: &ThreadId) -> Result<Sender> {
+    let thread = caller_thread(hub, caller).await?;
+    Ok(Sender {
+        thread: thread.id,
+        engine: thread.config.engine,
+        title: thread.title,
+        machine: Some(here(machines).await?),
+    })
+}
+
+async fn caller_thread(hub: &Hub, caller: &ThreadId) -> Result<Thread> {
+    hub.store()
+        .thread(caller)
+        .await
+        .map_err(|source| CallToolError::Forge {
+            step: "load this thread",
+            source: Box::new(source.into()),
+        })?
+        .ok_or_else(|| CallToolError::Vanished {
+            thread: caller.clone(),
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateThere {
+    title: String,
+    #[serde(default)]
+    prompt: String,
+    project: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Projects {
+    projects: Vec<Project>,
+}
+
+async fn create_there(
+    hub: &Hub,
+    machines: &Machines,
+    caller: &ThreadId,
+    machine: &ReachableMachine,
+    arguments: Value,
+) -> Result<String> {
+    let create: CreateThere = serde_json::from_value(arguments).map_err(|error| {
+        Refused(format!(
+            "On {} the thread starts with this thread's engine, model and settings; give only title, prompt and project ({error}).",
+            machine.label
+        ))
+    })?;
+    let from = caller_thread(hub, caller).await?;
+    let wanted = match &create.project {
+        Some(project) => project.clone(),
+        None => hub
+            .store()
+            .project(&from.project_id)
+            .await
+            .map_err(|source| CallToolError::Forge {
+                step: "load this thread's project",
+                source: Box::new(source.into()),
+            })?
+            .map_or_else(|| from.project_id.to_string(), |project| project.name),
+    };
+    let projects: Projects = machines
+        .call(machine, "GET", "/state?compact=true", None)
+        .await?;
+    let project = pick_project(&projects.projects, &wanted).ok_or_else(|| {
+        let names: Vec<&str> = projects
+            .projects
+            .iter()
+            .filter(|project| !project.removed)
+            .map(|project| project.name.as_str())
+            .collect();
+        Refused(format!(
+            "{} has no project {wanted}; it has {}. Name one with `project`.",
+            machine.label,
+            names.join(", ")
+        ))
+    })?;
+    let thread: Thread = machines
+        .call(
+            machine,
+            "POST",
+            "/threads",
+            Some(
+                serde_json::to_value(CreateThread {
+                    id: ThreadId::new(),
+                    project_id: project,
+                    config: from.config.clone(),
+                    title: Some(create.title.clone()),
+                    parent_thread_id: None,
+                    spawned_by: None,
+                })
+                .expect("invariant: a new thread request always encodes as JSON"),
+            ),
+        )
+        .await?;
+    if !create.prompt.trim().is_empty() {
+        let _delivered: Item = machines
+            .call(
+                machine,
+                "POST",
+                &format!("/threads/{}/peer-messages", thread.id),
+                Some(
+                    serde_json::to_value(PeerMessage {
+                        id: ItemId::new(),
+                        text: create.prompt,
+                        sender: sender(hub, machines, caller).await?,
+                    })
+                    .expect("invariant: a peer message always encodes as JSON"),
+                ),
+            )
+            .await?;
+    }
+    Ok(format!(
+        "Started **{}** on {}: {}",
+        create.title,
+        machine.label,
+        thread_link(&machine.id, &thread.id)
+    ))
+}
+
+pub(crate) fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {
+    let wanted = wanted.trim();
+    projects
+        .iter()
+        .filter(|project| !project.removed)
+        .find(|project| project.id.as_str() == wanted || project.name.eq_ignore_ascii_case(wanted))
+        .map(|project| project.id.clone())
+}
+
+#[derive(Deserialize)]
+struct MessageThere {
+    text: String,
+}
+
+async fn message_there(
+    hub: &Hub,
+    machines: &Machines,
+    caller: &ThreadId,
+    machine: &ReachableMachine,
+    thread: &ThreadId,
+    arguments: Value,
+) -> Result<String> {
+    let message: MessageThere = args(arguments)?;
+    let _delivered: Item = machines
+        .call(
+            machine,
+            "POST",
+            &format!("/threads/{thread}/peer-messages"),
+            Some(
+                serde_json::to_value(PeerMessage {
+                    id: ItemId::new(),
+                    text: message.text,
+                    sender: sender(hub, machines, caller).await?,
+                })
+                .expect("invariant: a peer message always encodes as JSON"),
+            ),
+        )
+        .await?;
+    Ok(format!(
+        "Sent to {} on {}",
+        thread_link(&machine.id, thread),
+        machine.label
+    ))
+}
+
+async fn read_there(
+    machines: &Machines,
+    machine: &ReachableMachine,
+    thread: &ThreadId,
+    mut arguments: Value,
+) -> Result<String> {
+    if let Some(object) = arguments.as_object_mut() {
+        object.remove("thread");
+    }
+    let read: PeerRead = machines
+        .call(
+            machine,
+            "POST",
+            &format!("/threads/{thread}/read"),
+            Some(arguments),
+        )
+        .await?;
+    Ok(read.text)
+}

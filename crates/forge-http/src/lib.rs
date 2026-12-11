@@ -528,7 +528,14 @@ async fn start_services(
         browsers: browsers.clone(),
     };
     let app = routes::router(routes_app.clone());
-    gateway::start(hub, &browsers, shutdown.clone(), tasks).await?;
+    gateway::start(
+        hub,
+        account_service::machines(data_dir),
+        &browsers,
+        shutdown.clone(),
+        tasks,
+    )
+    .await?;
     tasks.spawn({
         let generation = hub.generation().cloned();
         let drain = drain.clone();

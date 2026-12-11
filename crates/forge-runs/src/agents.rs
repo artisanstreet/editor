@@ -226,6 +226,7 @@ fn sender(thread: &Thread) -> artisan_api::Sender {
         thread: thread.id.clone(),
         engine: thread.config.engine,
         title: thread.title.clone(),
+        machine: None,
     }
 }
 
@@ -320,6 +321,35 @@ impl SendAsAgentError {
             Self::NoThread { .. } => ErrorClass::Conflict,
             Self::CallerNotFound { .. } => ErrorClass::NotFound,
             Self::Send(send) => send.class(),
+            Self::ReadThread(_) => ErrorClass::Internal,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SendFromPeerError {
+    #[error("a message for thread {thread} from thread {sender} names no sending machine")]
+    NoMachine { thread: ThreadId, sender: ThreadId },
+    #[error("machine {machine} messaged thread {thread}, which does not exist")]
+    NoThread { thread: ThreadId, machine: String },
+    #[error(transparent)]
+    ReadThread(#[from] forge_store::ReadThreadError),
+    #[error("deliver machine {machine}'s message to thread {thread}")]
+    Send {
+        thread: ThreadId,
+        machine: String,
+        #[source]
+        source: Box<SendError>,
+    },
+}
+
+impl SendFromPeerError {
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::NoMachine { .. } => ErrorClass::BadRequest,
+            Self::NoThread { .. } => ErrorClass::NotFound,
+            Self::Send { source, .. } => source.class(),
             Self::ReadThread(_) => ErrorClass::Internal,
         }
     }
@@ -704,6 +734,49 @@ impl Hub {
         )
         .await
         .map_err(|error| SendAsAgentError::Send(Box::new(error)))
+    }
+
+    pub async fn send_from_peer(
+        &self,
+        thread: &ThreadId,
+        message: artisan_api::PeerMessage,
+    ) -> Result<Item, SendFromPeerError> {
+        let Some(machine) = message.sender.machine.clone() else {
+            return Err(SendFromPeerError::NoMachine {
+                thread: thread.clone(),
+                sender: message.sender.thread,
+            });
+        };
+        self.store()
+            .thread(thread)
+            .await?
+            .ok_or_else(|| SendFromPeerError::NoThread {
+                thread: thread.clone(),
+                machine: machine.id.clone(),
+            })?;
+        self.accept_message(
+            thread,
+            SendMessage {
+                id: message.id,
+                text: message.text,
+                images: Vec::new(),
+                config: None,
+                draft: None,
+                steer: artisan_api::Steer::Queue,
+            },
+            forge_store::Acceptance {
+                title: None,
+                remember_config: false,
+                from_agent: None,
+                sender: Some(message.sender),
+            },
+        )
+        .await
+        .map_err(|error| SendFromPeerError::Send {
+            thread: thread.clone(),
+            machine: machine.id,
+            source: Box::new(error),
+        })
     }
 
     async fn agent_depth(&self, thread: &Thread) -> Result<usize, forge_store::ReadThreadError> {

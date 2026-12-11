@@ -24,6 +24,7 @@ pub enum StartGatewayError {
 
 pub(crate) async fn start(
     hub: &Hub,
+    machines: forge_mcp::machines::Machines,
     browsers: &Broker,
     shutdown: CancellationToken,
     tasks: &TaskTracker,
@@ -36,7 +37,7 @@ pub(crate) async fn start(
     hub.set_gateway(format!("http://{address}/mcp/"), computer.is_some());
     let artisan = Served {
         hub: hub.clone(),
-        set: ArtisanMcp::new(hub.clone()),
+        set: ArtisanMcp::new(hub.clone(), machines),
     };
     let mut app = Router::new()
         .route(

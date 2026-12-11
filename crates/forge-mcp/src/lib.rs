@@ -2,7 +2,9 @@ mod awareness;
 mod coordination;
 mod forge;
 mod format;
+pub mod machines;
 mod names;
+mod remote;
 pub mod server;
 mod tools;
 mod transcript;
@@ -12,7 +14,7 @@ pub use awareness::AwarenessError;
 pub use coordination::{CoordinationError, ListRecordsError};
 pub use forge::ForgeError;
 pub use server::{Content, Failure, StructuredError, Tool, ToolError, ToolResult, ToolSet};
-pub use tools::CallToolError;
+pub use tools::{CallToolError, read_for_peer};
 pub use transcript::{RenderError, ResolveError};
 
 use artisan_api::ThreadId;
@@ -77,12 +79,13 @@ impl ToolError for ArtisanError {
 #[derive(Clone, Debug)]
 pub struct ArtisanMcp {
     hub: Hub,
+    machines: machines::Machines,
 }
 
 impl ArtisanMcp {
     #[must_use]
-    pub const fn new(hub: Hub) -> Self {
-        Self { hub }
+    pub const fn new(hub: Hub, machines: machines::Machines) -> Self {
+        Self { hub, machines }
     }
 
     async fn invoke(
@@ -147,6 +150,14 @@ impl ArtisanMcp {
                 .remove("agent");
             arguments["thread"] = serde_json::json!(thread);
             let text = tools::call(&self.hub, caller, "read_thread", arguments).await?;
+            return Ok(ToolResult {
+                content: vec![Content::Text(text)],
+                structured_content: None,
+            });
+        }
+        if let Some(text) =
+            remote::call(&self.hub, &self.machines, caller, canonical, &mut arguments).await?
+        {
             return Ok(ToolResult {
                 content: vec![Content::Text(text)],
                 structured_content: None,

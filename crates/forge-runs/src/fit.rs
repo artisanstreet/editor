@@ -26,13 +26,8 @@ pub(crate) fn item(kind: &mut ItemKind) {
             sender,
         } => {
             images.truncate(MAX_FIELD_ENTRIES);
-            if let Some(Sender {
-                thread: _,
-                engine: _,
-                title,
-            }) = sender
-            {
-                optional(title);
+            if let Some(sender) = sender {
+                fit_sender(sender);
             }
         }
         ItemKind::AssistantMessage { text: _, phase: _ }
@@ -235,6 +230,19 @@ fn addresses(values: &mut Vec<String>) {
     values.truncate(MAX_FIELD_ENTRIES);
     for value in values {
         shorten(value, ADDRESS_BYTES);
+    }
+}
+
+fn fit_sender(sender: &mut Sender) {
+    let Sender {
+        thread: _,
+        engine: _,
+        title,
+        machine,
+    } = sender;
+    optional(title);
+    if let Some(machine) = machine {
+        shorten(&mut machine.label, MAX_FIELD_BYTES);
     }
 }
 

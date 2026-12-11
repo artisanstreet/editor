@@ -25,7 +25,8 @@ mod turns;
 
 pub use agents::{
     AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError, CancelAgentError,
-    MessageAgentError, SendAsAgentError, SpawnAgent, SpawnAgentError, StartThreadError,
+    MessageAgentError, SendAsAgentError, SendFromPeerError, SpawnAgent, SpawnAgentError,
+    StartThreadError,
 };
 pub use approvals::ApprovalError;
 pub use coordination::DeliverMessageError;
@@ -547,8 +548,8 @@ impl Hub {
                 &member,
                 &runtime::Command::Accept {
                     thread: thread_id.clone(),
-                    message,
-                    acceptance,
+                    message: Box::new(message),
+                    acceptance: Box::new(acceptance),
                 },
             )
             .await

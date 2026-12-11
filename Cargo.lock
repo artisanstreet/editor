@@ -3012,6 +3012,7 @@ dependencies = [
 name = "forge-mcp"
 version = "0.0.0"
 dependencies = [
+ "artisan-account",
  "artisan-api",
  "diagnostics",
  "divan",
