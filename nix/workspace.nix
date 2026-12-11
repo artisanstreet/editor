@@ -64,6 +64,7 @@ let
       libX11
       libxcb
     ]
+    ++ lib.optionals (!isLinux) [ apple-sdk_26 ]
     ++ [
       openssl
       sqlite
