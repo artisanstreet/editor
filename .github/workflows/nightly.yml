@@ -62,6 +62,26 @@ jobs:
         with:
           name: simulation-log
           path: simulation.log
+  benchmarks:
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: ln -sfn "$CARGO_TARGET_DIR" target
+      - uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: runner.environment != 'self-hosted'
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Benchmarks against the checked-in baseline
+        run: |
+          echo '## Benchmarks' >> "$GITHUB_STEP_SUMMARY"
+          nix develop .#cargo-linux --command python3 src/benches.py
   engine-contracts:
     runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 90
