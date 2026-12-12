@@ -147,17 +147,13 @@ fn picker_host(
     (directory, core, host)
 }
 
-#[test]
-fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
-    use artisan_api::{DiscoveryState, EngineStatus, InstallState, SignInState};
-    use editor_aqua::composer::controller::ComposerTarget;
-    use editor_aqua::composer::picker::Menu;
-    use editor_aqua::composer::view::ComposerOwner;
-    use editor_aqua::ui::theme::ArtisanTheme;
-
-    let (_directory, mut core, host) = picker_host("picker-gates");
-    let status = |engine, install, sign_in| EngineStatus {
-        discovery: DiscoveryState::Unknown,
+fn picker_status(
+    engine: EngineId,
+    install: artisan_api::InstallState,
+    sign_in: artisan_api::SignInState,
+) -> artisan_api::EngineStatus {
+    artisan_api::EngineStatus {
+        discovery: artisan_api::DiscoveryState::Unknown,
         engine,
         install,
         sign_in,
@@ -171,7 +167,18 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
         partial_commands: false,
         accounts: Vec::new(),
         primary_pooling: artisan_api::Pooling::Included,
-    };
+    }
+}
+
+#[test]
+fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
+    use artisan_api::{InstallState, SignInState};
+    use editor_aqua::composer::controller::ComposerTarget;
+    use editor_aqua::composer::picker::Menu;
+    use editor_aqua::composer::view::ComposerOwner;
+    use editor_aqua::ui::theme::ArtisanTheme;
+
+    let (_directory, mut core, host) = picker_host("picker-gates");
     let installed = || InstallState::Installed {
         version: "1.0.0".into(),
         update: None,
@@ -186,18 +193,18 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
     );
     let engines = &mut data.engines;
     for engine in [
-        status(
+        picker_status(
             EngineId::Antigravity,
             InstallState::Absent,
             SignInState::Unknown,
         ),
-        status(
+        picker_status(
             EngineId::Claude,
             InstallState::Absent,
             SignInState::SignedOut,
         ),
-        status(EngineId::Codex, installed(), SignInState::SignedOut),
-        status(
+        picker_status(EngineId::Codex, installed(), SignInState::SignedOut),
+        picker_status(
             EngineId::OpenCode,
             InstallState::Verifying {
                 version: "2.0.0".into(),
