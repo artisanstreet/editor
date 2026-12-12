@@ -245,10 +245,7 @@ impl Model {
     }
 
     fn add_permissions(spec: &mut ModelSpecification, harness: EngineId) {
-        for (value, label) in [
-            (Permissions::Auto, "Auto"),
-            (Permissions::Full, "Full"),
-        ] {
+        for (value, label) in [(Permissions::Auto, "Auto"), (Permissions::Full, "Full")] {
             let description = match (harness, value) {
                 (EngineId::Codex, Permissions::Auto) => {
                     "Sandboxed to the project; Codex's reviewer decides what else may run."
