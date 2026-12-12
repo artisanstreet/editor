@@ -1,7 +1,4 @@
-use crate::ui::{
-    chrome::card::{POLAR_BLUE, POLAR_HAZE, POLAR_NAVY, POLAR_SKY, hex},
-    theme::{Oklch, ThemeMode},
-};
+use crate::ui::theme::ThemeMode;
 use aqua::images::{DecodedImage, MediaError};
 use aqua_media::decode::{decode_bytes, still::dimensions};
 use artisan_api::Edge;
@@ -13,30 +10,22 @@ const CENTER_Y: f32 = 1.25;
 const RADIUS_X: f32 = 1.3;
 const RADIUS_Y: f32 = 1.4;
 
-fn stops(mode: ThemeMode) -> [(f32, Oklch); 4] {
+fn stops(mode: ThemeMode) -> [(f32, u8); 4] {
     match mode {
-        ThemeMode::Light => [
-            (0.0, POLAR_HAZE),
-            (0.25, POLAR_SKY),
-            (0.58, POLAR_BLUE),
-            (0.92, POLAR_NAVY),
-        ],
-        ThemeMode::Dark => [
-            (0.0, POLAR_HAZE),
-            (0.16, POLAR_HAZE),
-            (0.57, POLAR_SKY),
-            (0.92, POLAR_BLUE.animate_to(POLAR_SKY, 0.47)),
-        ],
+        ThemeMode::Light => [(0.0, 174), (0.25, 121), (0.58, 78), (0.92, 39)],
+        ThemeMode::Dark => [(0.0, 250), (0.16, 236), (0.57, 194), (0.92, 154)],
     }
 }
 
 pub(super) fn repository(asset: AssetId, mode: ThemeMode) -> Arc<str> {
     let source = editor_assets::get(asset).source;
     let colors = stops(mode)
-        .map(|(offset, color)| format!(r#"<stop offset="{offset}" stop-color="{}"/>"#, hex(color)))
+        .map(|(offset, gray)| {
+            format!(r##"<stop offset="{offset}" stop-color="#{gray:02x}{gray:02x}{gray:02x}"/>"##)
+        })
         .concat();
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><mask id="mark" mask-type="alpha">{source}</mask><radialGradient id="polar" cx="0" cy="0" r="1" gradientTransform="translate(0.5 {CENTER_Y}) scale({RADIUS_X} {RADIUS_Y})">{colors}</radialGradient></defs><rect width="64" height="64" fill="url(#polar)" mask="url(#mark)"/></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><mask id="mark" mask-type="alpha">{source}</mask><radialGradient id="shade" cx="0" cy="0" r="1" gradientTransform="translate(0.5 {CENTER_Y}) scale({RADIUS_X} {RADIUS_Y})">{colors}</radialGradient></defs><rect width="64" height="64" fill="url(#shade)" mask="url(#mark)"/></svg>"#
     )
     .into()
 }
@@ -95,9 +84,11 @@ pub(super) fn paint(bytes: &[u8], mode: ThemeMode) -> Result<DecodedImage, Media
         return Err(MediaError::Empty);
     }
     let average = total / weight;
-    let palette = stops(mode).map(|(position, color)| {
-        let rgb = color.to_srgb();
-        (position, OpaqueColor::<Srgb>::new([rgb.r, rgb.g, rgb.b]))
+    let palette = stops(mode).map(|(position, gray)| {
+        (
+            position,
+            OpaqueColor::<Srgb>::new([f32::from(gray) / 255.0; 3]),
+        )
     });
     let coordinate = |value: u32| {
         f32::from(u16::try_from(value).expect("invariant: a thumbnail fits in 16 bits"))
