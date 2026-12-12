@@ -1619,6 +1619,21 @@ impl Workspace {
         );
     }
 
+    pub(crate) fn model_picker_emit(&self) -> Option<Rc<dyn Fn()>> {
+        let owner = self.composer.as_ref()?;
+        let controller = Rc::downgrade(&owner.controller);
+        let actions = Rc::clone(&self.composer_actions);
+        Some(Rc::new(move || {
+            if let Some(controller) = controller.upgrade()
+                && controller.borrow().picker.menu != Some(crate::composer::picker::Menu::Model)
+            {
+                actions
+                    .borrow_mut()
+                    .push_back(crate::composer::view::ComposerAction::ToggleModel);
+            }
+        }))
+    }
+
     fn question_option_emit(&self) -> Rc<dyn Fn(crate::conversation::questions::OptionAction)> {
         let actions = Rc::clone(&self.question_option_actions);
         Rc::new(move |action| actions.borrow_mut().push_back(action))

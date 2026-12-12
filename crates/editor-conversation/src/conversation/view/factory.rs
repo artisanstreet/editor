@@ -18,6 +18,7 @@ use web_time::Instant;
 mod blobs;
 mod bubbles;
 mod builder;
+mod failure;
 mod fingerprint;
 mod lifecycle;
 mod prose;
@@ -266,6 +267,7 @@ pub struct RowFactory {
     on_color: Rc<dyn Fn(ShowCopyMenu)>,
     on_code: Rc<dyn Fn(ScopedCodeAction)>,
     dispatch: super::Dispatch,
+    choose_model: Option<Rc<dyn Fn()>>,
     copy: Option<Rc<dyn Fn(super::source_actions::CopySource)>>,
     work: WorkResources,
     engine: Rc<RefCell<Option<editor_ui::markdown::MarkdownEngine>>>,

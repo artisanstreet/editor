@@ -278,6 +278,11 @@ impl RootViews {
             .with_active(row_token)
             .with_settled(settled, self.transcript.row_style_epoch)
             .with_row_cache(Rc::clone(&self.transcript.row_cache))
+            .with_model_picker(if scope.agent.is_none() {
+                workspace.model_picker_emit()
+            } else {
+                None
+            })
             .with_copy({
                 let copy_actions = Rc::clone(&self.transcript.conversation_actions);
                 let copy_scope = scope.clone();

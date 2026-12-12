@@ -60,6 +60,7 @@ impl RowFactory {
             on_color,
             on_code,
             dispatch,
+            choose_model: None,
             copy: None,
             work,
             engine: Rc::new(RefCell::new(None)),
@@ -112,6 +113,12 @@ impl RowFactory {
     pub fn with_row_cache(mut self, cache: Rc<RefCell<super::super::row_cache::RowCache>>) -> Self {
         cache.borrow_mut().rebind(Some(self.scope.clone()));
         self.row_cache = cache;
+        self
+    }
+
+    #[must_use]
+    pub fn with_model_picker(mut self, choose_model: Option<Rc<dyn Fn()>>) -> Self {
+        self.choose_model = choose_model;
         self
     }
 

@@ -123,6 +123,7 @@ fn row_frame_with_body_observer(
         | Row::Chain { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
+        | Row::Failure(..)
         | Row::Image(_)
         | Row::Unread
         | Row::Status(_)
