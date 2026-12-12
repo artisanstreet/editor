@@ -709,6 +709,26 @@ impl Draft {
         };
     }
 
+    fn merged(&self, incoming: &RemoteBody) -> Option<DraftBody> {
+        if self.uploading
+            || !self.adopting.is_empty()
+            || self.outgoing().is_some()
+            || !self.rivals.is_empty()
+        {
+            return None;
+        }
+        match (&self.remote, incoming) {
+            (
+                Remote::Loaded(Snapshot {
+                    body: RemoteBody::Readable(base),
+                    ..
+                }),
+                RemoteBody::Readable(remote),
+            ) if !remote.is_empty() => base.merge(&self.body, remote),
+            (Remote::Loaded(_) | Remote::Unloaded(_) | Remote::Ambiguous { .. }, _) => None,
+        }
+    }
+
     fn arrived(&mut self, scope: &str, snapshot: Snapshot, origin: Origin) -> Arrival {
         if let Some(outgoing) = self.in_flight()
             && snapshot.body.matches(&outgoing.sent)
@@ -733,6 +753,11 @@ impl Draft {
         } else if gives_way {
             self.edits.settle();
             self.show(snapshot.body.shown())
+        } else if let Some(merged) = self.merged(&snapshot.body) {
+            if snapshot.body.matches(&merged) {
+                self.edits.settle();
+            }
+            self.show(merged)
         } else {
             if !snapshot.body.is_empty() {
                 self.halt_on_conflict(scope);
