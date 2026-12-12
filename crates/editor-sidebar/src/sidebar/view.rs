@@ -376,7 +376,7 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             sidebar.menu = None;
             match action {
                 MenuAction::Settle { observed_seq } => {
-                    sidebar.edit(core, &target, ThreadEdit::Settle { observed_seq })
+                    sidebar.edit(core, &target, ThreadEdit::Settle { observed_seq });
                 }
                 MenuAction::Rename => {
                     sidebar.rename_generation = sidebar.rename_generation.wrapping_add(1);

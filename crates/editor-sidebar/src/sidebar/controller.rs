@@ -124,7 +124,7 @@ pub enum SidebarEffect {
     Reveal(super::list::HitRow),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadTarget {
     pub host: HostId,
     pub instance: HostInstance,
@@ -598,7 +598,7 @@ impl Sidebar {
                 below: viewport.distance_from_end,
             },
         );
-        self.load_visible_projects(core, visible_projects);
+        Self::load_visible_projects(core, visible_projects);
         self.page_at_viewport(core, false);
     }
 
@@ -745,7 +745,7 @@ impl Sidebar {
         self.lists.next_tick
     }
 
-    fn load_visible_projects(&self, core: &mut Core, projects: &[(HostId, ProjectId)]) {
+    fn load_visible_projects(core: &mut Core, projects: &[(HostId, ProjectId)]) {
         for (id, project) in projects {
             if let Some(host) = core.host_mut(id) {
                 host.load_repository(project, false);
