@@ -70,11 +70,12 @@ pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) ->
     let thickness = 2.0_f32.mul_add(progress::INSET, FILL);
     let edge = (reach - thickness) / 2.0;
     let end = Some(-progress::INSET);
+    let well = progress::track_style(&carve, theme.colors.black, thickness);
     let style = match axis {
-        Axis::Row => progress::track_style(&carve, theme.colors.pressed, thickness)
+        Axis::Row => well
             .absolute_at(end, Some(edge), end, None)
             .height(Length::Px(thickness)),
-        Axis::Column => progress::track_style(&carve, theme.colors.black, thickness)
+        Axis::Column => well
             .absolute_at(Some(edge), end, None, end)
             .width(Length::Px(thickness)),
     };
@@ -83,7 +84,6 @@ pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) ->
         .child(
             Container::new()
                 .style(style)
-                .children((axis == Axis::Row).then(|| carve.outline().layer(thickness / 2.0)))
                 .build()
                 .exclude_from_hit_testing(),
         )
@@ -127,14 +127,24 @@ fn paint_fill(theme: &ArtisanTheme, bounds: Rect, axis: Axis, share: f32) -> Vec
         h: 16.0,
     };
     let radius = 5.0;
-    let mut items = vec![
-        DisplayItem::BackgroundPaint {
-            bounds: fill,
-            corners: CornerRadii::uniform(FILL / 2.0),
-            background: gradient(angle, theme.colors.link_gradient),
-        },
-        Face::pill(radius).item(thumb),
-    ];
+    let bar = |bounds, background| DisplayItem::BackgroundPaint {
+        bounds,
+        corners: CornerRadii::uniform(FILL / 2.0),
+        background,
+    };
+    let mut items = Vec::with_capacity(4);
+    if axis == Axis::Row {
+        let unplayed = theme.colors.link_gradient[1].at(Opacity::ProgressTrack);
+        items.push(bar(
+            Rect {
+                w: bounds.w,
+                ..fill
+            },
+            BackgroundPaint::Solid(unplayed.to_reference_paint()),
+        ));
+    }
+    items.push(bar(fill, gradient(angle, theme.colors.link_gradient)));
+    items.push(Face::pill(radius).item(thumb));
     items.extend(
         Outline::of(theme)
             .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
