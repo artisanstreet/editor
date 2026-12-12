@@ -615,44 +615,31 @@ impl Ramp {
 
     fn colors(self, theme: &ArtisanTheme, position: f32) -> (BackgroundPaint, Oklch) {
         let t = position.abs();
-        let (lightness, chroma, hue, depth) = if theme.colors.mode.is_dark() {
-            match self {
-                Self::Sequential { lo, .. } if lo == 0.0 && t == 0.0 => {
-                    (0.435, 0.112, 261.0, 0.045)
-                }
-                Self::Sequential { .. } => {
-                    let level = t.sqrt();
-                    (
-                        level.mul_add(0.265, 0.64),
-                        0.155,
-                        level.mul_add(-175.0, 271.0),
-                        0.048,
-                    )
-                }
-                Self::Diverging { .. } => (
-                    t.mul_add(0.18, 0.69),
-                    t.sqrt() * 0.17,
-                    if position < 0.0 { 345.0 } else { 247.0 },
-                    0.046,
-                ),
+        let (lightness, chroma, hue, depth) = match self {
+            Self::Sequential { .. } => {
+                let level = t.sqrt();
+                (
+                    level.mul_add(-0.55, 0.93),
+                    level.mul_add(0.14, 0.035),
+                    258.0,
+                    0.018,
+                )
             }
-        } else {
-            let lightness = t.mul_add(-0.50, 0.92);
-            let (chroma, hue) = match self {
-                Self::Sequential { .. } => (t.mul_add(0.096, 0.074), t.mul_add(154.0, 261.0)),
-                Self::Diverging { .. } => (t * 0.145, if position < 0.0 { 345.0 } else { 247.0 }),
-            };
-            (
-                lightness,
-                chroma,
-                hue,
-                (lightness - 0.56).abs().mul_add(0.22, 0.049),
-            )
+            Self::Diverging { .. } => {
+                let hue = if position < 0.0 { 345.0 } else { 247.0 };
+                if theme.colors.mode.is_dark() {
+                    (t.mul_add(0.18, 0.69), t.sqrt() * 0.17, hue, 0.046)
+                } else {
+                    let lightness = t.mul_add(-0.50, 0.92);
+                    let depth = (lightness - 0.56).abs().mul_add(0.22, 0.049);
+                    (lightness, t * 0.145, hue, depth)
+                }
+            }
         };
-        let ink = if lightness > 0.56 {
-            Oklch::new(0.14, 0.018, 245.0)
+        let ink = if lightness > 0.575 {
+            Oklch::new(0.09, 0.014, 245.0)
         } else {
-            Oklch::new(0.99, 0.005, 245.0)
+            Oklch::new(1.0, 0.0, 245.0)
         };
         let top = Oklch::new(lightness - depth, chroma, hue + 5.0);
         let bottom = Oklch::new(lightness + depth, chroma * 0.78, hue - 8.0);
