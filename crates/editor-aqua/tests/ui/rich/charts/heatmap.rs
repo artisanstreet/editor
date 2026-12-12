@@ -82,3 +82,26 @@ fn reveal_retries_until_matching_collection_and_index_are_acknowledged() {
     map.presenter().heatmap_revealed(&block, &key, row);
     assert!(map.presenter().heatmap_reveals(ITEM).is_empty());
 }
+
+#[test]
+fn missing_cells_stay_distinct_from_zero_and_row_values_align_with_columns() {
+    let map = MountedBody::block(
+        "heatmap",
+        r#"{"x":["A","B","C"],"y":["One","Two"],"values":[[0,null,17],[3,4]]}"#,
+    );
+    for (name, number) in [("A", "0"), ("B", "–"), ("C", "17")] {
+        let column = map.text_rect(name);
+        let cell = map.text_rect(number);
+        assert!(column.y < cell.y);
+        assert!((column.x + column.w / 2.0 - cell.x - cell.w / 2.0).abs() < 2.0);
+    }
+    assert!(map.shows("4"));
+}
+
+#[test]
+fn a_constant_grid_shows_only_the_observed_value_in_the_legend() {
+    let map = MountedBody::block("heatmap", r#"{"unit":"ms","values":[[12,12],[12,12]]}"#);
+    assert!(map.shows("12 ms"));
+    assert!(!map.shows("10.8 ms"));
+    assert!(!map.shows("13.2 ms"));
+}

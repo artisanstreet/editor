@@ -916,7 +916,7 @@ fn projection_expands_only_current_versions_and_preserves_leaf_ordinals() {
 }
 
 #[test]
-fn markdown_edits_keep_equal_funnel_state_and_changed_models_reset_it() {
+fn markdown_edits_keep_equal_heatmap_state_and_changed_models_reset_it() {
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use editor_aqua::ui::markdown::MarkdownEngine;
     use editor_aqua::ui::markdown::presenter::HeatmapServices;
@@ -963,22 +963,32 @@ fn markdown_edits_keep_equal_funnel_state_and_changed_models_reset_it() {
             )
             .unwrap()
     };
-    let original = "Before\n\n```artisan-funnel\n{\"steps\":[{\"label\":\"A\",\"value\":10},{\"label\":\"B\",\"value\":5}]}\n```";
+    let original = "Before\n\n```artisan-heatmap\n{\"values\":[[10],[5]]}\n```";
     let updated = original.replace("Before", "Edited paragraph");
-    let changed = updated.replace("\"value\":5", "\"value\":3");
+    let changed = updated.replace("[5]", "[3]");
     let element = render(&mut owners, &mut app, original);
     mount(&mut app, element);
-    assert!(app.focus_key("item-rich-0-funnel-navigation"));
+    assert!(app.focus_key("item-rich-0-heatmap-navigation"));
     app.handle_input(&InputEvent::KeyDown(KeyEvent {
         key: Key::Named(NamedKey::End),
         modifiers: Modifiers::NONE,
         repeat: false,
     }));
-    let reveal = owners.presenters().next().unwrap().2.funnel_reveals("item");
+    let reveal = owners
+        .presenters()
+        .next()
+        .unwrap()
+        .2
+        .heatmap_reveals("item");
     assert_eq!(reveal.len(), 1);
     drop(render(&mut owners, &mut app, &updated));
     assert_eq!(
-        owners.presenters().next().unwrap().2.funnel_reveals("item"),
+        owners
+            .presenters()
+            .next()
+            .unwrap()
+            .2
+            .heatmap_reveals("item"),
         reveal
     );
     drop(render(&mut owners, &mut app, &changed));
@@ -988,7 +998,7 @@ fn markdown_edits_keep_equal_funnel_state_and_changed_models_reset_it() {
             .next()
             .unwrap()
             .2
-            .funnel_reveals("item")
+            .heatmap_reveals("item")
             .is_empty()
     );
 }

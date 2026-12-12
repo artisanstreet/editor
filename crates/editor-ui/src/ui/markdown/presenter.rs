@@ -13,13 +13,11 @@ use aqua_ui::element::Element;
 use super::visual::LeafError;
 use super::{CodeFence, MarkdownDocument, MarkdownError};
 use crate::ui::rich::charts::{
-    self, chart::ChartState, concentration::ConcentrationState, distribution::DistributionState,
-    funnel::FunnelState, heatmap::HeatmapState, hierarchy::HierarchyState, sankey::SankeyState,
+    self, chart::ChartState, heatmap::HeatmapState, hierarchy::HierarchyState, sankey::SankeyState,
     spans::SpansState,
 };
 use crate::ui::rich::data::stats::StatsState;
 use crate::ui::rich::narrative::callout::CalloutState;
-use crate::ui::rich::narrative::compare::CompareState;
 use crate::ui::rich::{self, RichFence};
 use crate::ui::theme::ArtisanTheme;
 mod chart_views;
@@ -176,9 +174,6 @@ struct StoredProjectedLeaf {
 
 type CopyButton = dyn Fn(&str, &str) -> Element;
 type HeatmapReadout = dyn Fn(f32, &str, &str) -> Element;
-type ConcentrationFrame = dyn Fn(Element, &str, &str) -> Element;
-type PlotLabel = dyn Fn(f32, f32, &str, Hsla) -> Element;
-type ConcentrationReadout = dyn Fn(f32, &str, &str, &str, Hsla) -> Element;
 type FileTreeFocus = (String, String, usize);
 type ImageEntry = (
     Arc<rich::media::image::ImageBlock>,
@@ -250,7 +245,6 @@ pub struct HeatmapServices {
     empty: Rc<dyn Fn(&str) -> Element>,
     readout: Rc<HeatmapReadout>,
     navigation_frame: Rc<dyn Fn(Element, Hsla) -> Element>,
-    concentration: ConcentrationServices,
 }
 
 impl std::fmt::Debug for HeatmapServices {
@@ -259,43 +253,10 @@ impl std::fmt::Debug for HeatmapServices {
     }
 }
 
-pub struct ConcentrationServices {
-    frame: Rc<ConcentrationFrame>,
-    plot_label: Rc<PlotLabel>,
-    readout: Rc<ConcentrationReadout>,
-}
-
-impl std::fmt::Debug for ConcentrationServices {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConcentrationServices")
-            .finish_non_exhaustive()
-    }
-}
-
-impl ConcentrationServices {
-    #[expect(
-        clippy::large_types_passed_by_value,
-        reason = "each concentration chart factory closure captures its own theme copy"
-    )]
-    fn new(theme: ArtisanTheme) -> Self {
-        Self {
-            frame: Rc::new(move |plot, y, x| {
-                charts::frame::concentration_frame(&theme, plot, y, x)
-            }),
-            plot_label: Rc::new(move |x, y, label, color| {
-                charts::frame::plot_label(&theme, x, y, label, color)
-            }),
-            readout: Rc::new(move |x, heading, label, value, color| {
-                charts::frame::readout_row(&theme, x, heading, label, value, Some(color))
-            }),
-        }
-    }
-}
-
 impl HeatmapServices {
     #[expect(
         clippy::large_types_passed_by_value,
-        reason = "each chart factory closure and the nested concentration services capture a theme copy"
+        reason = "each chart factory closure captures a theme copy"
     )]
     pub fn new(theme: ArtisanTheme) -> Self {
         Self {
@@ -304,7 +265,6 @@ impl HeatmapServices {
                 charts::frame::readout(&theme, x, heading, value)
             }),
             navigation_frame: Rc::new(charts::frame::navigation),
-            concentration: ConcentrationServices::new(theme),
         }
     }
 }
@@ -354,16 +314,12 @@ pub struct MarkdownPresenter {
     file_trees: RefCell<HashMap<String, Rc<RefCell<rich::code::file_tree::FileTreeState>>>>,
     file_tree_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     file_tree_focus: Rc<RefCell<HashMap<String, FileTreeFocus>>>,
-    comparisons: CompareState,
-    comparison_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     stats: StatsState,
     stats_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     callouts: CalloutState,
     callout_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     heatmaps: HeatmapState,
     heatmap_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    funnels: FunnelState,
-    funnel_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     spans: SpansState,
     spans_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     hierarchies: HierarchyState,
@@ -372,10 +328,6 @@ pub struct MarkdownPresenter {
     sankey_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     charts: ChartState,
     chart_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    concentrations: ConcentrationState,
-    distributions: DistributionState,
-    distribution_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    concentration_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     copies: Rc<RefCell<HashMap<String, HashMap<String, crate::ui::code_copy::CodeCopyController>>>>,
     diagrams: RefCell<HashMap<String, Rc<RefCell<super::diagram::view::DiagramState>>>>,
 }
@@ -469,16 +421,12 @@ impl Default for MarkdownPresenter {
             file_trees: RefCell::new(HashMap::new()),
             file_tree_ids: RefCell::new(BTreeMap::new()),
             file_tree_focus: Rc::new(RefCell::new(HashMap::new())),
-            comparisons: CompareState::default(),
-            comparison_ids: RefCell::new(BTreeMap::new()),
             stats: StatsState::default(),
             stats_ids: RefCell::new(BTreeMap::new()),
             callouts: CalloutState::default(),
             callout_ids: RefCell::new(BTreeMap::new()),
             heatmaps: HeatmapState::default(),
             heatmap_ids: RefCell::new(BTreeMap::new()),
-            funnels: FunnelState::default(),
-            funnel_ids: RefCell::new(BTreeMap::new()),
             spans: SpansState::default(),
             spans_ids: RefCell::new(BTreeMap::new()),
             hierarchies: HierarchyState::default(),
@@ -487,10 +435,6 @@ impl Default for MarkdownPresenter {
             sankey_ids: RefCell::new(BTreeMap::new()),
             charts: ChartState::default(),
             chart_ids: RefCell::new(BTreeMap::new()),
-            concentrations: ConcentrationState::default(),
-            distributions: DistributionState::default(),
-            distribution_ids: RefCell::new(BTreeMap::new()),
-            concentration_ids: RefCell::new(BTreeMap::new()),
             copies: Rc::new(RefCell::new(HashMap::new())),
             diagrams: RefCell::new(HashMap::new()),
         }
@@ -558,11 +502,6 @@ impl MarkdownPresenter {
                 self.remove_file_tree(&key);
             }
         }
-        if let Some(keys) = self.comparison_ids.borrow_mut().remove(id) {
-            for key in keys {
-                self.comparisons.remove(&key);
-            }
-        }
         if let Some(keys) = self.stats_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.stats.remove(&key);
@@ -576,11 +515,6 @@ impl MarkdownPresenter {
         if let Some(keys) = self.heatmap_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.heatmaps.remove(&key);
-            }
-        }
-        if let Some(keys) = self.funnel_ids.borrow_mut().remove(id) {
-            for key in keys {
-                self.funnels.remove(&key);
             }
         }
         if let Some(keys) = self.spans_ids.borrow_mut().remove(id) {
@@ -601,16 +535,6 @@ impl MarkdownPresenter {
         if let Some(keys) = self.chart_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.charts.remove(&key);
-            }
-        }
-        if let Some(keys) = self.distribution_ids.borrow_mut().remove(id) {
-            for key in keys {
-                self.distributions.remove(&key);
-            }
-        }
-        if let Some(keys) = self.concentration_ids.borrow_mut().remove(id) {
-            for key in keys {
-                self.concentrations.remove(&key);
             }
         }
     }

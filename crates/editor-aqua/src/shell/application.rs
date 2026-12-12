@@ -1339,7 +1339,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             ctx.request_frame(id, FrameReason::ANIMATION);
         }
         let theme = self.shell.preferences.theme();
-        let mut strip_moving = false;
+        let mut composer_refresh = false;
         if let Some(owner) = self
             .shell
             .entry
@@ -1347,7 +1347,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             .and_then(|workspace| workspace.composer.as_ref())
         {
             use crate::composer::view::ModelUpdate;
-            strip_moving = owner.strip_moving();
+            composer_refresh = owner.needs_card_refresh();
             match owner.advance_model_menu(self.ui.ui_mut(), self.shell.core.clock().now()) {
                 ModelUpdate::Unchanged => {}
                 ModelUpdate::Repaint => ctx.request_frame(id, FrameReason::ANIMATION),
@@ -1365,7 +1365,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let noted = self.views.take_invalidation();
         let mut refresh = causes.note(Cause::ViewsFrame, views_changed) | !noted.is_empty();
         causes.extend(noted);
-        refresh |= causes.note(Cause::ComposerStrip, strip_moving);
+        refresh |= causes.note(Cause::ComposerStrip, composer_refresh);
         refresh |= causes.note(Cause::UsageClock, usage_elapsed);
         if usage_elapsed {
             self.usage_deadline =

@@ -194,10 +194,14 @@ impl PrimarySwap {
         self.feedback = SendFeedback::Submitted;
     }
 
+    pub(crate) fn feedback_elapsed(&self, now: Instant) -> bool {
+        matches!(self.feedback, SendFeedback::PresentingUntil(until) if now >= until)
+    }
+
     pub(crate) fn observe(&mut self, face: Primary, now: Instant, reduced_motion: bool) -> Primary {
         self.feedback = match self.feedback {
             SendFeedback::Submitted => SendFeedback::PresentingUntil(now + SEND_FEEDBACK),
-            SendFeedback::PresentingUntil(until) if now >= until => SendFeedback::Idle,
+            SendFeedback::PresentingUntil(_) if self.feedback_elapsed(now) => SendFeedback::Idle,
             feedback @ (SendFeedback::Idle | SendFeedback::PresentingUntil(_)) => feedback,
         };
         let face = if self.feedback == SendFeedback::Idle {

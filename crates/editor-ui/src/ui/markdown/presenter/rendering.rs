@@ -300,14 +300,10 @@ impl MarkdownPresenter {
             Prepared::AnnotatedCode(block) => self.render_annotated_code(block, call)?,
             Prepared::FileTree(tree) => self.render_file_tree(tree, call)?,
             Prepared::CodeRef(reference) => Self::render_code_ref(reference, call)?,
-            Prepared::Compare(compare) => self.render_compare(compare, call)?,
             Prepared::Stats(stats) => self.render_stats(stats, call),
             Prepared::Callout(callout) => self.render_callout(callout, call),
             Prepared::Chart(charts::Prepared::Heatmap(spec)) => {
                 self.render_heatmap_chart(spec, call)?
-            }
-            Prepared::Chart(charts::Prepared::Funnel(spec)) => {
-                self.render_funnel_chart(spec, call)?
             }
             Prepared::Chart(charts::Prepared::Spans(layout)) => {
                 self.render_spans_chart(layout, call)?
@@ -320,12 +316,6 @@ impl MarkdownPresenter {
             }
             Prepared::Chart(charts::Prepared::Chart(style, model)) => {
                 self.render_line_chart(style, model, call)?
-            }
-            Prepared::Chart(charts::Prepared::Distribution(spec)) => {
-                self.render_distribution_chart(spec, call)?
-            }
-            Prepared::Chart(charts::Prepared::Concentration(spec)) => {
-                self.render_concentration_chart(spec, call)?
             }
         };
         Ok(element)

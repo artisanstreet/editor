@@ -1,38 +1,28 @@
 use crate::ui::kit::{Space, Spaced, Surface, TextRole, Tone, Tooltip};
 use crate::ui::rich::narrative::callout::{text, text_with_wrap};
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity, RadiusStep, RadiusTokens};
+use crate::ui::theme::{ArtisanTheme, Opacity, RadiusStep, RadiusTokens};
 use aqua_core::{Hsla, Insets};
-use aqua_text::FontWeight;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
 
-pub(crate) fn mark_text(
-    theme: &ArtisanTheme,
-    value: &str,
-    size: f32,
-    line: f32,
-    weight: FontWeight,
-    color: Oklch,
-    wrap: bool,
-) -> Element {
-    let style = aqua_text::TextStyle {
-        size_px: size,
-        line_height_px: line,
-        weight,
-        ..TextRole::Caption.style(theme)
-    };
-    let paint = color.to_reference_text_color();
-    ui::Text::new(value.to_owned())
-        .text_style(style.clone())
-        .hsl_color(paint)
-        .spans(vec![aqua_text::StyledSpan::new(value, style).hsl_color([
-            paint.hue_degrees,
-            paint.saturation,
-            paint.lightness,
-            paint.alpha,
-        ])])
-        .wrap(wrap)
-        .build()
+#[derive(Clone)]
+pub(crate) struct Tick {
+    pub at: f32,
+    pub label: String,
+}
+#[derive(Clone)]
+pub(crate) struct ReadoutRow {
+    pub color: Option<Hsla>,
+    pub label: String,
+    pub value: String,
+}
+pub(crate) struct PlotFrame {
+    pub x_ticks: Vec<Tick>,
+    pub y_ticks: Vec<Tick>,
+    pub y_title: Option<String>,
+    pub x_title: Option<String>,
+    pub y_axis_width: f32,
+    pub height: f32,
 }
 
 pub(crate) fn empty(theme: &ArtisanTheme, label: &str) -> Element {
@@ -53,165 +43,6 @@ pub(crate) fn empty(theme: &ArtisanTheme, label: &str) -> Element {
 
 pub(crate) fn navigation(content: Element, ring: Hsla) -> Element {
     content.focus_visible_style(Style::new().hsla_border(Insets::uniform(1.0), ring, false))
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "one concentration frame laying out the plot, both axes and their labels"
-)]
-pub(crate) fn concentration_frame(
-    theme: &ArtisanTheme,
-    plot: Element,
-    y_title: &str,
-    x_title: &str,
-) -> Element {
-    let title = |value: &str| {
-        text_with_wrap(
-            theme,
-            value,
-            TextRole::Caption,
-            theme.colors.text_muted,
-            false,
-        )
-    };
-    let mut y_axis = ui::Container::new()
-        .width(48.0)
-        .height(240.0)
-        .style(Style::new().flex_shrink(0.0));
-    for step in 0..=4 {
-        let label = format!("{}%", 100 - step * 25);
-        y_axis = y_axis.child(
-            ui::Container::new()
-                .height(16.0)
-                .style(
-                    Style::new()
-                        .absolute_at(
-                            Some(0.0),
-                            Some(super::scale::f32_of_count(step).mul_add(60.0, -8.0)),
-                            Some(8.0),
-                            None,
-                        )
-                        .justify(aqua_ui::JustifyContent::END)
-                        .clip(true),
-                )
-                .child(text_with_wrap(
-                    theme,
-                    &label,
-                    TextRole::Caption,
-                    theme.colors.text_muted,
-                    false,
-                ))
-                .build(),
-        );
-    }
-    let plot_row = ui::Container::row()
-        .width(Length::Pct(100.0))
-        .height(240.0)
-        .child(y_axis.build())
-        .child(
-            ui::Container::new()
-                .style(
-                    Style::new()
-                        .flex_grow(1.0)
-                        .min_width(Length::Px(0.0))
-                        .height(Length::Pct(100.0)),
-                )
-                .child(plot)
-                .build(),
-        )
-        .child(
-            ui::Container::new()
-                .width(12.0)
-                .height(Length::Pct(100.0))
-                .style(Style::new().flex_shrink(0.0))
-                .build(),
-        )
-        .build();
-    let mut ticks = ui::Container::new().width(Length::Pct(100.0)).height(16.0);
-    for step in 0..=4 {
-        let label = format!("{}%", step * 25);
-        let tick = ui::Container::new()
-            .width(88.0)
-            .height(16.0)
-            .style(
-                Style::new()
-                    .absolute_at(Some(-44.0), Some(0.0), None, None)
-                    .justify(aqua_ui::JustifyContent::CENTER)
-                    .clip(true),
-            )
-            .child(text_with_wrap(
-                theme,
-                &label,
-                TextRole::Caption,
-                theme.colors.text_muted,
-                false,
-            ))
-            .build();
-        let anchor = ui::Container::row()
-            .width(Length::Pct(100.0))
-            .height(16.0)
-            .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
-            .child(
-                ui::Container::new()
-                    .width(Length::Pct(super::scale::f32_of_count(step) * 25.0))
-                    .style(Style::new().flex_shrink(0.0))
-                    .build(),
-            )
-            .child(
-                ui::Container::new()
-                    .width(0.0)
-                    .height(16.0)
-                    .child(tick)
-                    .build(),
-            )
-            .build();
-        ticks = ticks.child(anchor);
-    }
-    let tick_row = ui::Container::row()
-        .width(Length::Pct(100.0))
-        .child(
-            ui::Container::new()
-                .width(48.0)
-                .style(Style::new().flex_shrink(0.0))
-                .build(),
-        )
-        .child(
-            ui::Container::new()
-                .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-                .child(ticks.build())
-                .build(),
-        )
-        .child(
-            ui::Container::new()
-                .width(12.0)
-                .style(Style::new().flex_shrink(0.0))
-                .build(),
-        )
-        .build();
-    ui::Container::column()
-        .width(Length::Pct(100.0))
-        .spaced(Space::S4)
-        .child(title(y_title))
-        .child(plot_row)
-        .child(tick_row)
-        .child(
-            ui::Container::new()
-                .width(Length::Pct(100.0))
-                .style(Style::new().justify(aqua_ui::JustifyContent::END))
-                .child(title(x_title))
-                .build(),
-        )
-        .build()
-}
-
-pub(crate) fn plot_label(
-    theme: &ArtisanTheme,
-    x: f32,
-    y: f32,
-    label: &str,
-    color: Hsla,
-) -> Element {
-    plot_label_positioned(theme, x, y, label, color, true)
 }
 
 pub(crate) fn plot_label_positioned(
@@ -314,7 +145,7 @@ pub(crate) fn readout_row(
         theme,
         x,
         heading,
-        vec![super::distribution::ReadoutRow {
+        vec![ReadoutRow {
             color: swatch,
             label: label.to_owned(),
             value: value.to_owned(),
@@ -326,7 +157,7 @@ pub(crate) fn readout_rows(
     theme: &ArtisanTheme,
     x: f32,
     heading: &str,
-    rows: Vec<super::distribution::ReadoutRow>,
+    rows: Vec<ReadoutRow>,
 ) -> Element {
     readout_rows_at(theme, x, heading, rows, false)
 }
@@ -339,7 +170,7 @@ pub(crate) fn readout_rows_at(
     theme: &ArtisanTheme,
     x: f32,
     heading: &str,
-    rows: Vec<super::distribution::ReadoutRow>,
+    rows: Vec<ReadoutRow>,
     low: bool,
 ) -> Element {
     let mut rendered_rows = Vec::with_capacity(rows.len());
@@ -456,7 +287,7 @@ pub(crate) fn readout_rows_at(
     wrapper.build().exclude_from_hit_testing()
 }
 
-pub(crate) fn tick_strip(theme: &ArtisanTheme, ticks: Vec<super::distribution::Tick>) -> Element {
+pub(crate) fn tick_strip(theme: &ArtisanTheme, ticks: Vec<Tick>) -> Element {
     let mut strip = ui::Container::new().width(Length::Pct(100.0)).height(16.0);
     for tick in ticks {
         let label = ui::Container::new()
@@ -499,14 +330,6 @@ pub(crate) fn tick_strip(theme: &ArtisanTheme, ticks: Vec<super::distribution::T
     strip.build()
 }
 
-pub(crate) fn numeric_frame(
-    theme: &ArtisanTheme,
-    plot: Element,
-    frame: super::distribution::PlotFrame,
-) -> Element {
-    numeric_frame_with_labels(theme, plot, frame, Vec::new())
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "one numeric frame laying out both axes, ticks, labels and the plot area"
@@ -514,7 +337,7 @@ pub(crate) fn numeric_frame(
 pub(crate) fn numeric_frame_with_labels(
     theme: &ArtisanTheme,
     plot: Element,
-    frame: super::distribution::PlotFrame,
+    frame: PlotFrame,
     labels: Vec<(f32, String, Hsla)>,
 ) -> Element {
     let gutter_width = if labels.is_empty() { 12.0 } else { 104.0 };
@@ -644,39 +467,6 @@ pub(crate) fn numeric_frame_with_labels(
         );
     }
     outer.build()
-}
-
-pub(crate) fn legend(theme: &ArtisanTheme, entries: Vec<(String, Hsla)>) -> Element {
-    let mut legend = ui::Container::row()
-        .spaced(Space::S12)
-        .style(Style::new().wrap(true).align(aqua_ui::AlignItems::CENTER));
-    for (name, color) in entries {
-        let swatch = ui::Container::new()
-            .width(12.0)
-            .height(4.0)
-            .radius(RadiusTokens::value(RadiusStep::X2s))
-            .style(
-                Style::new()
-                    .flex_shrink(0.0)
-                    .background_paint(aqua::style::BackgroundPaint::Solid(color)),
-            )
-            .build();
-        legend = legend.child(
-            ui::Container::row()
-                .spaced(Space::S6)
-                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                .child(swatch)
-                .child(text_with_wrap(
-                    theme,
-                    &name,
-                    TextRole::Caption,
-                    theme.colors.text,
-                    false,
-                ))
-                .build(),
-        );
-    }
-    legend.build()
 }
 
 pub(crate) fn stats_hint(theme: &ArtisanTheme, heading: &str, body: &str, left: f32) -> Element {

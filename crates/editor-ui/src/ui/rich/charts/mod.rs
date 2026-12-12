@@ -1,8 +1,6 @@
 pub mod chart;
-pub(crate) mod concentration;
-pub(crate) mod distribution;
+pub(crate) mod finish;
 pub(crate) mod frame;
-pub(crate) mod funnel;
 pub(crate) mod heatmap;
 pub(crate) mod hierarchy;
 pub(crate) mod keyboard;
@@ -17,9 +15,6 @@ pub(crate) enum Prepared {
         std::sync::Arc<chart::ChartStyle>,
         std::sync::Arc<chart::model::Model>,
     ),
-    Concentration(concentration::Concentration),
-    Distribution(std::sync::Arc<distribution::Distribution>),
-    Funnel(funnel::Funnel),
     Heatmap(heatmap::Heatmap),
     Hierarchy(hierarchy::Prepared),
     Sankey(std::sync::Arc<sankey::Graph>),
@@ -29,9 +24,6 @@ impl Prepared {
     pub(crate) fn resident_bytes(&self) -> usize {
         match self {
             Self::Chart(style, model) => style.resident_bytes() + model.resident_bytes(),
-            Self::Concentration(value) => value.resident_bytes(),
-            Self::Distribution(value) => value.resident_bytes(),
-            Self::Funnel(value) => value.resident_bytes(),
             Self::Heatmap(value) => value.resident_bytes(),
             Self::Hierarchy(value) => value.resident_bytes(),
             Self::Sankey(value) => value.resident_bytes(),
@@ -41,17 +33,7 @@ impl Prepared {
 }
 
 pub(crate) fn prepare(kind: &str, value: &serde_json::Value) -> Option<Result<Prepared, String>> {
-    if !matches!(
-        kind,
-        "chart"
-            | "concentration"
-            | "distribution"
-            | "funnel"
-            | "heatmap"
-            | "hierarchy"
-            | "sankey"
-            | "spans"
-    ) {
+    if !matches!(kind, "chart" | "heatmap" | "hierarchy" | "sankey" | "spans") {
         return None;
     }
     if let Err(error) = preparation_budget(value) {
@@ -64,16 +46,6 @@ pub(crate) fn prepare(kind: &str, value: &serde_json::Value) -> Option<Result<Pr
                 let (style, model) = chart::prepare(value)?;
                 Prepared::Chart(std::sync::Arc::new(style), std::sync::Arc::new(model))
             }
-            "concentration" => Prepared::Concentration(
-                concentration::Concentration::deserialize(value)
-                    .map_err(|error| error.to_string())?,
-            ),
-            "distribution" => {
-                Prepared::Distribution(std::sync::Arc::new(distribution::prepare(value)?))
-            }
-            "funnel" => Prepared::Funnel(
-                funnel::Funnel::deserialize(value).map_err(|error| error.to_string())?,
-            ),
             "heatmap" => Prepared::Heatmap(
                 heatmap::Heatmap::deserialize(value).map_err(|error| error.to_string())?,
             ),

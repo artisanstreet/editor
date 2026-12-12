@@ -1,7 +1,7 @@
 use aqua_core::NamedKey;
 use test_support::editor::rich::MountedBody;
 
-const TREE: &str = r#"{"name":"root","layout":"icicle","children":[{"name":"branch","children":[{"name":"leaf","value":6}]},{"name":"other","value":4}]}"#;
+const TREE: &str = r#"{"name":"root","children":[{"name":"branch","children":[{"name":"leaf","value":6}]},{"name":"other","value":4}]}"#;
 
 fn trail(chart: &MountedBody) -> Vec<usize> {
     let block = chart.block_id("hierarchy");
@@ -43,7 +43,7 @@ fn keyboard_enters_leaf_and_parent_and_escape_return_to_root() {
 }
 
 #[test]
-fn flame_rows_reverse_icicle_and_leaf_pointer_click_does_not_zoom() {
+fn treemap_enters_branches_and_leaves_stay_in_context() {
     let mut chart = MountedBody::block("hierarchy", TREE);
     let (branch, leaf) = (chart.text_rect("branch"), chart.text_rect("leaf"));
     assert!(branch.y < leaf.y);
@@ -51,18 +51,6 @@ fn flame_rows_reverse_icicle_and_leaf_pointer_click_does_not_zoom() {
     assert_eq!(trail(&chart), [0]);
     chart.click_at(branch.x + 4.0, branch.y + branch.h / 2.0);
     assert_eq!(trail(&chart), [0, 1]);
-    let flame = TREE.replace("icicle", "flame");
-    let chart = MountedBody::block("hierarchy", &flame);
-    assert!(chart.text_rect("branch").y > chart.text_rect("leaf").y);
-    let chain = (0..8).rev().fold(
-        serde_json::json!({"name": "l8", "value": 1}),
-        |child, level| serde_json::json!({"name": format!("l{level}"), "children": [child]}),
-    );
-    let mut deep = chain;
-    deep["layout"] = "flame".into();
-    let chart = MountedBody::block("hierarchy", &deep.to_string());
-    assert!(chart.shows("l6"));
-    assert!(!chart.shows("l7"));
 }
 
 #[test]
@@ -97,4 +85,18 @@ fn hierarchy_labels_grow_with_the_text_size() {
     };
     let (standard, larger) = (height(1.0), height(1.75));
     assert!(larger > standard * 1.5, "{standard} grew only to {larger}");
+}
+
+#[test]
+fn old_layout_requests_use_the_same_treemap_and_drill_down() {
+    let plain = MountedBody::block("hierarchy", TREE);
+    for layout in ["flame", "icicle", "treemap"] {
+        let model = TREE.replacen('{', &format!("{{\"layout\":\"{layout}\","), 1);
+        let mut chart = MountedBody::block("hierarchy", &model);
+        let branch = chart.text_rect("branch");
+        assert_eq!(branch, plain.text_rect("branch"));
+        assert_eq!(chart.text_rect("leaf"), plain.text_rect("leaf"));
+        chart.click_at(branch.x + 4.0, branch.y + branch.h / 2.0);
+        assert_eq!(trail(&chart), [0, 1]);
+    }
 }

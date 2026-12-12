@@ -1,4 +1,5 @@
 use super::{Graph, Layout, layout};
+use crate::ui::rich::charts::finish;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of_count, index_of, percent};
 use crate::ui::rich::charts::scene::{self, Probe};
@@ -323,7 +324,7 @@ pub(crate) fn view(
     };
     let nodes = (0..graph.labels.len())
         .map(|node| {
-            let color = theme.colors.palette[node % 8];
+            let color = finish::series(&theme, node);
             if graph.throughput(node) <= 0.0 {
                 color.at(Opacity::Clear)
             } else if node_lit(node) {
@@ -344,7 +345,7 @@ pub(crate) fn view(
                 Some(Hover::Link(selected)) => Some(selected == i),
                 Some(Hover::Node(node)) => Some(link.from == node || link.to == node),
             };
-            theme.colors.palette[link.from % 8]
+            finish::series(&theme, link.from)
                 .at(match lit {
                     None => Opacity::Flow,
                     Some(true) => Opacity::FlowLit,

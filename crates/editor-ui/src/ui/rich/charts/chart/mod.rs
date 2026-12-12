@@ -144,6 +144,7 @@ pub(crate) struct ChartSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChartStyle {
+    show_legend: bool,
     mark: Mark,
     stacked: bool,
     normalize: bool,
@@ -186,6 +187,11 @@ impl ChartStyle {
 impl From<ChartSpec> for ChartStyle {
     fn from(spec: ChartSpec) -> Self {
         Self {
+            show_legend: spec.series.len() > 1
+                || spec
+                    .series
+                    .iter()
+                    .any(|series| !series.name.trim().is_empty()),
             mark: spec.mark,
             stacked: spec.stacked,
             normalize: spec.normalize,
