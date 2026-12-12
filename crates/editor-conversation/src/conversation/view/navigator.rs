@@ -28,16 +28,16 @@ fn number_width(count: usize) -> f32 {
 }
 
 fn entry(theme: &ArtisanTheme, number: usize, label: &str, current: bool, width: f32) -> Element {
-    let (role, ink) = if current {
-        (TextRole::LabelStrong, theme.colors.text)
+    let role = if current {
+        TextRole::LabelStrong
     } else {
-        (TextRole::Label, theme.colors.text_muted)
+        TextRole::Label
     };
     let number = Container::new()
         .width(width)
         .style(Style::new().flex_shrink(0.0))
         .child(
-            TextRole::Caption
+            TextRole::Label
                 .text(theme, format!("{number}."))
                 .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .wrap(false)
@@ -46,7 +46,7 @@ fn entry(theme: &ArtisanTheme, number: usize, label: &str, current: bool, width:
         .build();
     let label = role
         .text(theme, label.to_owned())
-        .hsl_color(ink.to_reference_text_color())
+        .hsl_color(theme.colors.text.to_reference_text_color())
         .overflow(OverflowMode::EndEllipsis)
         .wrap(false)
         .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))

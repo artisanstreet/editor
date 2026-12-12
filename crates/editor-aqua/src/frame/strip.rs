@@ -218,10 +218,7 @@ fn thread(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Event)
     let pulsing = tab.state == RowState::Working && !reduced;
     if tab.trail.is_empty() {
         title(
-            frame(
-                TextRole::Title.text(theme, tab.title.clone()),
-                tab.outline.is_none(),
-            ),
+            frame(Text::new(tab.title.clone()), tab.outline.is_none()),
             pulsing,
         )
     } else {
