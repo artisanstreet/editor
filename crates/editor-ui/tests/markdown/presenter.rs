@@ -180,3 +180,80 @@ fn a_reply_prepared_delta_by_delta_matches_one_prepared_whole() {
         )
         .unwrap();
 }
+
+fn visible_text(presenter: &MarkdownPresenter) -> String {
+    let result = presenter
+        .render_projected(
+            0,
+            BodyContext {
+                theme: ArtisanTheme::for_mode(ThemeMode::Dark),
+                tone: BodyTone::Foreground,
+                on_link: None,
+                on_color: None,
+                scope: None,
+            },
+            SelectionPlace {
+                document: SelectionDocumentId(1),
+                order: &[1],
+            },
+            |index| SelectionSourceId(index as u64),
+        )
+        .expect("projected text");
+    result
+        .selection_sources
+        .iter()
+        .map(|source| source.text.as_ref())
+        .collect()
+}
+
+#[test]
+fn a_live_paragraph_never_takes_back_a_painted_word_or_shows_half_a_delimiter() {
+    let engine = MarkdownEngine::new();
+    for (source, expected) in [
+        (
+            "A **strong word** followed by `code`.",
+            "A strong word followed by code.",
+        ),
+        (
+            "Try __a nested *span*__ before leaving.",
+            "Try a nested span before leaving.",
+        ),
+        (
+            "A second\nline **wraps** cleanly.",
+            "A second\nline wraps cleanly.",
+        ),
+        ("Read café naïve déjà vu.", "Read café naïve déjà vu."),
+        ("Cost 2 * 3 and snake_case.", "Cost 2 * 3 and snake_case."),
+        ("Write `**literal**` safely.", "Write **literal** safely."),
+    ] {
+        let mut presenter = MarkdownPresenter::default();
+        let mut previous = String::new();
+        for (at, character) in source.char_indices() {
+            let prefix = slice(source, ..at + character.len_utf8());
+            presenter
+                .prepare_streaming(&engine, prefix)
+                .expect("live prefix");
+            let current = visible_text(&presenter);
+            assert!(
+                current.starts_with(&previous) && expected.starts_with(&current),
+                "{prefix:?}: {previous:?} -> {current:?}"
+            );
+            previous = current;
+        }
+        assert_eq!(previous, expected);
+    }
+}
+
+#[test]
+fn finishing_with_unchanged_bytes_restores_literal_unmatched_syntax_and_the_final_word() {
+    let engine = MarkdownEngine::new();
+    let mut presenter = MarkdownPresenter::default();
+    for source in ["Keep **this", "Keep [this", "Keep `this", "Keep this"] {
+        presenter
+            .prepare_streaming(&engine, source)
+            .expect("streaming");
+        assert_eq!(visible_text(&presenter).trim_end(), "Keep");
+        presenter.prepare(&engine, source).expect("finished");
+        assert_eq!(visible_text(&presenter), source);
+    }
+}

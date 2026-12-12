@@ -241,6 +241,67 @@ fn a_reply_that_shrinks_through_blank_lines_renders_its_one_remaining_block() {
 }
 
 #[test]
+fn streaming_only_paints_complete_words_and_inline_markup_at_a_wrap() {
+    let mut streaming = Streaming::start();
+    let mut transcript = Transcript::open(&streaming.conversation, &streaming.core);
+    let line = "The last word should stay on the same line while we finish the next";
+    for tail in [
+        " wo",
+        " wonderful",
+        " *",
+        " **",
+        " **bold",
+        " **bold*",
+        " `code",
+        " [page](htt",
+    ] {
+        streaming.stream(&format!("{line}{tail}"));
+        transcript.render(&mut streaming.conversation, &streaming.core);
+        let painted = transcript.texts();
+        assert!(
+            painted.iter().any(|text| text.trim_end() == line),
+            "unstable tail {tail:?} changed the visible line: {painted:?}"
+        );
+    }
+    streaming.stream(&format!(
+        "{line} **bold** `code` [page](https://example.org)."
+    ));
+    transcript.render(&mut streaming.conversation, &streaming.core);
+    assert!(
+        transcript
+            .texts()
+            .contains(&format!("{line} bold code page."))
+    );
+}
+
+#[test]
+fn streaming_a_rich_block_never_paints_the_fence_or_payload_as_prose() {
+    let mut streaming = Streaming::start();
+    let mut transcript = Transcript::open(&streaming.conversation, &streaming.core);
+    let spec = "```artisan-callout\n{\"kind\":\"warning\",\"title\":\"Check this\",\"body\":\"Done.\"}\n```";
+    for end in (1..=18).chain([34, spec.len() - 1, spec.len()]) {
+        streaming.stream(&format!(
+            "Before.\n\n{}",
+            spec.get(..end).expect("ASCII fence")
+        ));
+        transcript.render(&mut streaming.conversation, &streaming.core);
+        let painted = transcript.texts();
+        assert!(painted.iter().any(|text| text == "Before."));
+        assert!(
+            !painted
+                .iter()
+                .any(|text| text.contains(['`', '{']) || text.contains("artisan-")),
+            "partial widget at {end}: {painted:?}"
+        );
+        assert_eq!(
+            painted.iter().any(|text| text.contains("Check this")),
+            end == spec.len(),
+            "{painted:?}"
+        );
+    }
+}
+
+#[test]
 fn a_streamed_tight_list_item_followed_by_a_blockquote_renders_without_error() {
     let mut streaming = Streaming::start();
     let mut transcript = Transcript::open(&streaming.conversation, &streaming.core);

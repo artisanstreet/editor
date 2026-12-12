@@ -1,4 +1,5 @@
 use crate::conversation::compaction::{CompactionFrame, CompactionMotion, CompactionPhase};
+use crate::conversation::disclosure::Expansion;
 use aqua::style::HslTextColor;
 use aqua_ui::element::Element;
 use artisan_api::ItemId;
@@ -33,7 +34,7 @@ struct SwapState {
 
 struct DisclosedState {
     open: bool,
-    started: Option<Instant>,
+    motion: Option<Expansion>,
     height: Rc<Cell<f32>>,
 }
 
@@ -120,19 +121,31 @@ impl RowMotion {
     ) -> Option<EntranceFrame> {
         let state = self.disclosed.entry(key).or_insert_with(|| DisclosedState {
             open,
-            started: None,
+            motion: None,
             height: Rc::new(Cell::new(0.0)),
         });
-        if open && !state.open && !reduced_motion {
-            state.started = Some(now);
+        if reduced_motion {
+            state.motion = None;
+            state.open = open;
+            return None;
         }
-        state.open = open;
-        if !open {
-            state.started = None;
+        if state.open != open {
+            let from = state
+                .motion
+                .map_or(if state.open { 1.0 } else { 0.0 }, |motion| {
+                    motion.fraction(now)
+                });
+            state.motion = Some(Expansion::new(open, from, now));
+            state.open = open;
         }
-        let started = state.started?;
-        let height = Rc::clone(&state.height);
-        self.entrance_frame(started, height, reduced_motion, now)
+        let grow = state.motion?.sample(now)?;
+        self.animating = true;
+        Some(EntranceFrame {
+            grow,
+            reveal: MotionCurve::EaseOut.sample_f32(f64::from(grow)),
+            height: Rc::clone(&state.height),
+            settling: false,
+        })
     }
 
     pub fn swap(
@@ -189,18 +202,13 @@ impl RowMotion {
         now: Instant,
     ) -> Option<EntranceFrame> {
         let elapsed = now.saturating_duration_since(started);
-        if elapsed >= std::time::Duration::from_millis(400) || reduced_motion {
+        if elapsed >= std::time::Duration::from_millis(250) || reduced_motion {
             return None;
         }
         self.animating = true;
         Some(EntranceFrame {
             grow: MotionCurve::SmoothOut.sample_f32(elapsed.as_secs_f64() / 0.25),
-            reveal: MotionCurve::EaseOut.sample_f32(
-                elapsed
-                    .saturating_sub(std::time::Duration::from_millis(80))
-                    .as_secs_f64()
-                    / 0.25,
-            ),
+            reveal: MotionCurve::EaseOut.sample_f32(elapsed.as_secs_f64() / 0.25),
             height,
             settling: elapsed < std::time::Duration::from_millis(205),
         })
@@ -359,7 +367,11 @@ impl EntranceFrame {
             .width(Length::Pct(100.0))
             .style(
                 Style::new()
-                    .height(Length::Px(self.height.get() * self.grow))
+                    .height(if self.height.get() == 0.0 && self.grow > 0.0 {
+                        Length::Auto
+                    } else {
+                        Length::Px(self.height.get() * self.grow)
+                    })
                     .clip(true)
                     .margin_insets(aqua_core::Insets {
                         top: -gap * (1.0 - self.grow),

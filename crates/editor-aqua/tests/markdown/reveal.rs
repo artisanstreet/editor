@@ -55,7 +55,7 @@ fn a_large_arrival_uses_one_fade_and_never_serializes_following_text() {
     assert_eq!(fades.len(), 1);
     assert!(fades[0].opacity >= 0.35);
     assert!(!reveal.is_settling());
-    reveal.begin_frame(now + Duration::from_millis(120), true, true, false, false);
+    reveal.begin_frame(now + Duration::from_millis(200), true, true, false, false);
     assert!(reveal.fades(1, &text).is_empty());
     assert!(!reveal.is_animating());
 }
@@ -141,4 +141,29 @@ fn swift_and_smooth_fades_are_ordered_utf8_opacity_ranges() {
         let later = reveal.fades(1, &text);
         assert!(later.is_empty());
     }
+}
+
+#[test]
+fn a_burst_fades_in_reading_order_and_a_correction_keeps_the_unchanged_prefix() {
+    let reveal = PreparedReveal::default();
+    let now = Instant::now();
+    let first: Arc<str> = Arc::from("Résumé in progress");
+    reveal.begin_frame(now, true, true, false, false);
+    reveal.set_tail(Some(0));
+    reveal.fades(0, &first);
+    reveal.begin_frame(now + Duration::from_millis(16), true, true, false, false);
+    let initial = reveal.fades(0, &first);
+    assert!(initial.first().unwrap().opacity > initial.last().unwrap().opacity);
+    assert_eq!(initial, reveal.fades(0, &first));
+    let corrected: Arc<str> = Arc::from("Résumé in review");
+    reveal.begin_frame(now + Duration::from_millis(30), true, true, false, false);
+    let advanced = reveal.fades(0, &corrected);
+    assert!(advanced.first().unwrap().opacity > initial.first().unwrap().opacity);
+    assert_eq!(
+        advanced.last().unwrap().range,
+        "Résumé in ".len()..corrected.len()
+    );
+    reveal.begin_frame(now + Duration::from_millis(300), false, true, false, false);
+    assert!(reveal.fades(0, &corrected).is_empty());
+    assert!(!reveal.is_animating());
 }

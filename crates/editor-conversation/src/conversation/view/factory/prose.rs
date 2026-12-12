@@ -64,10 +64,17 @@ impl RowFactory {
         let live = self.prose_live(cx, id, running, saved)?;
         self.content_keyed
             .set(shape_count.is_some() && (live.is_none() || sealed));
-        let live_source = live.as_ref().map(|binding| self.live_text(&binding.text));
+        let live_source = live
+            .as_ref()
+            .map(|binding| self.live_text(&binding.text))
+            .or_else(|| {
+                saved
+                    .filter(|_| running)
+                    .map(|text| self.inline_text(item, text))
+            });
         let source = live_source
             .as_ref()
-            .map(BodyText::Shared)
+            .map(BodyText::Streaming)
             .or_else(|| saved.map(BodyText::Borrowed))
             .ok_or(RealizeRowError::Unavailable(Part::LiveSource))?;
         self.begin_prose_reveal(reveal, item, running && !sealed);

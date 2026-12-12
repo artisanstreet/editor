@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 #[test]
-fn stored_failures_open_sources_only_when_expanded() {
+fn stored_failures_keep_their_source_until_the_collapse_finishes() {
     let mut item = Item {
         id: ItemId("tool".into()),
         thread_id: ThreadId("thread".into()),
@@ -37,16 +37,17 @@ fn stored_failures_open_sources_only_when_expanded() {
             approval: None,
         },
     };
-    for (status, expanded, expected) in [
-        (Status::Failed, false, false),
-        (Status::Failed, true, true),
-        (Status::Done, true, false),
+    for (status, state, expected) in [
+        (Status::Failed, Details::Closed, false),
+        (Status::Failed, Details::Open, true),
+        (Status::Failed, Details::Closing, true),
+        (Status::Done, Details::Open, false),
     ] {
         item.status = status;
         let opened = Cell::new(false);
         activity_row(
             &item,
-            expanded,
+            state,
             &HashMap::new(),
             ArtisanTheme::for_mode(ThemeMode::Dark),
             |text, _, _| Text::new(text).build(),

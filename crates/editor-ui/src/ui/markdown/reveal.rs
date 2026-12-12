@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
 
-use crate::ui::motion::MotionCurve;
+use crate::ui::motion::{MotionCurve, MotionDuration};
 
-const FADE: Duration = Duration::from_millis(120);
+const FADE: Duration = MotionDuration::Quick.as_duration();
+const BLOCK: Duration = MotionDuration::Fast.as_duration();
 const MAX_LEAVES: usize = 128;
 
 struct Leaf {
@@ -200,13 +201,14 @@ impl PreparedReveal {
         }
         let started = *started.get_or_insert(self.now.get());
         let elapsed = self.now.get().saturating_duration_since(started);
-        if elapsed >= FADE {
+        if elapsed >= BLOCK {
             return None;
         }
         self.animating.set(true);
-        self.settling.set(self.settling.get() || elapsed < FADE / 2);
+        self.settling
+            .set(self.settling.get() || elapsed < BLOCK / 2);
         let progress = MotionCurve::EaseOut
-            .sample_f32((elapsed.as_secs_f64() / FADE.as_secs_f64()).clamp(0.0, 1.0));
+            .sample_f32((elapsed.as_secs_f64() / BLOCK.as_secs_f64()).clamp(0.0, 1.0));
         let alpha = 0.65_f32.mul_add(progress, 0.35);
         Some((alpha, 4.0 * (1.0 - alpha)))
     }
@@ -220,13 +222,13 @@ impl PreparedReveal {
             .copied()
             .flatten()
             .map_or(0.0, |started| {
-                MotionCurve::SmoothOut.sample_f32(
+                MotionCurve::EaseInOut.sample_f32(
                     (self
                         .now
                         .get()
                         .saturating_duration_since(started)
                         .as_secs_f64()
-                        / FADE.as_secs_f64())
+                        / BLOCK.as_secs_f64())
                     .clamp(0.0, 1.0),
                 )
             })
@@ -248,22 +250,41 @@ impl PreparedReveal {
         });
         if !Arc::ptr_eq(&leaf.text, text) {
             if !text.starts_with(leaf.text.as_ref()) {
-                leaf.visible = text.len();
-                leaf.marks.clear();
+                let common = leaf
+                    .text
+                    .char_indices()
+                    .zip(text.chars())
+                    .take_while(|((_, old), new)| old == new)
+                    .last()
+                    .map_or(0, |((at, ch), _)| at + ch.len_utf8());
+                leaf.visible = leaf.visible.min(common);
+                leaf.marks.retain_mut(|(range, _)| {
+                    range.end = range.end.min(common);
+                    range.start < range.end
+                });
             }
             leaf.text = Arc::clone(text);
         }
         if !self.paused.get() && leaf.visible < text.len() {
-            leaf.marks.push_back((leaf.visible..text.len(), now));
+            let mut start = leaf.visible;
+            let incoming = slice(text, start..);
+            let mut at = now;
+            if self.streaming.get() && self.tail.get() == Some(slot) && incoming.len() <= 512 {
+                for part in incoming.split_inclusive(char::is_whitespace).take(5) {
+                    let end = start + part.len();
+                    if end == text.len() {
+                        break;
+                    }
+                    leaf.marks.push_back((start..end, at));
+                    start = end;
+                    at += Duration::from_millis(8);
+                }
+            }
+            leaf.marks.push_back((start..text.len(), at));
             leaf.visible = text.len();
         }
-        while leaf
-            .marks
-            .front()
-            .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= FADE)
-        {
-            leaf.marks.pop_front();
-        }
+        leaf.marks
+            .retain(|(_, at)| now.saturating_duration_since(*at) < FADE);
         let waiting = leaf.visible < text.len();
         if waiting {
             self.fully_visible.set(false);

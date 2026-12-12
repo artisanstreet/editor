@@ -1,3 +1,5 @@
+mod streaming;
+
 use super::mentions::BalancedEvents;
 use super::{Block, DocumentBuilder, MarkdownEngine, TableAlignment, TableCell};
 pub use artisan_markdown_index::{BlockShape, IndexedLeaf, LeafContext, LeafSpacing, ListLevel};
@@ -55,16 +57,26 @@ impl MarkdownIndex {
     pub(crate) fn normalize_leaf(
         &self,
         leaf: usize,
-        start: usize,
+        streaming: bool,
         source: &str,
         engine: &MarkdownEngine,
         memo: &mut dyn super::FenceTokenMemo,
-    ) -> Result<IndexedLeafContent, MarkdownIndexError> {
+    ) -> Result<Option<IndexedLeafContent>, MarkdownIndexError> {
         let record = self
             .0
             .record(leaf)
             .ok_or(MarkdownIndexError::MissingLeaf { leaf })?;
-        normalize_record(&record, start, source, engine, memo)
+        if !streaming {
+            return normalize_record(&record, 0, source, engine, memo).map(Some);
+        }
+        let exact = record.exact_source(0, source)?;
+        let events = BalancedEvents::replay(&record, 0, source)?.into_events();
+        let tail = crate::ui::text::slice::slice(source, record.leaf.source_range().start..);
+        let Some(events) = streaming::stable(tail, events) else {
+            return Ok(None);
+        };
+        let document = DocumentBuilder::default().build_events(exact, events)?;
+        shape_record(&record, document, engine, memo).map(Some)
     }
 
     fn record(

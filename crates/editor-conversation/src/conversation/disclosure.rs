@@ -1,9 +1,8 @@
 use super::fold::{self, Row, RowKey};
 use super::thread::ThreadView;
 use artisan_api::ItemId;
-use editor_ui::motion::MotionCurve;
+use editor_ui::motion::{MotionCurve, MotionDuration};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
 use web_time::Instant;
 
 #[derive(Debug, Default)]
@@ -23,7 +22,6 @@ pub struct DisclosureFrame {
     pub released: Vec<RowKey>,
 }
 
-const CLOCK: Duration = Duration::from_millis(250);
 const MAX_FLIGHTS: usize = 8;
 const MAX_ROWS: usize = 128;
 
@@ -46,27 +44,50 @@ pub struct Flight {
     retained: Vec<(Row, u64)>,
     keys: Vec<RowKey>,
     heights: HashMap<RowKey, f32>,
-    open: bool,
-    from: f32,
-    started: Option<Instant>,
+    motion: Expansion,
     landed: bool,
 }
-impl Flight {
-    fn fraction(&self, now: Instant) -> f32 {
-        let run = self.started.map_or(0.0, |started| {
-            now.saturating_duration_since(started).as_secs_f64() / CLOCK.as_secs_f64()
-        });
-        let target = if self.open { 1.0 } else { 0.0 };
-        if run >= 1.0 {
-            return target;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Expansion {
+    pub(crate) open: bool,
+    from: f32,
+    started: Instant,
+}
+
+impl Expansion {
+    pub(crate) const fn new(open: bool, from: f32, started: Instant) -> Self {
+        Self {
+            open,
+            from,
+            started,
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "an eased fraction in 0..=1 needs no f64 precision"
-        )]
-        let eased = MotionCurve::SmoothOut.sample(run.max(0.0)) as f32;
-        (target - self.from).mul_add(eased, self.from)
     }
+
+    pub(crate) fn sample(self, now: Instant) -> Option<f32> {
+        let target = if self.open { 1.0_f32 } else { 0.0 };
+        let distance = (target - self.from).abs();
+        let duration = if self.open {
+            MotionDuration::Medium
+        } else {
+            MotionDuration::Fast
+        };
+        let seconds = duration.as_duration().as_secs_f32() * distance.sqrt();
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        if elapsed >= seconds {
+            return None;
+        }
+        let eased = MotionCurve::EaseInOut.sample_f32(f64::from(elapsed / seconds));
+        Some((target - self.from).mul_add(eased, self.from))
+    }
+
+    pub(crate) fn fraction(self, now: Instant) -> f32 {
+        self.sample(now)
+            .unwrap_or(if self.open { 1.0 } else { 0.0 })
+    }
+}
+
+impl Flight {
     fn includes(&self, row: &Row) -> bool {
         row.member().is_some_and(|id| self.members.contains(id))
     }
@@ -81,13 +102,12 @@ impl DisclosureState {
         now: Instant,
     ) {
         if let Some(flight) = self.disclosures.get_mut(&header) {
-            flight.from = self
+            let from = self
                 .disclosure_fractions
                 .get(&header)
                 .copied()
-                .unwrap_or_else(|| flight.fraction(now));
-            flight.open = open;
-            flight.started = None;
+                .unwrap_or_else(|| flight.motion.fraction(now));
+            flight.motion = Expansion::new(open, from, now);
             flight.landed = false;
             return;
         }
@@ -154,9 +174,7 @@ impl DisclosureState {
                 retained,
                 keys: Vec::new(),
                 heights: captured,
-                open,
-                from: if open { 0.0 } else { 1.0 },
-                started: None,
+                motion: Expansion::new(open, if open { 0.0 } else { 1.0 }, now),
                 landed: false,
             },
         );
@@ -166,7 +184,7 @@ impl DisclosureState {
             let Some(index) = rows.iter().position(|(row, _)| row.key() == *header) else {
                 continue;
             };
-            if flight.open {
+            if flight.motion.open {
                 flight.retained = rows[index + 1..]
                     .iter()
                     .take_while(|(row, _)| flight.includes(row))
@@ -209,9 +227,6 @@ impl DisclosureState {
         if self.disclosures.is_empty() && self.disclosure_clips.is_empty() {
             return DisclosureFrame::default();
         }
-        for flight in self.disclosures.values_mut() {
-            flight.started.get_or_insert(now);
-        }
         let completed: Vec<_> = self
             .disclosures
             .iter()
@@ -233,14 +248,14 @@ impl DisclosureState {
         {
             let heights = row_heights;
             for (header, flight) in &mut self.disclosures {
-                if flight.open {
+                if flight.motion.open {
                     for key in &flight.keys {
                         if let Some(height) = heights.get(key) {
                             flight.heights.insert(key.clone(), *height);
                         }
                     }
                 }
-                let fraction = flight.fraction(now);
+                let fraction = flight.motion.fraction(now);
                 fractions.insert(header.clone(), fraction);
                 if let Some((key, gap)) = trailing_gap(view, rows, header, flight, fraction) {
                     gaps.insert(key, gap);
@@ -255,9 +270,11 @@ impl DisclosureState {
                 let mut top = 0.0;
                 for key in &flight.keys {
                     let height = flight.heights.get(key).copied().unwrap_or(0.0);
+                    let revealed = (frontier - top).clamp(0.0, height);
                     let clip = RowClip {
-                        height: (frontier - top).max(0.0).min(height),
-                        opacity: fraction,
+                        height: revealed,
+                        opacity: MotionCurve::EaseOut
+                            .sample_f32(f64::from(revealed / height.max(1.0))),
                     };
                     clips
                         .entry(key.clone())
@@ -287,7 +304,7 @@ impl DisclosureState {
                 .collect()
         };
         for (header, flight) in &mut self.disclosures {
-            let target = if flight.open { 1.0 } else { 0.0 };
+            let target = if flight.motion.open { 1.0 } else { 0.0 };
             flight.landed = fractions.get(header) == Some(&target)
                 && self.disclosure_fractions.get(header) == Some(&target)
                 && !flight.keys.iter().any(|key| changed.contains(key))
@@ -341,3 +358,7 @@ fn trailing_gap(
     let open = fold::gap(view, turns, &rows[after - 1..=after], 1);
     (closed != open).then(|| (trailing.0.key(), (open - closed).mul_add(fraction, closed)))
 }
+
+#[cfg(test)]
+#[path = "../../tests/conversation/disclosure.rs"]
+mod tests;
