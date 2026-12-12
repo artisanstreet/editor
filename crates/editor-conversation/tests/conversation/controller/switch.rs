@@ -165,7 +165,7 @@ fn going_back_before_the_page_arrives_cancels_the_switch_and_lands_at_the_latest
     assert!(conversation.pending.is_none());
     assert_eq!(conversation.scroll_actions(), [ScrollAction::Tail]);
     assert!(conversation.is_landing());
-    assert!(conversation.landed_at.is_none());
+    assert!(conversation.reveal_started.is_none());
     runtime()
         .block_on(
             conversation
@@ -204,7 +204,7 @@ fn returning_to_a_parked_thread_measures_its_cached_rows_while_refreshing() {
     );
     assert_eq!(conversation.scroll_actions(), [ScrollAction::Tail]);
     assert!(conversation.is_landing());
-    assert!(conversation.landed_at.is_none());
+    assert!(conversation.reveal_started.is_none());
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn coming_back_from_another_screen_lands_the_open_thread_at_the_latest_message()
             .is_following()
     );
     assert!(conversation.is_landing());
-    assert!(conversation.landed_at.is_none());
+    assert!(conversation.reveal_started.is_none());
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn coming_back_while_the_first_page_loads_keeps_waiting_for_it() {
     conversation.sync_screen(&mut core);
 
     assert_eq!(conversation.landing, Some(Landing::Loading));
-    assert!(conversation.landed_at.is_none());
+    assert!(conversation.reveal_started.is_none());
     let origin = current(&conversation);
     deliver(
         &mut conversation,
