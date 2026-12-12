@@ -92,14 +92,6 @@ impl Domain {
         extent.map(|(lo, hi)| Self::new(lo, hi))
     }
 
-    pub(crate) fn including(self, value: f64) -> Self {
-        if value.is_finite() {
-            Self::new(self.lo.min(value), self.hi.max(value))
-        } else {
-            self
-        }
-    }
-
     pub(crate) fn span(self) -> f64 {
         self.hi - self.lo
     }
@@ -177,22 +169,4 @@ pub(crate) fn nice_ticks(domain: Domain, count: usize, pin_lo: bool, pin_hi: boo
 
 pub(crate) fn ticks_within(domain: Domain, count: usize) -> Ticks {
     nice_ticks(domain, count, true, true)
-}
-
-pub(crate) fn quantile(sorted: &[f64], q: f64) -> Option<f64> {
-    let last = sorted.len().checked_sub(1)?;
-    let position = q.clamp(0.0, 1.0) * f64_of(last);
-    let below = index_of(position).min(last);
-    let above = (below + 1).min(last);
-    let t = position - f64_of(below);
-    Some(sorted[above].mul_add(t, sorted[below] * (1.0 - t)))
-}
-
-pub(crate) fn sorted_finite(values: impl IntoIterator<Item = f64>) -> Vec<f64> {
-    let mut sorted: Vec<f64> = values
-        .into_iter()
-        .filter(|value| value.is_finite())
-        .collect();
-    sorted.sort_by(f64::total_cmp);
-    sorted
 }

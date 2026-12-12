@@ -8,7 +8,6 @@ pub(crate) mod narrative;
 pub(crate) enum Prepared {
     Chart(charts::Prepared),
     Callout(narrative::callout::Callout),
-    Compare(narrative::compare::Compare),
     Stats(data::stats::Stats),
     CodeRef(code::code_ref::CodeRefBlock),
     AnnotatedCode(code::annotated::AnnotatedCode),
@@ -24,7 +23,6 @@ impl Prepared {
         match self {
             Self::Chart(value) => value.resident_bytes(),
             Self::Callout(value) => value.resident_bytes(),
-            Self::Compare(value) => value.resident_bytes(),
             Self::Stats(value) => value.resident_bytes(),
             Self::CodeRef(value) => value.resident_bytes(),
             Self::AnnotatedCode(value) => value.resident_bytes(),
@@ -45,9 +43,6 @@ fn prepare_kind(kind: &str, value: &serde_json::Value) -> Option<Result<Prepared
     Some(match kind {
         "callout" => narrative::callout::Callout::deserialize(value)
             .map(Prepared::Callout)
-            .map_err(|error| error.to_string()),
-        "compare" => narrative::compare::Compare::deserialize(value)
-            .map(Prepared::Compare)
             .map_err(|error| error.to_string()),
         "stats" => data::stats::Stats::deserialize(value)
             .map(Prepared::Stats)
@@ -109,7 +104,10 @@ impl RichFence {
 
 pub(crate) fn prepare(language: Option<&str>, source: &str, closed: bool) -> Option<RichFence> {
     let kind = language?.strip_prefix("artisan-")?;
-    if kind.is_empty() {
+    if matches!(
+        kind,
+        "" | "compare" | "concentration" | "distribution" | "funnel"
+    ) {
         return None;
     }
     if !closed {

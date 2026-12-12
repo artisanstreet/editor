@@ -257,3 +257,22 @@ fn finishing_with_unchanged_bytes_restores_literal_unmatched_syntax_and_the_fina
         assert_eq!(visible_text(&presenter), source);
     }
 }
+
+#[test]
+fn retired_fences_remain_code_through_streaming_and_do_not_hide_the_next_chart() {
+    let engine = MarkdownEngine::new();
+    let mut presenter = MarkdownPresenter::default();
+    for kind in ["compare", "concentration", "distribution", "funnel"] {
+        let open = format!("```artisan-{kind}\n{{\"values\":[[1]]}}");
+        presenter.prepare(&engine, &open).expect("partial fence");
+        assert!(rich_kinds(&presenter).iter().all(Option::is_none));
+        let complete = format!("{open}\n```\n\n```artisan-heatmap\n{{\"values\":[[2]]}}\n```");
+        presenter
+            .prepare(&engine, &complete)
+            .expect("complete fences");
+        let charts: Vec<_> = rich_kinds(&presenter).into_iter().flatten().collect();
+        assert!(
+            matches!(charts.as_slice(), [(source, true)] if source.trim() == "{\"values\":[[2]]}")
+        );
+    }
+}

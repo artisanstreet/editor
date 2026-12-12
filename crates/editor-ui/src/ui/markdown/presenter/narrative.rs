@@ -1,4 +1,4 @@
-use super::{MarkdownPresenter, PresenterError, RichCall, enveloped};
+use super::{MarkdownPresenter, RichCall, enveloped};
 use crate::ui::rich::charts::{self};
 use crate::ui::rich::narrative::callout::GlyphFactory;
 use crate::ui::rich::{self};
@@ -6,37 +6,6 @@ use aqua_ui::element::Element;
 use std::rc::Rc;
 
 impl MarkdownPresenter {
-    pub(super) fn render_compare(
-        &self,
-        compare: &rich::narrative::compare::Compare,
-        call: RichCall<'_>,
-    ) -> Result<Element, PresenterError> {
-        let RichCall {
-            entry,
-            envelope,
-            id,
-            theme,
-            invalidate,
-            heatmap,
-            ..
-        } = call;
-        let services = heatmap.ok_or(PresenterError::Unavailable("chart services"))?;
-        let block_id = format!("{id}-rich-{}-compare", entry.id);
-        self.comparison_ids
-            .borrow_mut()
-            .entry(id.to_owned())
-            .or_default()
-            .insert(block_id.clone());
-        let content = compare.view(
-            &block_id,
-            theme,
-            self.comparisons.clone(),
-            &services.navigation_frame,
-            Rc::clone(invalidate),
-        );
-        Ok(enveloped(theme, envelope, content))
-    }
-
     pub(super) fn render_stats(
         &self,
         stats: &rich::data::stats::Stats,

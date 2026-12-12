@@ -2,9 +2,7 @@ use super::{MarkdownPresenter, PresenterError, RichCall, enveloped};
 use crate::ui::kit::{
     Button, ButtonSize, ButtonTone, Hover, Label, Radius, Space, Spaced, TextRole, live,
 };
-use crate::ui::rich::charts::{
-    self, funnel::TextRole as FunnelTextRole, heatmap::TextRole as HeatmapTextRole,
-};
+use crate::ui::rich::charts::{self, heatmap::TextRole as HeatmapTextRole};
 use crate::ui::rich::{self, Prepared, RichFence};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{Hsla, Insets};
@@ -136,58 +134,6 @@ impl MarkdownPresenter {
         Ok(enveloped(theme, envelope, content))
     }
 
-    pub(super) fn render_funnel_chart(
-        &self,
-        spec: &charts::funnel::Funnel,
-        call: RichCall<'_>,
-    ) -> Result<Element, PresenterError> {
-        let RichCall {
-            entry,
-            envelope,
-            id,
-            theme,
-            invalidate,
-            heatmap,
-            ..
-        } = call;
-        let services = heatmap.ok_or(PresenterError::Unavailable("chart services"))?;
-        let current_theme = *theme;
-        let text: charts::funnel::TextFactory = Rc::new(
-            move |role: FunnelTextRole, value: &str, size, line, weight, color| {
-                let text = charts::frame::mark_text(
-                    &current_theme,
-                    value,
-                    size,
-                    line,
-                    weight,
-                    color,
-                    role != FunnelTextRole::RowLabel,
-                );
-                if role == FunnelTextRole::RowLabel {
-                    text.style(Style::new().clip(true))
-                } else {
-                    text
-                }
-            },
-        );
-        let block_id = format!("{id}-rich-{}-funnel", entry.id);
-        self.funnel_ids
-            .borrow_mut()
-            .entry(id.to_owned())
-            .or_default()
-            .insert(block_id.clone());
-        let content = spec.view(
-            &block_id,
-            theme,
-            self.funnels.clone(),
-            &text,
-            &services.empty,
-            &services.navigation_frame,
-            Rc::clone(invalidate),
-        );
-        Ok(enveloped(theme, envelope, content))
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "the spans chart wires its text, readout, navigation and hover factories"
@@ -283,7 +229,7 @@ impl MarkdownPresenter {
                     &current_theme,
                     ticks
                         .into_iter()
-                        .map(|tick| charts::distribution::Tick {
+                        .map(|tick| charts::frame::Tick {
                             at: tick.at,
                             label: tick.label,
                         })
@@ -296,7 +242,7 @@ impl MarkdownPresenter {
                     x,
                     heading.unwrap_or(""),
                     rows.into_iter()
-                        .map(|(color, label, value)| charts::distribution::ReadoutRow {
+                        .map(|(color, label, value)| charts::frame::ReadoutRow {
                             color,
                             label,
                             value,
@@ -407,7 +353,7 @@ impl MarkdownPresenter {
                     x,
                     heading,
                     rows.into_iter()
-                        .map(|(color, label, value)| charts::distribution::ReadoutRow {
+                        .map(|(color, label, value)| charts::frame::ReadoutRow {
                             color,
                             label,
                             value,
@@ -583,7 +529,7 @@ impl MarkdownPresenter {
                     x,
                     heading,
                     rows.into_iter()
-                        .map(|(color, label, value)| charts::distribution::ReadoutRow {
+                        .map(|(color, label, value)| charts::frame::ReadoutRow {
                             color,
                             label,
                             value,
@@ -642,13 +588,13 @@ impl MarkdownPresenter {
                     let ticks = |values: Vec<charts::chart::plot::Tick>| {
                         values
                             .into_iter()
-                            .map(|tick| charts::distribution::Tick {
+                            .map(|tick| charts::frame::Tick {
                                 at: tick.at,
                                 label: tick.label,
                             })
                             .collect()
                     };
-                    let frame = charts::distribution::PlotFrame {
+                    let frame = charts::frame::PlotFrame {
                         x_ticks: ticks(x_ticks),
                         y_ticks: ticks(y_ticks),
                         y_title,
@@ -683,7 +629,7 @@ impl MarkdownPresenter {
                     x,
                     heading,
                     rows.into_iter()
-                        .map(|(color, label, value)| charts::distribution::ReadoutRow {
+                        .map(|(color, label, value)| charts::frame::ReadoutRow {
                             color,
                             label,
                             value,
@@ -756,128 +702,6 @@ impl MarkdownPresenter {
         Ok(enveloped(theme, envelope, content))
     }
 
-    pub(super) fn render_distribution_chart(
-        &self,
-        spec: &Arc<charts::distribution::Distribution>,
-        call: RichCall<'_>,
-    ) -> Result<Element, PresenterError> {
-        let RichCall {
-            entry,
-            envelope,
-            id,
-            theme,
-            invalidate,
-            heatmap,
-            ..
-        } = call;
-        let shared = heatmap.ok_or(PresenterError::Unavailable("chart services"))?;
-        let block_id = format!("{id}-rich-{}-distribution", entry.id);
-        self.distribution_ids
-            .borrow_mut()
-            .entry(id.to_owned())
-            .or_default()
-            .insert(block_id.clone());
-        let current_theme = *theme;
-        let services = charts::distribution::Services {
-            frame: Rc::new(move |plot, frame| {
-                charts::frame::numeric_frame(&current_theme, plot, frame)
-            }),
-            readout: Rc::new(move |x, heading, rows| {
-                charts::frame::readout_rows(&current_theme, x, heading, rows)
-            }),
-            plot_label: Rc::new(move |x, y, label, color| {
-                charts::frame::plot_label(&current_theme, x, y, label, color)
-            }),
-            legend: Rc::new(move |entries| charts::frame::legend(&current_theme, entries)),
-            text: Rc::new(move |value, size, line, weight, color, ellipsis| {
-                let style = aqua_text::TextStyle {
-                    families: vec![aqua_text::FontFamily::Named(
-                        current_theme.typography.sans.family.to_owned(),
-                    )],
-                    size_px: size,
-                    line_height_px: line,
-                    weight,
-                    ..aqua_text::TextStyle::default()
-                };
-                let text = ui::Text::new(value.to_owned())
-                    .text_style(style)
-                    .hsl_color(color.to_reference_text_color())
-                    .wrap(false);
-                if ellipsis {
-                    text.overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-                        .build()
-                } else {
-                    text.clip(true).build()
-                }
-            }),
-            empty: Rc::clone(&shared.empty),
-            navigation: Rc::clone(&shared.navigation_frame),
-            hover_fill: Rc::new(move || {
-                let (top, bottom) =
-                    crate::ui::hover::hover_fill_stops(&current_theme, current_theme.colors.text);
-                aqua::style::BackgroundPaint::LinearGradient {
-                    angle: 180.0,
-                    color_space: aqua::style::GradientColorSpace::Oklab,
-                    stops: [
-                        aqua::style::BackgroundStop {
-                            percentage: 0.0,
-                            color: top.to_reference_paint(),
-                        },
-                        aqua::style::BackgroundStop {
-                            percentage: 1.0,
-                            color: bottom.to_reference_paint(),
-                        },
-                    ],
-                }
-            }),
-            tick_strip: Rc::new(move |ticks| charts::frame::tick_strip(&current_theme, ticks)),
-        };
-        let content = charts::distribution::view(
-            &block_id,
-            theme,
-            &Arc::clone(spec),
-            self.distributions.clone(),
-            &services,
-            Rc::clone(invalidate),
-        );
-        Ok(enveloped(theme, envelope, content))
-    }
-
-    pub(super) fn render_concentration_chart(
-        &self,
-        spec: &charts::concentration::Concentration,
-        call: RichCall<'_>,
-    ) -> Result<Element, PresenterError> {
-        let RichCall {
-            entry,
-            envelope,
-            id,
-            theme,
-            invalidate,
-            heatmap,
-            ..
-        } = call;
-        let services = heatmap.ok_or(PresenterError::Unavailable("chart services"))?;
-        let block_id = format!("{id}-rich-{}-concentration", entry.id);
-        self.concentration_ids
-            .borrow_mut()
-            .entry(id.to_owned())
-            .or_default()
-            .insert(block_id.clone());
-        let content = spec.view(
-            &block_id,
-            theme,
-            self.concentrations.clone(),
-            &services.concentration.frame,
-            &services.concentration.plot_label,
-            &services.concentration.readout,
-            &services.empty,
-            &services.navigation_frame,
-            Rc::clone(invalidate),
-        );
-        Ok(enveloped(theme, envelope, content))
-    }
-
     pub fn heatmap_reveals(&self, id: &str) -> Vec<(String, String, usize)> {
         self.rich.iter().filter_map(|block| {
             let entry = block.as_ref()?;
@@ -890,34 +714,6 @@ impl MarkdownPresenter {
 
     pub fn heatmap_revealed(&self, id: &str, key: &str, row: usize) {
         self.heatmaps.revealed(id, key, row);
-    }
-
-    pub fn funnel_reveals(&self, id: &str) -> Vec<(String, String, usize)> {
-        self.rich.iter().filter_map(|block| {
-            let entry = block.as_ref()?;
-            if !matches!(&entry.prepared, RichFence::Ready(envelope) if matches!(envelope.block, Prepared::Chart(charts::Prepared::Funnel(_)))) { return None; }
-            let block_id = format!("{id}-rich-{}-funnel", entry.id);
-            let (key, row) = self.funnels.pending_reveal(&block_id)?;
-            Some((block_id, key, row))
-        }).collect()
-    }
-
-    pub fn funnel_revealed(&self, id: &str, key: &str, row: usize) {
-        self.funnels.revealed(id, key, row);
-    }
-
-    pub fn distribution_reveals(&self, id: &str) -> Vec<(String, String, usize)> {
-        self.rich.iter().filter_map(|block| {
-            let entry = block.as_ref()?;
-            if !matches!(&entry.prepared, RichFence::Ready(envelope) if matches!(envelope.block, Prepared::Chart(charts::Prepared::Distribution(_)))) { return None; }
-            let block_id = format!("{id}-rich-{}-distribution", entry.id);
-            let (key, row) = self.distributions.pending_reveal(&block_id)?;
-            Some((block_id, key, row))
-        }).collect()
-    }
-
-    pub fn distribution_revealed(&self, id: &str, key: &str, row: usize) {
-        self.distributions.revealed(id, key, row);
     }
 
     pub fn spans_reveals(&self, id: &str) -> Vec<(String, String, usize)> {
