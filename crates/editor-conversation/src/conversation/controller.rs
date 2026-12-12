@@ -78,12 +78,12 @@ impl LoadFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landing {
     Loading,
-    Settling { until: Instant },
+    Settling { since: Instant },
     Measuring,
 }
 
 const LANDING_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
-const REVEAL: std::time::Duration = std::time::Duration::from_millis(250);
+const REVEAL: std::time::Duration = editor_ui::motion::MotionDuration::Quick.as_duration();
 const HOLD: std::time::Duration = std::time::Duration::from_millis(300);
 const PARKED_THREADS: usize = 8;
 const PARKED_BYTES: usize = 128 << 20;
@@ -183,7 +183,7 @@ pub struct Conversation {
     pub load_error: Option<LoadFailure>,
     pub landing: Option<Landing>,
     unread_after: Option<Seq>,
-    landed_at: Option<Instant>,
+    reveal_started: Option<Instant>,
     away: bool,
     scroll_frame: Option<Instant>,
     generation: u64,
@@ -279,7 +279,7 @@ impl Conversation {
             load_error: None,
             landing: None,
             unread_after: None,
-            landed_at: None,
+            reveal_started: None,
             away: false,
             scroll_frame: None,
             generation: 0,
@@ -421,9 +421,9 @@ impl Conversation {
             self.landing = Some(Landing::Loading);
         }
         if self.landing.is_none() && !self.rows.is_empty() {
-            self.landed_at = None;
+            self.reveal_started = None;
             self.landing = Some(Landing::Settling {
-                until: self.clock.now() + LANDING_SETTLE,
+                since: self.clock.now(),
             });
         }
         self.pin_to_end(core, effects.into_iter().chain(jump));
@@ -543,7 +543,7 @@ impl Conversation {
         self.work_reading = None;
         self.work_boundaries.clear();
         self.landing = None;
-        self.landed_at = None;
+        self.reveal_started = None;
         self.away = false;
         self.scroll_frame = None;
         self.scroll.clear();
@@ -635,28 +635,32 @@ impl Conversation {
     }
 
     pub(crate) fn landed(&mut self) {
-        if self.landing.take().is_some() {
-            self.landed_at = Some(self.clock.now());
+        if let Some(landing) = self.landing.take() {
+            self.reveal_started = match landing {
+                Landing::Loading => Some(self.clock.now()),
+                Landing::Settling { since } => Some(since),
+                Landing::Measuring => None,
+            };
         }
     }
 
     pub fn skip_reveal(&mut self) {
-        self.landed_at = None;
+        self.reveal_started = None;
     }
 
     pub fn reveal(&self, now: Instant) -> f32 {
         if self.is_landing() {
             return 0.0;
         }
-        self.landed_at.map_or(1.0, |at| {
+        self.reveal_started.map_or(1.0, |at| {
             editor_ui::motion::MotionCurve::EaseOut
                 .sample_f32(now.saturating_duration_since(at).as_secs_f64() / REVEAL.as_secs_f64())
         })
     }
 
-    pub const fn landing_deadline(&self) -> Option<Instant> {
+    pub fn landing_deadline(&self) -> Option<Instant> {
         match self.landing {
-            Some(Landing::Settling { until }) => Some(until),
+            Some(Landing::Settling { since }) => Some(since + LANDING_SETTLE),
             Some(Landing::Loading | Landing::Measuring) | None => None,
         }
     }
@@ -1099,9 +1103,7 @@ impl Conversation {
             .is_some_and(|data| data.is_provisional(&thread))
         {
             self.awaiting_thread = Some(fetch);
-            if self.landing.take().is_some() {
-                self.landed_at = Some(self.clock.now());
-            }
+            self.landed();
             return;
         }
         self.awaiting_thread = None;
@@ -1707,7 +1709,7 @@ impl Conversation {
                             self.load_error = None;
                             if self.landing == Some(Landing::Loading) {
                                 self.landing = Some(Landing::Settling {
-                                    until: self.clock.now() + LANDING_SETTLE,
+                                    since: self.clock.now(),
                                 });
                             }
                             let (items, spans) = (page.items.len(), page.work.len());
