@@ -3,7 +3,7 @@ use crate::ui::chrome::card;
 use crate::ui::kit::Space;
 use crate::ui::rich::charts::finish;
 use crate::ui::rich::charts::keyboard::navigation_group;
-use crate::ui::rich::charts::scale::{f32_of_count, percent};
+use crate::ui::rich::charts::scale::percent;
 use crate::ui::rich::charts::scene::{self, Probe};
 use crate::ui::rich::kit::{format_number, with_unit};
 use crate::ui::theme::{ArtisanTheme, Oklch};
@@ -228,6 +228,18 @@ impl HierarchyState {
     }
 }
 
+fn node_color(theme: &ArtisanTheme, tree: &Tree, focus: usize, node: usize) -> Oklch {
+    const OFFSETS: [f32; 6] = [-26.0, 20.0, 0.0, 36.0, -40.0, 10.0];
+    let series = finish::series(theme, tree.branch(focus, node).unwrap_or(0));
+    let current = tree.node(node);
+    if current.parent == Some(focus) {
+        return series;
+    }
+    let base = series.to_paint();
+    let offset = OFFSETS[current.sibling % OFFSETS.len()];
+    Oklch::new(base.l, base.c, (base.h + offset).rem_euclid(360.0))
+}
+
 fn paint(
     bounds: Rect,
     theme: &ArtisanTheme,
@@ -251,9 +263,8 @@ fn paint(
         let radius = if part.group { 9.0_f32 } else { 6.0_f32 };
         let radius = radius.min(rect.w.min(rect.h) * 0.5);
         let corners = CornerRadii::uniform(radius);
-        let index = tree.branch(geometry.focus, part.node).unwrap_or(0);
+        let series = node_color(theme, tree, geometry.focus, part.node);
         if part.group || rect.w < 24.0 || rect.h < 18.0 {
-            let series = finish::series(theme, index);
             let background = if part.group && theme.colors.mode.is_dark() {
                 let hue = series.to_paint().h;
                 card::vertical(Oklch::new(0.45, 0.15, hue), Oklch::new(0.32, 0.11, hue))
@@ -273,13 +284,8 @@ fn paint(
                 items.extend(crate::ui::carved::face::Outline::of(theme).item(rect, radius));
             }
         } else {
-            let tone = f32_of_count(tree.node(part.node).sibling % 4);
-            let shade = if selected {
-                0.0
-            } else {
-                tone.mul_add(0.04, 0.06)
-            };
-            finish::tile(theme, rect, radius, index, shade, &mut items);
+            let shade = if selected { 0.0 } else { 0.1 };
+            finish::tile(theme, rect, radius, series, shade, &mut items);
         }
         if selected {
             items.push(DisplayItem::HslaBorder {
@@ -393,8 +399,7 @@ pub(crate) fn view(
     }) {
         let current = tree.node(node);
         let focused = tree.node(focus);
-        let swatch =
-            finish::series(&theme, tree.branch(focus, node).unwrap_or(0)).to_reference_paint();
+        let swatch = node_color(&theme, tree, focus, node).to_reference_paint();
         let mut rows = vec![(
             Some(swatch),
             "Size".to_owned(),
