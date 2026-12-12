@@ -402,6 +402,36 @@ fn the_picker_hides_orchestrators_and_shows_fixed_efforts_as_the_only_effort() {
 }
 
 #[test]
+fn orchestrator_aliases_are_hidden_without_losing_the_regular_carbon_model() {
+    use super::protocol::ConfigChoice;
+
+    let mut opened = opened_on("plain");
+    let model = opened
+        .config_options
+        .iter_mut()
+        .find(|option| option.is(super::protocol::MODEL))
+        .unwrap();
+    model.current_value = Some("gemini-carbon-agent".into());
+    model.options = [
+        ("gemini-4-carbon", Some("Gemini 4 Carbon")),
+        ("gemini-carbon-agent", Some("Orchestrator (Carbon)")),
+        ("gemini-next-agent", Some("orchestrator(Neon)")),
+        ("gemini-4-orchestrator-hydrogen", None),
+    ]
+    .map(|(id, name)| ConfigChoice::Value {
+        value: id.into(),
+        name: name.map(str::to_owned),
+        description: None,
+    })
+    .into();
+
+    let listing = listed(&opened).unwrap();
+    assert_eq!(listing.default, None);
+    assert_eq!(listing.models.len(), 1);
+    assert_eq!(listing.models[0].id, "gemini-4-carbon");
+}
+
+#[test]
 fn a_hidden_orchestrator_as_the_current_model_is_never_the_default() {
     let mut opened = opened_on("plain");
     current_model(&mut opened, "gemini-pro-orchestrator-neon");

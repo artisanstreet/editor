@@ -943,7 +943,10 @@ fn models(opened: &Opened) -> Lineup {
     let mut models: Vec<artisan_api::Model> = choices
         .into_iter()
         .filter_map(|choice| {
-            let shown = choice.name.clone().unwrap_or_else(|| choice.value.clone());
+            let shown = choice.name.unwrap_or_else(|| choice.value.clone());
+            if orchestrator_name(&shown) {
+                return None;
+            }
             let (name, efforts, default_effort) = match thinking(&choice.value, &levels) {
                 Thinking::Orchestrator => return None,
                 Thinking::Fixed(level) => (
@@ -1021,7 +1024,12 @@ fn models(opened: &Opened) -> Lineup {
     }
 }
 
-const ORCHESTRATOR_PREFIX: &str = "gemini-pro-orchestrator-";
+fn orchestrator_name(name: &str) -> bool {
+    name.split_once('(')
+        .map_or(name, |(base, _)| base)
+        .trim_matches(|c: char| c.is_whitespace() || c == '-')
+        .eq_ignore_ascii_case("Orchestrator")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Thinking<'a> {
@@ -1031,7 +1039,7 @@ enum Thinking<'a> {
 }
 
 fn thinking<'a>(id: &str, levels: &'a [String]) -> Thinking<'a> {
-    if id.starts_with(ORCHESTRATOR_PREFIX) {
+    if id.starts_with("gemini-") && id.split('-').any(|part| part == "orchestrator") {
         return Thinking::Orchestrator;
     }
     levels
