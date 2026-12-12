@@ -101,10 +101,10 @@ fn summary<'a>(
     )
 }
 
-fn glow(color: Oklch, radius: f32) -> Element {
+fn glow(color: Oklch) -> Element {
     let color = hex(color);
     Canvas::new()
-        .style(Style::new().absolute_at(Some(0.0),Some(0.0),Some(0.0),Some(0.0)))
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .scroll_stable()
         .on_paint(move |bounds| {
             let (w, h) = (bounds.w, bounds.h);
@@ -114,20 +114,19 @@ fn glow(color: Oklch, radius: f32) -> Element {
             let source = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">
 <defs>
-<linearGradient id="rim" x1="0" y1="0" x2="0" y2="15" gradientUnits="userSpaceOnUse">
-<stop stop-color="{color}" stop-opacity=".95"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
-</linearGradient>
-<radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({middle} 0) scale({spread} 36)">
-<stop stop-color="{color}" stop-opacity=".34"/><stop offset=".28" stop-color="{color}" stop-opacity=".15"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
+<radialGradient id="highlight" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({middle} 0) scale({focus} 2.4)">
+<stop stop-color="{color}" stop-opacity=".68"/><stop offset=".45" stop-color="{color}" stop-opacity=".24"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({middle} 0) scale({spread} 30)">
+<stop stop-color="{color}" stop-opacity=".26"/><stop offset=".28" stop-color="{color}" stop-opacity=".11"/><stop offset=".65" stop-color="{color}" stop-opacity=".03"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
 </radialGradient>
 </defs>
-<rect x=".5" y=".5" width="{width}" height="{height}" rx="{radius}" fill="url(#halo)" stroke="url(#rim)" stroke-width="1"/>
+<rect width="{w}" height="{h}" fill="url(#halo)"/>
+<rect width="{w}" height="{h}" fill="url(#highlight)"/>
 </svg>"#,
                 middle = w * 0.5,
-                spread = w * 0.58,
-                width = w - 1.0,
-                height = h - 1.0,
-                radius = radius - 0.5,
+                focus = (w * 0.26).min(156.0),
+                spread = (w * 0.43).min(260.0),
             );
             vec![DisplayItem::SvgMask {
                 bounds,
@@ -148,7 +147,7 @@ fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
         .style(frame(theme))
         .child(content)
         .child(Outline::of(theme).layer(radius))
-        .child(glow(color, radius))
+        .child(glow(color))
         .build()
 }
 
