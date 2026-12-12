@@ -150,9 +150,8 @@ pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motio
             };
             let drawer = sheet.translate(-bounds.x, -bounds.y);
             let tab = motion.borrow().destination();
-            let right = bounds.w - crate::frame::view::SHEET_PADDING;
             outline
-                .paths(bounds, |inset| outline::drawer(drawer, tab, right, inset))
+                .paths(bounds, |inset| outline::drawer(drawer, tab, inset))
                 .map(|path| DisplayItem::VectorPath {
                     transformed_window_logical_bounds: bounds,
                     path,
@@ -233,15 +232,12 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
         path: fill,
     });
     let width = parameters[DRAWER_WIDTH];
-    if let Some(tab) = tab.filter(|tab| width > 0.0 && tab.w > 0.0) {
-        let radius = crate::frame::strip::RADIUS
-            .px()
-            .min(tab.w * 0.5)
-            .min(tab.h * 0.5);
+    if let Some(tab) = tab.and_then(outline::header).filter(|_| width > 0.0) {
+        let radius = Radius::Field.px().min(tab.w * 0.5).min(tab.h * 0.5);
         let mut color = crate::ui::chrome::card::Surfaces::of(theme)
             .inner
             .to_reference_paint();
-        color.a *= (width / tab.w).min(1.0);
+        color.a *= (width / tab.right()).min(1.0);
         items.push(DisplayItem::BackgroundPaint {
             bounds: tab.translate(bounds.x, bounds.y),
             corners: aqua_core::CornerRadii {
@@ -255,9 +251,7 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
     let outline = Outline::of(theme);
     items.extend(
         outline
-            .paths(bounds, |inset| {
-                Some(outline::stroke(local, tab, width, inset))
-            })
+            .paths(bounds, |inset| Some(outline::trace(local, tab, inset)))
             .map(|path| DisplayItem::VectorPath {
                 transformed_window_logical_bounds: bounds,
                 path,

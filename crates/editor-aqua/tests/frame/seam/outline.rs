@@ -100,32 +100,26 @@ fn moving_lips_only_rasterize_the_top_of_the_sheet() {
 }
 
 #[test]
-fn the_tab_stroke_owns_the_join_only_when_the_drawer_is_aligned() {
-    use editor_aqua::frame::seam::outline::{drawer, stroke};
-    let body = Rect::from_edges(0.0, 42.0, 640.0, 480.0);
+fn the_open_drawer_wraps_the_tab_and_releases_it_while_sliding() {
+    use editor_aqua::frame::seam::outline::{drawer, header};
     for edge in [238.4, 628.0] {
-        let tab = Rect::from_edges(0.0, 4.0, edge, body.y);
+        let tab = Rect::from_edges(0.0, 4.0, edge, 42.0);
+        let title = header(tab).unwrap();
+        let panel = Rect::from_edges(title.x, title.bottom(), title.right(), 480.0);
         for inset in [0.5, 1.5] {
-            let panel = Rect::from_edges(0.0, body.y, edge, body.bottom());
-            let contour = trace(body, Some(tab), inset);
-            let joined = stroke(body, Some(tab), panel.w, inset);
-            let [PathCommand::Move(start), PathCommand::Line(end)] = &joined[contour.len()..]
-            else {
-                panic!("the shoulder and its extension must be stroked together");
+            let path = drawer(panel, Some(tab), inset).unwrap();
+            let PathCommand::Move(start) = path[0] else {
+                panic!("the inset outline must start above the drawer");
             };
-            assert!(contour.contains(&PathCommand::Line(*start)));
-            assert!(start.y < end.y);
-            assert_eq!(
-                drawer(panel, Some(tab), body.right(), inset).unwrap()[0],
-                PathCommand::Move(*end)
-            );
+            assert!(start.y < panel.y && start.y > tab.y);
+            assert_eq!(path.last(), Some(&PathCommand::Close));
             let moving = panel.translate(-32.0, 0.0);
-            assert_eq!(stroke(body, Some(tab), moving.right(), inset), contour);
+            let path = drawer(moving, Some(tab), inset).unwrap();
             assert_eq!(
-                drawer(moving, Some(tab), body.right(), inset).unwrap()[0],
-                PathCommand::Move(Point::new(moving.right() - inset, body.y))
+                path[0],
+                PathCommand::Move(Point::new(moving.right() - inset, panel.y))
             );
-            assert!(drawer(panel.translate(-edge, 0.0), Some(tab), body.right(), inset).is_none());
+            assert!(drawer(panel.translate(-edge, 0.0), Some(tab), inset).is_none());
         }
     }
 }

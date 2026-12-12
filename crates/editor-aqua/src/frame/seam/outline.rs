@@ -21,39 +21,53 @@ fn shoulder(room: f32, height: f32, inset: f32) -> f32 {
     (TAB.px() + inset).min(room * 0.5).min(height * 0.5)
 }
 
-fn junction(tab: Option<Rect>, edge: f32, right: f32, inset: f32) -> Option<(Point, Point)> {
-    let tab = tab.filter(|tab| tab.h > 0.0 && (tab.right() - edge).abs() < 0.5)?;
-    let x = tab.right() - inset;
-    let start = tab.bottom() + inset - shoulder((right - tab.right()).max(0.0), tab.h, inset);
-    let end = tab.bottom()
-        - crate::ui::kit::Space::S2
-            .px()
-            .min((tab.bottom() - start).max(0.0) * 0.5);
-    (start < end).then_some((Point::new(x, start), Point::new(x, end)))
+pub fn header(tab: Rect) -> Option<Rect> {
+    let gap = crate::ui::kit::Inset::Edge.px();
+    (tab.w > 2.0 * gap && tab.h > gap)
+        .then(|| Rect::from_edges(tab.x + gap, tab.y + gap, tab.right() - gap, tab.bottom()))
 }
 
-pub fn drawer(drawer: Rect, tab: Option<Rect>, right: f32, inset: f32) -> Option<Vec<PathCommand>> {
-    let x = drawer.right() - inset;
-    if x <= 0.0 || drawer.h <= 0.0 {
+pub fn drawer(drawer: Rect, tab: Option<Rect>, inset: f32) -> Option<Vec<PathCommand>> {
+    let gutter = crate::ui::kit::Inset::Edge.px();
+    let right = drawer.right() - inset;
+    let bottom = drawer.bottom() - inset;
+    let left = drawer.x + inset;
+    if right <= left.max(gutter) || bottom <= drawer.y {
         return None;
     }
-    let start =
-        junction(tab, drawer.right(), right, inset).map_or(Point::new(x, drawer.y), |(_, end)| end);
+    let half = (right - left) * 0.5;
+    let radius = (Radius::Well.px() - inset)
+        .min(half)
+        .min((bottom - drawer.y) * 0.5);
+    let line = |x, y| PathCommand::Line(Point::new(x, y));
+    let Some(tab) = tab
+        .and_then(header)
+        .filter(|tab| (tab.right() - drawer.right()).abs() < 1.0 && (tab.x - drawer.x).abs() < 1.0)
+    else {
+        let bend = radius.min((right - gutter) * 0.5);
+        return Some(vec![
+            PathCommand::Move(Point::new(right, drawer.y)),
+            line(right, bottom - bend),
+            arc(bend, true, right - bend, bottom),
+            line((gutter + radius).min(right - bend), bottom),
+        ]);
+    };
+    let top = tab.y + inset;
+    let cap = (Radius::Field.px() - inset)
+        .min(half)
+        .min((bottom - top) * 0.5);
     Some(vec![
-        PathCommand::Move(start),
-        PathCommand::Line(Point::new(x, drawer.bottom())),
+        PathCommand::Move(Point::new(left + cap, top)),
+        line(right - cap, top),
+        arc(cap, true, right, top + cap),
+        line(right, bottom - radius),
+        arc(radius, true, right - radius, bottom),
+        line(left + radius, bottom),
+        arc(radius, true, left, bottom - radius),
+        line(left, top + cap),
+        arc(cap, true, left + cap, top),
+        PathCommand::Close,
     ])
-}
-
-pub fn stroke(body: Rect, tab: Option<Rect>, width: f32, inset: f32) -> Vec<PathCommand> {
-    let mut path = trace(body, tab, inset);
-    let edge = body.x + width;
-    if width > inset
-        && let Some((start, end)) = junction(tab, edge, body.right(), inset)
-    {
-        path.extend([PathCommand::Move(start), PathCommand::Line(end)]);
-    }
-    path
 }
 
 pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
