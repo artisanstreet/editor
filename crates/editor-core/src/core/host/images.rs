@@ -6,10 +6,13 @@ use aqua::images::{
 use artisan_api::{BlobHash, Edge, ImageSize};
 use std::{
     cell::{OnceCell, RefCell},
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
     sync::{Arc, Weak as ArcWeak},
 };
+
+mod surface;
+pub use surface::ImageSurface;
 
 const DECODE_FAILURE: &str = "Image is invalid or exceeds preview limits (32 MiB source, 64 MiB decoded, 8192px edges, 120 animation frames)";
 
@@ -54,6 +57,7 @@ struct Thumbnail {
 
 #[derive(Default)]
 struct ImageValues {
+    opaque: HashSet<Shown>,
     kept: HashMap<Shown, BlobImage>,
     retained: HashMap<Shown, Retained>,
     original: Option<(BlobHash, BlobImage)>,
@@ -64,6 +68,19 @@ pub struct BlobImages {
     values: Weak<RefCell<ImageValues>>,
 }
 impl BlobImages {
+    #[must_use]
+    pub fn surface(&self, hash: &BlobHash, edge: Edge) -> ImageSurface {
+        if self
+            .values
+            .upgrade()
+            .is_some_and(|values| values.borrow().opaque.contains(&(hash.clone(), edge)))
+        {
+            ImageSurface::Opaque
+        } else {
+            ImageSurface::Unframed
+        }
+    }
+
     pub fn lookup(&self, hash: &BlobHash, edge: Edge) -> Option<BlobImage> {
         self.values
             .upgrade()?
@@ -95,6 +112,12 @@ impl BlobImages {
     }
 }
 impl ImageValues {
+    fn prune(&mut self) {
+        self.retained.retain(|_, result| result.alive());
+        self.opaque
+            .retain(|key| self.kept.contains_key(key) || self.retained.contains_key(key));
+    }
+
     fn lookup(&self, shown: &Shown) -> Option<BlobImage> {
         self.kept
             .get(shown)
@@ -160,7 +183,7 @@ impl HostData {
     pub fn load_image(&mut self, hash: BlobHash, edge: Edge, retry: bool) {
         let shown = (hash, edge);
         let mut values = self.images.values.borrow_mut();
-        values.retained.retain(|_, result| result.alive());
+        values.prune();
         if retry && matches!(values.lookup(&shown), Some(BlobImage::Failed(_))) {
             values.retained.remove(&shown);
             values.kept.remove(&shown);
@@ -248,6 +271,15 @@ impl HostData {
                             dark: OnceCell::new(),
                         },
                     );
+                }
+                if let ImageSize::Fit(edge) = request.size
+                    && ImageSurface::from_encoded(&bytes) == ImageSurface::Opaque
+                {
+                    self.images
+                        .values
+                        .borrow_mut()
+                        .opaque
+                        .insert((request.hash.clone(), edge));
                 }
                 match assets.decode_preview(bytes) {
                     Ok(handle) => {
@@ -350,6 +382,9 @@ impl HostData {
             self.images.thumbnails.remove(&shown.0);
         }
         values.retained.remove(&shown);
+        if matches!(image, BlobImage::Failed(_)) {
+            values.opaque.remove(&shown);
+        }
         values.kept.insert(shown.clone(), image);
         self.images.order.push_back(shown);
         while values.kept.len() > 32
@@ -383,6 +418,6 @@ impl HostData {
                 Some(BlobImage::Loading) | None => {}
             }
         }
-        values.retained.retain(|_, result| result.alive());
+        values.prune();
     }
 }

@@ -466,7 +466,25 @@ impl CompareState {
         };
         let dragging = matches!(self.gesture, Gesture::Dragging { .. });
         let mut layers = vec![
-            self.layer(Side::After, theme, id, width, height, &interaction.emit),
+            Container::new()
+                .width(width * (1.0 - position.x))
+                .height(height)
+                .clip(true)
+                .style(Style::new().absolute_at(Some(width * position.x), Some(0.0), None, None))
+                .child(
+                    Container::new()
+                        .width(width)
+                        .height(height)
+                        .style(Style::new().absolute_at(
+                            Some(-width * position.x),
+                            Some(0.0),
+                            None,
+                            None,
+                        ))
+                        .child(self.layer(Side::After, theme, id, width, height, &interaction.emit))
+                        .build(),
+                )
+                .build(),
             Container::new()
                 .width(width * position.x)
                 .height(height)

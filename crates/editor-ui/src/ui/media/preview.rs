@@ -1,3 +1,6 @@
+mod background;
+pub use background::Background;
+
 use std::{
     num::NonZeroUsize,
     rc::Rc,
@@ -26,7 +29,7 @@ use super::{
 use crate::ui::{
     kit::{
         Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, Media as MediaKind,
-        Space, Spaced, Surface, TextRole, control::icon_button::CORNER_INSET,
+        Space, Spaced, Surface, TextRole,
     },
     motion::MotionCurve,
     theme::{ArtisanTheme, Opacity},
@@ -92,6 +95,7 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Compare(CompareAction),
+    Background(Background),
     Close,
     Navigate(bool),
     Press {
@@ -170,6 +174,7 @@ impl Picture {
 
 pub struct Preview {
     generation: u64,
+    background: Background,
     opener_key: Option<String>,
     host: HostId,
     instance: HostInstance,
@@ -312,6 +317,7 @@ impl Preview {
     ) -> Self {
         Self {
             generation,
+            background: Background::Dark,
             opener_key,
             host,
             instance,
@@ -481,6 +487,7 @@ impl Preview {
             return false;
         }
         match action {
+            Action::Background(next) => std::mem::replace(&mut self.background, next) != next,
             Action::Compare(event) => match &mut self.picture {
                 Picture::Comparison(full) => full.state.dispatch(event),
                 Picture::Loading
@@ -669,7 +676,7 @@ impl Preview {
         if let Picture::Comparison(full) = &self.picture {
             let aspect = full.state.aspect(&full.model);
             let width = (viewport.w - 32.0)
-                .min((viewport.h - 88.0) * aspect)
+                .min((viewport.h - 112.0) * aspect)
                 .max(1.0);
             return (width, width / aspect);
         }
@@ -738,6 +745,13 @@ impl Preview {
                 .transform(transform),
         );
         let comparing = matches!(self.picture, Picture::Comparison(_));
+        if comparing || self.picture.image().is_some() {
+            let w = width.min(viewport.w);
+            let h = height.min(viewport.h);
+            let x = (-left).clamp(0.0, width - w);
+            let y = (-top).clamp(0.0, height - h);
+            stage = stage.child(self.background.layer(w, h, x, y));
+        }
         stage = stage.child(if let Picture::Comparison(full) = &self.picture {
             let comparison = Rc::clone(&emit);
             full.state.slider(
@@ -844,16 +858,7 @@ impl Preview {
             viewport,
         );
         let close_button = Container::new()
-            .style(Style::new().absolute_at(
-                None,
-                Some(if comparing {
-                    (top - 38.0).max(0.0)
-                } else {
-                    top.max(0.0) + CORNER_INSET
-                }),
-                Some((viewport.w - (left + width)).max(0.0) + CORNER_INSET),
-                None,
-            ))
+            .style(Style::new().absolute_at(None, Some(15.0), Some(16.0), None))
             .child(
                 IconButton::corner_close(
                     "image-preview-close",
@@ -868,6 +873,11 @@ impl Preview {
         let backdrop = Rc::clone(&emit);
         let zooming = Rc::clone(&emit);
         let keys = Rc::clone(&emit);
+        let dimmer = if theme.colors.mode.is_dark() {
+            theme.colors.background
+        } else {
+            crate::ui::theme::Oklch::new(0.18, 0.0, 0.0)
+        };
         let mut root = Container::new()
             .width(viewport.w)
             .height(viewport.h)
@@ -877,14 +887,11 @@ impl Preview {
                     .absolute_at(Some(0.0), Some(0.0), None, None)
                     .flex_shrink(0.0)
                     .background_paint(aqua::style::BackgroundPaint::Solid(
-                        theme
-                            .colors
-                            .background
-                            .at(Opacity::BackdropDense)
-                            .to_reference_paint(),
+                        dimmer.at(Opacity::BackdropDense).to_reference_paint(),
                     )),
             )
             .child(stage)
+            .child(self.background.controls(theme, viewport.w, &emit))
             .child(close_button);
         if self.gallery_count() > 1 {
             for forward in [false, true] {
@@ -1074,7 +1081,6 @@ fn sliding_image(image: &ImageHandle, width: f32, height: f32, shown: f32, offse
             Container::new()
                 .width(width)
                 .height(height)
-                .radius(FRAME.radius_px())
                 .clip(true)
                 .child(
                     Media::new(image.clone())

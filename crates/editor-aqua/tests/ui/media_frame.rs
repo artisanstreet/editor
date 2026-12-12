@@ -26,7 +26,7 @@ fn frames(width: f32) -> aqua_ui::element::Element {
     let theme = ArtisanTheme::resolved();
     Container::new()
         .width(700.0)
-        .height(800.0)
+        .height(960.0)
         .style(Style::new().axis(Axis::Column))
         .child(
             MediaFrame::new(theme, 2.0, width, Container::new().build())
@@ -50,14 +50,14 @@ fn frames(width: f32) -> aqua_ui::element::Element {
 fn measured_width_changes_generic_and_transcript_frames_but_not_sent_thumbnail() {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| frames(640.0)).unwrap();
-    app.set_viewport(700.0, 800.0, 1.0);
+    app.set_viewport(700.0, 960.0, 1.0);
     app.build_frame().unwrap();
     let aspect = frame_bounds(&app, "aspect");
     let sent = frame_bounds(&app, "sent");
     let transcript = frame_bounds(&app, "transcript");
     assert_eq!((aspect.w, aspect.h), (640.0, 320.0));
     assert_eq!((sent.w, sent.h), (96.0, 96.0));
-    assert_eq!((transcript.w, transcript.h), (576.0, 324.0));
+    assert_eq!((transcript.w, transcript.h), (480.0, 480.0));
     app.refresh(vec![frames(320.0)]).unwrap();
     app.build_frame().unwrap();
     let aspect = frame_bounds(&app, "aspect");
@@ -65,7 +65,7 @@ fn measured_width_changes_generic_and_transcript_frames_but_not_sent_thumbnail()
     let transcript = frame_bounds(&app, "transcript");
     assert_eq!((aspect.w, aspect.h), (320.0, 160.0));
     assert_eq!((sent.w, sent.h), (96.0, 96.0));
-    assert_eq!((transcript.w, transcript.h), (320.0, 180.0));
+    assert_eq!((transcript.w, transcript.h), (320.0, 320.0));
 }
 
 #[test]

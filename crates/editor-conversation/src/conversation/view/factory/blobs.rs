@@ -105,7 +105,7 @@ impl RowFactory {
                 Media::new(image.clone())
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0))
-                    .fit(ImageFit::Cover)
+                    .fit(ImageFit::Contain)
                     .build()
             }
             (_, Some(image)) if attachment.is_some() => Media::new(image.clone())
@@ -198,9 +198,10 @@ impl RowFactory {
                 | aqua::images::ImageStatus::Cancelled => None,
             })
             .unwrap_or(16.0 / 9.0);
+        let surface = resources.images.surface(hash, edge);
         let mut frame = match placement {
             Placement::Transcript { width } => {
-                MediaFrame::transcript_image(self.theme, aspect, width, content)
+                MediaFrame::transcript_image(self.theme, aspect, width, content).surface(surface)
             }
             Placement::Attached { edge, .. } => {
                 MediaFrame::sent_attachment(self.theme, content).sent_attachment_width(edge)
@@ -209,7 +210,8 @@ impl RowFactory {
                 self.theme,
                 image.as_ref().map_or(1.0, |_| aspect),
                 content,
-            ),
+            )
+            .surface(surface),
         };
         let emit = Rc::clone(&resources.emit);
         let active = Rc::clone(&self.active);
