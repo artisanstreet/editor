@@ -70,12 +70,11 @@ pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) ->
     let thickness = 2.0_f32.mul_add(progress::INSET, FILL);
     let edge = (reach - thickness) / 2.0;
     let end = Some(-progress::INSET);
-    let well = progress::track_style(&carve, theme.colors.pressed, thickness);
     let style = match axis {
-        Axis::Row => well
+        Axis::Row => progress::track_style(&carve, theme.colors.pressed, thickness)
             .absolute_at(end, Some(edge), end, None)
             .height(Length::Px(thickness)),
-        Axis::Column => well
+        Axis::Column => progress::track_style(&carve, theme.colors.black, thickness)
             .absolute_at(Some(edge), end, None, end)
             .width(Length::Px(thickness)),
     };
