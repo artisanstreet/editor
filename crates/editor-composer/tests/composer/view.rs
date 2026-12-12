@@ -709,6 +709,68 @@ fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
 }
 
 #[test]
+fn models_scroll_to_the_card_edge_behind_the_engine_bar() {
+    use crate::composer::picker::{Menu, PickerState};
+    use aqua_core::{PointerButton, PointerEvent, PointerKind, ScrollDelta};
+    use editor_ui::scroll_edge::keyed;
+
+    let mut fixture = ProjectsHost::with_projects(0);
+    let mut status = antigravity_with_two_models();
+    status.models = (0..12)
+        .map(|index| artisan_api::Model {
+            id: format!("m{index}"),
+            name: format!("Model {index}"),
+            ..artisan_api::Model::default()
+        })
+        .collect();
+    let current = artisan_api::EngineConfig {
+        model: Some(status.models[0].id.clone()),
+        ..artisan_api::EngineConfig::new(status.engine)
+    };
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    host.engines.insert(status.engine, status);
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Model);
+    picker.refresh(host, Some(&current));
+    let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
+    let app = &mut mounted.app;
+    let rect =
+        |app: &aqua::UiApp, key: &str| app.tree().visual_rect(keyed(app, key).unwrap()).unwrap();
+    let menu = rect(app, "composer-model-menu");
+    let tab = rect(app, "composer-engine-antigravity");
+    let first = "composer-model-antigravity-m0";
+    let row = rect(app, first);
+    assert!(row.y >= tab.bottom());
+    app.handle_input(&InputEvent::Scroll {
+        at: row.center(),
+        delta: ScrollDelta {
+            x: 0.0,
+            y: row.center().y - tab.center().y,
+        },
+    });
+    app.build_frame().unwrap();
+    test_support::assert_near!(rect(app, editor_ui::scroll::MODEL_MENU).y, menu.y);
+    test_support::assert_near!(rect(app, super::MODEL_EDGE_TOP).y, menu.y);
+    assert_eq!(rect(app, "composer-engine-antigravity"), tab);
+    assert!(rect(app, first).contains(tab.center()));
+
+    let pointer = |buttons| PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: tab.center(),
+        buttons,
+    };
+    app.handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
+    app.handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
+    assert!(matches!(
+        mounted.actions.borrow().as_slice(),
+        [ComposerAction::JumpEngine(
+            artisan_api::EngineId::Antigravity
+        )]
+    ));
+}
+
+#[test]
 fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
     use crate::composer::picker::{Menu, PickerState};
 
