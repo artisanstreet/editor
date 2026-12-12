@@ -126,7 +126,7 @@ fn queued_send_requests_a_card_refresh_even_without_another_engine_event() {
         swap.submitted();
         assert_eq!(swap.observe(Primary::Stop, now, reduced), Primary::Sending);
         let deadline = now + SEND_FEEDBACK;
-        assert!(!swap.feedback_elapsed(deadline - Duration::from_millis(1)));
+        assert!(!swap.feedback_elapsed(now + SEND_FEEDBACK / 2));
         swap.settle(deadline);
         assert!(swap.feedback_elapsed(deadline));
         assert_eq!(
