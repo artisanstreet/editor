@@ -1,5 +1,7 @@
 mod decoder;
 mod view;
+mod volume;
+use volume::Volume;
 
 use super::source::{MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::markdown::presenter::MediaServices;
@@ -84,7 +86,7 @@ struct Session {
     assets: ImageAssets,
     wake: aqua::mailbox::Wake,
     audio: editor_audio::Player,
-    muted: bool,
+    volume_drag: Option<Volume>,
     playback: Playback,
 }
 
@@ -143,10 +145,11 @@ impl Session {
         let Playback::Ready(frame) = &self.playback else {
             return;
         };
-        if self.muted || !matches!(frame.transport, Transport::Playing(_)) {
+        if !matches!(frame.transport, Transport::Playing(_)) {
             self.audio.pause();
             return;
         }
+        self.audio.set_volume(Volume::current().percent());
         let snapshot = self.audio.snapshot();
 
         match snapshot.state {
@@ -328,7 +331,7 @@ impl Videos {
                 assets: media.image_assets.clone(),
                 wake: Arc::clone(&media.wake),
                 audio: editor_audio::Player::new(),
-                muted: false,
+                volume_drag: None,
                 playback: Playback::Consent,
             };
             if !session.fetcher.waits_for_consent(&session.source) {

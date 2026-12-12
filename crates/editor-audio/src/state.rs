@@ -22,6 +22,7 @@ impl Shared {
 }
 
 pub(crate) struct Inner {
+    gain: f32,
     generation: u64,
     track: Option<PathBuf>,
     state: PlaybackState,
@@ -35,6 +36,7 @@ pub(crate) struct Inner {
 impl Default for Inner {
     fn default() -> Self {
         Self {
+            gain: 1.0,
             generation: 0,
             track: None,
             state: PlaybackState::Idle,
@@ -48,6 +50,10 @@ impl Default for Inner {
 }
 
 impl Inner {
+    pub(crate) fn set_volume(&mut self, percent: u8) {
+        self.gain = f32::from(percent.min(100)) / 100.0;
+    }
+
     pub(crate) const fn is_current(&self, generation: u64) -> bool {
         self.generation == generation
     }
@@ -235,6 +241,8 @@ impl Inner {
             out.fill(convert(0.0));
             return;
         };
+        let gain = self.gain;
+        let convert = |sample: f32| convert(sample * gain);
         let ended = if let Some(stream) = &mut self.stream {
             #[expect(
                 clippy::cast_possible_truncation,
@@ -267,7 +275,7 @@ impl Inner {
                     step,
                     frame,
                     out_channels,
-                    &convert,
+                    convert,
                 );
             }
             let ended = stream.ended && self.cursor >= audio.frames();
