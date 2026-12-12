@@ -931,12 +931,14 @@ impl TuningActions<'_> {
 fn speed_icon(level: artisan_api::SpeedLevel, color: Oklch) -> Element {
     use artisan_api::SpeedLevel;
 
-    let bolt = || glyph(AssetId::TABLER_BOLT_FILLED, 16.0, color);
-    match level {
-        SpeedLevel::Normal => glyph(AssetId::ARTISAN_BOLT, 16.0, color),
-        SpeedLevel::Fast => bolt(),
-        SpeedLevel::Superfast => Container::row().child(bolt()).child(bolt()).build(),
-    }
+    let count = match level {
+        SpeedLevel::Normal => 1,
+        SpeedLevel::Fast => 2,
+        SpeedLevel::Superfast => 3,
+    };
+    Container::row()
+        .children((0..count).map(|_| glyph(AssetId::TABLER_BOLT_FILLED, 13.0, color)))
+        .build()
 }
 
 fn horizontal_track(
