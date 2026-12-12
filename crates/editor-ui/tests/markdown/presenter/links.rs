@@ -60,3 +60,31 @@ fn prose_examples_ordinary_files_and_unsafe_schemes_do_not_become_previews() {
         ]
     );
 }
+
+#[test]
+fn image_descriptions_stay_out_of_prose_and_selection_without_hiding_adjacent_links() {
+    use crate::ui::markdown::inline::flatten_inline_with_swatches;
+
+    let mut presenter = MarkdownPresenter::default();
+    presenter
+        .prepare(
+            &MarkdownEngine::new(),
+            "![Generate a **wide** banner](banner.png) ![Second prompt](detail.png)\n\nSee ![Internal prompt](final.png)[the original](https://example.org/final.png).",
+        )
+        .unwrap();
+    let document = presenter.projected.as_ref().unwrap();
+    let gallery = document.paragraph(0).unwrap();
+    assert!(!has_prose(gallery));
+    assert!(
+        flatten_inline_with_swatches(gallery)
+            .source
+            .trim()
+            .is_empty()
+    );
+    let mixed = document.paragraph(1).unwrap();
+    assert!(has_prose(mixed));
+    let visible = flatten_inline_with_swatches(mixed);
+    assert_eq!(visible.source, "See the original.");
+    assert_eq!(visible.links.len(), 1);
+    assert_eq!(destinations(&presenter).len(), 4);
+}

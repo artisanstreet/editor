@@ -23,6 +23,20 @@ impl Link<'_> {
     }
 }
 
+fn has_prose(spans: &[Span]) -> bool {
+    spans.iter().any(|span| match span {
+        Span::Image { .. } => false,
+        Span::Text(text) => !text.trim().is_empty(),
+        Span::Emphasis(inner) | Span::Strong(inner) => has_prose(inner),
+        Span::Link { .. }
+        | Span::Html(_)
+        | Span::Code(_)
+        | Span::Command(_)
+        | Span::MentionLead { .. }
+        | Span::MentionTail { .. } => true,
+    })
+}
+
 fn collect<'a>(spans: &'a [Span], links: &mut Vec<Link<'a>>) {
     for span in spans {
         match span {
@@ -85,10 +99,11 @@ impl MarkdownPresenter {
         theme: &ArtisanTheme,
         services: BodyServices<'_>,
     ) -> Result<Element, PresenterError> {
+        let Some(spans) = spans else {
+            return Ok(prose);
+        };
         let mut links = Vec::new();
-        if let Some(spans) = spans {
-            collect(spans, &mut links);
-        }
+        collect(spans, &mut links);
         if links.is_empty() {
             return Ok(prose);
         }
@@ -100,8 +115,10 @@ impl MarkdownPresenter {
             .insert(id.to_owned(), Rc::clone(services.invalidate));
         let mut column = Container::column()
             .width(Length::Pct(100.0))
-            .spaced(Space::S8)
-            .child(prose);
+            .spaced(Space::S8);
+        if has_prose(spans) {
+            column = column.child(prose);
+        }
         let mut index = 0;
         for group in links.chunk_by(|a, b| a.target.kind == b.target.kind) {
             for chunk in group.chunks(16) {
