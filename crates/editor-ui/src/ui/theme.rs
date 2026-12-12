@@ -368,6 +368,7 @@ pub struct ColorTokens {
     pub amber: StatusScale,
     pub green: StatusScale,
     pub link: Oklch,
+    pub link_gradient: [Oklch; 2],
     pub black: Oklch,
     pub white: Oklch,
     pub scrim: Oklch,
@@ -410,7 +411,6 @@ pub struct ColorTokens {
     pub unread: Oklch,
     pub needs_answer: Oklch,
     pub question_tint: Oklch,
-    pub thread_title_active: Oklch,
     pub mention_skill: Oklch,
     pub mention_connector: Oklch,
     pub mention_command: Oklch,
@@ -568,7 +568,6 @@ impl ColorTokens {
             text_faint: self.text,
             ring: pick(BLUE_700, AMBER_300),
             unread: pick(BLUE_900, BLUE_300),
-            thread_title_active: pick(BLUE_900, BLUE_300),
             mention_skill: pick(BLUE_900, BLUE_300),
             mention_connector: self.text,
             syntax: SyntaxColors {
@@ -704,6 +703,17 @@ impl ColorTokens {
             amber,
             green,
             link,
+            link_gradient: if dark {
+                [
+                    Oklch::new(0.68, 0.155, 262.0),
+                    Oklch::new(0.91, 0.065, 244.0),
+                ]
+            } else {
+                [
+                    Oklch::new(0.37, 0.16, 262.0),
+                    Oklch::new(0.55, 0.145, 250.0),
+                ]
+            },
             black,
             white,
             scrim: black.with_alpha(0.7).resolved(),
@@ -750,7 +760,6 @@ impl ColorTokens {
             unread: pick(SYSTEM_BLUE, SYSTEM_BLUE_DARK),
             needs_answer: pick(PINK_600, PINK_400),
             question_tint: pick(INDIGO_50, INDIGO_950),
-            thread_title_active: link,
             mention_skill: link,
             mention_connector: pick(GRAY_500, POLAR_300),
             mention_command: amber.text,

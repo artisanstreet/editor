@@ -4,7 +4,8 @@ use editor_core::hosts::HostId;
 use editor_core::screen::DraggedThread;
 
 use super::list::{RowData, RowState};
-use editor_ui::kit::{IconSize, TextRole};
+use editor_ui::carved::lamp::Lamp;
+use editor_ui::kit::{IconSize, TextRole, control::link::gradient_label};
 
 const STATE_DOT: f32 = 6.0;
 const DRAG_PREVIEW_WIDTH: f32 = 260.0;
@@ -207,28 +208,28 @@ pub(crate) fn visual_factory(
     use aqua_ui::element::Container;
     let theme = *theme;
     std::rc::Rc::new(move |data, image, forge| {
-        let title_color = if data.selected {
-            theme.colors.thread_title_active
-        } else {
-            theme.colors.text
-        };
         let selector = format!("sidebar-thread-{}", data.id);
-        let title = if data.matched.is_empty() {
-            truncate(
+        let title_selector = format!("{selector}-title");
+        let title = match (data.matched.as_slice(), data.selected) {
+            ([], true) => gradient_label(&theme, &data.title).debug_selector(title_selector),
+            ([], false) => truncate(
                 data.title.clone(),
                 TextRole::Label,
-                title_color.to_reference_text_color(),
-                format!("{selector}-title"),
-            )
-        } else {
-            marked_text(
+                theme.colors.text.to_reference_text_color(),
+                title_selector,
+            ),
+            (matched, selected) => marked_text(
                 &theme,
                 &data.title,
-                &data.matched,
+                matched,
                 TextRole::Label,
-                title_color,
-                format!("{selector}-title"),
-            )
+                if selected {
+                    theme.colors.link
+                } else {
+                    theme.colors.text
+                },
+                title_selector,
+            ),
         };
         let subtitle = truncate(
             data.subtitle.clone(),
@@ -280,7 +281,7 @@ pub(crate) fn visual_factory(
 #[expect(
     clippy::disallowed_methods,
     clippy::disallowed_types,
-    reason = "grouped thread rows indent their body past the project guide rail; the kit has no one-sided inset"
+    reason = "grouped thread rows indent their body under the project heading; the kit has no one-sided inset"
 )]
 fn thread_item(
     data: &RowData,
@@ -326,6 +327,11 @@ fn thread_item(
     let row = layout.row();
     let item = RowItem::new(key, *theme, row, super::geometry::LIST, data.title.clone())
         .body(body.build());
+    let item = if data.selected {
+        item.face(Lamp::Left.layer(theme, 0.0, layout.height(theme) / 2.0, 0.0))
+    } else {
+        item
+    };
     match visuals.dot {
         Some(dot) => item.trailing(dot),
         None => item,

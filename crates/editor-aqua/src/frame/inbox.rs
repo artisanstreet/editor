@@ -30,10 +30,6 @@ pub(crate) fn view(
 
     if !theme.colors.mode.is_dark() {
         theme.colors.text_muted = theme.colors.text_muted.animate_to(theme.colors.text, 0.08);
-        theme.colors.thread_title_active = theme
-            .colors
-            .thread_title_active
-            .animate_to(theme.colors.text, 0.25);
     }
     let away = sidebar
         .host_data(core)
