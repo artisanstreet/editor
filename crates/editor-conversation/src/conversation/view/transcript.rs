@@ -5,6 +5,7 @@ use crate::conversation::presentation::{
     BodyKey, MarkdownOwners, PresentationScope, ProjectedProof,
 };
 use crate::conversation::thread::ThreadView;
+use crate::conversation::viewport::ShortAlignment;
 use aqua_ui::collection::List;
 use aqua_ui::collection_runtime::CollectionViewport;
 use aqua_ui::element::Element;
@@ -897,6 +898,14 @@ pub fn layout_batched_list(
         rows.last().map(|row| &row.key).hash(&mut hasher);
         hasher.finish()
     };
+    let alignment = match conversation
+        .view
+        .as_ref()
+        .map(|view| view.viewport.short_alignment)
+    {
+        Some(ShortAlignment::Tail) => aqua_ui::JustifyContent::SAFE_END,
+        Some(ShortAlignment::Start) | None => aqua_ui::JustifyContent::START,
+    };
     let list = List::new()
         .items(rows)
         .shape_epoch(epoch)
@@ -915,6 +924,7 @@ pub fn layout_batched_list(
         .style(
             Style::new()
                 .width(Length::Pct(100.0))
+                .justify(alignment)
                 .height(Length::Pct(100.0)),
         )
         .build()

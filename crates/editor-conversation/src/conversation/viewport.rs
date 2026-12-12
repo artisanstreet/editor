@@ -53,9 +53,17 @@ pub enum Input {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ShortAlignment {
+    #[default]
+    Start,
+    Tail,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Viewport {
     state: State,
+    pub(crate) short_alignment: ShortAlignment,
     pub oldest: Option<Seq>,
     pub exhausted: bool,
     pub in_flight: bool,
@@ -71,6 +79,13 @@ impl Viewport {
     fn note_loaded(&mut self, fetch: Fetch, first: Option<Seq>, last: Option<Seq>, more: bool) {
         self.in_flight = false;
         self.requested = None;
+        if fetch == Fetch::Tail || (fetch == Fetch::Refresh && self.oldest.is_none()) {
+            self.short_alignment = if more {
+                ShortAlignment::Tail
+            } else {
+                ShortAlignment::Start
+            };
+        }
         match fetch {
             Fetch::Tail => {
                 self.oldest = first;
@@ -94,6 +109,7 @@ impl Viewport {
                 self.gap = if more { last.or(self.gap) } else { None };
             }
             Fetch::At { .. } => {
+                self.short_alignment = ShortAlignment::Start;
                 self.oldest = first;
                 self.exhausted = false;
                 self.gap = if more { last } else { None };

@@ -739,9 +739,11 @@ fn a_delayed_image_holds_the_landing_until_its_size_or_retry_control_is_ready() 
 }
 
 #[test]
-fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_messages() {
+fn a_short_work_only_tail_waits_for_an_upward_wheel_and_stays_put_as_history_arrives() {
     use aqua_core::{InputEvent, ScrollDelta};
+    use editor_aqua::conversation::view::transcript::row_key_hash;
     use test_support::editor::forge::{StubForge, empty_state};
+    use test_support::items::read_tool;
     use test_support::wait::{LIVENESS, wait_until};
 
     let forge = editor_aqua::core::runtime::runtime()
@@ -756,12 +758,7 @@ fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_message
     forge
         .take("GET", "/threads/thread/transcript")
         .respond(artisan_api::ItemsPage {
-            items: vec![item(
-                "tail",
-                "thread",
-                50,
-                test_support::items::read_tool("file"),
-            )],
+            items: vec![item("tail", "thread", 50, read_tool("file"))],
             runs: Vec::new(),
             work: Vec::new(),
             more: true,
@@ -791,8 +788,16 @@ fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_message
         .conversation_mut();
     assert!(!conversation.is_landing());
     assert!(!conversation.view.as_ref().unwrap().viewport.in_flight);
+    let tail = row_key_hash(&conversation.rows.last().unwrap().0.key());
+    let bottom = |ui: &aqua::UiApp| {
+        let node = ui.tree().last_node_with_key(tail).unwrap();
+        let bounds = ui.tree().pre_transform_rect(node).unwrap();
+        bounds.y + bounds.h
+    };
     rebuild(scene.root, scene.shell, scene.ui, &window);
-    let at = keyed(scene.ui, "conversation-transcript").unwrap().center();
+    let clip = keyed(scene.ui, "conversation-transcript").unwrap();
+    let at = clip.center();
+    let original = bottom(scene.ui);
     for y in [48.0, -48.0] {
         runtime.dispatch_input(
             &mut Keys {
@@ -819,6 +824,20 @@ fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_message
     }
     let older = forge.take("GET", "/threads/thread/transcript");
     assert!(older.query().unwrap().contains("before=50"));
+    older.respond(artisan_api::ItemsPage {
+        items: vec![item("prompt", "thread", 49, user_message("Read the file."))],
+        runs: Vec::new(),
+        work: Vec::new(),
+        more: false,
+    });
+    let workspace = scene.shell.entry.workspace_mut().unwrap();
+    wait_until("the first message", LIVENESS, || {
+        workspace.conversation_mut().drain(&mut scene.shell.core)
+    });
+    rebuild(scene.root, scene.shell, scene.ui, &window);
+    scene.ui.build_frame().unwrap();
+    test_support::assert_near!(bottom(scene.ui), original);
+    test_support::assert_near!(original, clip.y + clip.h);
 }
 
 #[test]
