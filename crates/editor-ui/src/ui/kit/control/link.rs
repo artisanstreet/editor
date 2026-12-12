@@ -106,7 +106,8 @@ fn label(theme: &ArtisanTheme, text: &str) -> Text {
         .style(Style::new().min_width(Length::Px(0.0)).text_wrap(false))
 }
 
-fn gradient_label(theme: &ArtisanTheme, text: &str) -> Element {
+#[must_use]
+pub fn gradient_label(theme: &ArtisanTheme, text: &str) -> Element {
     let colors = if theme.colors.mode.is_dark() {
         [
             Oklch::new(0.68, 0.155, 262.0),
