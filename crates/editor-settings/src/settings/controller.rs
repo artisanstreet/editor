@@ -104,6 +104,7 @@ pub struct SettingsController {
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
     pub version_select: Rc<RefCell<editor_ui::select::SelectState<String>>>,
     pub(crate) gear: Option<Gear>,
+    pub(crate) management: super::management::Form,
     pub sign_in: super::sign_in::SignInForm,
     pub(crate) forge_code: Rc<RefCell<Editor>>,
     pub(crate) archive: ArchiveForm,
@@ -158,6 +159,7 @@ impl Default for SettingsController {
                 web_time::Instant::now(),
             ))),
             gear: None,
+            management: super::management::Form::default(),
             sign_in: super::sign_in::SignInForm::default(),
             forge_code: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
             archive: ArchiveForm::default(),
@@ -216,6 +218,12 @@ impl SettingsController {
             ),
         ];
         editors.extend(
+            self.management
+                .field
+                .iter()
+                .map(|field| ("account-field".to_owned(), Rc::clone(field))),
+        );
+        editors.extend(
             self.mcp_editors
                 .iter()
                 .enumerate()
@@ -243,6 +251,7 @@ impl SettingsController {
     }
 
     pub fn sync(&mut self, core: &mut Core) {
+        self.management.sync(core);
         let instance = core.active_host().map(editor_core::HostData::instance);
         if self.active_instance != instance {
             self.active_instance = instance;

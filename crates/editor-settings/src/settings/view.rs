@@ -48,6 +48,7 @@ pub enum ViewAction {
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
+    Manage(super::management::Action),
     AccountEdited,
     AccountPresentationChanged,
     AccountRequestLink,
@@ -241,6 +242,10 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                     .and_then(|host| host.engines.get(&engine)),
             );
             controller.engine_action(core, engine, command);
+        }
+        ViewAction::Manage(action) => {
+            controller.management.act(core, action);
+            return true;
         }
         ViewAction::AccountRequestLink => controller.sign_in.request_link(core),
         ViewAction::AccountFinish => controller.sign_in.finish_sign_in(core),

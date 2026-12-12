@@ -1,0 +1,249 @@
+use super::{CoreSessionClient, NetworkError, SessionToken};
+use chrono::{DateTime, FixedOffset};
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    Email,
+    Google,
+    Github,
+}
+
+impl Method {
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::Google => "google",
+            Self::Github => "github",
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Linked {
+    pub kind: Method,
+    pub created_at: DateTime<FixedOffset>,
+}
+
+#[derive(Deserialize, Debug)]
+struct Methods {
+    methods: Vec<Linked>,
+}
+
+#[derive(Deserialize, Debug)]
+struct Details {
+    phone: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum Deletion {
+    None,
+    Pending { purge_after: DateTime<FixedOffset> },
+    Cancelled,
+    Done,
+}
+
+#[derive(Deserialize)]
+pub struct Enrollment {
+    pub otpauth_url: String,
+    pub recovery_codes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SessionId(String);
+
+#[derive(Deserialize, Debug)]
+pub struct Session {
+    pub id: SessionId,
+    #[serde(default)]
+    pub is_current: bool,
+    pub device_name: String,
+    pub browser: Option<String>,
+    pub device: Option<String>,
+    pub country_code: Option<String>,
+    pub last_seen_at: Option<DateTime<FixedOffset>>,
+    pub created_at: DateTime<FixedOffset>,
+    expires_at: DateTime<FixedOffset>,
+    revoked_at: Option<DateTime<FixedOffset>>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct Sessions {
+    sessions: Vec<Session>,
+}
+
+impl Sessions {
+    #[must_use]
+    pub fn active(mut self, now: i64) -> Vec<Session> {
+        self.sessions
+            .retain(|s| s.revoked_at.is_none() && s.expires_at.timestamp() > now);
+        self.sessions
+            .sort_by_key(|s| (!s.is_current, std::cmp::Reverse(s.created_at)));
+        self.sessions
+    }
+}
+
+#[derive(Debug)]
+pub struct Settings {
+    pub phone: Option<String>,
+    pub methods: Vec<Linked>,
+    pub sessions: Vec<Session>,
+    pub deletion: Deletion,
+}
+
+pub enum Change {
+    Reload,
+    Name(String),
+    Username(String),
+    Phone(Option<String>),
+    Avatar(String),
+    EnableEmail,
+    Unlink(Method, Option<String>),
+    Enroll,
+    Confirm(String),
+    DisableTotp(String),
+    Revoke(SessionId),
+    DisableAccount,
+    Delete(Option<String>),
+    CancelDeletion,
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Loaded(Settings),
+    Enrolling(Enrollment),
+    Disabled,
+    Saved,
+}
+
+impl CoreSessionClient {
+    async fn settings(&self, session: &SessionToken) -> Result<Settings, NetworkError> {
+        let auth = Some(session);
+        let (details, methods, sessions, deletion) = tokio::try_join!(
+            self.get::<Details>("/v1/account/profile", auth, "load phone number"),
+            self.get::<Methods>("/v1/account/sign-in-methods", auth, "load sign-in methods"),
+            self.get::<Sessions>("/v1/sessions", auth, "load active sessions"),
+            self.get::<Deletion>("/v1/account/deletion", auth, "load deletion status"),
+        )?;
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .expect("invariant: the current time follows the Unix epoch");
+        Ok(Settings {
+            phone: details.phone,
+            methods: methods.methods,
+            sessions: sessions.active(
+                i64::try_from(now.as_secs()).expect("invariant: current Unix seconds fit in i64"),
+            ),
+            deletion,
+        })
+    }
+
+    pub async fn account_change(
+        &self,
+        session: &SessionToken,
+        change: Change,
+    ) -> Result<Outcome, NetworkError> {
+        use serde_json::json;
+        let auth = Some(session);
+        let factor = |code: Option<String>| {
+            code.map_or_else(|| json!({}), |value| json!({"totpCode": value}))
+        };
+        let (path, body, operation) = match change {
+            Change::Reload => return self.settings(session).await.map(Outcome::Loaded),
+            Change::Enroll => {
+                return self
+                    .post(
+                        "/v1/auth/totp/enroll",
+                        &json!({}),
+                        auth,
+                        "set up two-step sign-in",
+                    )
+                    .await
+                    .map(Outcome::Enrolling);
+            }
+            Change::Name(name) => (
+                "account/profile/name".into(),
+                json!({"displayName":name}),
+                "save display name",
+            ),
+            Change::Username(name) => (
+                "account/profile/username".into(),
+                json!({"username":name}),
+                "save username",
+            ),
+            Change::Phone(phone) => (
+                "account/profile/phone".into(),
+                json!({"phone":phone}),
+                "save phone number",
+            ),
+            Change::Avatar(data) => (
+                "account/profile/avatar".into(),
+                json!({"avatar":data}),
+                "save profile picture",
+            ),
+            Change::EnableEmail => (
+                "account/sign-in-methods/email".into(),
+                json!({}),
+                "enable email sign-in",
+            ),
+            Change::Unlink(kind, code) => (
+                format!("account/sign-in-methods/{}/remove", kind.slug()),
+                factor(code),
+                "unlink sign-in method",
+            ),
+            Change::Confirm(code) => (
+                "auth/totp/verify".into(),
+                json!({"code":code}),
+                "verify authenticator",
+            ),
+            Change::DisableTotp(code) => (
+                "auth/totp/disable".into(),
+                json!({"code":code}),
+                "turn off two-step sign-in",
+            ),
+            Change::Revoke(id) => (
+                format!("sessions/{}/revoke", id.0),
+                json!({}),
+                "revoke session",
+            ),
+            Change::Delete(code) => (
+                "account/deletion/request".into(),
+                factor(code),
+                "schedule account deletion",
+            ),
+            Change::CancelDeletion => (
+                "account/deletion/cancel".into(),
+                json!({}),
+                "cancel account deletion",
+            ),
+            Change::DisableAccount => {
+                self.post::<_, serde::de::IgnoredAny>(
+                    "/v1/account/disable",
+                    &json!({}),
+                    auth,
+                    "disable account",
+                )
+                .await?;
+                return Ok(Outcome::Disabled);
+            }
+        };
+        self.post::<_, serde::de::IgnoredAny>(&format!("/v1/{path}"), &body, auth, operation)
+            .await?;
+        Ok(Outcome::Saved)
+    }
+}
+
+impl std::fmt::Debug for Enrollment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Enrollment(redacted)")
+    }
+}
+
+impl std::fmt::Debug for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Change(redacted)")
+    }
+}
