@@ -520,6 +520,12 @@ impl RootViews {
             };
             view::conversation_body(workspace, core, theme, width, body, Vec::new(), parts)?
         } else {
+            let top_color = match theme.colors.mode {
+                crate::ui::theme::ThemeMode::Light => {
+                    crate::ui::scroll_edge::inset_shadow_color(theme)
+                }
+                crate::ui::theme::ThemeMode::Dark => theme.colors.background,
+            };
             let mut overlays = vec![
                 self.scroll
                     .transcript_edges
@@ -528,7 +534,7 @@ impl RootViews {
                         crate::frame::seam::outline::LIFT,
                         crate::frame::seam::fade(
                             Rc::clone(&self.sidebar_views.seam),
-                            theme.colors.background.to_reference_paint(),
+                            top_color.to_reference_paint(),
                             reduced_motion,
                         ),
                     )
