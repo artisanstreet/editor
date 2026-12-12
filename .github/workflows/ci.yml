@@ -2,14 +2,13 @@ name: CI
 on:
   push:
     branches: [master]
-  pull_request:
   workflow_dispatch:
   workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -21,19 +20,19 @@ env:
   INSTA_UPDATE: 'no'
   CI: 'true'
   NEXTEST_PROFILE: ci
-  SAVE_CACHE: ${{ github.event_name != 'pull_request' }}
+  SAVE_CACHE: 'true'
   SCCACHE_BUCKET: artisan-sccache
   SCCACHE_ENDPOINT: ${{ vars.SCCACHE_ENDPOINT }}
   SCCACHE_REGION: auto
   SCCACHE_S3_USE_SSL: 'true'
   SCCACHE_S3_KEY_PREFIX: rust
-  SCCACHE_S3_RW_MODE: ${{ github.event_name != 'pull_request' && 'READ_WRITE' || 'READ_ONLY' }}
+  SCCACHE_S3_RW_MODE: 'READ_WRITE'
   SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
-  AWS_ACCESS_KEY_ID: ${{ github.event_name != 'pull_request' && secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID || secrets.SCCACHE_R2_READ_ACCESS_KEY_ID }}
-  AWS_SECRET_ACCESS_KEY: ${{ github.event_name != 'pull_request' && secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_READ_SECRET_ACCESS_KEY }}
+  AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_WRITE_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 jobs:
   changes:
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
       everything: ${{ steps.affected.outputs.everything }}
@@ -54,11 +53,11 @@ jobs:
           persist-credentials: false
       - name: Select the crates and jobs this change affects
         id: affected
-        run: python3 src/affected.py ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '--everything' }}
+        run: python3 src/affected.py --everything
   linux:
     needs: changes
-    if: github.event_name != 'push' && (needs.changes.outputs.checks == 'true' || needs.changes.outputs.everything == 'true')
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    if: (needs.changes.outputs.checks == 'true' || needs.changes.outputs.everything == 'true')
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 120
     env:
       CARGO_SHELL: cargo-linux
@@ -202,7 +201,7 @@ jobs:
           $CARGO_COMMAND nextest run --locked -p editor-aqua --features qualification --no-fail-fast -E 'not binary(budgets)'
           $CARGO_COMMAND nextest run --locked -p editor-aqua --features qualification --no-fail-fast -E 'binary(budgets)'
       - name: Benchmarks against the checked-in baseline
-        if: env.RUST == 'true' && github.event_name != 'pull_request'
+        if: env.RUST == 'true'
         run: |
           echo '## Benchmarks' >> "$GITHUB_STEP_SUMMARY"
           nix develop .#cargo-linux --command python3 src/benches.py
@@ -220,9 +219,9 @@ jobs:
           name: linux
   windows-build:
     needs: changes
-    if: github.event_name != 'push' && needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true'
     name: windows (build)
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 40
     env:
       CARGO_COMMAND: nix develop .#cargo-windows --command cargo
@@ -288,9 +287,9 @@ jobs:
           name: windows
   windows-lint:
     needs: changes
-    if: github.event_name != 'push' && needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true'
     name: windows (lint)
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 60
     env:
       CARGO_SHELL: cargo-windows
@@ -342,9 +341,9 @@ jobs:
           name: clippy-windows
   extension:
     needs: changes
-    if: github.event_name != 'push' && needs.changes.outputs.extension == 'true'
+    if: needs.changes.outputs.extension == 'true'
     name: browser extension
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     defaults:
       run:
@@ -390,7 +389,7 @@ jobs:
           - shard: editor
             archive: aqua
     name: windows (${{ matrix.shard }})
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.WINDOWS_RUNNER || '"windows-2025"') || 'windows-2025' }}
+    runs-on: ${{ fromJSON(vars.WINDOWS_RUNNER || '"windows-2025"') }}
     timeout-minutes: 30
     defaults:
       run:
@@ -463,8 +462,8 @@ jobs:
           if-no-files-found: ignore
   macos:
     needs: changes
-    if: github.event_name != 'push' && needs.changes.outputs.macos == 'true'
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER || '"macos-15"') || 'macos-15' }}
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: ${{ fromJSON(vars.MAC_RUNNER || '"macos-15"') }}
     timeout-minutes: 60
     env:
       LUNARG_SDK: 1.4.363.1
@@ -566,7 +565,6 @@ jobs:
       actions: write
   shipping:
     needs: changes
-    if: github.event_name != 'pull_request'
     permissions:
       contents: read
       actions: write
@@ -602,7 +600,7 @@ jobs:
   nix-packages:
     needs: changes
     if: needs.changes.outputs.nix == 'true'
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -621,7 +619,7 @@ jobs:
     name: Check
     if: always()
     needs: [changes, linux, windows-build, windows-lint, windows, macos, shipping, nix-packages, extension]
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
       - name: Every job that ran passed
