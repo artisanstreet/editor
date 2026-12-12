@@ -422,7 +422,7 @@ fn the_first_layout_lands_at_the_tail_and_prepending_keeps_the_readers_line() {
         work: Vec::new(),
         more: true,
     };
-    assert_stable_prepend(page, 350.0);
+    assert_stable_prepend(page, 350.0, Motion::Reduced);
 }
 
 #[test]
@@ -449,13 +449,16 @@ fn a_clamped_scroll_into_a_partial_run_keeps_the_visible_chain_in_place() {
         continuation: None,
         seat: Seat::Primary,
     };
-    let page = |first: u64| {
-        artisan_api::ItemsPage {
+    let page = |first: u64| artisan_api::ItemsPage {
         items: (first..first + 40)
             .map(|index| {
-                let kind = if index % 4 == 3 {
+                let kind = if index % 5 == 3 {
+                    let text = format!(
+                        "I have checked {index} paths. The next step is to compare the \
+                         layout at both scales before rerunning the checks."
+                    );
                     ItemKind::AssistantMessage {
-                        text: format!("I have checked {index} paths. The next step is to compare the layout at both scales before rerunning the checks.").into(),
+                        text: text.into(),
                         phase: Phase::Commentary,
                     }
                 } else {
@@ -469,23 +472,43 @@ fn a_clamped_scroll_into_a_partial_run_keeps_the_visible_chain_in_place() {
         runs: vec![run.clone()],
         work: Vec::new(),
         more: true,
-    }
     };
-    assert_stable_prepend(page, 0.0);
+    assert_stable_prepend(page, 0.0, Motion::Full);
+}
+
+fn label_positions(ui: &aqua::UiApp, key: aqua_ui::tree::KeyHash) -> Vec<(String, f32)> {
+    let tree = ui.tree();
+    let mut pending = vec![tree.last_node_with_key(key).expect("the group is mounted")];
+    let mut positions = Vec::new();
+    while let Some(node) = pending.pop() {
+        let row = tree.get(node).unwrap();
+        if let aqua_ui::tree::NodeKind::Text(text) = &row.kind {
+            positions.push((
+                text.text().to_owned(),
+                tree.pre_transform_rect(node).unwrap().x,
+            ));
+        }
+        pending.extend(row.children.iter().copied());
+    }
+    positions
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "one window from first layout through a history prepend"
 )]
-fn assert_stable_prepend(page: impl Fn(u64) -> artisan_api::ItemsPage, offset: f32) {
+fn assert_stable_prepend(
+    page: impl Fn(u64) -> artisan_api::ItemsPage,
+    offset: f32,
+    motion: Motion,
+) {
     use editor_aqua::conversation::view::transcript::row_key_hash;
     use test_support::editor::forge::{StubForge, empty_state};
     use test_support::wait::{LIVENESS, wait_until};
 
     let forge = editor_aqua::core::runtime::runtime()
         .block_on(StubForge::serve(empty_state(), axum::Router::new()));
-    let mut opened = ThreadShell::open_stubbed(&forge, "host", "thread", Motion::Reduced);
+    let mut opened = ThreadShell::open_stubbed(&forge, "host", "thread", motion);
     let window = wide(&mut opened, 1120.0);
     let ThreadShell {
         mut shell,
@@ -499,7 +522,9 @@ fn assert_stable_prepend(page: impl Fn(u64) -> artisan_api::ItemsPage, offset: f
     wait_until("the latest messages", LIVENESS, || {
         conversation.drain(&mut shell.core)
     });
-    let tail = row_key_hash(&conversation.rows.last().unwrap().0.key());
+    let row = &conversation.rows.last().unwrap().0;
+    let tail = row_key_hash(&row.key());
+    let chain = matches!(row.semantic(), Row::Chain { .. });
     let mut root = RootViews::default();
     let ui = &mut resources.ui;
     let element = root.build(&mut shell, ui, &window).unwrap();
@@ -520,6 +545,7 @@ fn assert_stable_prepend(page: impl Fn(u64) -> artisan_api::ItemsPage, offset: f
             .and_then(|node| ui.tree().pre_transform_rect(node))
     };
     let first = bounds(ui, tail).expect("the latest message is mounted on the very first frame");
+    let initial_label = chain.then(|| label_positions(ui, tail));
     let clip = keyed(ui, "conversation-transcript").unwrap();
     test_support::assert_near!(first.y + first.h, clip.y + clip.h);
     for frame in 1..=4 {
@@ -597,6 +623,17 @@ fn assert_stable_prepend(page: impl Fn(u64) -> artisan_api::ItemsPage, offset: f
             },
             window_id(),
             frame,
+        );
+    }
+    if let Some(initial) = initial_label {
+        assert!(!initial.is_empty());
+        assert!(bounds(ui, tail).is_none(), "the old tail was virtualized");
+        assert!(editor_aqua::conversation::scroll::enter_tail(ui));
+        ui.build_frame().unwrap();
+        assert_eq!(
+            label_positions(ui, tail),
+            initial,
+            "the remounted count must use the same glyph positions as the first frame"
         );
     }
 }

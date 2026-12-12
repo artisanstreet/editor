@@ -1,4 +1,4 @@
-use editor_aqua::ui::phrase::{PhraseMotion, WordMotion};
+use editor_aqua::ui::phrase::{PhraseFrame, PhraseMotion, WordMotion};
 
 #[cfg(feature = "capture")]
 #[test]
@@ -20,8 +20,7 @@ fn work_clock_rolls_on_the_render_thread_without_requesting_application_animatio
                 "Working for 1s".into(),
                 theme.colors.text_muted.to_reference_text_color(),
                 &theme,
-                0.0,
-                false,
+                PhraseFrame::Animated(0.0),
             )
             .with_key("clock")
     })
@@ -46,8 +45,7 @@ fn work_clock_rolls_on_the_render_thread_without_requesting_application_animatio
                 "Working for 2s".into(),
                 theme.colors.text_muted.to_reference_text_color(),
                 &theme,
-                1.0,
-                false,
+                PhraseFrame::Animated(1.0),
             )
             .with_key("clock"),
     ])
@@ -113,8 +111,7 @@ fn an_overflowing_phrase_ends_with_an_ellipsis_after_its_last_whole_word() {
                 words.to_owned(),
                 theme.colors.text_muted.to_reference_text_color(),
                 &theme,
-                0.0,
-                false,
+                PhraseFrame::Animated(0.0),
             ))
             .build()
             .with_key("row")
@@ -185,7 +182,7 @@ fn an_overflowing_phrase_ends_with_an_ellipsis_after_its_last_whole_word() {
 #[test]
 fn phrase_tracks_number_rolls_extensions_and_settling() {
     let mut phrase = PhraseMotion::default();
-    let (initial, animating) = phrase.words("a task", 0.0, false);
+    let (initial, animating) = phrase.words("a task", PhraseFrame::Animated(0.0));
     assert!(!animating);
     assert!(
         initial
@@ -193,7 +190,7 @@ fn phrase_tracks_number_rolls_extensions_and_settling() {
             .iter()
             .all(|word| word.motion == WordMotion::Still)
     );
-    let (updated, animating) = phrase.words("2 tasks", 1.0, false);
+    let (updated, animating) = phrase.words("2 tasks", PhraseFrame::Animated(1.0));
     assert!(animating);
     let updated = updated.unwrap();
     assert_eq!(
@@ -204,7 +201,7 @@ fn phrase_tracks_number_rolls_extensions_and_settling() {
         }
     );
     assert_eq!(updated[1].motion, WordMotion::Extend { kept: 4 });
-    let (settled, animating) = phrase.words("2 tasks", 1.7, false);
+    let (settled, animating) = phrase.words("2 tasks", PhraseFrame::Animated(1.7));
     assert!(!animating);
     assert!(
         settled
@@ -212,10 +209,10 @@ fn phrase_tracks_number_rolls_extensions_and_settling() {
             .iter()
             .all(|word| word.motion == WordMotion::Still)
     );
-    let (reduced, animating) = phrase.words("3 tasks", 2.0, true);
+    let (reduced, animating) = phrase.words("3 tasks", PhraseFrame::Reduced);
     assert!(reduced.is_none());
     assert!(!animating);
-    let (restored, animating) = phrase.words("3 tasks", 2.1, false);
+    let (restored, animating) = phrase.words("3 tasks", PhraseFrame::Animated(2.1));
     assert!(!animating);
     assert!(
         restored
@@ -265,8 +262,7 @@ impl PhraseStage {
                 text.to_owned(),
                 theme.colors.text_muted.to_reference_text_color(),
                 &theme,
-                now,
-                false,
+                PhraseFrame::Animated(now),
             )
             .with_key("phrase")
     }

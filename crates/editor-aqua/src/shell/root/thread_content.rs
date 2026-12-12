@@ -259,7 +259,7 @@ impl RootViews {
                 Rc::clone(&workspace.markdown),
                 Rc::clone(&workspace.status_shimmers),
                 theme,
-                reduced_motion || workspace.conversation.is_landing(),
+                reduced_motion,
                 now,
                 workspace.selections.source_allocator(),
                 Rc::new(move || {

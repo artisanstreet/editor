@@ -49,6 +49,7 @@ struct RevealResources {
     >,
     live: HashMap<artisan_api::ItemId, crate::conversation::live::LiveBinding>,
     swift: bool,
+    immediate: bool,
 }
 
 enum RowSource {
@@ -367,6 +368,14 @@ pub fn row_settles_statically(model: &RowModel, now: Instant) -> bool {
 }
 
 impl RowFactory {
+    fn instant_reveal(&self) -> bool {
+        self.reduced_motion
+            || self
+                .reveals
+                .as_ref()
+                .is_some_and(|reveals| reveals.immediate)
+    }
+
     pub const fn scope(&self) -> &PresentationScope {
         &self.scope
     }

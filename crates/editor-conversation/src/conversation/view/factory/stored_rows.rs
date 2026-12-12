@@ -134,7 +134,7 @@ impl RowFactory {
                 self.now,
                 false,
                 *fresh,
-                self.reduced_motion,
+                self.instant_reveal(),
                 resources.swift,
             );
             owner.set_paused(false);

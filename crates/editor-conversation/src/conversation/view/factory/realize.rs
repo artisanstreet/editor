@@ -186,7 +186,7 @@ impl RowFactory {
             let enabled = !admitted
                 && !crate::conversation::admission::immediate(semantic)
                 && !queue.rushed(position)
-                && !self.reduced_motion;
+                && !self.instant_reveal();
             queue.begin(key.clone(), (position, part, ordinal), enabled, self.now)
         })
     }
@@ -259,6 +259,15 @@ impl RowFactory {
         }
     }
 
+    fn phrase_frame(&self) -> editor_ui::phrase::PhraseFrame {
+        use editor_ui::phrase::PhraseFrame;
+        match (self.reduced_motion, self.instant_reveal()) {
+            (true, _) => PhraseFrame::Reduced,
+            (false, true) => PhraseFrame::Settled,
+            (false, false) => PhraseFrame::Animated(self.work.seconds),
+        }
+    }
+
     fn work_header(
         &self,
         cx: &RowContext<'_>,
@@ -288,8 +297,7 @@ impl RowFactory {
                     work::section_title(summary, work.timestamp),
                     self.theme.colors.text_muted.to_reference_text_color(),
                     &self.theme,
-                    work.seconds,
-                    self.reduced_motion,
+                    self.phrase_frame(),
                 );
                 work::header(
                     &self.theme,
@@ -321,7 +329,6 @@ impl RowFactory {
             owner: row_owner,
             ..
         } = *cx;
-        let work = &self.work;
         let dispatch = &self.dispatch;
         let open = row
             .model
@@ -341,8 +348,7 @@ impl RowFactory {
                     text,
                     color,
                     &self.theme,
-                    work.seconds,
-                    self.reduced_motion,
+                    self.phrase_frame(),
                 )
             },
             |open, color| {
@@ -815,7 +821,7 @@ impl RowFactory {
                         key.clone(),
                         fresh,
                         live,
-                        self.reduced_motion,
+                        self.instant_reveal(),
                         self.now,
                     );
                     if row.disclosure.clip.is_some() {

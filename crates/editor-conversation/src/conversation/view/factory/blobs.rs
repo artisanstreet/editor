@@ -108,7 +108,7 @@ impl RowFactory {
         let arrival = owner.motion.borrow_mut().arrival(
             format!("image-{hash}-{attachment:?}"),
             image.is_some(),
-            self.reduced_motion,
+            self.instant_reveal(),
             now,
         );
         let content = match (&state, &image) {

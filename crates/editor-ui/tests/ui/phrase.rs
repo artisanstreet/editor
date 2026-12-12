@@ -34,13 +34,13 @@ fn an_overflowing_phrase_ends_after_the_last_word_that_leaves_room_for_the_ellip
 #[test]
 fn a_shorter_phrase_forgets_a_cut_past_its_end() {
     let mut phrase = PhraseMotion::default();
-    phrase.words("one two three four", 0.0, false);
+    phrase.words("one two three four", PhraseFrame::Animated(0.0));
     phrase.fit().set(PhraseFit::Cut {
         words: 3,
         at: 90.0,
         end: 100.0,
     });
-    phrase.words("one two", 1.0, false);
+    phrase.words("one two", PhraseFrame::Animated(1.0));
     assert_eq!(
         phrase.fit().get(),
         PhraseFit::Whole,
@@ -78,10 +78,35 @@ fn rendered_labels(words: &[PhraseWord], text: &str) -> Vec<String> {
 }
 
 #[test]
+fn filling_history_settles_the_count_before_live_updates_resume() {
+    let mut phrase = PhraseMotion::default();
+    phrase.words("Ran 23 commands", PhraseFrame::Settled);
+    for frame in [PhraseFrame::Settled, PhraseFrame::Animated(1.0)] {
+        let (words, moving) = phrase.words("Ran 32 commands", frame);
+        assert!(!moving);
+        assert!(
+            words
+                .unwrap()
+                .iter()
+                .all(|word| word.motion == WordMotion::Still)
+        );
+    }
+    let (words, moving) = phrase.words("Ran 33 commands", PhraseFrame::Animated(1.1));
+    assert!(moving);
+    assert_eq!(
+        words.unwrap()[1].motion,
+        WordMotion::Roll {
+            from: "32".to_owned(),
+            up: true,
+        }
+    );
+}
+
+#[test]
 fn a_rolling_phrase_reads_as_its_current_text_once() {
     let mut phrase = PhraseMotion::default();
-    phrase.words("Read 19 files", 0.0, false);
-    let (words, animating) = phrase.words("Read 23 files", 0.1, false);
+    phrase.words("Read 19 files", PhraseFrame::Animated(0.0));
+    let (words, animating) = phrase.words("Read 23 files", PhraseFrame::Animated(0.1));
     let words = words.unwrap();
     assert!(animating);
     assert!(matches!(words[1].motion, WordMotion::Roll { .. }));
@@ -95,8 +120,8 @@ fn a_rolling_phrase_reads_as_its_current_text_once() {
 #[test]
 fn an_extending_phrase_reads_as_its_current_text_once() {
     let mut phrase = PhraseMotion::default();
-    phrase.words("Searching", 0.0, false);
-    let (words, _) = phrase.words("Searching files", 0.1, false);
+    phrase.words("Searching", PhraseFrame::Animated(0.0));
+    let (words, _) = phrase.words("Searching files", PhraseFrame::Animated(0.1));
     assert_eq!(
         rendered_labels(&words.unwrap(), "Searching files"),
         vec!["Searching files".to_owned()]

@@ -156,6 +156,11 @@ impl RowFactory {
             arrivals: Rc::clone(&conversation.arrivals),
             live,
             swift,
+            immediate: conversation.is_landing()
+                || conversation
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| !view.viewport.state().is_following()),
         });
         Ok(self)
     }
