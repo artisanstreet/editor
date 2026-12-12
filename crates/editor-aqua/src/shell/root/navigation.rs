@@ -12,11 +12,13 @@ impl RootViews {
         now: web_time::Instant,
     ) -> bool {
         let _tm = crate::shell::application::Tm::new("v.navigation");
+        let lip = self.sidebar_views.seam.borrow().destination();
+        let resized = self.navigation_views.navigation.fit(ui, lip);
         let frame = self.navigation_views.navigation.sync(ui, now);
-        if frame.changed || frame.animating {
+        if resized || frame.changed || frame.animating {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
-        frame.animating
+        resized || frame.animating
     }
 
     pub(super) fn apply_navigation(&mut self, shell: &mut Shell, reduced: bool) -> bool {

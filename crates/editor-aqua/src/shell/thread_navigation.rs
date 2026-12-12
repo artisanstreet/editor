@@ -239,6 +239,7 @@ fn outside(at: Point, drawer: Option<Rect>, chevron: Option<Rect>) -> bool {
 struct Interaction {
     scope: Option<(String, HostInstance)>,
     panel: Glide,
+    width: f32,
     chevron: Glide,
     reveal: Option<Reveal>,
     recentre: bool,
@@ -253,6 +254,7 @@ impl Default for Interaction {
         Self {
             scope: None,
             panel: Glide::Resting(0.0),
+            width: navigator::PANEL_WIDTH,
             chevron: Glide::Resting(0.0),
             reveal: None,
             recentre: false,
@@ -351,6 +353,21 @@ impl std::fmt::Debug for ThreadNavigation {
 }
 
 impl ThreadNavigation {
+    pub(crate) fn fit(&mut self, ui: &aqua::UiApp, lip: Option<Rect>) -> bool {
+        let state = &mut self.interaction;
+        let width = lip
+            .filter(|tab| tab.h > 0.0 && tab.w > 0.0)
+            .map_or(navigator::PANEL_WIDTH, |tab| tab.w);
+        let available = keyed(ui, crate::conversation::view::TRANSCRIPT_FRAME)
+            .and_then(|node| ui.tree().get(node)?.parent)
+            .and_then(|node| ui.tree().rect(node))
+            .filter(|body| body.w > 0.0);
+        let next = available.map_or(width, |body| width.min(body.w));
+        let resized = state.width.to_bits() != next.to_bits();
+        state.width = next;
+        resized && (state.open() || state.panel.running())
+    }
+
     pub(crate) fn toggle(&mut self, now: Instant, reduced_motion: bool) {
         let state = &mut self.interaction;
         if !state.available {
@@ -504,6 +521,7 @@ impl ThreadNavigation {
             Some(markers[active].position),
             state.cursor,
             theme,
+            state.width,
             progress,
             dispatch,
         );
