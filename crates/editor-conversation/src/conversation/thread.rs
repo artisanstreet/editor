@@ -9,12 +9,33 @@ use std::sync::Arc;
 
 pub(crate) const PAGE: u32 = 100;
 pub(crate) const ROWS_PAGE: u32 = 40;
-const WINDOW_MAX: usize = 800;
-const WINDOW_KEEP: usize = 600;
+const BUFFER_PAGES: usize = 2;
 const WINDOW_MAX_BYTES: usize = 8 * 1024 * 1024;
 const WINDOW_KEEP_BYTES: usize = 6 * 1024 * 1024;
 
 const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug)]
+enum Density {
+    Normal,
+    Compact,
+}
+
+impl Density {
+    const fn page(self) -> u32 {
+        match self {
+            Self::Normal => ROWS_PAGE,
+            Self::Compact => PAGE,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Growth {
+    Earlier,
+    Later,
+    Update,
+}
 
 #[derive(Clone, Debug)]
 pub struct LiveText {
@@ -102,6 +123,7 @@ pub struct ThreadView {
     positions: Shared<HashMap<ItemId, Seq>>,
     local: Shared<BTreeMap<Seq, Arc<Item>>>,
     resident_bytes: usize,
+    density: Density,
     pub(crate) live: Shared<HashMap<LiveTarget, LiveText>>,
     pub viewport: Viewport,
     pub ui: Shared<HashMap<ItemId, ItemUi>>,
@@ -122,6 +144,7 @@ impl ThreadView {
             positions: Shared::default(),
             local: Shared::default(),
             resident_bytes: 0,
+            density: Density::Normal,
             live: Shared::default(),
             viewport: Viewport::default(),
             ui: Shared::default(),
@@ -147,6 +170,7 @@ impl ThreadView {
         self.positions = Shared::default();
         self.local = Shared::default();
         self.resident_bytes = 0;
+        self.density = Density::Normal;
         self.live = Shared::default();
         self.ui = Shared::default();
         self.answers = Shared::default();
@@ -281,6 +305,35 @@ impl ThreadView {
         &self.viewport
     }
 
+    pub(crate) const fn compact(&self) -> bool {
+        matches!(self.density, Density::Compact)
+    }
+
+    pub(crate) const fn page_limit(&self, fetch: Fetch) -> u32 {
+        match fetch {
+            Fetch::Tail | Fetch::Refresh | Fetch::At { .. } => ROWS_PAGE,
+            Fetch::Older { .. } | Fetch::Newer { .. } => self.density.page(),
+        }
+    }
+
+    pub(crate) fn observe_density(&mut self, rows: usize) {
+        self.density = if self.entries() >= ROWS_PAGE as usize && rows * 4 <= self.entries() {
+            Density::Compact
+        } else {
+            Density::Normal
+        };
+    }
+
+    pub(crate) fn can_buffer_history(&self, pages: usize) -> bool {
+        self.viewport.loaded()
+            && !self.viewport.exhausted
+            && self.viewport.state().is_following()
+            && self.viewport.gap.is_none()
+            && pages < BUFFER_PAGES
+            && self.entries() >= ROWS_PAGE as usize
+            && self.resident_bytes < WINDOW_KEEP_BYTES
+    }
+
     pub(crate) fn shown(&self) -> impl DoubleEndedIterator<Item = &Item> {
         let gap = self.window().gap;
         let end = gap.unwrap_or(Seq::MAX);
@@ -407,6 +460,12 @@ impl ThreadView {
         {
             return false;
         }
+        if !known
+            && window.gap.is_some_and(|last| item.position > last)
+            && !matches!(window.requested, Some(Fetch::Tail | Fetch::Newer { .. }))
+        {
+            return false;
+        }
         if !known && item.folds_into_work() && self.unloaded_at(item.position).is_some() {
             return false;
         }
@@ -426,13 +485,16 @@ impl ThreadView {
                 .arrived
                 .get_or_insert(at);
         }
-        self.trim_window(None);
+        self.trim_window(Growth::Update);
         true
     }
 
     pub fn apply_page(&mut self, fetch: Fetch, page: ItemsPage) -> Vec<Effect> {
         if self.viewport.requested != Some(fetch) {
             return Vec::new();
+        }
+        if let Fetch::Older { before } = fetch {
+            self.keep_chain_key(before);
         }
         for run in page.runs {
             self.remember_run(run);
@@ -487,7 +549,12 @@ impl ThreadView {
         }
         let streamed = std::mem::take(&mut self.streamed_while_loading);
         if matches!(fetch, Fetch::Tail | Fetch::At { .. }) {
-            self.replace_window(fetch, last, &streamed);
+            self.replace_window(fetch, first, last, &streamed);
+        }
+        if let Fetch::Newer { after } = fetch
+            && page.more
+        {
+            self.drop_beyond(last.unwrap_or(after));
         }
         for span in page.work {
             self.work.make_mut().insert(span.first, span);
@@ -507,10 +574,13 @@ impl ThreadView {
             more: page.more,
         });
         self.trim_window(match fetch {
-            Fetch::Older { .. } => Some(false),
-            Fetch::Newer { .. } => Some(true),
-            Fetch::Tail | Fetch::Refresh | Fetch::At { .. } => None,
+            Fetch::Older { .. } => Growth::Earlier,
+            Fetch::Newer { .. } => Growth::Later,
+            Fetch::Tail | Fetch::Refresh | Fetch::At { .. } => Growth::Update,
         });
+        if !matches!(fetch, Fetch::Older { .. }) {
+            self.prune_window();
+        }
         if let State::Jumping {
             target: Jump::To(position),
             ..
@@ -526,6 +596,7 @@ impl ThreadView {
         let Some(span) = self.work.make_mut().get_mut(&first) else {
             return false;
         };
+        let after = span.last.saturating_add(1);
         let oldest = page.items.first().map(|item| item.position);
         match oldest.filter(|_| page.more) {
             Some(oldest) => {
@@ -539,6 +610,7 @@ impl ThreadView {
                 self.work.make_mut().remove(&first);
             }
         }
+        self.keep_chain_key(after);
         for run in page.runs {
             self.remember_run(run);
         }
@@ -547,15 +619,42 @@ impl ThreadView {
                 self.upsert(Arc::new(item));
             }
         }
-        self.trim_window(Some(false));
+        self.trim_window(Growth::Earlier);
         true
     }
 
-    fn replace_window(&mut self, fetch: Fetch, last: Option<Seq>, streamed: &HashSet<ItemId>) {
+    fn drop_beyond(&mut self, end: Seq) {
+        self.items.retain(|position, _| *position <= end);
+        self.positions.retain(|_, position| *position <= end);
+        self.resident_bytes = self.items.values().map(|item| item.resident_bytes()).sum();
+    }
+
+    fn keep_chain_key(&mut self, from: Seq) {
+        if let Some((_, item)) = self.items.range(from..).next()
+            && super::activity::category(item).is_some()
+        {
+            self.ui
+                .make_mut()
+                .entry(item.id.clone())
+                .or_default()
+                .chain_open
+                .get_or_insert(false);
+        }
+    }
+
+    fn replace_window(
+        &mut self,
+        fetch: Fetch,
+        first: Option<Seq>,
+        last: Option<Seq>,
+        streamed: &HashSet<ItemId>,
+    ) {
         let tail = matches!(fetch, Fetch::Tail);
         let kept = |position: Seq| tail && last.is_some_and(|last| position > last);
-        let survives =
-            |id: &ItemId, position: Seq| kept(position) || (tail && streamed.contains(id));
+        let survives = |id: &ItemId, position: Seq| {
+            kept(position)
+                || (tail && streamed.contains(id) && first.is_none_or(|first| position >= first))
+        };
         self.items
             .retain(|position, item| survives(&item.id, *position));
         self.work
@@ -563,9 +662,6 @@ impl ThreadView {
         self.positions
             .retain(|id, position| survives(id, *position));
         self.resident_bytes = self.items.values().map(|item| item.resident_bytes()).sum();
-        self.ui.retain(|id, _| {
-            self.positions.contains_key(id) || self.local.values().any(|item| &item.id == id)
-        });
     }
 
     pub(crate) fn page_failed(&mut self) -> Vec<Effect> {
@@ -586,7 +682,12 @@ impl ThreadView {
         effects
     }
 
-    fn trim_window(&mut self, evict_older: Option<bool>) {
+    fn trim_window(&mut self, growth: Growth) {
+        let keep = self.density.page() as usize * 3;
+        let maximum = self.density.page() as usize * 4;
+        if self.entries() <= maximum && self.resident_bytes <= WINDOW_MAX_BYTES {
+            return;
+        }
         let shown = match self.viewport.state() {
             State::Reading { anchor, through } => Some(*anchor..=(*through).max(*anchor)),
             State::Jumping {
@@ -595,25 +696,6 @@ impl ThreadView {
             } => Some(*position..=*position),
             State::Following { .. } | State::Jumping { .. } => None,
         };
-        let (shown_len, shown_bytes) = shown.clone().map_or((0, 0), |shown| {
-            self.items.range(shown.clone()).fold(
-                (self.work.range(shown).count(), 0),
-                |(len, bytes), (_, item)| (len + 1, bytes + item.resident_bytes()),
-            )
-        });
-        let page = PAGE as usize;
-        let slack = WINDOW_MAX_BYTES - WINDOW_KEEP_BYTES;
-        let (max, keep) = (
-            WINDOW_MAX.max(shown_len + 2 * page),
-            WINDOW_KEEP.max(shown_len + page),
-        );
-        let (max_bytes, keep_bytes) = (
-            WINDOW_MAX_BYTES.max(shown_bytes + slack),
-            WINDOW_KEEP_BYTES.max(shown_bytes + slack / 2),
-        );
-        if self.entries() <= max && self.resident_bytes <= max_bytes {
-            return;
-        }
         let mut before = shown.as_ref().map_or_else(
             || self.entries(),
             |shown| {
@@ -629,27 +711,35 @@ impl ThreadView {
             self.items.range(later).count() + self.work.range(later).count()
         });
         let (mut older, mut newer) = (false, false);
-        if let Some(evict_older) = evict_older {
-            if evict_older {
-                after = 0;
-            } else {
-                before = 0;
-            }
+        let (left, right) = (before, after);
+        match growth {
+            Growth::Earlier if shown.is_some() => before = 0,
+            Growth::Later => after = 0,
+            Growth::Earlier | Growth::Update => {}
         }
         while self.entries() > 1
-            && (before + after) > 0
-            && (self.entries() > keep || self.resident_bytes > keep_bytes)
+            && (self.entries() > keep || self.resident_bytes > WINDOW_KEEP_BYTES)
         {
-            let take_older = before > after;
+            let take_older = if before + after > 0 {
+                before > after
+            } else if self.entries() > maximum || self.resident_bytes > WINDOW_MAX_BYTES {
+                match growth {
+                    Growth::Earlier if self.entries() > left + 1 => false,
+                    Growth::Later if self.entries() > right + 1 => true,
+                    Growth::Earlier | Growth::Later | Growth::Update => break,
+                }
+            } else {
+                break;
+            };
             if !self.evict(take_older) {
                 break;
             }
             if take_older {
                 older = true;
-                before -= 1;
+                before = before.saturating_sub(1);
             } else {
                 newer = true;
-                after -= 1;
+                after = after.saturating_sub(1);
             }
         }
         let first_item = self.items.keys().next().copied();
@@ -662,14 +752,26 @@ impl ThreadView {
         if newer && let Some(last) = last_item.into_iter().chain(last_span).max() {
             self.handle(&Input::EvictedNewer { last });
         }
+        self.prune_window();
+    }
+
+    fn prune_window(&mut self) {
+        self.ui.retain(|id, _| {
+            self.positions.contains_key(id)
+                || self.context.contains_key(id)
+                || self.local.values().any(|item| &item.id == id)
+        });
         let runs: HashSet<_> = self
             .items
             .values()
+            .chain(self.context.values())
+            .chain(self.local.values())
             .filter_map(|item| item.run_id.as_ref())
             .chain(self.work.values().filter_map(|span| span.run_id.as_ref()))
             .collect();
         self.work_open.retain(|run, _| runs.contains(run));
-        self.runs.retain(|run, _| runs.contains(run));
+        self.runs
+            .retain(|run, record| runs.contains(run) || record.is_live());
     }
 
     fn entries(&self) -> usize {
@@ -711,11 +813,29 @@ impl ThreadView {
             self.resident_bytes -= item.resident_bytes();
             self.positions.remove(&item.id);
             self.ui.remove(&item.id);
+            if self.streamed_while_loading.contains(&item.id) {
+                self.streamed_while_loading.make_mut().remove(&item.id);
+            }
         }
         true
     }
 
+    fn shows_live_target(&self, target: &LiveTarget) -> bool {
+        self.viewport.gap.is_none_or(|last| match target {
+            LiveTarget::Text { item_id }
+            | LiveTarget::Shell { item_id }
+            | LiveTarget::Progress { item_id } => {
+                self.positions.get(item_id).is_some_and(|at| *at <= last)
+                    || self.context.contains_key(item_id)
+            }
+            LiveTarget::Reasoning { .. } | LiveTarget::Status { .. } => false,
+        })
+    }
+
     pub(crate) fn update_live(&mut self, target: &LiveTarget, text: Option<LiveText>) -> bool {
+        if !self.shows_live_target(target) {
+            return false;
+        }
         match (self.live.get(target), &text) {
             (Some(old), Some(next)) if old.same(next) => return false,
             (None, None) => return false,
@@ -729,11 +849,10 @@ impl ThreadView {
         true
     }
 
-    pub(crate) fn set_live<'a>(
-        &mut self,
-        targets: impl Iterator<Item = (&'a LiveTarget, &'a editor_core::LiveSnapshot)>,
-    ) -> bool {
-        let live: HashMap<LiveTarget, LiveText> = targets
+    pub(crate) fn sync_live(&mut self, host: &editor_core::HostData) {
+        let live: HashMap<LiveTarget, LiveText> = host
+            .live_targets(&self.thread)
+            .filter(|(target, _)| self.shows_live_target(target))
             .map(|(target, snapshot)| (target.clone(), LiveText::of(snapshot)))
             .collect();
         if live.len() == self.live.len()
@@ -741,10 +860,9 @@ impl ThreadView {
                 .iter()
                 .all(|(target, text)| self.live.get(target).is_some_and(|old| old.same(text)))
         {
-            return false;
+            return;
         }
         self.live = Shared::new(live);
-        true
     }
 }
 
@@ -759,6 +877,42 @@ pub(crate) const fn work_query(span: &WorkSpan) -> ItemsQuery {
         after: Some(span.first.saturating_sub(1)),
         limit: Some(PAGE),
     }
+}
+
+pub(crate) fn contiguous_page(fetch: Fetch, mut page: ItemsPage) -> ItemsPage {
+    if page.work.is_empty() {
+        return page;
+    }
+    let expanded: HashSet<_> = page
+        .runs
+        .iter()
+        .filter(|run| run.expands_transcript_work())
+        .map(|run| &run.id)
+        .collect();
+    let mut gaps = page
+        .work
+        .iter()
+        .filter(|span| span.run_id.as_ref().is_some_and(|id| expanded.contains(id)));
+    let forward = matches!(fetch, Fetch::Newer { .. } | Fetch::At { .. });
+    let boundary = if forward {
+        gaps.next().map(|span| span.last)
+    } else {
+        gaps.next_back().map(|span| span.first)
+    };
+    if let Some(boundary) = boundary {
+        let count = page.items.len() + page.work.len();
+        let keep = |position| {
+            if forward {
+                position <= boundary
+            } else {
+                position >= boundary
+            }
+        };
+        page.items.retain(|item| keep(item.position));
+        page.work.retain(|span| keep(span.first));
+        page.more |= page.items.len() + page.work.len() < count;
+    }
+    page
 }
 
 pub(crate) const fn query(fetch: Fetch, limit: u32) -> ItemsQuery {

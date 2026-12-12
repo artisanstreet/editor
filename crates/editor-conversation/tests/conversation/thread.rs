@@ -1,4 +1,4 @@
-use super::{Fetch, ThreadView, WINDOW_MAX};
+use super::{Fetch, ThreadView};
 use artisan_api::{Item, ItemId, ItemKind, ItemsPage, Phase, RunId, Status, ThreadId, WorkSpan};
 
 #[test]
@@ -39,7 +39,7 @@ fn a_page_of_collapsed_work_stays_within_the_transcript_window() {
         },
     );
     assert!(
-        view.items.len() + view.work.len() <= WINDOW_MAX,
+        view.items.len() + view.work.len() <= 160,
         "{} spans kept",
         view.work.len()
     );
