@@ -30,6 +30,10 @@ fn check_thread_visuals(selected: bool) {
 
     let sidebar = Sidebar::new(true);
     let row = RowData {
+        host: editor_core::HostId("test".into()),
+        repository: None,
+        activity: (0, 0),
+        face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),
         title: "A long conversation title that should be shortened for the sidebar".into(),
         subtitle: "project".into(),
@@ -157,6 +161,9 @@ fn history_motion_runs_to_its_end_and_reports_one_final_rebuild() {
 }
 
 impl HostSnapshot for Host {
+    fn host_id(&self) -> editor_core::HostId {
+        editor_core::HostId(self.project.path.clone())
+    }
     fn threads(&self) -> Vec<&Thread> {
         self.threads.iter().collect()
     }
@@ -197,6 +204,76 @@ fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
         parked_until: None,
         background_work: false,
     }
+}
+
+#[test]
+fn project_threads_merge_across_forges_without_losing_ownership() {
+    use editor_aqua::sidebar::{
+        faces::Face,
+        geometry::{Entry, ThreadLayout, entry_keys, face_entries},
+        list::Lists,
+    };
+    let forge = |path: &str, seq, age| {
+        let project = Project {
+            id: ProjectId::new(),
+            path: path.into(),
+            name: "repository".into(),
+            seq: 0,
+            created_at: 0,
+            removed: false,
+        };
+        let mut work = thread(&project.id, seq, age);
+        work.id = ThreadId::from("shared-id");
+        let mut done = thread(&project.id, seq - 1, age + 10);
+        done.settled_seq = done.activity_seq;
+        Host {
+            project,
+            threads: vec![work, done],
+            waiting: vec![],
+            working: vec![],
+        }
+    };
+    let desktop = forge("/desktop", 800, 200);
+    let mini = forge("/mini", 10, 100);
+    let selected = mini.host_id();
+    let combined = Lists::combined(
+        [&desktop, &mini].into_iter(),
+        Some((&selected, &mini.threads[0].id)),
+        1_000_000_000,
+    );
+    let working = face_entries(&combined.for_face(&desktop, Face::Working));
+    let [
+        Entry::Project { label, .. },
+        Entry::Thread(newest, ThreadLayout::Grouped),
+        Entry::Gap(_),
+        Entry::Thread(older, ThreadLayout::Grouped),
+    ] = working.as_slice()
+    else {
+        panic!("expected one repository and both machines' rows: {working:?}");
+    };
+    assert_eq!(label, "owner/repository");
+    assert_eq!(newest.host, selected);
+    assert!(newest.selected);
+    assert_eq!(older.host, desktop.host_id());
+    assert!(!older.selected);
+    let keys = entry_keys(&working);
+    assert_ne!(keys[1], keys[3]);
+    assert_eq!(
+        working,
+        face_entries(&combined.for_face(&mini, Face::Working))
+    );
+    let settled = face_entries(&combined.for_face(&desktop, Face::Settled));
+    assert_eq!(
+        settled
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Thread(..)))
+            .count(),
+        2
+    );
+    let filtered = combined.searched("thread 800");
+    assert!(
+        matches!(face_entries(&filtered.for_face(&mini,Face::Working)).as_slice(),[Entry::Project {..},Entry::Thread(row,_)] if row.host == desktop.host_id())
+    );
 }
 
 #[test]
@@ -422,7 +499,11 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         },
     );
     let new_rename = ThreadId::new();
-    sidebar.rename = Some(new_rename.clone());
+    sidebar.rename = Some(editor_aqua::sidebar::controller::ThreadTarget {
+        host: id.clone(),
+        instance: replacement,
+        thread: new_rename.clone(),
+    });
     sidebar.rename_generation = 2;
     assert!(!editor_aqua::sidebar::view::dispatch(
         &mut sidebar,
@@ -456,7 +537,10 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
             .map(editor_aqua::core::Problem::headline),
         Some("new host error")
     );
-    assert_eq!(sidebar.rename.as_ref(), Some(&new_rename));
+    assert_eq!(
+        sidebar.rename.as_ref().map(|target| &target.thread),
+        Some(&new_rename)
+    );
     assert!(sidebar.picker.is_some());
     assert_eq!(
         sidebar
@@ -758,7 +842,11 @@ fn a_rename_failure_from_an_earlier_visit_to_the_same_host_is_not_shown_after_re
     let mut sidebar = Sidebar::new(false);
     sidebar.sync(&core, 0);
     let thread = known_thread(&mut core, &first_forge, &first.id);
-    sidebar.rename = Some(thread.clone());
+    sidebar.rename = Some(editor_aqua::sidebar::controller::ThreadTarget {
+        host: first.id.clone(),
+        instance,
+        thread: thread.clone(),
+    });
     editor_aqua::sidebar::view::dispatch(
         &mut sidebar,
         &mut core,
@@ -864,7 +952,11 @@ fn a_rename_shows_in_the_sidebar_at_once_and_a_failure_restores_the_title() {
             row_title(&sidebar).is_some()
         },
     );
-    sidebar.rename = Some(id.clone());
+    sidebar.rename = Some(editor_aqua::sidebar::controller::ThreadTarget {
+        host: config.id.clone(),
+        instance: core.host(&config.id).unwrap().instance(),
+        thread: id.clone(),
+    });
     editor_aqua::sidebar::view::dispatch(
         &mut sidebar,
         &mut core,

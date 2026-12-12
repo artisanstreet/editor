@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one inbox view: the offline note, both thread faces mid-flip, then other machines"
+    reason = "one inbox view includes connection notices and both thread faces mid-flip"
 )]
 pub(crate) fn view(
     sidebar: &Sidebar,
@@ -31,20 +31,17 @@ pub(crate) fn view(
     if !theme.colors.mode.is_dark() {
         theme.colors.text_muted = theme.colors.text_muted.animate_to(theme.colors.text, 0.08);
     }
-    let away = sidebar
-        .host_data(core)
-        .filter(|host| crate::sidebar::machines::offline(host));
-    let others = crate::sidebar::machines::others(sidebar, core, &theme, reduced, emit);
-    let offline_note = away.map(|host| {
-        crate::sidebar::machines::heading_line(
-            &theme,
-            "sidebar-machine-offline".to_owned(),
-            crate::sidebar::machines::offline_line(host),
-        )
-    });
-    if away.is_some() {
-        theme = crate::sidebar::machines::greyed(&theme);
-    }
+    let offline_notes = core
+        .hosts()
+        .map(|(_, host)| host)
+        .filter(|host| crate::sidebar::machines::offline(host))
+        .map(|host| {
+            crate::sidebar::machines::heading_line(
+                &theme,
+                format!("sidebar-machine-offline-{}", host.id),
+                crate::sidebar::machines::offline_line(host),
+            )
+        });
     let now = core.clock().now();
     let turn = if reduced {
         crate::sidebar::faces::Turn::Rest(sidebar.thread_turn.origin())
@@ -153,9 +150,8 @@ pub(crate) fn view(
             .flex_grow(1.0)
             .min_width(pct(0.0))
             .min_height(pct(0.0))])
-        .children(offline_note)
+        .children(offline_notes)
         .child(view::thread_face_keys(sidebar, area, Rc::clone(emit)))
-        .children(others)
         .build()
         .with_key(view::ROOT_KEY)
 }

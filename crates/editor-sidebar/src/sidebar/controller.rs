@@ -13,7 +13,7 @@ use editor_core::{
 use super::geometry::{
     HistoryPane, PageDirection, PageLoad, PageState, PaneDistances, PaneViewports, ThreadPane,
 };
-use super::list::{Lists, lists};
+use super::list::Lists;
 use super::picker::FolderPicker;
 use super::row::rename_value;
 
@@ -89,13 +89,15 @@ pub struct Sidebar {
     pub(crate) settings_motion: super::settings_nav::NavMotion,
     pub threads_edges: editor_ui::scroll_edge::ScrollEdges,
     working_pulses: std::rc::Rc<
-        std::cell::RefCell<std::collections::HashMap<ThreadId, editor_ui::motion::WorkingPulse>>,
+        std::cell::RefCell<
+            std::collections::HashMap<(HostId, ThreadId), editor_ui::motion::WorkingPulse>,
+        >,
     >,
     thread_viewports: PaneViewports,
     pub error: Option<editor_core::Problem>,
     pub(crate) menu: Option<ThreadMenu>,
     pub(crate) menu_generation: u64,
-    pub rename: Option<ThreadId>,
+    pub rename: Option<ThreadTarget>,
     pub rename_generation: u64,
     pub(super) drag: Option<(HostId, HostInstance, ThreadId)>,
     pub(super) effects: Vec<SidebarEffect>,
@@ -123,8 +125,21 @@ pub enum SidebarEffect {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ThreadTarget {
+    pub host: HostId,
+    pub instance: HostInstance,
+    pub thread: ThreadId,
+}
+
+impl ThreadTarget {
+    pub(crate) fn owner<'a>(&self, core: &'a Core) -> Option<&'a editor_core::HostData> {
+        core.host_if_instance(&self.host, self.instance)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThreadMenu {
-    pub(crate) thread: ThreadId,
+    pub(crate) target: ThreadTarget,
     pub(crate) position: aqua_core::Point,
 }
 
@@ -173,7 +188,7 @@ impl Sidebar {
             },
         );
         std::rc::Rc::new(move |row, image, host| {
-            let id = row.id.clone();
+            let id = (row.host.clone(), row.id.clone());
             let pulses = std::rc::Rc::clone(&pulses);
             let pulse: super::row::WorkingPulse = std::rc::Rc::new(move |child| {
                 pulses
@@ -343,23 +358,18 @@ impl Sidebar {
         if host_changed {
             self.search_text(core);
         }
-        self.lists = self
-            .host
-            .as_ref()
-            .and_then(|id| core.host(id))
-            .map(|host| {
-                let query = self.search.borrow().text().to_owned();
-                let mut lists = lists(host, self.open.as_ref(), now).searched(&query);
-                lists.hits = match &self.text_results {
-                    TextResults::Found(hits) if hits.query == query.trim() => hits.rows.clone(),
-                    TextResults::Found(_)
-                    | TextResults::Idle
-                    | TextResults::Searching(_)
-                    | TextResults::Failed { .. } => Vec::new(),
-                };
-                lists
-            })
-            .unwrap_or_default();
+        let query = self.search.borrow().text().to_owned();
+        self.lists = Lists::combined(
+            core.hosts().map(|(_, host)| host),
+            self.host.as_ref().zip(self.open.as_ref()),
+            now,
+        )
+        .searched(&query);
+        if let TextResults::Found(hits) = &self.text_results
+            && hits.query == query.trim()
+        {
+            self.lists.hits.clone_from(&hits.rows);
+        }
         let working = self.lists.working();
         self.working_pulses
             .borrow_mut()
@@ -524,15 +534,11 @@ impl Sidebar {
         core.navigate(Screen::NewThread { host, project });
     }
 
-    fn edit(&self, core: &mut Core, thread: &ThreadId, edit: ThreadEdit) {
-        let Some(host) = self
-            .host
-            .as_ref()
-            .zip(self.host_instance)
-            .and_then(|(id, instance)| core.host_mut_if_instance(id, instance))
-        else {
+    pub(crate) fn edit(&self, core: &mut Core, target: &ThreadTarget, edit: ThreadEdit) {
+        let Some(host) = core.host_mut_if_instance(&target.host, target.instance) else {
             return;
         };
+        let thread = &target.thread;
         let key = self.actions.key(&host.id, host.instance());
         let sender = self.completions.sender();
         host.edit_thread(
@@ -549,15 +555,14 @@ impl Sidebar {
     }
 
     pub fn settle(&self, core: &mut Core, thread: &ThreadId, observed_seq: artisan_api::Seq) {
-        self.edit(core, thread, ThreadEdit::Settle { observed_seq });
-    }
-
-    pub(crate) fn mark_unread(&self, core: &mut Core, thread: &ThreadId) {
-        self.edit(core, thread, ThreadEdit::MarkUnread);
-    }
-
-    pub(crate) fn archive(&self, core: &mut Core, thread: &ThreadId) {
-        self.edit(core, thread, ThreadEdit::Archive);
+        if let Some(host) = self.host_data(core) {
+            let target = ThreadTarget {
+                host: host.id.clone(),
+                instance: host.instance(),
+                thread: thread.clone(),
+            };
+            self.edit(core, &target, ThreadEdit::Settle { observed_seq });
+        }
     }
 
     pub(crate) fn submit_rename(&mut self, core: &mut Core, text: &str) {
@@ -570,24 +575,6 @@ impl Sidebar {
         self.edit(core, &thread, ThreadEdit::Rename(title));
     }
 
-    fn slide_threads(&self, core: &mut Core, direction: PageDirection) {
-        let Some(host) = self
-            .host
-            .as_ref()
-            .zip(self.host_instance)
-            .and_then(|(id, instance)| core.host_mut_if_instance(id, instance))
-        else {
-            return;
-        };
-        host.load_threads(
-            false,
-            match direction {
-                PageDirection::Older => ThreadPageDirection::Older,
-                PageDirection::Newer => ThreadPageDirection::Newer,
-            },
-        );
-    }
-
     pub(crate) fn report_thread_viewport(
         &mut self,
         core: &mut Core,
@@ -595,7 +582,7 @@ impl Sidebar {
         instance: HostInstance,
         pane: ThreadPane,
         viewport: aqua_ui::collection_runtime::CollectionViewport,
-        visible_projects: &[ProjectId],
+        visible_projects: &[(HostId, ProjectId)],
     ) {
         if self.host.as_ref() != Some(host_id)
             || self.host_instance != Some(instance)
@@ -616,16 +603,39 @@ impl Sidebar {
     }
 
     pub fn page_at_viewport(&self, core: &mut Core, scrolled: bool) {
-        let Some(host) = self.host_data(core) else {
-            return;
-        };
+        let face = self.thread_turn.face(core.clock().now());
+        let requests: Vec<_> = core
+            .hosts()
+            .filter_map(|(_, host)| {
+                self.page_direction(host, face, scrolled)
+                    .map(|direction| (host.id.clone(), direction))
+            })
+            .collect();
+        for (id, direction) in requests {
+            if let Some(host) = core.host_mut(&id) {
+                host.load_threads(
+                    false,
+                    match direction {
+                        PageDirection::Older => ThreadPageDirection::Older,
+                        PageDirection::Newer => ThreadPageDirection::Newer,
+                    },
+                );
+            }
+        }
+    }
+
+    fn page_direction(
+        &self,
+        host: &editor_core::HostData,
+        face: super::faces::Face,
+        scrolled: bool,
+    ) -> Option<PageDirection> {
         let page = host.thread_page(false);
         let load = match (page.is_loading() || !page.is_loaded(), page.error()) {
             (true, _) => PageLoad::Pending,
             (false, Some(_)) => PageLoad::Failed { scrolled },
             (false, None) => PageLoad::Ready,
         };
-        let face = self.thread_turn.face(core.clock().now());
         let history = if face == super::faces::Face::Settled || self.history_open {
             HistoryPane::Open
         } else if self.lists.has_working_history(host) {
@@ -643,9 +653,7 @@ impl Sidebar {
             super::faces::Face::Working => ThreadPane::Inbox,
             super::faces::Face::Settled => ThreadPane::Settled,
         };
-        if let Some(direction) = self.thread_viewports.direction_on(shown, state) {
-            self.slide_threads(core, direction);
-        }
+        self.thread_viewports.direction_on(shown, state)
     }
 
     pub(crate) fn settle_thread_face(&mut self, now: web_time::Instant, direction: f32) {
@@ -737,18 +745,12 @@ impl Sidebar {
         self.lists.next_tick
     }
 
-    fn load_visible_projects(&self, core: &mut Core, projects: &[ProjectId]) {
-        let Some(host) = self
-            .host
-            .as_ref()
-            .zip(self.host_instance)
-            .and_then(|(id, instance)| core.host_mut_if_instance(id, instance))
-        else {
-            return;
-        };
-        for project in projects {
-            host.load_repository(project, false);
-            host.load_project_icon(project);
+    fn load_visible_projects(&self, core: &mut Core, projects: &[(HostId, ProjectId)]) {
+        for (id, project) in projects {
+            if let Some(host) = core.host_mut(id) {
+                host.load_repository(project, false);
+                host.load_project_icon(project);
+            }
         }
     }
 

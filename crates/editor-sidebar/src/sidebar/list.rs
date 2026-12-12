@@ -1,8 +1,11 @@
 use artisan_api::{Project, ProjectId, RunStatus, Thread, ThreadId, Timestamp};
 
+use editor_core::HostId;
+
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 pub trait HostSnapshot {
+    fn host_id(&self) -> HostId;
     fn threads(&self) -> Vec<&Thread>;
     fn project(&self, id: &ProjectId) -> Option<&Project>;
     fn repository_url(&self, id: &ProjectId) -> Option<&str>;
@@ -23,6 +26,10 @@ pub enum RowState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowData {
+    pub host: HostId,
+    pub repository: Option<String>,
+    pub face: super::faces::Face,
+    pub activity: (Timestamp, artisan_api::Seq),
     pub id: ThreadId,
     pub title: String,
     pub subtitle: String,
@@ -91,21 +98,66 @@ pub struct FaceLists {
     pub(crate) hits: Vec<HitRow>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Group<'a> {
+    Repository(&'a str),
+    Project(&'a ProjectId),
+}
+
+impl RowData {
+    pub(super) fn group(&self) -> Group<'_> {
+        self.repository
+            .as_deref()
+            .map_or(Group::Project(&self.project), Group::Repository)
+    }
+}
+
 impl Lists {
+    pub fn combined<'a, H: HostSnapshot + 'a>(
+        hosts: impl Iterator<Item = &'a H>,
+        selected: Option<(&HostId, &ThreadId)>,
+        now: Timestamp,
+    ) -> Self {
+        let mut combined = Self::default();
+        let mut history: [Vec<RowData>; 4] = Default::default();
+        for host in hosts {
+            let open = selected
+                .filter(|(id, _)| **id == host.host_id())
+                .map(|(_, thread)| thread);
+            let source = lists(host, open, now);
+            combined.inbox.extend(source.inbox);
+            for group in source.history {
+                history[group.age as usize].extend(group.rows);
+            }
+            combined.next_tick = combined.next_tick.into_iter().chain(source.next_tick).min();
+        }
+        combined.history = AgeGroup::ALL
+            .into_iter()
+            .zip(history)
+            .filter(|(_, rows)| !rows.is_empty())
+            .map(|(age, rows)| HistoryGroup { age, rows })
+            .collect();
+        combined
+    }
+
     pub fn for_face(&self, host: &impl HostSnapshot, face: super::faces::Face) -> FaceLists {
         use super::faces::Face;
         use std::{cmp::Reverse, collections::HashMap};
 
-        let threads: HashMap<_, _> = host
-            .threads()
-            .into_iter()
-            .map(|thread| (&thread.id, thread))
-            .collect();
         let mut recent_projects = HashMap::new();
-        for thread in threads.values().copied().filter(|thread| listed(thread)) {
-            let recent = recent_projects.entry(&thread.project_id).or_insert(0);
-            *recent = (*recent).max(thread.activity_seq);
+        for row in self.inbox.iter().chain(self.history_rows()) {
+            let recent = recent_projects.entry(row.group()).or_insert(row.activity);
+            *recent = (*recent).max(row.activity);
         }
+        let order = |row: &RowData| {
+            (
+                Reverse(recent_projects[&row.group()]),
+                Reverse(row.activity),
+                Reverse(row.id.clone()),
+                row.host.clone(),
+            )
+        };
+        let threads: HashMap<_, _> = host.threads().into_iter().map(|t| (&t.id, t)).collect();
         let on_face = |id: &ThreadId| match threads.get(id) {
             Some(thread) => {
                 !thread.archived
@@ -114,27 +166,14 @@ impl Lists {
             }
             None => face == Face::Working,
         };
-        let order = |row: &RowData| {
-            (
-                Reverse(
-                    recent_projects
-                        .get(&row.project)
-                        .copied()
-                        .unwrap_or_default(),
-                ),
-                row.project.clone(),
-                Reverse(threads.get(&row.id).map_or(0, |thread| thread.activity_seq)),
-                Reverse(row.id.clone()),
-            )
-        };
         let mut inbox = self
             .inbox
             .iter()
-            .filter(|row| on_face(&row.id))
+            .filter(|row| row.face == face)
             .cloned()
             .collect::<Vec<_>>();
         if face == Face::Settled {
-            inbox.extend(self.history_rows().filter(|row| on_face(&row.id)).cloned());
+            inbox.extend(self.history_rows().filter(|row| row.face == face).cloned());
         }
         inbox.sort_by_key(order);
         FaceLists {
@@ -154,19 +193,21 @@ impl Lists {
 
     pub(crate) fn has_working_history(&self, host: &editor_core::HostData) -> bool {
         self.history_rows().any(|row| {
-            host.threads
-                .get(&row.id)
-                .is_none_or(|thread| !thread.archived && !settled(thread))
+            row.host == host.id
+                && host
+                    .threads
+                    .get(&row.id)
+                    .is_none_or(|thread| !thread.archived && !settled(thread))
         })
     }
 
     #[must_use]
-    pub fn working(&self) -> std::collections::HashSet<&ThreadId> {
+    pub fn working(&self) -> std::collections::HashSet<(HostId, ThreadId)> {
         self.inbox
             .iter()
             .chain(self.history.iter().flat_map(|group| group.rows.iter()))
             .filter(|row| row.state == RowState::Working)
-            .map(|row| &row.id)
+            .map(|row| (row.host.clone(), row.id.clone()))
             .collect()
     }
 }
@@ -339,6 +380,18 @@ pub fn lists(host: &impl HostSnapshot, open: Option<&ThreadId>, now: Timestamp) 
         let live = live(state);
         let inbox = live || (!settled(thread) && (state != RowState::Idle || elapsed < DAY));
         let row = RowData {
+            host: host.host_id(),
+            repository: host.repository_url(&project.id).map(|url| {
+                url.trim_end_matches('/')
+                    .trim_end_matches(".git")
+                    .to_owned()
+            }),
+            face: if settled(thread) && !live {
+                super::faces::Face::Settled
+            } else {
+                super::faces::Face::Working
+            },
+            activity: (thread.activity_at, thread.activity_seq),
             id: thread.id.clone(),
             title: thread
                 .title
@@ -391,6 +444,9 @@ pub fn qualified_label(web_url: &str) -> String {
 }
 
 impl HostSnapshot for editor_core::HostData {
+    fn host_id(&self) -> HostId {
+        self.id.clone()
+    }
     fn threads(&self) -> Vec<&Thread> {
         self.threads.values().collect()
     }

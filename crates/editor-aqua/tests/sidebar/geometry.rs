@@ -6,6 +6,10 @@ use editor_aqua::sidebar::{
 
 fn row(project: &ProjectId, title: &str) -> RowData {
     RowData {
+        host: editor_core::HostId("test".into()),
+        repository: None,
+        activity: (0, 0),
+        face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),
         title: title.to_owned(),
         subtitle: "Shared project label".to_owned(),
