@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 pub(crate) const PAGE: u32 = 100;
 pub(crate) const ROWS_PAGE: u32 = 40;
-const BUFFER_PAGES: usize = 2;
 const WINDOW_MAX_BYTES: usize = 8 * 1024 * 1024;
 const WINDOW_KEEP_BYTES: usize = 6 * 1024 * 1024;
 
@@ -309,9 +308,10 @@ impl ThreadView {
         matches!(self.density, Density::Compact)
     }
 
-    pub(crate) const fn page_limit(&self, fetch: Fetch) -> u32 {
+    pub(crate) const fn page_limit(&self, fetch: Fetch, landing: bool) -> u32 {
         match fetch {
             Fetch::Tail | Fetch::Refresh | Fetch::At { .. } => ROWS_PAGE,
+            Fetch::Older { .. } if landing => 2 * self.density.page(),
             Fetch::Older { .. } | Fetch::Newer { .. } => self.density.page(),
         }
     }
@@ -324,12 +324,11 @@ impl ThreadView {
         };
     }
 
-    pub(crate) fn can_buffer_history(&self, pages: usize) -> bool {
+    pub(crate) fn can_buffer_history(&self) -> bool {
         self.viewport.loaded()
             && !self.viewport.exhausted
             && self.viewport.state().is_following()
             && self.viewport.gap.is_none()
-            && pages < BUFFER_PAGES
             && self.entries() >= ROWS_PAGE as usize
             && self.resident_bytes < WINDOW_KEEP_BYTES
     }
@@ -696,6 +695,11 @@ impl ThreadView {
             } => Some(*position..=*position),
             State::Following { .. } | State::Jumping { .. } => None,
         };
+        let visible_limit = if self.compact() && shown.is_some() {
+            maximum + PAGE as usize
+        } else {
+            maximum
+        };
         let mut before = shown.as_ref().map_or_else(
             || self.entries(),
             |shown| {
@@ -722,7 +726,7 @@ impl ThreadView {
         {
             let take_older = if before + after > 0 {
                 before > after
-            } else if self.entries() > maximum || self.resident_bytes > WINDOW_MAX_BYTES {
+            } else if self.entries() > visible_limit || self.resident_bytes > WINDOW_MAX_BYTES {
                 match growth {
                     Growth::Earlier if self.entries() > left + 1 => false,
                     Growth::Later if self.entries() > right + 1 => true,

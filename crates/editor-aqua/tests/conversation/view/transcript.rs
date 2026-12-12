@@ -137,7 +137,7 @@ fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
         work: Vec::new(),
         more: true,
     };
-    for (end, limit) in [(1000, 40), (960, 100), (860, 100)] {
+    for (end, limit) in [(1000, 40), (960, 200)] {
         let request = stub.forge.take("GET", "/threads/thread/transcript");
         assert!(request.query().unwrap().contains(&format!("limit={limit}")));
         if end < 1000 {
@@ -177,6 +177,31 @@ fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
     assert_eq!(view.viewport.oldest, Some(661));
     assert!(!view.viewport.state().is_following());
     assert!(!view.viewport.in_flight);
+    for end in [660, 560, 460, 360] {
+        observations.note_reader_direction(false);
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+        let request = stub.forge.take("GET", "/threads/thread/transcript");
+        assert!(
+            request
+                .query()
+                .unwrap()
+                .contains(&format!("before={}", end + 1))
+        );
+        request.respond(page(end, 100));
+        wait_until("more of the folded group", LIVENESS, || {
+            conversation.drain(&mut stub.core)
+        });
+        let view = conversation.view.as_ref().unwrap();
+        assert_eq!(view.viewport.oldest, Some(end - 99));
+        if end == 660 {
+            assert!(
+                view.items.contains_key(&1000),
+                "the already visible group stays intact while its prefix loads"
+            );
+        }
+        assert!(view.items.len() <= 500);
+    }
+    assert!(conversation.view.as_ref().unwrap().viewport.gap.is_some());
 }
 
 #[test]

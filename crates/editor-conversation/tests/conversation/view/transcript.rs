@@ -80,14 +80,23 @@ fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
     stub.forge
         .take("GET", "/threads/thread/transcript")
         .respond(artisan_api::ItemsPage {
-            items: vec![item("reply", "thread", 1, assistant_reply("Ready."))],
+            items: (201..=240)
+                .map(|index| {
+                    item(
+                        format!("reply-{index}"),
+                        "thread",
+                        index,
+                        assistant_reply(format!("Reply {index}")),
+                    )
+                })
+                .collect(),
             runs: Vec::new(),
             work: Vec::new(),
-            more: false,
+            more: true,
         });
     wait_until("the tail", LIVENESS, || conversation.drain(&mut stub.core));
     let scope = PresentationScope::capture(&conversation, &stub.core).unwrap();
-    let (row, version) = conversation.rows[0].clone();
+    let (row, version) = conversation.rows.last().unwrap().clone();
     let clip = Rect {
         x: 0.0,
         y: 0.0,
@@ -105,13 +114,16 @@ fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
                 .with_key(format!("{:?}", row.key())),
         )
     };
-    let visible = RowRange { start: 0, end: 1 };
+    let visible = RowRange {
+        start: conversation.rows.len() - 1,
+        end: conversation.rows.len(),
+    };
     let viewport = CollectionViewport {
         visible,
         mounted: visible,
-        scroll_y: 0.0,
+        scroll_y: 128.0,
         viewport_height: clip.h,
-        distance_from_start: 0.0,
+        distance_from_start: 128.0,
         distance_from_end: 0.0,
         follow_state: FollowState::Tail { is_following: true },
     };
@@ -149,6 +161,10 @@ fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
     paint(version, false);
     assert!(observe(&mut conversation, &app));
     assert!(conversation.is_landing());
+    assert!(!conversation.view.as_ref().unwrap().viewport.in_flight);
     assert!(!observe(&mut conversation, &app));
     assert!(!conversation.is_landing());
+    assert!(conversation.view.as_ref().unwrap().viewport.in_flight);
+    let buffer = stub.forge.take("GET", "/threads/thread/transcript");
+    assert!(buffer.query().unwrap().contains("before=201"));
 }

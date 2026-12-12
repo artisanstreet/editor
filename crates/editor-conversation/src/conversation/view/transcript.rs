@@ -166,7 +166,7 @@ struct ObservationState {
     current_versions: std::collections::HashMap<RowKey, u64>,
     reader: Option<ReaderMove>,
     previous: Option<CollectionViewport>,
-    buffered_pages: usize,
+    buffered: bool,
     reading: Option<ReadingLine>,
     layout: Option<LayoutCheck>,
     #[cfg(feature = "qualification")]
@@ -548,6 +548,7 @@ impl TranscriptObservations {
                         && viewport.visible.end == conversation.rows.len()))
         });
         let landing = conversation.is_landing();
+        let mut prefetch = false;
         if (!landing || ready)
             && conversation.work_idle()
             && conversation.load_error.is_none()
@@ -558,7 +559,8 @@ impl TranscriptObservations {
                 && conversation.work_boundaries.is_empty()
                 && viewport.viewport_height > 0.0
                 && viewport.distance_from_start < OVERSCAN_PIXELS
-                && view.can_buffer_history(state.buffered_pages);
+                && !state.buffered
+                && view.can_buffer_history();
             let earlier = !view.viewport.exhausted
                 && movement == Some(ReaderMove::Earlier)
                 && near_start(viewport, compact);
@@ -571,12 +573,14 @@ impl TranscriptObservations {
             {
                 conversation.viewport(core, crate::conversation::viewport::Input::BottomReached);
             } else if (earlier || buffer) && !has_stored_prefix(conversation) {
-                if buffer {
-                    state.buffered_pages += 1;
+                if buffer && viewport.distance_from_start > 1.0 {
+                    prefetch = true;
+                } else {
+                    state.buffered |= buffer;
+                    conversation.viewport(core, crate::conversation::viewport::Input::TopReached);
+                    state.layout = None;
+                    return Ok(false);
                 }
-                conversation.viewport(core, crate::conversation::viewport::Input::TopReached);
-                state.layout = None;
-                return Ok(false);
             }
         }
         let previous = state.layout.take().map(|check| match check {
@@ -590,6 +594,10 @@ impl TranscriptObservations {
         };
         if previous.as_ref() == Some(&layout) {
             conversation.landed();
+            if prefetch {
+                state.buffered = true;
+                conversation.viewport(core, crate::conversation::viewport::Input::TopReached);
+            }
             Ok(false)
         } else {
             state.layout = Some(LayoutCheck::Scheduled(layout));

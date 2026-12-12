@@ -1127,7 +1127,7 @@ impl Conversation {
         let thread = thread.clone();
         let agent = self.agent.clone();
         let origin = origin.clone();
-        let limit = self.view.as_ref()?.page_limit(fetch);
+        let limit = self.view.as_ref()?.page_limit(fetch, self.is_landing());
         let sender = self.delivery.sender();
         let asked = Instant::now();
         let span = tracing::info_span!("thread_page", host = %origin.host, %thread);
