@@ -47,7 +47,9 @@ fn a_window_with_no_forge_left_tells_assistive_tech_why() {
     editor.stop_forge();
     let settled = editor.settle("the loading screen to explain", |view| {
         view.find(Role::TextInput, "Message").is_none()
-            && (view.shows("We'll reconnect as soon as it's back online.")
+            && (view
+                .find(Role::Label, "We'll reconnect as soon as it's back online.")
+                .is_some()
                 || view.shows("We're doing everything we can to get it back online.")
                 || view.shows("We're starting it back up for you."))
     });
@@ -72,7 +74,9 @@ fn the_loading_screen_closes_a_command_palette_left_open_over_the_workspace() {
     let settled = editor.settle("the loading screen to replace the palette", |view| {
         view.part(Role::Dialog, Some("Search threads and commands"))
             .is_none()
-            && (view.shows("We'll reconnect as soon as it's back online.")
+            && (view
+                .find(Role::Label, "We'll reconnect as soon as it's back online.")
+                .is_some()
                 || view.shows("We're doing everything we can to get it back online.")
                 || view.shows("We're starting it back up for you."))
     });
