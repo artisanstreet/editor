@@ -73,17 +73,14 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                 )
             });
             targeting.borrow_mut().target(local, tab, clock.now(), true);
-            let reveal = tab
-                .filter(|(_, tab)| tab.w > 0.0)
-                .and_then(|(_, tab)| {
-                    let drawer = tree.visual_rect(tree.sole_node_with_key(key)?)?;
-                    Some(((drawer.right() - sheet.x) / tab.w).clamp(0.0, 1.0))
-                })
-                .unwrap_or(0.0);
-            measured.set(Some((sheet, reveal)));
+            let drawer_width = tree
+                .sole_node_with_key(key)
+                .and_then(|id| tree.visual_rect(id))
+                .map_or(0.0, |drawer| (drawer.right() - sheet.x).max(0.0));
+            measured.set(Some((sheet, drawer_width)));
         })
         .on_paint(move |bounds| {
-            let Some((sheet, reveal)) = geometry.get() else {
+            let Some((sheet, drawer_width)) = geometry.get() else {
                 return Vec::new();
             };
             let local = sheet.translate(-bounds.x, -bounds.y);
@@ -97,7 +94,7 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
             ];
             parameters.push(f32::from(u8::from(theme.colors.mode.is_dark())));
             parameters.push(f32::from(u8::from(theme.colors.contrast == Contrast::High)));
-            parameters.push(reveal);
+            parameters.push(drawer_width);
             vec![DisplayItem::Shape {
                 bounds,
                 damage: Rect::from_edges(
@@ -168,7 +165,7 @@ pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motio
 
 const DARK: usize = 8;
 const HIGH_CONTRAST: usize = 9;
-const DRAWER_REVEAL: usize = 10;
+const DRAWER_WIDTH: usize = 10;
 
 #[expect(
     clippy::disallowed_types,
@@ -235,8 +232,8 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
         transformed_window_logical_bounds: bounds,
         path: fill,
     });
-    let reveal = parameters[DRAWER_REVEAL];
-    if let Some(tab) = tab.filter(|_| reveal > 0.0) {
+    let width = parameters[DRAWER_WIDTH];
+    if let Some(tab) = tab.filter(|tab| width > 0.0 && tab.w > 0.0) {
         let radius = crate::frame::strip::RADIUS
             .px()
             .min(tab.w * 0.5)
@@ -244,7 +241,7 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
         let mut color = crate::ui::chrome::card::Surfaces::of(theme)
             .inner
             .to_reference_paint();
-        color.a *= reveal;
+        color.a *= (width / tab.w).min(1.0);
         items.push(DisplayItem::BackgroundPaint {
             bounds: tab.translate(bounds.x, bounds.y),
             corners: aqua_core::CornerRadii {
@@ -258,7 +255,9 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
     let outline = Outline::of(theme);
     items.extend(
         outline
-            .paths(bounds, |inset| Some(outline::trace(local, tab, inset)))
+            .paths(bounds, |inset| {
+                Some(outline::stroke(local, tab, width, inset))
+            })
             .map(|path| DisplayItem::VectorPath {
                 transformed_window_logical_bounds: bounds,
                 path,

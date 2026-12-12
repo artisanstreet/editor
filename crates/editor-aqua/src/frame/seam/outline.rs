@@ -21,20 +21,39 @@ fn shoulder(room: f32, height: f32, inset: f32) -> f32 {
     (TAB.px() + inset).min(room * 0.5).min(height * 0.5)
 }
 
+fn junction(tab: Option<Rect>, edge: f32, right: f32, inset: f32) -> Option<(Point, Point)> {
+    let tab = tab.filter(|tab| tab.h > 0.0 && (tab.right() - edge).abs() < 0.5)?;
+    let x = tab.right() - inset;
+    let start = tab.bottom() + inset - shoulder((right - tab.right()).max(0.0), tab.h, inset);
+    let end = tab.bottom()
+        - crate::ui::kit::Space::S2
+            .px()
+            .min((tab.bottom() - start).max(0.0) * 0.5);
+    (start < end).then_some((Point::new(x, start), Point::new(x, end)))
+}
+
 pub fn drawer(drawer: Rect, tab: Option<Rect>, right: f32, inset: f32) -> Option<Vec<PathCommand>> {
-    let edge = drawer.right();
-    let x = edge - inset;
+    let x = drawer.right() - inset;
     if x <= 0.0 || drawer.h <= 0.0 {
         return None;
     }
-    let joined = tab.filter(|tab| tab.h > 0.0 && (tab.right() - edge).abs() < 0.5);
-    let start = joined.map_or(drawer.y, |tab| {
-        drawer.y + inset - shoulder((right - edge).max(0.0), tab.h, inset)
-    });
+    let start =
+        junction(tab, drawer.right(), right, inset).map_or(Point::new(x, drawer.y), |(_, end)| end);
     Some(vec![
-        PathCommand::Move(Point::new(x, start)),
+        PathCommand::Move(start),
         PathCommand::Line(Point::new(x, drawer.bottom())),
     ])
+}
+
+pub fn stroke(body: Rect, tab: Option<Rect>, width: f32, inset: f32) -> Vec<PathCommand> {
+    let mut path = trace(body, tab, inset);
+    let edge = body.x + width;
+    if width > inset
+        && let Some((start, end)) = junction(tab, edge, body.right(), inset)
+    {
+        path.extend([PathCommand::Move(start), PathCommand::Line(end)]);
+    }
+    path
 }
 
 pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {

@@ -100,22 +100,29 @@ fn moving_lips_only_rasterize_the_top_of_the_sheet() {
 }
 
 #[test]
-fn the_drawer_continues_both_tab_strokes_only_when_aligned() {
-    use editor_aqua::frame::seam::outline::drawer;
+fn the_tab_stroke_owns_the_join_only_when_the_drawer_is_aligned() {
+    use editor_aqua::frame::seam::outline::{drawer, stroke};
     let body = Rect::from_edges(0.0, 42.0, 640.0, 480.0);
     for edge in [238.4, 628.0] {
         let tab = Rect::from_edges(0.0, 4.0, edge, body.y);
         for inset in [0.5, 1.5] {
             let panel = Rect::from_edges(0.0, body.y, edge, body.bottom());
-            let path = drawer(panel, Some(tab), body.right(), inset).unwrap();
-            let PathCommand::Move(start) = path[0] else {
-                panic!("drawer must begin at the shoulder");
+            let contour = trace(body, Some(tab), inset);
+            let joined = stroke(body, Some(tab), panel.w, inset);
+            let [PathCommand::Move(start), PathCommand::Line(end)] = &joined[contour.len()..]
+            else {
+                panic!("the shoulder and its extension must be stroked together");
             };
-            assert!(trace(body, Some(tab), inset).contains(&PathCommand::Line(start)));
-            let moving = panel.translate(-32.0, 0.0);
-            let path = drawer(moving, Some(tab), body.right(), inset).unwrap();
+            assert!(contour.contains(&PathCommand::Line(*start)));
+            assert!(start.y < end.y);
             assert_eq!(
-                path[0],
+                drawer(panel, Some(tab), body.right(), inset).unwrap()[0],
+                PathCommand::Move(*end)
+            );
+            let moving = panel.translate(-32.0, 0.0);
+            assert_eq!(stroke(body, Some(tab), moving.right(), inset), contour);
+            assert_eq!(
+                drawer(moving, Some(tab), body.right(), inset).unwrap()[0],
                 PathCommand::Move(Point::new(moving.right() - inset, body.y))
             );
             assert!(drawer(panel.translate(-edge, 0.0), Some(tab), body.right(), inset).is_none());
