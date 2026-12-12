@@ -39,7 +39,6 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
     use artisan_api::{EngineId, UsageCadence};
     use editor_aqua::frame::account::{Account, Sheet, menu};
     use editor_aqua::frame::limits::{Accounts, EngineLimits, Gauge, Limit};
-    use editor_aqua::frame::menu::Menu;
     use editor_aqua::ui::{
         popover::{AnimatedPickerHost, PickerEntrance},
         theme::ArtisanTheme,
@@ -91,15 +90,12 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
             }]),
         }],
     };
-    let state = Menu::default();
     let content = || {
         menu(
             &ArtisanTheme::resolved(),
             &Sheet {
                 account: &account,
-                menu: &state,
                 width: 300.0,
-                now: std::time::Instant::now(),
                 emit: Rc::new(|_| {}),
             },
         )
@@ -161,9 +157,9 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
 fn every_entry_in_the_account_menu_leads_somewhere() {
     use aqua_core::Role;
     use editor_aqua::frame::account::{Account, Sheet, menu};
-    use editor_aqua::frame::menu::{Effect, Event, Menu};
+    use editor_aqua::frame::menu::{Effect, Event, Menu, Spot};
     use editor_aqua::ui::theme::ArtisanTheme;
-    use std::{cell::RefCell, rc::Rc, time::Instant};
+    use std::{cell::RefCell, rc::Rc};
     use test_support::editor::ui::{click, mounted};
 
     let account = Account {
@@ -171,7 +167,6 @@ fn every_entry_in_the_account_menu_leads_somewhere() {
         avatar: None,
         limits: Vec::new(),
     };
-    let state = Menu::default();
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&events);
     let mut app = mounted(
@@ -181,9 +176,7 @@ fn every_entry_in_the_account_menu_leads_somewhere() {
             &ArtisanTheme::resolved(),
             &Sheet {
                 account: &account,
-                menu: &state,
                 width: 300.0,
-                now: Instant::now(),
                 emit: Rc::new(move |event| sink.borrow_mut().push(event)),
             },
         ),
@@ -198,7 +191,6 @@ fn every_entry_in_the_account_menu_leads_somewhere() {
         })
         .collect::<Vec<_>>();
     assert_eq!(entries, ["Sander", "Theme", "Settings", "Sign out"]);
-    let now = Instant::now();
     for (key, effect) in [
         ("artisan-account-identity", Effect::OpenAccount),
         ("artisan-account-Theme", Effect::FlipTheme),
@@ -208,11 +200,11 @@ fn every_entry_in_the_account_menu_leads_somewhere() {
         events.borrow_mut().clear();
         click(&mut app, key);
         let mut menu = Menu::default();
-        menu.apply(Event::Toggle, now, false);
+        menu.apply(Event::Pick(Spot::Trigger));
         let picked = events
             .borrow()
             .iter()
-            .filter_map(|event| menu.apply(*event, now, false))
+            .filter_map(|event| menu.apply(*event))
             .collect::<Vec<_>>();
         assert_eq!(picked, [effect], "clicking {key}");
     }

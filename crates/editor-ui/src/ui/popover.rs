@@ -218,7 +218,6 @@ pub struct AnimatedPickerHost {
     open_duration: std::time::Duration,
     close_duration: std::time::Duration,
     flight: Option<(u64, f64)>,
-    now: f64,
 }
 
 impl std::fmt::Debug for AnimatedPickerHost {
@@ -320,7 +319,6 @@ impl AnimatedPickerHost {
             open_duration,
             close_duration,
             flight: None,
-            now,
         };
         host.advance(app, now)?;
         Ok(host)
@@ -356,7 +354,6 @@ impl AnimatedPickerHost {
             open_duration: super::picker_motion::DROPDOWN_OPEN,
             close_duration: super::picker_motion::DROPDOWN_CLOSE,
             flight: None,
-            now,
         };
         host.advance(app, now)?;
         Ok(host)
@@ -385,7 +382,6 @@ impl AnimatedPickerHost {
 
     pub fn advance(&mut self, app: &mut aqua::UiApp, now: f64) -> Result<(), PopoverError> {
         use super::picker_motion::MenuPhase;
-        self.now = now;
         let Some((_, _, _, _, generation)) = self.motion.transition() else {
             return Ok(());
         };
@@ -508,6 +504,7 @@ impl AnimatedPickerHost {
         &mut self,
         app: &mut aqua::UiApp,
         event: &aqua_core::InputEvent,
+        now: f64,
     ) -> Result<bool, PopoverError> {
         if app.host().service().topmost() != Some(self.popup.overlay) {
             return Ok(false);
@@ -535,7 +532,7 @@ impl AnimatedPickerHost {
             | aqua_core::InputEvent::Focused(_) => false,
         };
         if dismiss {
-            self.begin_close(app, self.now)?;
+            self.begin_close(app, now)?;
         }
         Ok(dismiss)
     }

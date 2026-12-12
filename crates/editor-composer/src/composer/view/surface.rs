@@ -176,8 +176,12 @@ impl ComposerOwner {
                             return None;
                         }
                         tuning.push(theme, axis, &options);
-                        let selected = options.iter().position(|option| option.selected);
-                        Some((axis, selected))
+                        let selected = options.iter().position(|option| option.selected)?;
+                        Some((
+                            axis,
+                            selected,
+                            model_menu::Track::new(theme, axis, &options),
+                        ))
                     })
                     .collect()
             })

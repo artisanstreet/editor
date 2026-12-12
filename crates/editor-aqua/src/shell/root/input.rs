@@ -65,7 +65,11 @@ impl RootViews {
             self.menus.selection_menu = Some((pointer.position, text));
             return Some(true);
         }
-        match self.sidebar_views.account_popup.dismiss(ui, input) {
+        match self
+            .sidebar_views
+            .account_popup
+            .dismiss(ui, input, now.as_secs_f64())
+        {
             Ok(true) => {
                 (self.sidebar_views.sidebar.emit())(crate::frame::sidebar::Event::Account(
                     crate::ui::chrome::menu::Event::Dismissed,
@@ -81,7 +85,7 @@ impl RootViews {
             let _tm = crate::shell::application::Tm::new("pre.overlays");
             self.sidebar_views
                 .sidebar_overlays
-                .request_dismissal(ui, input)
+                .request_dismissal(ui, input, now.as_secs_f64())
         };
         match dismissal {
             Ok(true) => return Some(true),
@@ -90,11 +94,9 @@ impl RootViews {
                 tracing::warn!(error = %diagnostics::chain(&error), "could not dismiss sidebar overlay");
             }
         }
-        let intercepted = self
-            .menus
-            .color_menu
-            .as_mut()
-            .map_or(Ok(false), |menu| menu.intercept(ui, input));
+        let intercepted = self.menus.color_menu.as_mut().map_or(Ok(false), |menu| {
+            menu.intercept(ui, input, now.as_secs_f64())
+        });
         match intercepted {
             Ok(true) => return Some(true),
             Ok(false) => {}

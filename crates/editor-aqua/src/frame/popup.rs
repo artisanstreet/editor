@@ -78,9 +78,10 @@ impl Popup {
         &mut self,
         ui: &mut UiApp,
         input: &aqua_core::InputEvent,
+        now: f64,
     ) -> Result<bool, PopoverError> {
         match &mut self.host {
-            Some(host) if !host.is_closing() => host.request_dismissal(ui, input),
+            Some(host) if !host.is_closing() => host.request_dismissal(ui, input, now),
             _ => Ok(false),
         }
     }

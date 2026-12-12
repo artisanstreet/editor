@@ -300,6 +300,7 @@ impl SidebarOverlays {
         &mut self,
         app: &mut aqua::UiApp,
         event: &aqua_core::InputEvent,
+        now: f64,
     ) -> Result<bool, PopoverError> {
         if let Some(picker) = &self.picker
             && app.host().service().topmost() == Some(picker.overlay)
@@ -311,7 +312,7 @@ impl SidebarOverlays {
             return Ok(true);
         }
         match &mut self.menu {
-            Some(menu) => menu.popup.request_dismissal(app, event),
+            Some(menu) => menu.popup.request_dismissal(app, event, now),
             None => Ok(false),
         }
     }

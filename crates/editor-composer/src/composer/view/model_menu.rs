@@ -5,6 +5,7 @@
 )]
 
 use super::{ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, ModelMenuFrame};
+use aqua_core::Transform2D;
 use aqua_core::{CursorIcon, DisplayItem, Insets, Oklch, Point, Role};
 use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
@@ -72,10 +73,73 @@ const THUMB_TRANSITION: Transition = Transition {
 
 const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Track {
+    Vertical { divider: Option<(f32, f32)> },
+    Horizontal { width: f32 },
+}
+
+impl Track {
+    pub(super) fn new(
+        theme: &ArtisanTheme,
+        axis: super::super::picker::Axis,
+        options: &[super::super::picker::AxisOption],
+    ) -> Self {
+        if axis_uses_vertical_track(axis, options) {
+            Self::vertical(theme, divider_index(options))
+        } else {
+            Self::Horizontal {
+                width: column_width(options.len()),
+            }
+        }
+    }
+
+    fn vertical(theme: &ArtisanTheme, divider: Option<usize>) -> Self {
+        Self::Vertical {
+            divider: divider.map(|i| (super::rows(i - 1), Divider::Rule.height(theme))),
+        }
+    }
+
+    fn transform(self, position: f32) -> Transform2D {
+        match self {
+            Self::Vertical { divider } => {
+                let offset = divider.map_or(0.0, |(before, height)| {
+                    (position - before).clamp(0.0, 1.0) * height
+                });
+                Transform2D::translate(0.0, position.mul_add(OPT_HEIGHT, offset))
+            }
+            Self::Horizontal { width } => Transform2D::translate(position * width, 0.0),
+        }
+    }
+}
+
+fn column_width(count: usize) -> f32 {
+    TRACK_INNER_WIDTH / super::rows(count.max(1))
+}
+
+fn move_layer(app: &mut aqua::UiApp, key: &str, transform: Transform2D) -> bool {
+    let Some(node) = editor_ui::scroll_edge::keyed(app, key) else {
+        return false;
+    };
+    let mut paint = app
+        .tree()
+        .paint(node)
+        .expect("invariant: a mounted picker indicator has paint");
+    paint.transform = Some(transform);
+    app.tree_mut().set_paint(node, paint)
+}
+
+#[derive(Debug)]
+struct Thumb {
+    axis: super::super::picker::Axis,
+    track: Track,
+    position: Glide,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct PickerMotion {
     engine_pill: Option<Glide>,
-    axis_thumbs: Vec<(super::super::picker::Axis, Glide)>,
+    axis_thumbs: Vec<Thumb>,
     last_model: Option<(artisan_api::EngineId, Option<String>)>,
 }
 
@@ -88,7 +152,28 @@ impl PickerMotion {
 
     pub(crate) fn animating(&self) -> bool {
         self.engine_pill.as_ref().is_some_and(Glide::running)
-            || self.axis_thumbs.iter().any(|(_, glide)| glide.running())
+            || self
+                .axis_thumbs
+                .iter()
+                .any(|thumb| thumb.position.running())
+    }
+
+    pub(super) fn advance(&mut self, app: &mut aqua::UiApp, now: Instant) -> bool {
+        let mut changed = false;
+        if let Some(glide) = self.engine_pill.filter(Glide::running) {
+            let x = glide.value(now, PILL_TRANSITION);
+            changed |= move_layer(app, "composer-engine-pill", Transform2D::translate(x, 0.0));
+            self.engine_pill = Some(glide.settle(now));
+        }
+        for thumb in &mut self.axis_thumbs {
+            if thumb.position.running() {
+                let index = thumb.position.value(now, THUMB_TRANSITION);
+                let key = format!("composer-tuning-{:?}-thumb", thumb.axis);
+                changed |= move_layer(app, &key, thumb.track.transform(index));
+                thumb.position = thumb.position.settle(now);
+            }
+        }
+        changed
     }
 
     pub(crate) fn step_engine(
@@ -98,7 +183,10 @@ impl PickerMotion {
         reduced: bool,
         now: Instant,
     ) -> Option<f32> {
-        let index = index?;
+        let Some(index) = index else {
+            self.engine_pill = None;
+            return None;
+        };
         let target = super::rows(index) * ENG_BTN_WIDTH;
         let next = match self.engine_pill {
             Some(current) if !opening && !reduced => {
@@ -115,10 +203,10 @@ impl PickerMotion {
         Some(value)
     }
 
-    pub(crate) fn step_axes(
+    pub(super) fn step_axes(
         &mut self,
         model_key: Option<(artisan_api::EngineId, Option<String>)>,
-        targets: &[(super::super::picker::Axis, Option<usize>)],
+        targets: &[(super::super::picker::Axis, usize, Track)],
         opening: bool,
         reduced: bool,
         now: Instant,
@@ -129,17 +217,15 @@ impl PickerMotion {
             self.axis_thumbs.clear();
         }
         let mut values = Vec::with_capacity(targets.len());
-        for &(axis, selected) in targets {
-            let Some(index) = selected else {
-                self.axis_thumbs.retain(|(existing, _)| *existing != axis);
-                continue;
-            };
+        self.axis_thumbs
+            .retain(|thumb| targets.iter().any(|(axis, _, _)| *axis == thumb.axis));
+        for &(axis, index, track) in targets {
             let target = super::rows(index);
-            let existing = self
-                .axis_thumbs
-                .iter()
-                .find(|(existing, _)| *existing == axis)
-                .map(|(_, glide)| *glide);
+            let slot = self.axis_thumbs.iter_mut().find(|thumb| thumb.axis == axis);
+            let existing = slot
+                .as_deref()
+                .filter(|thumb| thumb.track == track)
+                .map(|thumb| thumb.position);
             let next = match existing {
                 Some(current) if !opening && !reduced && !model_changed => {
                     if current.target().to_bits() == target.to_bits() {
@@ -151,11 +237,15 @@ impl PickerMotion {
                 _ => Glide::Resting(target),
             };
             let value = next.value(now, THUMB_TRANSITION);
-            let settled = next.settle(now);
-            if let Some((_, slot)) = self.axis_thumbs.iter_mut().find(|(a, _)| *a == axis) {
-                *slot = settled;
+            let thumb = Thumb {
+                axis,
+                track,
+                position: next.settle(now),
+            };
+            if let Some(slot) = slot {
+                *slot = thumb;
             } else {
-                self.axis_thumbs.push((axis, settled));
+                self.axis_thumbs.push(thumb);
             }
             values.push((axis, value));
         }
@@ -336,7 +426,8 @@ fn model_engine_bar(
     if let Some(x) = pill_x {
         bar = bar.child(
             Lamp::Top
-                .layer(theme, 0.0, ENG_BAR_PADDING + x + ENG_BTN_WIDTH / 2.0, 0.0)
+                .layer(theme, 0.0, ENG_BAR_PADDING + ENG_BTN_WIDTH / 2.0, 0.0)
+                .style(Style::new().transform(Transform2D::translate(x, 0.0)))
                 .with_key("composer-engine-pill"),
         );
     }
@@ -735,20 +826,18 @@ fn vertical_track(
     );
     let divider = divider_index(options);
     if let Some(position) = thumb_index {
-        let offset = divider.map_or(0.0, |index| {
-            (position - super::rows(index - 1)).clamp(0.0, 1.0) * Divider::Rule.height(theme)
-        });
         let thumb = selection(
             &Carve::of(theme),
             THUMB_RADIUS,
             Style::new()
                 .absolute_at(
                     Some(TRACK_PADDING),
-                    Some(position.mul_add(OPT_HEIGHT, TRACK_PADDING + offset)),
+                    Some(TRACK_PADDING),
                     Some(TRACK_PADDING),
                     None,
                 )
-                .height(Length::Px(OPT_HEIGHT)),
+                .height(Length::Px(OPT_HEIGHT))
+                .transform(Track::vertical(theme, divider).transform(position)),
         )
         .with_key(format!("composer-tuning-{axis:?}-thumb"));
         track = track.child(thumb);
@@ -863,7 +952,7 @@ fn horizontal_track(
     actions: &TuningActions<'_>,
 ) -> Element {
     let count = options.len().max(1);
-    let col_width = TRACK_INNER_WIDTH / super::rows(count);
+    let col_width = column_width(count);
     let compact = axis == super::super::picker::Axis::Speed && count > 2;
     let mono = axis == super::super::picker::Axis::Context;
     let outline = editor_ui::carved::face::Outline::of(theme);
@@ -881,14 +970,10 @@ fn horizontal_track(
             &Carve::of(theme),
             THUMB_RADIUS,
             Style::new()
-                .absolute_at(
-                    Some(position.mul_add(col_width, TRACK_PADDING)),
-                    Some(TRACK_PADDING),
-                    None,
-                    None,
-                )
+                .absolute_at(Some(TRACK_PADDING), Some(TRACK_PADDING), None, None)
                 .width(Length::Px(col_width))
-                .height(Length::Px(OPT_HEIGHT)),
+                .height(Length::Px(OPT_HEIGHT))
+                .transform(Track::Horizontal { width: col_width }.transform(position)),
         )
         .with_key(format!("composer-tuning-{axis:?}-thumb"));
         track = track.child(thumb);

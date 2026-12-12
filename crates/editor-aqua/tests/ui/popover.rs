@@ -285,7 +285,13 @@ fn removed_owner_generation_does_not_own_replacement_popup() {
 }
 
 #[test]
-fn menus_keep_their_surface_and_callback_until_the_exit_finishes() {
+fn escaping_after_idle_keeps_the_menu_visible_until_the_exit_finishes() {
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+    let escape = InputEvent::KeyDown(KeyEvent {
+        key: Key::Named(NamedKey::Escape),
+        modifiers: Modifiers::NONE,
+        repeat: false,
+    });
     let (mut app, owner) = app();
     let closed = Rc::new(Cell::new(0));
     let capture = Rc::clone(&closed);
@@ -295,14 +301,18 @@ fn menus_keep_their_surface_and_callback_until_the_exit_finishes() {
         AnimatedPickerHost::open_options(&mut app, owner, panel(), options, 0.0).unwrap();
     host.advance(&mut app, 0.25).unwrap();
     let root = host.root(&app).unwrap();
-    host.begin_close(&mut app, 0.25).unwrap();
-    host.advance(&mut app, 0.30).unwrap();
+    let dismissed_at = 9.0;
+    assert!(
+        host.request_dismissal(&mut app, &escape, dismissed_at)
+            .unwrap()
+    );
+    host.advance(&mut app, dismissed_at + 0.05).unwrap();
     assert!(host.is_open(&app));
     assert_eq!(closed.get(), 0);
     let paint = app.tree().paint(root).unwrap();
     assert!(paint.opacity.unwrap() > 0.0 && paint.opacity.unwrap() < 1.0);
     assert!(paint.transform.unwrap().a > 0.97 && paint.transform.unwrap().a < 1.0);
-    let closed_at = 0.25 + editor_aqua::ui::picker_motion::DROPDOWN_CLOSE.as_secs_f64();
+    let closed_at = dismissed_at + editor_aqua::ui::picker_motion::DROPDOWN_CLOSE.as_secs_f64();
     host.advance(&mut app, closed_at - 0.01).unwrap();
     assert!(host.is_open(&app));
     host.advance(&mut app, closed_at + 0.01).unwrap();

@@ -19,6 +19,7 @@ mod host;
 mod mentions;
 mod model_menu;
 mod motion;
+pub use motion::ModelUpdate;
 mod popups;
 mod project;
 mod questionnaire;

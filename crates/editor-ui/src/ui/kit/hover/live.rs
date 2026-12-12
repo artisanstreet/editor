@@ -87,35 +87,27 @@ fn layer_of(app: &aqua::UiApp, owner: NodeId) -> Option<NodeId> {
 }
 
 pub fn advance(app: &mut aqua::UiApp, now: Instant, reduced: bool) -> Frame {
-    let entries: Vec<(NodeId, Highlight)> = LIVE.with(|live| {
-        live.borrow()
-            .iter()
-            .map(|(owner, lit)| (*owner, *lit))
-            .collect()
-    });
     let mut frame = Frame::default();
-    let mut kept = HashMap::new();
-    for (owner, highlight) in entries {
-        let highlight = if reduced {
-            Highlight::default().light(highlight.lit(), now, true)
-        } else {
-            highlight.settle(now)
-        };
-        let Some(node) = layer_of(app, owner) else {
-            continue;
-        };
-        if let Some(mut paint) = app.tree().paint(node) {
-            let height = app.tree().rect(node).map_or(0.0, |rect| rect.h);
-            let (opacity, transform) = pose(highlight, now, height);
-            paint.opacity = Some(opacity);
-            paint.transform = Some(transform);
-            frame.changed |= app.tree_mut().set_paint(node, paint);
-        }
-        frame.animating |= highlight.running();
-        if highlight.lit() || highlight.running() {
-            kept.insert(owner, highlight);
-        }
-    }
-    LIVE.with(|live| *live.borrow_mut() = kept);
+    LIVE.with(|live| {
+        live.borrow_mut().retain(|owner, highlight| {
+            *highlight = if reduced {
+                Highlight::default().light(highlight.lit(), now, true)
+            } else {
+                highlight.settle(now)
+            };
+            let Some(node) = layer_of(app, *owner) else {
+                return false;
+            };
+            if let Some(mut paint) = app.tree().paint(node) {
+                let height = app.tree().rect(node).map_or(0.0, |rect| rect.h);
+                let (opacity, transform) = pose(*highlight, now, height);
+                paint.opacity = Some(opacity);
+                paint.transform = Some(transform);
+                frame.changed |= app.tree_mut().set_paint(node, paint);
+            }
+            frame.animating |= highlight.running();
+            highlight.lit() || highlight.running()
+        });
+    });
     frame
 }
