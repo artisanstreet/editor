@@ -600,13 +600,13 @@ impl Budget {
         }
     }
 
-    fn admit(&mut self, body: &str) -> bool {
-        let fits = self.items > 0 && body.len() <= self.bytes;
+    fn admit(&mut self, bytes: usize) -> bool {
+        let fits = self.items > 0 && bytes <= self.bytes;
         if !(fits || self.admitted == 0) {
             return false;
         }
         self.items = self.items.saturating_sub(1);
-        self.bytes = self.bytes.saturating_sub(body.len());
+        self.bytes = self.bytes.saturating_sub(bytes);
         self.admitted += 1;
         true
     }
@@ -633,7 +633,7 @@ fn read_budgeted(
             .as_str()
             .map_err(rusqlite::Error::from)
             .at(step)?;
-        if !budget.admit(body) {
+        if !budget.admit(body.len()) {
             return Ok((items, true));
         }
         items.push(from_body(body)?);
@@ -655,141 +655,8 @@ fn page_runs(conn: &Connection, items: &[Item], work: &[WorkSpan]) -> Result<Vec
     )
 }
 
-pub(crate) fn transcript_page(
-    conn: &Connection,
-    thread_id: &ThreadId,
-    query: &ItemsQuery,
-) -> Result<ItemsPage> {
-    let snapshot =
-        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
-            .at("begin a read snapshot")?;
-    let limit = page_limit(query);
-    let (after, before) = page_bounds(query);
-    let forward = query.after.is_some();
-    let (step, sql) = if forward {
-        (
-            "transcript/rows_forward.sql",
-            include_str!("sql/transcript/rows_forward.sql"),
-        )
-    } else {
-        (
-            "transcript/rows_backward.sql",
-            include_str!("sql/transcript/rows_backward.sql"),
-        )
-    };
-    let mut statement = conn.prepare_cached(sql).at(step)?;
-    let mut rows = statement
-        .query(params![thread_id.as_str(), after, before])
-        .at(step)?;
-    let mut budget = Budget::new(limit);
-    let (mut items, more) = read_budgeted(step, &mut rows, &mut budget)?;
-    drop(rows);
-    drop(statement);
-    if !forward {
-        items.reverse();
-    }
-    let far = |end: Option<&Item>| {
-        end.filter(|_| more)
-            .map(|item| i64::try_from(item.position).unwrap_or(i64::MAX))
-    };
-    let (from, to) = if forward {
-        (after, far(items.last()).unwrap_or(before))
-    } else {
-        (far(items.first()).unwrap_or(after), before)
-    };
-    let mut work = crate::work_spans::between(conn, thread_id, from, to)?;
-    let mut runs = page_runs(conn, &items, &work)?;
-    if query.before.is_none()
-        && query.after.is_none()
-        && let Some(latest) = latest_run(conn, thread_id)?
-        && !runs.iter().any(|run| run.id == latest.id)
-    {
-        runs.push(latest);
-    }
-    budget.items = DEFAULT_PAGE;
-    include_open_work(
-        conn,
-        thread_id,
-        query,
-        &runs,
-        &mut work,
-        &mut items,
-        &mut budget,
-    )?;
-    items.sort_by_key(|item| item.position);
-    snapshot.commit().at("transcript/last_work_position.sql")?;
-    Ok(ItemsPage {
-        items,
-        runs,
-        more,
-        work,
-    })
-}
-
-fn include_open_work(
-    conn: &Connection,
-    thread_id: &ThreadId,
-    query: &ItemsQuery,
-    runs: &[Run],
-    work: &mut Vec<WorkSpan>,
-    items: &mut Vec<Item>,
-    budget: &mut Budget,
-) -> Result<()> {
-    let tail = query.after.is_none() && query.before.is_none();
-    let last_run = match (items.last(), work.last()) {
-        (Some(item), Some(span)) if item.position > span.last => item.run_id.as_ref(),
-        (_, Some(span)) => span.run_id.as_ref(),
-        (_, None) => return Ok(()),
-    };
-    let expanded: std::collections::HashSet<_> = runs
-        .iter()
-        .filter(|run| {
-            run.status().is_live()
-                || (tail
-                    && Some(&run.id) == last_run
-                    && run.status() != artisan_api::RunStatus::Done
-                    && run.continuation != Some(artisan_api::Continuation::Background))
-        })
-        .map(|run| &run.id)
-        .collect();
-    for span in work
-        .iter_mut()
-        .rev()
-        .filter(|span| span.run_id.as_ref().is_some_and(|id| expanded.contains(id)))
-    {
-        if budget.items == 0 || budget.bytes == 0 {
-            break;
-        }
-        let mut statement = conn
-            .prepare_cached(include_str!("sql/transcript/work_rows.sql"))
-            .at("transcript/work_rows.sql")?;
-        let mut rows = statement
-            .query(params![thread_id.as_str(), span.first, span.last])
-            .at("transcript/work_rows.sql")?;
-        let (newest, rest) = read_budgeted("transcript/work_rows.sql", &mut rows, budget)?;
-        if rest {
-            if let Some(oldest) = newest.last() {
-                span.last = conn
-                    .query_row(
-                        include_str!("sql/transcript/last_work_position.sql"),
-                        params![thread_id.as_str(), span.first, oldest.position],
-                        |row| row.get(0),
-                    )
-                    .at("transcript/last_work_position.sql")?;
-                span.count = span.count.saturating_sub(
-                    u32::try_from(newest.len())
-                        .expect("invariant: a work page fits its u32 request limit"),
-                );
-                items.extend(newest);
-            }
-            break;
-        }
-        span.count = 0;
-        items.extend(newest);
-    }
-    work.retain(|span| span.count > 0);
-    Ok(())
-}
+mod transcript;
+pub(crate) use transcript::transcript_page;
 
 pub(crate) fn work_page(
     conn: &Connection,

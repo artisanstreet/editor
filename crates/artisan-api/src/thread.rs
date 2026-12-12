@@ -166,6 +166,13 @@ impl Run {
         matches!(self.state, RunState::Running)
     }
 
+    #[must_use]
+    pub const fn expands_transcript_work(&self) -> bool {
+        self.is_live()
+            || (!matches!(self.status(), RunStatus::Done)
+                && !matches!(self.continuation, Some(Continuation::Background)))
+    }
+
     pub fn finish(
         &mut self,
         outcome: RunOutcome,

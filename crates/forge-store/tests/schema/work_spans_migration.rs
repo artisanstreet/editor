@@ -1,5 +1,5 @@
 use super::*;
-use artisan_api::{RunId, ThreadId, WorkSpan};
+use artisan_api::{RunId, WorkSpan};
 
 struct Root {
     id: &'static str,
@@ -69,16 +69,21 @@ fn stored_threads_get_their_collapsed_work_when_spans_are_first_kept() {
         count,
         worked,
     };
+    let spans = |thread: &str| {
+        conn.prepare(include_str!("work_spans_migration/spans.sql"))
+            .unwrap()
+            .query_map([thread], crate::work_spans::read)
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
     assert_eq!(
-        crate::work_spans::between(&conn, &ThreadId::from("a"), 0, i64::MAX).unwrap(),
+        spans("a"),
         [
             span(Some("r1"), 2, 4, 2, true),
             span(Some("r2"), 5, 5, 1, true),
             span(Some("r2"), 7, 7, 1, false),
         ]
     );
-    assert_eq!(
-        crate::work_spans::between(&conn, &ThreadId::from("b"), 0, i64::MAX).unwrap(),
-        [span(None, 8, 9, 2, true)]
-    );
+    assert_eq!(spans("b"), [span(None, 8, 9, 2, true)]);
 }
