@@ -56,21 +56,13 @@ fn a_transcript_whose_frames_never_complete_keeps_one_observation_per_row() {
     );
 }
 
-#[test]
-fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
+fn open_tail(
+    stub: &mut test_support::editor::core::StubbedHost,
+) -> crate::conversation::controller::Conversation {
     use crate::conversation::controller::Conversation;
-    use crate::conversation::presentation::PresentationScope;
-    use aqua_ui::collection_runtime::{CollectionViewport, FollowState};
-    use aqua_ui::element::Container;
-    use aqua_ui::virtualization::RowRange;
-    use test_support::clock::ManualClock;
-    use test_support::editor::core::StubbedHost;
-    use test_support::editor::forge::empty_state;
     use test_support::items::{assistant_reply, item};
     use test_support::wait::{LIVENESS, wait_until};
 
-    let clock = ManualClock::starting_at(1_700_000_000_000);
-    let mut stub = StubbedHost::start_with_clock(empty_state(), axum::Router::new(), clock.clock());
     let mut conversation = Conversation::new(&stub.core);
     conversation.open_thread(
         &mut stub.core,
@@ -95,6 +87,24 @@ fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
             more: true,
         });
     wait_until("the tail", LIVENESS, || conversation.drain(&mut stub.core));
+    conversation
+}
+
+#[test]
+fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
+    use crate::conversation::controller::Conversation;
+    use crate::conversation::presentation::PresentationScope;
+    use aqua_ui::collection_runtime::{CollectionViewport, FollowState};
+    use aqua_ui::element::Container;
+    use aqua_ui::virtualization::RowRange;
+    use test_support::clock::ManualClock;
+    use test_support::editor::core::StubbedHost;
+    use test_support::editor::forge::empty_state;
+    use test_support::items::{assistant_reply, item};
+
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let mut stub = StubbedHost::start_with_clock(empty_state(), axum::Router::new(), clock.clock());
+    let mut conversation = open_tail(&mut stub);
     let scope = PresentationScope::capture(&conversation, &stub.core).unwrap();
     let (row, version) = conversation.rows.last().unwrap().clone();
     let clip = Rect {
@@ -139,30 +149,46 @@ fn an_expired_landing_stays_hidden_until_the_current_row_is_ready_and_stable() {
         let (_, painted) = observations.callbacks(snapshot, Rc::clone(&markdown));
         painted(clip);
     };
-    let observe = |conversation: &mut Conversation, app: &aqua::UiApp| {
+    let observe = |conversation: &mut Conversation, core: &editor_core::Core, app: &aqua::UiApp| {
         observations
-            .observe_viewport(conversation, &stub.core, app, &scope, viewport, clip)
+            .observe_viewport(conversation, core, app, &scope, viewport, clip)
             .unwrap()
     };
     clock.advance(std::time::Duration::from_secs(60));
     assert!(conversation.expire_landing());
     let empty = mount(0.0);
     paint(version, false);
-    assert!(!observe(&mut conversation, &empty));
+    assert!(!observe(&mut conversation, &stub.core, &empty));
     let app = mount(80.0);
     paint(version, true);
     for _ in 0..3 {
-        observe(&mut conversation, &app);
+        observe(&mut conversation, &stub.core, &app);
         assert!(conversation.is_landing());
     }
     paint(version.wrapping_sub(1), false);
-    assert!(!observe(&mut conversation, &app));
+    assert!(!observe(&mut conversation, &stub.core, &app));
     assert!(conversation.is_landing());
     paint(version, false);
-    assert!(observe(&mut conversation, &app));
+    assert!(observe(&mut conversation, &stub.core, &app));
     assert!(conversation.is_landing());
     assert!(!conversation.view.as_ref().unwrap().viewport.in_flight);
-    assert!(!observe(&mut conversation, &app));
+    let resized = mount(96.0);
+    assert!(observe(&mut conversation, &stub.core, &resized));
+    assert!(conversation.is_landing());
+    let mut update = item("reply-240", "thread", 241, assistant_reply("More text"));
+    update.position = 240;
+    conversation.core_event(
+        &mut stub.core,
+        &editor_core::CoreEvent::Host {
+            host: stub.host.clone(),
+            event: editor_core::HostEvent::Item(update.into()),
+        },
+        true,
+    );
+    let current = conversation.rows.last().unwrap().1;
+    assert_ne!(version, current);
+    paint(current, false);
+    assert!(!observe(&mut conversation, &stub.core, &resized));
     assert!(!conversation.is_landing());
     assert!(conversation.view.as_ref().unwrap().viewport.in_flight);
     let buffer = stub.forge.take("GET", "/threads/thread/transcript");

@@ -84,7 +84,7 @@ enum ReaderMove {
 #[derive(PartialEq)]
 struct Layout {
     clip: aqua_core::Rect,
-    rows: Vec<(aqua_ui::tree::KeyHash, u64, aqua_core::Rect)>,
+    rows: Vec<(aqua_ui::tree::KeyHash, aqua_core::Rect)>,
 }
 
 struct ReadingLine {
@@ -225,7 +225,6 @@ impl ObservationState {
             let hash = row_key_hash(key);
             let node = app.tree().last_node_with_key(hash)?;
             let bounds = app.tree().pre_transform_rect(node)?;
-            let version = *self.current_versions.get(key)?;
             if bounds.h > 0.0 && !bounds.intersect(clip).is_empty() {
                 let painted = self.painted.get(key)?;
                 if painted.snapshot.preparing {
@@ -233,7 +232,7 @@ impl ObservationState {
                 }
                 has_paint = true;
             }
-            rows.push((hash, version, bounds));
+            rows.push((hash, bounds));
         }
         has_paint.then_some(Layout { clip, rows })
     }
