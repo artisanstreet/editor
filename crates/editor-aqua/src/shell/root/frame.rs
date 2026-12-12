@@ -95,6 +95,7 @@ impl RootViews {
             }
         }
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+        let pause_thread_motion = reduced || matches!(shell.core.screen(), Screen::Settings(_));
         let now = shell.core.clock().now();
         aqua_core::checkpoint::reach();
         self.sync_edges(shell, ui, ctx, window);
@@ -102,8 +103,8 @@ impl RootViews {
         let dispatched = self.dispatch_conversation(shell, ui, ctx, window);
         let sidebar = self.sync_sidebar(shell, ui, ctx, window);
         let connecting = self.lost.animating(reduced);
-        let loading = self.thread_loading.animating(now, reduced);
-        let landing = self.thread_landing.animating(now, reduced);
+        let loading = self.thread_loading.animating(now, pause_thread_motion);
+        let landing = self.thread_landing.animating(now, pause_thread_motion);
         let composer_resized = if let Some(height) = self.composer_measurement.take()
             && self
                 .composer_height

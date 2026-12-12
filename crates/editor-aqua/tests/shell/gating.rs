@@ -76,7 +76,11 @@ impl SectionViews for RefreshFixture {
         _: &ObservedWindowState,
     ) -> Result<Element, editor_aqua::shell::application::BuildError> {
         self.builds += 1;
-        Ok(Container::new().build())
+        Ok(Container::new()
+            .width(180.0)
+            .height(32.0)
+            .build()
+            .with_key("composer-model"))
     }
 
     fn refresh_sidebar(&self, _: &Shell, _: &mut UiApp, _: &ObservedWindowState) -> bool {
@@ -120,6 +124,66 @@ impl SectionViews for RefreshFixture {
 
     fn take_invalidation(&mut self) -> Invalidation {
         std::mem::take(&mut self.noted)
+    }
+}
+
+#[test]
+fn opening_the_model_picker_keeps_the_workspace_mounted_across_frames() {
+    use editor_aqua::composer::{picker::Menu, view::PopupKind};
+    use test_support::editor::shell::{Motion, ThreadShell, headless, window_id};
+    let mut opened = ThreadShell::open("picker-host", "picker-thread", Motion::Full);
+    let mut runtime = headless(opened.window("picker"));
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("picker"),
+        },
+        opened.resources,
+        RefreshFixture::default(),
+    );
+    app.shell = opened.shell;
+    app.initial = None;
+    app.notifications_start = editor_aqua::shell::application::NotificationStart::Disabled;
+    app.shell
+        .core
+        .navigate(editor_aqua::core::Screen::NewThread {
+            host: opened.host.id.clone(),
+            project: None,
+        });
+    let workspace = app.shell.entry.workspace_mut().unwrap();
+    workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
+    let id = window_id();
+    runtime.dispatch_start(&mut app, id);
+    app.ui.ui_mut().build_frame().unwrap();
+    let composer = app.shell.entry.workspace().unwrap().composer().unwrap();
+    composer.controller.borrow_mut().picker.menu = Some(Menu::Model);
+    app.views.causes = Some(vec![Cause::ComposerState]);
+    runtime.dispatch_frame_completed(&mut app, id, 1);
+    app.ui.ui_mut().build_frame().unwrap();
+    let picker = |app: &ShellApplication<RefreshFixture>| {
+        app.shell
+            .entry
+            .workspace()
+            .unwrap()
+            .composer()
+            .unwrap()
+            .popup_root(PopupKind::Model, app.ui.ui())
+            .expect("the model picker is open")
+    };
+    let popup = picker(&app);
+    let layout = app.ui.ui().tree().layout_version();
+    let builds = app.views.builds;
+    for sequence in 2..=4 {
+        runtime.dispatch_frame_completed(&mut app, id, sequence);
+        assert_eq!(picker(&app), popup);
+        assert_eq!(
+            app.ui.ui().tree().layout_version(),
+            layout,
+            "the opening animation should only change paint"
+        );
+        assert_eq!(
+            app.views.builds, builds,
+            "moving a popup should leave the workspace alone"
+        );
     }
 }
 

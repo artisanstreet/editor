@@ -140,6 +140,13 @@ pub struct ModelScroll {
     hidden: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ListUpdate {
+    Unchanged,
+    ScrollTo(f32),
+    EngineChanged,
+}
+
 impl ModelScroll {
     pub fn open(&mut self, offset: f32) {
         *self = Self {
@@ -178,6 +185,35 @@ impl ModelScroll {
         }
     }
 
+    pub(crate) fn advance(
+        &mut self,
+        layout: &ListLayout,
+        rows: &[ModelRow],
+        viewport: f32,
+        kept: f32,
+        now: Instant,
+        reduced: bool,
+    ) -> ListUpdate {
+        let jumping = self.jumping();
+        if !jumping && kept.to_bits() == self.saved.to_bits() {
+            return ListUpdate::Unchanged;
+        }
+        let selected = |scroll: &Self| {
+            scroll
+                .target()
+                .or_else(|| layout.spied(rows, scroll.saved, viewport))
+        };
+        let previous = selected(self);
+        let offset = self.offset(kept, layout.max_scroll(viewport), now, reduced);
+        if previous != selected(self) {
+            ListUpdate::EngineChanged
+        } else if jumping && self.target().is_some() && offset.to_bits() != kept.to_bits() {
+            ListUpdate::ScrollTo(offset)
+        } else {
+            ListUpdate::Unchanged
+        }
+    }
+
     pub fn offset(&mut self, kept: f32, max: f32, now: Instant, reduced: bool) -> f32 {
         let kept = if self.hidden {
             self.hidden = false;
@@ -191,7 +227,7 @@ impl ModelScroll {
         if moved_by_reader {
             self.aim = Aim::Free;
         }
-        let value = match &mut self.aim {
+        let mut value = match &mut self.aim {
             Aim::Free | Aim::Landed(_) => kept,
             Aim::Jumping(jump) if reduced => jump.to,
             Aim::Jumping(jump) => {
@@ -204,8 +240,9 @@ impl ModelScroll {
         }
         .clamp(0.0, max);
         if let Aim::Jumping(jump) = self.aim
-            && (value - jump.to.min(max)).abs() < 0.25
+            && (value - jump.to.clamp(0.0, max)).abs() < 0.25
         {
+            value = jump.to.clamp(0.0, max);
             self.aim = Aim::Landed(jump.engine);
         }
         self.written = Some(value);

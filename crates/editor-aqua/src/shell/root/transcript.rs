@@ -15,11 +15,12 @@ impl RootViews {
         let _tm = crate::shell::application::Tm::new("v.context");
         self.ui_now = ctx.now();
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+        let pause_thread_motion = reduced || matches!(shell.core.screen(), Screen::Settings(_));
         let now = shell.core.clock().now();
         if let Some(deadline) = [
             self.lost.deadline(now, reduced),
-            self.thread_loading.deadline(now, reduced),
-            self.thread_landing.deadline(now, reduced),
+            self.thread_loading.deadline(now, pause_thread_motion),
+            self.thread_landing.deadline(now, pause_thread_motion),
         ]
         .into_iter()
         .flatten()
@@ -32,8 +33,8 @@ impl RootViews {
         }
         Self::request_landing_deadline(shell, ctx, window, now);
         if self.lost.animating(reduced)
-            || self.thread_loading.animating(now, reduced)
-            || self.thread_landing.animating(now, reduced)
+            || self.thread_loading.animating(now, pause_thread_motion)
+            || self.thread_landing.animating(now, pause_thread_motion)
         {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }

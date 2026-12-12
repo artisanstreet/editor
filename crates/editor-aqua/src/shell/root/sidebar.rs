@@ -312,7 +312,6 @@ impl RootViews {
                     &crate::ui::chrome::account::Trigger {
                         account,
                         menu: self.sidebar_views.sidebar.menu(),
-                        now,
                         emit: Rc::new(move |event| {
                             emit(crate::frame::sidebar::Event::Account(event));
                         }),

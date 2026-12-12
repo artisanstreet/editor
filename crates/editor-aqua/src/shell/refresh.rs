@@ -57,7 +57,7 @@ pub enum Cause {
     ComposerImage,
     Unmounted,
     ViewsFrame,
-    PopupAnimating,
+    ComposerStrip,
     UsageClock,
     CodeFrame,
     InspectorTick,
@@ -132,7 +132,7 @@ impl Cause {
             Self::ComposerImage => "composer_image",
             Self::Unmounted => "unmounted",
             Self::ViewsFrame => "views_frame",
-            Self::PopupAnimating => "popup_animating",
+            Self::ComposerStrip => "composer_strip",
             Self::UsageClock => "usage_clock",
             Self::CodeFrame => "code_frame",
             Self::InspectorTick => "inspector_tick",
@@ -200,7 +200,7 @@ impl Cause {
             | Self::ReferenceState
             | Self::ComposerImage
             | Self::Unmounted
-            | Self::PopupAnimating
+            | Self::ComposerStrip
             | Self::UsageClock
             | Self::CacheExpiry
             | Self::CodeFrame

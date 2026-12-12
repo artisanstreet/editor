@@ -1,20 +1,12 @@
-use editor_aqua::frame::menu::{Effect, Event, Menu, REST_SCALE, Spot};
-use std::time::{Duration, Instant};
-
-fn settled(menu: &mut Menu, now: Instant) -> Instant {
-    let later = now + Duration::from_secs(1);
-    menu.tick(later);
-    later
-}
+use editor_aqua::frame::menu::{Effect, Event, Menu, Spot};
 
 #[test]
 fn theme_flips_without_closing_the_menu() {
-    let now = Instant::now();
     let mut menu = Menu::default();
-    menu.apply(Event::Pick(Spot::Trigger), now, false);
+    menu.apply(Event::Pick(Spot::Trigger));
     assert!(menu.open());
     assert_eq!(
-        menu.apply(Event::Pick(Spot::Theme), now, false),
+        menu.apply(Event::Pick(Spot::Theme)),
         Some(Effect::FlipTheme)
     );
     assert!(menu.open());
@@ -22,52 +14,26 @@ fn theme_flips_without_closing_the_menu() {
 
 #[test]
 fn leaving_actions_close_the_menu_and_report_their_effect() {
-    let now = Instant::now();
     for (spot, effect) in [
         (Spot::Settings, Some(Effect::OpenSettings)),
         (Spot::SignOut, Some(Effect::SignOut)),
         (Spot::Identity, Some(Effect::OpenAccount)),
     ] {
         let mut menu = Menu::default();
-        menu.apply(Event::Toggle, now, false);
-        assert_eq!(menu.apply(Event::Pick(spot), now, false), effect);
+        menu.apply(Event::Pick(Spot::Trigger));
+        assert_eq!(menu.apply(Event::Pick(spot)), effect);
         assert!(!menu.open(), "{spot:?} should close the menu");
     }
 }
 
 #[test]
-fn the_trigger_stays_lit_while_open_and_entries_unlight_on_close() {
-    let now = Instant::now();
-    let mut menu = Menu::default();
-    menu.apply(Event::Toggle, now, false);
-    menu.apply(Event::Hover(Spot::Settings, true), now, false);
-    let now = settled(&mut menu, now);
-    assert!(menu.highlight(Spot::Trigger).lit());
-    test_support::assert_near!(menu.highlight(Spot::Settings).opacity(now), 1.0);
-    test_support::assert_near!(menu.highlight(Spot::Settings).scale(now), 1.0);
-    menu.apply(Event::Dismissed, now, false);
-    let now = settled(&mut menu, now);
-    assert!(!menu.highlight(Spot::Trigger).lit());
-    test_support::assert_near!(menu.highlight(Spot::Settings).opacity(now), 0.0);
-    test_support::assert_near!(menu.highlight(Spot::Settings).scale(now), REST_SCALE);
-}
-
-#[test]
-fn closing_keeps_the_trigger_lit_while_the_pointer_is_on_it() {
-    let now = Instant::now();
-    let mut menu = Menu::default();
-    menu.apply(Event::Hover(Spot::Trigger, true), now, false);
-    menu.apply(Event::Toggle, now, false);
-    menu.apply(Event::Toggle, now, false);
-    assert!(menu.highlight(Spot::Trigger).lit());
-}
-
-#[test]
-fn reduced_motion_jumps_straight_to_the_end_state() {
-    let now = Instant::now();
-    let mut menu = Menu::default();
-    menu.apply(Event::Toggle, now, true);
-    menu.apply(Event::Hover(Spot::Theme, true), now, true);
-    assert!(!menu.animating());
-    test_support::assert_near!(menu.highlight(Spot::Theme).opacity(now), 1.0);
+fn opening_and_dismissing_the_account_menu_do_not_animate_the_sidebar() {
+    use editor_aqua::frame::sidebar::{Event as SidebarEvent, Sidebar};
+    let mut sidebar = Sidebar::default();
+    let now = std::time::Instant::now();
+    for event in [Event::Pick(Spot::Trigger), Event::Dismissed] {
+        (sidebar.emit())(SidebarEvent::Account(event));
+        assert!(sidebar.take_events(now, false));
+        assert!(!sidebar.tick(now, false));
+    }
 }

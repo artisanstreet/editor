@@ -138,9 +138,7 @@ fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
         theme,
         &Sheet {
             account: &account,
-            menu: &editor_ui::chrome::menu::Menu::default(),
             width: 160.0,
-            now: std::time::Instant::now(),
             emit: std::rc::Rc::new(|_| {}),
         },
     )

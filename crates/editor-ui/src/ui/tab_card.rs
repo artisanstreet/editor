@@ -60,21 +60,21 @@ impl TabCard {
         let probe = Canvas::new()
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
             .on_prepaint(move |tree, canvas| {
-                let Some(shell) = tree.get(canvas).and_then(|node| node.parent) else {
-                    return;
-                };
-                let mut nodes = vec![shell];
-                prepaint_width.set(None);
-                while let Some(node) = nodes.pop() {
-                    let Some(record) = tree.get(node) else {
-                        continue;
-                    };
-                    if record.key == Some(tab_key) {
-                        prepaint_width.set(tree.rect(node).map(|rect| rect.w));
-                        break;
-                    }
-                    nodes.extend(record.children.iter().copied());
-                }
+                let tab = tree
+                    .get(canvas)
+                    .and_then(|node| tree.get(node.parent?))
+                    .and_then(|shell| {
+                        shell
+                            .children
+                            .iter()
+                            .filter_map(|row| tree.get(*row))
+                            .flat_map(|row| row.children.iter().copied())
+                            .find(|node| {
+                                tree.get(*node)
+                                    .is_some_and(|record| record.key == Some(tab_key))
+                            })
+                    });
+                prepaint_width.set(tab.and_then(|node| tree.rect(node)).map(|rect| rect.w));
             })
             .on_paint(move |bounds| {
                 let Some(tab_width) = width.get() else {

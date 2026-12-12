@@ -4,7 +4,54 @@ use super::{
 };
 use editor_ui::theme::ArtisanTheme;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelUpdate {
+    Unchanged,
+    Repaint,
+    EngineChanged,
+}
+
 impl ComposerOwner {
+    pub fn strip_moving(&self) -> bool {
+        self.strip_moving.get()
+    }
+
+    pub fn advance_model_menu(&self, app: &mut aqua::UiApp, now: web_time::Instant) -> ModelUpdate {
+        use super::super::model_list::ListUpdate;
+        let controller = self.controller.borrow();
+        if controller.picker.menu != Some(super::super::picker::Menu::Model) {
+            return ModelUpdate::Unchanged;
+        }
+        let mut changed = self.picker_motion.borrow_mut().advance(app, now);
+        let layout = self.model_layout.borrow();
+        if let Some((layout, height)) = layout.as_ref()
+            && let Some(node) = editor_ui::scroll_edge::keyed(app, editor_ui::scroll::MODEL_MENU)
+            && let Some(kept) = app.tree().scroll_offset(node)
+        {
+            match self.model_scroll.borrow_mut().advance(
+                layout,
+                &controller.picker.models,
+                *height,
+                kept.y,
+                now,
+                self.reduced_motion,
+            ) {
+                ListUpdate::EngineChanged => return ModelUpdate::EngineChanged,
+                ListUpdate::ScrollTo(y) => {
+                    changed |= app
+                        .tree_mut()
+                        .scroll_to(node, aqua_core::Point::new(kept.x, y));
+                }
+                ListUpdate::Unchanged => {}
+            }
+        }
+        if changed {
+            ModelUpdate::Repaint
+        } else {
+            ModelUpdate::Unchanged
+        }
+    }
+
     pub fn needs_animation(&self, app: &aqua::UiApp) -> bool {
         self.strip_moving.get()
             || self
@@ -21,6 +68,10 @@ impl ComposerOwner {
                 .is_some_and(|popup| popup.is_animating(app))
             || self
                 .mention_popup
+                .as_ref()
+                .is_some_and(|popup| popup.is_animating(app))
+            || self
+                .host_popup
                 .as_ref()
                 .is_some_and(|popup| popup.is_animating(app))
             || self
