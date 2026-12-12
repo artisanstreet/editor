@@ -246,7 +246,6 @@ impl RowFactory {
                     row.model.author,
                     *state,
                     expanded,
-                    cx.content_width,
                 )))
             }
             Row::Image(id) => self.image_row(cx, id),
