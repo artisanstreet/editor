@@ -16,6 +16,12 @@ struct Host {
 
 #[test]
 fn production_thread_visuals_ellipsize_and_scope_working_pulse() {
+    for selected in [false, true] {
+        check_thread_visuals(selected);
+    }
+}
+
+fn check_thread_visuals(selected: bool) {
     use aqua::{UiApp, prelude::DisplayItem};
     use aqua_text::{RunId, SharedFonts, SharedRuns};
     use aqua_ui::element::Container;
@@ -29,7 +35,7 @@ fn production_thread_visuals_ellipsize_and_scope_working_pulse() {
         subtitle: "project".into(),
         project: ProjectId::new(),
         state: RowState::Working,
-        selected: false,
+        selected,
         settleable: false,
         matched: Vec::new(),
     };
