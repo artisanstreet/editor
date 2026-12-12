@@ -106,7 +106,7 @@ pub enum ViewAction {
     SetShowAllModels(bool),
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
-    SetHighContrast(Option<bool>),
+    SetHighContrast(bool),
     ZoomMenu(bool),
     SetZoom(u32),
     StreamingMenu(bool),
@@ -369,11 +369,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, "curated_models", curated.into());
         }
         ViewAction::SetHighContrast(choice) => {
-            controller.set_editor_setting(
-                core,
-                "high_contrast",
-                choice.map_or(serde_json::Value::Null, serde_json::Value::Bool),
-            );
+            controller.set_editor_setting(core, "high_contrast", choice.into());
         }
         ViewAction::SetZoom(percent) => {
             controller.set_editor_setting(core, artisan_api::ZOOM_KEY, percent.into());
@@ -2205,7 +2201,15 @@ fn appearance_rows(
     .on_change(move |font| font_send(ViewAction::SetFont(font)))
     .on_open_change(move |open| font_open(ViewAction::FontMenu(open)))
     .build();
-    let contrast_controls = contrast_switch(theme, preferences.high_contrast, &emit);
+    let contrast_emit = Rc::clone(&emit);
+    let contrast = Switch::new(
+        "settings-higher-contrast",
+        *theme,
+        preferences.high_contrast.on(),
+        "Higher contrast",
+    )
+    .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(enabled)))
+    .build();
     [
         (
             "theme dark light color",
@@ -2231,41 +2235,9 @@ fn appearance_rows(
         ),
         (
             "higher contrast borders accessibility",
-            ui::row(theme, "Higher contrast", "", Some(contrast_controls)),
+            ui::row(theme, "Higher contrast", "", Some(contrast)),
         ),
     ]
-}
-
-fn contrast_switch(
-    theme: &ArtisanTheme,
-    chosen: Option<bool>,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let contrast_emit = Rc::clone(emit);
-    let higher = Switch::new(
-        "settings-higher-contrast",
-        *theme,
-        chosen.unwrap_or(theme.colors.contrast == editor_ui::theme::Contrast::High),
-        "Higher contrast",
-    )
-    .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(Some(enabled))))
-    .build();
-    if chosen.is_some() {
-        let follow_system = Rc::clone(emit);
-        ui::actions()
-            .child(ui::button(
-                theme,
-                "settings-contrast-follow-system",
-                "Match system",
-                ButtonTone::Quiet,
-                false,
-                move || follow_system(ViewAction::SetHighContrast(None)),
-            ))
-            .child(higher)
-            .build()
-    } else {
-        higher
-    }
 }
 
 fn zoom_entries() -> Vec<SelectEntry<u32>> {
@@ -2356,8 +2328,8 @@ type BrowserSnapshot = (
 );
 
 type ShownPreferences = (
-    [bool; 5],
-    [Option<bool>; 2],
+    [bool; 6],
+    Option<bool>,
     editor_core::ThemePreference,
     u32,
     editor_core::Fonts,
@@ -2373,8 +2345,9 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
             preferences.graphics_vsync.on(),
             preferences.hide_bad_model_options.on(),
             preferences.show_all_models.on(),
+            preferences.high_contrast.on(),
         ],
-        [preferences.reduced_motion, preferences.high_contrast],
+        preferences.reduced_motion,
         preferences.theme,
         preferences.zoom_percent,
         preferences.fonts,

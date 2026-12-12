@@ -89,7 +89,6 @@ pub enum StreamingMode {
 pub struct SystemAccess {
     pub theme: aqua_protocol::shell::ColorScheme,
     pub reduced_motion: bool,
-    pub high_contrast: bool,
     pub text_scale: f32,
 }
 
@@ -98,7 +97,6 @@ impl Default for SystemAccess {
         Self {
             theme: aqua_protocol::shell::ColorScheme::Unknown,
             reduced_motion: false,
-            high_contrast: false,
             text_scale: 1.0,
         }
     }
@@ -110,7 +108,6 @@ impl SystemAccess {
         Self {
             theme: prefs.theme,
             reduced_motion: prefs.reduce_motion.is_on(),
-            high_contrast: prefs.high_contrast.is_on(),
             text_scale: prefs.text_scale.factor(),
         }
     }
@@ -121,7 +118,7 @@ pub struct Preferences {
     pub theme: ThemeMode,
     pub fonts: FontSet,
     pub reduced_motion: Option<bool>,
-    pub high_contrast: Option<bool>,
+    pub high_contrast: bool,
     pub zoom: Zoom,
     pub streaming: StreamingMode,
     pub artwork: editor_core::DisplayedArtwork,
@@ -144,7 +141,7 @@ impl Preferences {
             },
             fonts: FontSet::chosen(chosen.fonts),
             reduced_motion: chosen.reduced_motion,
-            high_contrast: chosen.high_contrast,
+            high_contrast: chosen.high_contrast.on(),
             zoom: Zoom::from_percent(chosen.zoom_percent),
             streaming: match chosen.streaming {
                 editor_core::Streaming::Smooth => StreamingMode::Smooth,
@@ -168,7 +165,7 @@ impl Preferences {
 
     #[must_use]
     fn contrast(&self) -> Contrast {
-        if self.high_contrast.unwrap_or(self.system.high_contrast) {
+        if self.high_contrast {
             Contrast::High
         } else {
             Contrast::Standard

@@ -191,7 +191,7 @@ pub struct EditorPreferences {
     pub hide_bad_model_options: Switch,
     pub show_all_models: Switch,
     pub reduced_motion: Option<bool>,
-    pub high_contrast: Option<bool>,
+    pub high_contrast: Switch,
     pub zoom_percent: u32,
     pub fonts: Fonts,
     pub streaming: Streaming,
@@ -247,7 +247,7 @@ impl EditorPreferences {
                 |curated| Switch::Stored(!curated),
             ),
             reduced_motion: system_switch("reduced_motion"),
-            high_contrast: system_switch("high_contrast"),
+            high_contrast: switch("high_contrast"),
             zoom_percent: match declared(artisan_api::ZOOM_KEY) {
                 Value::Number(percent) => percent
                     .as_u64()
@@ -348,6 +348,9 @@ impl Settings {
         let mut values = EditorSettings::new();
         let mut rejected = BTreeMap::new();
         for (key, value) in stored {
+            if key == "high_contrast" && value.is_null() {
+                continue;
+            }
             match check(&key, &value) {
                 Ok(()) => {
                     values.insert(key, value);

@@ -369,7 +369,7 @@ fn largest_text() -> ArtisanTheme {
         theme: editor_ui::theme::ThemeMode::Dark,
         fonts: editor_ui::theme::FontSet::Spline,
         reduced_motion: None,
-        high_contrast: None,
+        high_contrast: false,
         zoom: editor_ui::preferences::Zoom::ACTUAL,
         streaming: editor_ui::preferences::StreamingMode::Smooth,
         lower_frame_rate: false,

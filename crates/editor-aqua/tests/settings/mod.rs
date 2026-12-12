@@ -1287,7 +1287,7 @@ fn settings_pages_expose_their_title_and_sections_as_headings() {
 }
 
 #[test]
-fn general_settings_choose_the_scaling_and_high_contrast_or_follow_the_system() {
+fn general_settings_change_scaling_and_toggle_higher_contrast() {
     use editor_aqua::core::{Screen, SettingsPage};
     use editor_aqua::settings::{
         about::BuildInfo,
@@ -1304,11 +1304,10 @@ fn general_settings_choose_the_scaling_and_high_contrast_or_follow_the_system() 
     let mut settings = SettingsController::default();
     let system = SystemAccess {
         reduced_motion: false,
-        high_contrast: true,
         text_scale: 1.25,
         ..SystemAccess::default()
     };
-    let mut choose = |scaling: &str, contrast_control: &str| {
+    let mut choose = |scaling: &str| {
         let actions = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&actions);
         let emit: Rc<dyn Fn(ViewAction)> = Rc::new(move |action| sink.borrow_mut().push(action));
@@ -1324,7 +1323,7 @@ fn general_settings_choose_the_scaling_and_high_contrast_or_follow_the_system() 
             true,
             emit,
         );
-        click(&mut mounted(900.0, 900.0, page), contrast_control);
+        click(&mut mounted(900.0, 900.0, page), "settings-higher-contrast");
         for action in actions.take() {
             assert!(matches!(
                 action,
@@ -1335,16 +1334,16 @@ fn general_settings_choose_the_scaling_and_high_contrast_or_follow_the_system() 
         let preferences = Preferences::from_core(&core, system);
         (preferences.zoom.percent(), preferences.theme())
     };
-    let (zoom, chosen) = choose("110%", "settings-higher-contrast");
+    let (zoom, chosen) = choose("110%");
     assert_eq!(zoom, 110);
     assert!(
         (chosen.typography.scale - 1.25).abs() < f32::EPSILON,
         "scaling zooms the window, so the text keeps the system's text size"
     );
-    assert_eq!(chosen.colors.contrast, Contrast::Standard);
-    let (zoom, followed) = choose("75%", "settings-contrast-follow-system");
+    assert_eq!(chosen.colors.contrast, Contrast::High);
+    let (zoom, disabled) = choose("75%");
     assert_eq!(zoom, 75);
-    assert_eq!(followed.colors.contrast, Contrast::High);
+    assert_eq!(disabled.colors.contrast, Contrast::Standard);
 }
 
 #[test]
