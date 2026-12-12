@@ -357,7 +357,7 @@ fn entries() -> Vec<Entry> {
             id: "content-shimmer",
             label: "Shimmer text",
             group: "Components",
-            detail: "Compare the current status with six alternatives.",
+            detail: "Compare Glint with five other status animations.",
             tab: Tab::Components,
             target: Target::Component("content-shimmer"),
             coverage: Coverage::Mounted,

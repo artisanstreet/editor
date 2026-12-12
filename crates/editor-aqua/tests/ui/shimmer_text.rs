@@ -1,10 +1,7 @@
 use aqua::UiApp;
 use aqua_core::DisplayItem;
 use aqua_text::{SharedFonts, SharedRuns, TextStyle};
-use editor_aqua::ui::{
-    shimmer_text::{ShimmerText, ShimmerTiming},
-    theme::ArtisanTheme,
-};
+use editor_aqua::ui::{shimmer_text::ShimmerText, theme::ArtisanTheme};
 use std::time::Duration;
 
 fn sweeps(app: &mut UiApp) -> Vec<(u64, Duration, Duration)> {
@@ -29,7 +26,6 @@ fn status_text_shimmers_from_its_first_frame_and_only_while_active() {
     let mut app = UiApp::new(fonts, SharedRuns::new());
     let render = |text: &str, active: bool, reduced_motion: bool| {
         ShimmerText::new("status", text, theme)
-            .timing(ShimmerTiming::Status)
             .active(active)
             .reduced_motion(reduced_motion)
             .build(TextStyle::default())
