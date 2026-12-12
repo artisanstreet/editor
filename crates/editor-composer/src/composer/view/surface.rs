@@ -175,7 +175,7 @@ impl ComposerOwner {
                         if options.is_empty() {
                             return None;
                         }
-                        tuning.push(axis, &options);
+                        tuning.push(theme, axis, &options);
                         let selected = options.iter().position(|option| option.selected);
                         Some((axis, selected))
                     })

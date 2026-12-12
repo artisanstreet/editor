@@ -79,6 +79,20 @@ impl PickerTooltip {
     }
 }
 
+fn reasoning_order(choice: &artisan_api::ModelChoice) -> u8 {
+    use artisan_api::{ChoiceSemantic, ThinkingLevel};
+    match choice.semantic {
+        ChoiceSemantic::Special if choice.id == "persistent" => 1,
+        ChoiceSemantic::Special => 2,
+        ChoiceSemantic::Intensity(ThinkingLevel::Max) => 3,
+        ChoiceSemantic::Default
+        | ChoiceSemantic::Intensity(_)
+        | ChoiceSemantic::Native
+        | ChoiceSemantic::Activation(_)
+        | ChoiceSemantic::Speed(_) => 0,
+    }
+}
+
 #[derive(Debug)]
 pub struct AxisOption {
     pub label: String,
@@ -125,6 +139,7 @@ pub enum Gate {
     Installing,
     InstallFailed,
     SignIn,
+    SignInFailed,
     SigningIn,
     Checking,
     DiscoveringModels,
@@ -132,36 +147,33 @@ pub enum Gate {
     NoModels,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GateAction {
-    Install,
-    SignIn,
-    OpenSettings,
-}
-
 impl Gate {
     #[must_use]
-    pub(crate) const fn reason(self) -> &'static str {
+    pub(crate) const fn message(self) -> &'static str {
         match self {
-            Self::NotInstalled => "not installed",
-            Self::Installing => "installing",
-            Self::InstallFailed => "the install failed",
-            Self::SignIn => "signed out",
-            Self::SigningIn => "signing in",
-            Self::Checking => "checking sign-in",
-            Self::DiscoveringModels => "discovering models",
-            Self::DiscoveryRetrying => "model discovery failed, retrying automatically",
-            Self::NoModels => "no models",
+            Self::NotInstalled => "Install this engine to see its models.",
+            Self::Installing => "Installing…",
+            Self::InstallFailed => "Installation didn’t finish. You can try again.",
+            Self::SignIn => "Sign in to see your models.",
+            Self::SignInFailed => "We couldn’t sign you in. Please try again.",
+            Self::SigningIn => "Signing you in…",
+            Self::Checking => "Checking if you’re signed in…",
+            Self::DiscoveringModels => "Loading models…",
+            Self::DiscoveryRetrying => "We couldn’t load the models. We’ll try again shortly.",
+            Self::NoModels => "No models are available yet.",
         }
     }
 
     #[must_use]
-    pub(crate) const fn action(self) -> Option<GateAction> {
+    pub(crate) const fn offers_settings(self) -> bool {
         match self {
-            Self::NotInstalled | Self::InstallFailed => Some(GateAction::Install),
-            Self::SignIn => Some(GateAction::SignIn),
-            Self::DiscoveryRetrying | Self::NoModels => Some(GateAction::OpenSettings),
-            Self::Installing | Self::SigningIn | Self::Checking | Self::DiscoveringModels => None,
+            Self::NotInstalled
+            | Self::InstallFailed
+            | Self::SignIn
+            | Self::SignInFailed
+            | Self::DiscoveryRetrying
+            | Self::NoModels => true,
+            Self::Installing | Self::SigningIn | Self::Checking | Self::DiscoveringModels => false,
         }
     }
 }
@@ -183,7 +195,8 @@ pub(crate) fn gate(status: &artisan_api::EngineStatus) -> Option<Gate> {
         {
             None
         }
-        SignInState::SignedOut | SignInState::Failed { .. } => Some(Gate::SignIn),
+        SignInState::SignedOut => Some(Gate::SignIn),
+        SignInState::Failed { .. } => Some(Gate::SignInFailed),
         SignInState::LoggingIn { .. } => Some(Gate::SigningIn),
         SignInState::Unknown if status.models.is_empty() => Some(Gate::Checking),
         SignInState::SignedIn { .. } if status.models.is_empty() => match status.discovery {
@@ -199,14 +212,16 @@ pub(crate) fn gate(status: &artisan_api::EngineStatus) -> Option<Gate> {
     }
 }
 
+fn engine_enabled(host: &editor_core::HostData, engine: EngineId) -> bool {
+    let key = engine.enabled_setting();
+    artisan_api::switch_decl(key).switch(host.setting(key)).on()
+}
+
 #[must_use]
 pub(crate) fn offered_engines(host: &editor_core::HostData) -> Vec<&artisan_api::EngineStatus> {
     host.engines
         .values()
-        .filter(|status| {
-            let key = status.engine.enabled_setting();
-            artisan_api::switch_decl(key).switch(host.setting(key)).on()
-        })
+        .filter(|status| engine_enabled(host, status.engine))
         .collect()
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,9 +327,14 @@ impl PickerState {
                 .find(|speed| speed.default)
                 .map(|speed| speed.id.clone())
         });
-        model
-            .specification(config.engine, &self.customizations)
-            .visible_choices(axis, &effective, self.hide_bad_model_options)
+        let spec = model.specification(config.engine, &self.customizations);
+        let hide = self.hide_bad_model_options;
+        let mut choices = spec.visible_choices(axis, &effective, hide);
+        if axis == Axis::Thinking {
+            choices.extend(spec.visible_choices(Axis::Special, &effective, hide));
+            choices.sort_by_key(reasoning_order);
+        }
+        choices
             .into_iter()
             .filter(|choice| {
                 choice.semantic != artisan_api::ChoiceSemantic::Default
@@ -331,7 +351,7 @@ impl PickerState {
                 };
                 AxisOption {
                     label: choice.label.clone(),
-                    special: matches!(choice.semantic, artisan_api::ChoiceSemantic::Special),
+                    special: axis == Axis::Thinking && reasoning_order(&choice) > 0,
                     description,
                     advisory: choice.advisory.clone(),
                     selected: choice.binding.selected(&effective),
@@ -459,6 +479,9 @@ impl PickerState {
         current: Option<EngineConfig>,
     ) -> Option<EngineConfig> {
         let engine = current.as_ref()?.engine;
+        if !engine_enabled(host, engine) {
+            return None;
+        }
         let id = current
             .as_ref()
             .and_then(|config| config.model.as_deref())
@@ -489,10 +512,7 @@ impl PickerState {
         rows: &mut Vec<ModelRow>,
     ) {
         let engine = status.engine;
-        let gated = gate(status);
-        if gated.is_some_and(|gate| gate.action().is_some())
-            || (gated.is_some() && status.models.is_empty())
-        {
+        if gate(status).is_some_and(|state| state.offers_settings() || status.models.is_empty()) {
             rows.push(ModelRow::Engine(engine));
             rows.push(ModelRow::Gate(engine));
             return;

@@ -270,10 +270,7 @@ fn model_details(
             })
         })
         .filter(|_| config.engine != artisan_api::EngineId::OpenCode)
-        .map(|effort| {
-            artisan_api::ThinkingLevel::from_native(effort)
-                .map_or_else(|| effort.clone(), |level| level.label().into())
-        });
+        .map(|effort| config.engine.effort_label(effort));
     let variant = model
         .and_then(|model| {
             model

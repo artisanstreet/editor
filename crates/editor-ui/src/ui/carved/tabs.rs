@@ -1,5 +1,5 @@
 use aqua_core::Role;
-use aqua_ui::element::{Button, Element};
+use aqua_ui::element::{Button, Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 
@@ -21,6 +21,18 @@ pub(crate) fn well(carve: &Carve) -> Style {
         .radius(Length::Px(RADIUS_MD))
         .background(carve.well.to_paint())
         .shadows(carve.inset())
+}
+
+#[must_use]
+pub fn selection(carve: &Carve, radius: f32, bounds: Style) -> Element {
+    let mut shadows = carve.rest();
+    shadows.extend(carve.press());
+    Container::new()
+        .style(bounds.radius(Length::Px(radius)).shadows(shadows))
+        .child(Face::pill(radius).layer())
+        .child(outline_layer(carve, radius))
+        .build()
+        .exclude_from_hit_testing()
 }
 
 #[derive(Debug)]
@@ -73,12 +85,11 @@ pub(crate) fn tab(
     style.merge(&width);
     let mut button = Button::builder().height(HEIGHT).style(style);
     if tab.chosen {
-        let mut shadows = carve.rest();
-        shadows.extend(carve.press());
-        button = button
-            .style(Style::new().shadows(shadows))
-            .child(Face::pill(radius).layer())
-            .child(outline_layer(carve, radius));
+        button = button.child(selection(
+            carve,
+            radius,
+            Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+        ));
     }
     button = button.child(content);
     if tab.disabled {

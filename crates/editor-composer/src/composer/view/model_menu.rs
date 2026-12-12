@@ -7,8 +7,7 @@
 use super::{ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, ModelMenuFrame};
 use aqua::ShadowLayer;
 use aqua_core::{
-    BackgroundPaint, BackgroundStop, CornerRadii, CursorIcon, DisplayItem, GradientColorSpace,
-    Insets, Oklch, Point, Role,
+    BackgroundPaint, CornerRadii, CursorIcon, DisplayItem, Insets, Oklch, Point, Role,
 };
 use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
@@ -18,8 +17,9 @@ use aqua_ui::{
 };
 use editor_assets::{AssetId, Presentation};
 use editor_ui::{
+    carved::{Carve, lamp::Lamp, tabs::selection},
     chrome::glide::{CubicBezier, Glide, Transition},
-    kit::{Hover, IconSize, Link, LinkTone, Spaced, live},
+    kit::{Divider, Hover, IconSize, Link, LinkTone, Spaced, live},
     theme::{ArtisanTheme, Opacity},
 };
 use std::rc::Rc;
@@ -53,10 +53,10 @@ const RIGHT_PADDING: f32 = 10.0;
 const RIGHT_RADIUS: f32 = 10.0;
 const RIGHT_GAP: f32 = 10.0;
 const RIGHT_INNER_HEIGHT: f32 = LEFT_HEIGHT - 2.0 * RIGHT_PADDING;
-const TRACK_PADDING: f32 = 2.0;
-const TRACK_RADIUS: f32 = 8.0;
+const TRACK_PADDING: f32 = 4.0;
+const TRACK_RADIUS: f32 = THUMB_RADIUS + TRACK_PADDING;
 const THUMB_RADIUS: f32 = 6.0;
-const OPT_HEIGHT: f32 = 26.0;
+const OPT_HEIGHT: f32 = 28.0;
 const TRACK_INNER_WIDTH: f32 = RIGHT_WIDTH - 2.0 * RIGHT_PADDING - 2.0 * TRACK_PADDING;
 const CTRL_LABEL_HEIGHT: f32 = 15.0;
 const CTRL_GAP: f32 = 5.0;
@@ -174,14 +174,10 @@ struct PickerPalette {
     shell: Oklch,
     pane: Oklch,
     well: Oklch,
-    thumb: Oklch,
-    row_active: Oklch,
     ink: Oklch,
     ink_dim: Oklch,
     ink_faint: Oklch,
-    link: Oklch,
     shadow_tint: Oklch,
-    pill_glow_top: Oklch,
 }
 
 impl PickerPalette {
@@ -192,14 +188,10 @@ impl PickerPalette {
                 shell: Oklch::new(0.15, 0.0, 0.0).with_alpha(0.94),
                 pane: Oklch::new(0.178, 0.0, 0.0).with_alpha(0.96),
                 well: Oklch::new(0.13, 0.0, 0.0).with_alpha(0.88),
-                thumb: Oklch::new(0.265, 0.0, 0.0),
-                row_active: Oklch::new(0.623, 0.214, 259.815).with_alpha(0.14),
                 ink: WHITE,
                 ink_dim: Oklch::new(0.709, 0.0, 0.0),
                 ink_faint: Oklch::new(0.56, 0.0, 0.0),
-                link: Oklch::new(0.676, 0.075, 250.22),
                 shadow_tint: Oklch::new(0.1, 0.03, 265.0),
-                pill_glow_top: WHITE.with_alpha(0.42),
             }
         } else {
             Self {
@@ -207,14 +199,10 @@ impl PickerPalette {
                 shell: Oklch::new(0.955, 0.004, 262.0).with_alpha(0.96),
                 pane: Oklch::new(0.988, 0.003, 262.0).with_alpha(0.98),
                 well: Oklch::new(0.928, 0.005, 262.0).with_alpha(0.94),
-                thumb: WHITE,
-                row_active: Oklch::new(0.497, 0.106, 256.73).with_alpha(0.10),
                 ink: Oklch::new(0.14, 0.01, 260.0),
                 ink_dim: Oklch::new(0.45, 0.025, 260.0),
                 ink_faint: Oklch::new(0.55, 0.022, 260.0),
-                link: Oklch::new(0.497, 0.106, 256.73),
                 shadow_tint: Oklch::new(0.21, 0.034, 264.665),
-                pill_glow_top: WHITE.with_alpha(0.90),
             }
         }
     }
@@ -256,30 +244,6 @@ impl PickerPalette {
         vec![
             shadow(0.0, 1.0, 1.0, -0.5, true, self.shadow_tint.with_alpha(a1)),
             shadow(0.0, 3.0, 3.0, -1.5, true, self.shadow_tint.with_alpha(a2)),
-        ]
-    }
-
-    fn pill_shadows(self) -> Vec<ShadowLayer> {
-        let (top_hi, drop_a) = if self.dark {
-            (WHITE.with_alpha(0.16), 0.30)
-        } else {
-            (WHITE.with_alpha(0.90), 0.08)
-        };
-        vec![
-            shadow(0.0, 1.0, 0.0, 0.0, true, top_hi),
-            shadow(0.0, 1.0, 3.0, 0.0, false, BLACK.with_alpha(drop_a)),
-        ]
-    }
-
-    fn thumb_shadows(self) -> Vec<ShadowLayer> {
-        let (top_hi, drop_a) = if self.dark {
-            (WHITE.with_alpha(0.10), 0.24)
-        } else {
-            (WHITE.with_alpha(0.90), 0.08)
-        };
-        vec![
-            shadow(0.0, 1.0, 0.0, 0.0, true, top_hi),
-            shadow(0.0, 1.0, 2.0, 0.0, false, BLACK.with_alpha(drop_a)),
         ]
     }
 }
@@ -333,23 +297,6 @@ fn shadow(dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: Oklch) -
         spread,
         inset,
         color,
-    }
-}
-
-fn vertical_gradient(top: Oklch, bottom: Oklch) -> BackgroundPaint {
-    BackgroundPaint::LinearGradient {
-        angle: 180.0,
-        color_space: GradientColorSpace::Srgb,
-        stops: [
-            BackgroundStop {
-                percentage: 0.0,
-                color: to_hsla(top),
-            },
-            BackgroundStop {
-                percentage: 1.0,
-                color: to_hsla(bottom),
-            },
-        ],
     }
 }
 
@@ -430,27 +377,21 @@ fn picker_text(
         .hsl_color(to_text_color(color))
 }
 
-pub(super) const TUNING_AXES: [super::super::picker::Axis; 8] = [
+pub(super) const TUNING_AXES: [super::super::picker::Axis; 7] = [
     super::super::picker::Axis::Thinking,
     super::super::picker::Axis::Context,
     super::super::picker::Axis::Speed,
     super::super::picker::Axis::Permission,
     super::super::picker::Axis::Variant,
-    super::super::picker::Axis::Special,
     super::super::picker::Axis::Activation,
     super::super::picker::Axis::Compaction,
 ];
 
 fn axis_label(axis: super::super::picker::Axis) -> &'static str {
-    match axis {
-        super::super::picker::Axis::Thinking => "Effort",
-        super::super::picker::Axis::Context => "Context",
-        super::super::picker::Axis::Speed => "Speed",
-        super::super::picker::Axis::Permission => "Permission",
-        super::super::picker::Axis::Activation
-        | super::super::picker::Axis::Special
-        | super::super::picker::Axis::Variant
-        | super::super::picker::Axis::Compaction => axis.title(),
+    if axis == super::super::picker::Axis::Context {
+        "Context"
+    } else {
+        axis.title()
     }
 }
 
@@ -484,42 +425,16 @@ fn model_engine_bar(
             })
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
-            .background(palette.well)
-            .shadows(palette.inset_shadows())
+            .background(palette.pane)
+            .shadows(palette.pane_shadows())
             .align(AlignItems::CENTER),
     );
     if let Some(x) = pill_x {
-        let glow = Container::new()
-            .style(
-                Style::new()
-                    .absolute_at(Some(6.0), Some(0.0), None, None)
-                    .width(Length::Px(24.0))
-                    .height(Length::Px(9.0))
-                    .radius(Length::Px(6.0))
-                    .background_paint(vertical_gradient(
-                        palette.pill_glow_top,
-                        WHITE.with_alpha(0.0),
-                    )),
-            )
-            .build()
-            .exclude_from_hit_testing();
-        let pill = Container::new()
-            .clip(true)
-            .style(
-                Style::new()
-                    .absolute_at(Some(ENG_BAR_PADDING + x), Some(ENG_BAR_PADDING), None, None)
-                    .width(Length::Px(ENG_BTN_WIDTH))
-                    .height(Length::Px(ENG_BTN_HEIGHT))
-                    .radius(Length::Px(ENG_BTN_RADIUS))
-                    .background(palette.thumb)
-                    .shadows(palette.pill_shadows()),
-            )
-            .child(glow)
-            .child(outline.layer(ENG_BTN_RADIUS))
-            .build()
-            .with_key("composer-engine-pill")
-            .exclude_from_hit_testing();
-        bar = bar.child(pill);
+        bar = bar.child(
+            Lamp::Top
+                .layer(theme, 0.0, ENG_BAR_PADDING + x + ENG_BTN_WIDTH / 2.0, 0.0)
+                .with_key("composer-engine-pill"),
+        );
     }
     for status in engines {
         let engine = status.engine;
@@ -551,20 +466,7 @@ fn model_engine_bar(
 }
 
 pub(super) fn engine_reason(status: &artisan_api::EngineStatus) -> Option<String> {
-    use super::super::picker::Gate;
-    let name = status.engine.display_name();
-    super::super::picker::gate(status).map(|gate| match gate {
-        Gate::NotInstalled => format!("{name} isn't installed on this Forge."),
-        Gate::Installing => format!("Installing {name}…"),
-        Gate::InstallFailed => format!("Installing {name} failed."),
-        Gate::SignIn => format!("Sign in to {name} to use its models."),
-        Gate::SigningIn => format!("Signing in to {name}…"),
-        Gate::Checking => format!("Checking {name}…"),
-        Gate::NoModels => format!("{name} hasn't reported any models."),
-        Gate::DiscoveringModels | Gate::DiscoveryRetrying => {
-            status.discovery.description(artisan_api::now())
-        }
-    })
+    super::super::picker::gate(status).map(|state| state.message().to_owned())
 }
 
 pub(super) fn engine_tab(
@@ -626,34 +528,22 @@ pub(super) fn model_gate_row(
         .spaced(super::super::model_list::GATE_GAP)
         .style(Style::new().flex_shrink(0.0))
         .child(
-            picker_text(
-                theme,
-                format!("{} is not ready: {}.", engine.display_name(), gate.reason()),
-                12.5,
-                17.0,
-                false,
-                palette.ink_dim,
-            )
-            .wrap(true)
-            .build(),
+            picker_text(theme, gate.message(), 12.5, 17.0, false, palette.ink_dim)
+                .wrap(true)
+                .build(),
         );
-    if let Some(action) = gate.action() {
-        let name = engine.display_name();
-        let action_label = match action {
-            super::super::picker::GateAction::SignIn => format!("Sign in to {name}"),
-            super::super::picker::GateAction::Install => format!("Install {name}"),
-            super::super::picker::GateAction::OpenSettings => format!("Open {name} settings"),
-        };
+    if gate.offers_settings() {
         let action = Rc::clone(dispatch);
         body = body.child(
             Link::new(
                 format!("composer-engine-gate-{engine}"),
                 *theme,
                 LinkTone::Link,
-                action_label,
+                "Open settings",
             )
             .on_activate(move || action(ComposerAction::OpenEngineSettings(engine)))
-            .build(),
+            .build()
+            .aria_label(format!("Open settings for {}", engine.display_name())),
         );
     }
     body.build()
@@ -830,7 +720,7 @@ fn model_list_pane(
                     .as_deref()
                     .and_then(lab_icon)
                     .unwrap_or_else(|| engine_icon(theme, engine));
-                let mut row_style = Style::new()
+                let row_style = Style::new()
                     .width(Length::Pct(100.0))
                     .flex_shrink(0.0)
                     .padding_insets(Insets {
@@ -842,9 +732,6 @@ fn model_list_pane(
                     .column_gap(10.0)
                     .radius(Length::Px(8.0))
                     .align(AlignItems::CENTER);
-                if chosen {
-                    row_style = row_style.background(palette.row_active);
-                }
                 let mut button = Button::builder()
                     .height(model_row_height(theme))
                     .style(row_style)
@@ -864,7 +751,12 @@ fn model_list_pane(
                         });
                     });
                 if chosen {
-                    button = button.child(glyph(AssetId::TABLER_CHECK, 15.0, palette.link));
+                    button = button.child(Lamp::Left.layer(
+                        theme,
+                        -PADDING_X,
+                        model_row_height(theme) / 2.0,
+                        0.0,
+                    ));
                 }
                 let row = live::track(
                     button
@@ -910,6 +802,13 @@ fn model_list_pane(
         .build()
 }
 
+fn divider_index(options: &[super::super::picker::AxisOption]) -> Option<usize> {
+    options
+        .iter()
+        .position(|option| option.special)
+        .filter(|index| *index > 0)
+}
+
 fn vertical_track(
     theme: &ArtisanTheme,
     palette: PickerPalette,
@@ -928,31 +827,37 @@ fn vertical_track(
             .background(palette.well)
             .shadows(palette.inset_shadows()),
     );
+    let divider = divider_index(options);
     if let Some(position) = thumb_index {
-        let thumb = Container::new()
-            .style(
-                Style::new()
-                    .absolute_at(
-                        Some(TRACK_PADDING),
-                        Some(position.mul_add(OPT_HEIGHT, TRACK_PADDING)),
-                        Some(TRACK_PADDING),
-                        None,
-                    )
-                    .height(Length::Px(OPT_HEIGHT))
-                    .radius(Length::Px(THUMB_RADIUS))
-                    .background(palette.thumb)
-                    .shadows(palette.thumb_shadows()),
-            )
-            .build()
-            .child(outline.layer(THUMB_RADIUS))
-            .with_key(format!("composer-tuning-{axis:?}-thumb"))
-            .exclude_from_hit_testing();
+        let offset = divider.map_or(0.0, |index| {
+            (position - super::rows(index - 1)).clamp(0.0, 1.0) * Divider::Rule.height(theme)
+        });
+        let thumb = selection(
+            &Carve::of(theme),
+            THUMB_RADIUS,
+            Style::new()
+                .absolute_at(
+                    Some(TRACK_PADDING),
+                    Some(position.mul_add(OPT_HEIGHT, TRACK_PADDING + offset)),
+                    Some(TRACK_PADDING),
+                    None,
+                )
+                .height(Length::Px(OPT_HEIGHT)),
+        )
+        .with_key(format!("composer-tuning-{axis:?}-thumb"));
         track = track.child(thumb);
     }
     for (index, option) in options.iter().enumerate() {
+        if divider == Some(index) {
+            track = track.child(
+                Divider::Rule
+                    .build(theme, TRACK_PADDING)
+                    .exclude_from_hit_testing(),
+            );
+        }
         let emit = Rc::clone(dispatch);
         let color = if option.selected {
-            palette.ink
+            WHITE
         } else {
             palette.ink_dim
         };
@@ -963,9 +868,9 @@ fn vertical_track(
                     .width(Length::Pct(100.0))
                     .padding_insets(Insets {
                         top: 0.0,
-                        right: 9.0,
+                        right: 10.0,
                         bottom: 0.0,
-                        left: 9.0,
+                        left: 10.0,
                     })
                     .radius(Length::Px(THUMB_RADIUS))
                     .align(AlignItems::CENTER)
@@ -1017,31 +922,26 @@ fn horizontal_track(
             .align(AlignItems::CENTER),
     );
     if let Some(position) = thumb_index {
-        let thumb = Container::new()
-            .style(
-                Style::new()
-                    .absolute_at(
-                        Some(position.mul_add(col_width, TRACK_PADDING)),
-                        Some(TRACK_PADDING),
-                        None,
-                        None,
-                    )
-                    .width(Length::Px(col_width))
-                    .height(Length::Px(OPT_HEIGHT))
-                    .radius(Length::Px(THUMB_RADIUS))
-                    .background(palette.thumb)
-                    .shadows(palette.thumb_shadows()),
-            )
-            .build()
-            .child(outline.layer(THUMB_RADIUS))
-            .with_key(format!("composer-tuning-{axis:?}-thumb"))
-            .exclude_from_hit_testing();
+        let thumb = selection(
+            &Carve::of(theme),
+            THUMB_RADIUS,
+            Style::new()
+                .absolute_at(
+                    Some(position.mul_add(col_width, TRACK_PADDING)),
+                    Some(TRACK_PADDING),
+                    None,
+                    None,
+                )
+                .width(Length::Px(col_width))
+                .height(Length::Px(OPT_HEIGHT)),
+        )
+        .with_key(format!("composer-tuning-{axis:?}-thumb"));
         track = track.child(thumb);
     }
     for (index, option) in options.iter().enumerate() {
         let emit = Rc::clone(dispatch);
         let color = if option.selected {
-            palette.ink
+            WHITE
         } else {
             palette.ink_dim
         };
@@ -1090,6 +990,7 @@ pub(super) struct TuningHeight(f32);
 impl TuningHeight {
     pub(super) fn push(
         &mut self,
+        theme: &ArtisanTheme,
         axis: super::super::picker::Axis,
         options: &[super::super::picker::AxisOption],
     ) {
@@ -1098,7 +999,8 @@ impl TuningHeight {
         } else {
             1.0
         };
-        let track = rows.mul_add(OPT_HEIGHT, 2.0 * TRACK_PADDING);
+        let divider = divider_index(options).map_or(0.0, |_| Divider::Rule.height(theme));
+        let track = rows.mul_add(OPT_HEIGHT, 2.0f32.mul_add(TRACK_PADDING, divider));
         self.0 += RIGHT_GAP + CTRL_LABEL_HEIGHT + CTRL_GAP + track;
     }
 

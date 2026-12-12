@@ -148,7 +148,7 @@ fn picker_host(
 }
 
 #[test]
-fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() {
+fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
     use artisan_api::{DiscoveryState, EngineStatus, InstallState, SignInState};
     use editor_aqua::composer::controller::ComposerTarget;
     use editor_aqua::composer::picker::Menu;
@@ -176,8 +176,21 @@ fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() 
         version: "1.0.0".into(),
         update: None,
     };
-    let engines = &mut core.host_mut(&host).unwrap().engines;
+    let data = core.host_mut(&host).unwrap();
+    data.settings.replace(
+        serde_json::Map::from_iter([(
+            EngineId::Antigravity.enabled_setting().to_owned(),
+            serde_json::json!(false),
+        )]),
+        1,
+    );
+    let engines = &mut data.engines;
     for engine in [
+        status(
+            EngineId::Antigravity,
+            InstallState::Absent,
+            SignInState::Unknown,
+        ),
         status(
             EngineId::Claude,
             InstallState::Absent,
@@ -221,10 +234,18 @@ fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() 
         .unwrap();
     let app = test_support::editor::ui::mounted(900.0, 700.0, menu);
     let texts = test_support::editor::ui::painted_texts(&app);
+    assert!(!texts.iter().any(|text| text.contains("Antigravity")));
+    assert!(
+        !app.tree()
+            .emit_semantics()
+            .iter()
+            .any(|node| node.label.contains("Antigravity"))
+    );
     for wanted in [
-        "Install Claude Code",
-        "Sign in to Codex",
-        "OpenCode is not ready: installing.",
+        "Install this engine to see its models.",
+        "Open settings",
+        "Sign in to see your models.",
+        "Installing…",
     ] {
         assert!(
             texts.iter().any(|text| text == wanted),

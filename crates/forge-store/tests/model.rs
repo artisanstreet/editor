@@ -72,3 +72,45 @@ async fn saving_default_does_not_pin_a_reported_effort_or_variant() {
         artisan_api::saved_model_config(&remembered, EngineId::Codex, &model.id).unwrap();
     assert_eq!(restored.effort, None);
 }
+
+#[tokio::test]
+async fn persistent_replaces_a_saved_fixed_effort_without_resetting_context() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let model = Model {
+        id: "astra".into(),
+        efforts: vec!["xhigh".into(), "persistent".into()],
+        context_windows: vec![ContextWindow {
+            tokens: 872_000,
+            override_tokens: Some(872_000),
+        }],
+        ..Model::default()
+    };
+    let mut config = EngineConfig {
+        model: Some(model.id.clone()),
+        effort: Some("xhigh".into()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    config
+        .options
+        .insert("context_window".into(), json!(872_000));
+    store
+        .set_model_config(config.clone(), &model)
+        .await
+        .unwrap();
+    config.effort = Some("persistent".into());
+    store
+        .set_model_config(config.clone(), &model)
+        .await
+        .unwrap();
+    let saved = store
+        .setting(artisan_api::MODEL_CONFIGS_KEY)
+        .await
+        .unwrap()
+        .unwrap();
+    let remembered = serde_json::from_value(saved).unwrap();
+    let restored =
+        artisan_api::saved_model_config(&remembered, EngineId::Codex, &model.id).unwrap();
+    assert_eq!(restored.effort, config.effort);
+    assert_eq!(restored.context_window_override(), Some(872_000));
+}
