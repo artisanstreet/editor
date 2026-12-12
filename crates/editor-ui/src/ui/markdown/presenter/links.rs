@@ -220,7 +220,6 @@ impl MarkdownPresenter {
                                 link.labeled(),
                                 theme,
                                 &media,
-                                services.glyph,
                                 services.invalidate,
                             ));
                         }

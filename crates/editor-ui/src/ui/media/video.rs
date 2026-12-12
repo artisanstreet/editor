@@ -3,7 +3,6 @@ mod view;
 
 use super::source::{MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::markdown::presenter::MediaServices;
-use crate::ui::rich::narrative::callout::GlyphFactory;
 use crate::ui::theme::ArtisanTheme;
 use aqua::images::{ImageAssets, ImageHandle};
 use aqua_ui::element::Element;
@@ -255,7 +254,6 @@ pub(crate) struct Video {
     name: String,
     session: Rc<RefCell<Session>>,
     active: Rc<RefCell<Weak<RefCell<Session>>>>,
-    glyph: GlyphFactory,
     invalidate: Rc<dyn Fn()>,
 }
 
@@ -313,7 +311,6 @@ impl Videos {
         link: (MediaSource, String),
         theme: &ArtisanTheme,
         media: &MediaServices,
-        glyph: &GlyphFactory,
         invalidate: &Rc<dyn Fn()>,
     ) -> Element {
         let (source, name) = link;
@@ -344,7 +341,6 @@ impl Videos {
             name,
             session: Rc::clone(session),
             active: Rc::clone(&self.active),
-            glyph: Rc::clone(glyph),
             invalidate: Rc::clone(invalidate),
         };
         video.inline(theme, media)

@@ -2,29 +2,28 @@ use super::{
     ArtisanTheme, Duration, Element, Frame, MediaServices, Playback, Rc, Session, Transport, Video,
 };
 use crate::ui::{
-    kit::{Button, ButtonSize, ButtonTone, TextRole},
+    kit::{
+        Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, IconSize,
+        Media as MediaKind, Space, Spaced, Surface, TextRole, Underlay, concentric,
+    },
     media::preview::{Effect, OpenPreview, Subject},
-    theme::Oklch,
+    slider::paint_track,
 };
 use aqua_core::{
     BackgroundPaint, CursorIcon, InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton,
     Role,
 };
 use aqua_ui::{
-    element::{Container, Media, ui},
+    element::{Canvas, Container, Media, ui},
     input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
 
-const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
-fn dark(alpha: f32) -> BackgroundPaint {
-    BackgroundPaint::Solid(
-        Oklch::new(0.12, 0.01, 265.0)
-            .with_alpha(alpha)
-            .to_reference_paint(),
-    )
-}
+const FRAME: Surface = Surface::Media(MediaKind::Frame);
+const CONTROLS: Surface = Surface::Menu;
+const INSET: f32 = Space::S8.px();
+
 fn centered() -> Style {
     Style::new()
         .align(aqua_ui::AlignItems::CENTER)
@@ -94,41 +93,24 @@ impl Video {
 
     fn button(
         &self,
+        theme: &ArtisanTheme,
         id: &str,
         label: &str,
         icon: AssetId,
-        size: f32,
+        finish: Finish,
         activate: Rc<dyn Fn()>,
     ) -> Element {
-        let prominent = size > 40.0;
-        ui::Button::builder()
-            .style(
-                centered()
-                    .width(Length::Px(size))
-                    .height(Length::Px(size))
-                    .flex_shrink(0.0)
-                    .background_paint(dark(if prominent { 0.68 } else { 0.0 })),
-            )
-            .radius(size / 2.0)
-            .border((
-                1.0,
-                WHITE
-                    .with_alpha(if prominent { 0.27 } else { 0.0 })
-                    .to_paint(),
-            ))
-            .child((self.glyph)(
-                icon,
-                if prominent { 30.0 } else { 19.0 },
-                WHITE.to_reference_paint(),
-            ))
-            .on_activate(move || activate())
-            .build()
-            .with_key(format!("{}-{id}", self.key))
-            .role(Role::Button)
-            .aria_label(format!("{label} {}", self.name))
-            .keyboard_activation()
-            .focusable(true)
-            .cursor(CursorIcon::Pointer)
+        IconButton::new(
+            format!("{}-{id}", self.key),
+            *theme,
+            icon,
+            format!("{label} {}", self.name),
+            IconButtonSize::Md,
+            finish,
+        )
+        .within(CONTROLS)
+        .on_activate(move |_| activate())
+        .build()
     }
 
     fn view(
@@ -143,9 +125,15 @@ impl Video {
         let mut stage = Container::new()
             .width(width)
             .height(height)
-            .radius(12.0)
+            .radius(FRAME.radius_px())
             .clip(true)
-            .style(centered().flex_shrink(0.0).background_paint(dark(1.0)));
+            .style(
+                centered()
+                    .flex_shrink(0.0)
+                    .background_paint(BackgroundPaint::Solid(
+                        theme.colors.surface.to_reference_paint(),
+                    )),
+            );
         let video = self.clone();
         let toggle: Rc<dyn Fn()> = Rc::new(move || video.toggle());
         match &session.playback {
@@ -153,7 +141,7 @@ impl Video {
                 .child(
                     TextRole::Label
                         .text(theme, "Loading video…")
-                        .hsl_color(WHITE.to_reference_text_color())
+                        .hsl_color(theme.colors.text.to_reference_text_color())
                         .build(),
                 )
                 .build(),
@@ -191,11 +179,14 @@ impl Video {
                                 .width(Length::Px(width))
                                 .height(Length::Px(height)),
                         )
-                        .radius(12.0)
-                        .border((1.0, WHITE.with_alpha(0.15).to_paint()))
+                        .radius(FRAME.radius_px())
+                        .border((1.0, theme.colors.line.to_paint()))
                         .child(
                             Media::new(frame.image.clone())
-                                .style(Style::new().radius(Length::Px(11.0)))
+                                .style(
+                                    Style::new()
+                                        .radius(Length::Px(concentric(FRAME.radius_px(), 1.0))),
+                                )
                                 .width((width - 2.0).max(1.0))
                                 .height((height - 2.0).max(1.0))
                                 .build(),
@@ -210,6 +201,7 @@ impl Video {
                         .cursor(CursorIcon::Pointer),
                 );
                 let expand = self.button(
+                    theme,
                     "expand",
                     if expanded { "Collapse" } else { "Expand" },
                     if expanded {
@@ -217,7 +209,11 @@ impl Video {
                     } else {
                         AssetId::ARTISAN_VIDEO_EXPAND
                     },
-                    32.0,
+                    if poster {
+                        Finish::Floating(Underlay::Inset)
+                    } else {
+                        Finish::Plain
+                    },
                     resize,
                 );
                 if poster {
@@ -240,48 +236,39 @@ impl Video {
         toggle: Rc<dyn Fn()>,
         action: &str,
     ) -> Element {
-        stage = stage
-            .child(self.button(
-                "play",
-                action,
-                AssetId::TABLER_PLAYER_PLAY_FILLED,
-                60.0,
-                toggle,
-            ))
-            .child(
-                Container::new()
-                    .style(
-                        Style::new()
-                            .absolute_at(None, None, Some(10.0), Some(10.0))
-                            .background_paint(dark(0.68)),
-                    )
-                    .radius(10.0)
-                    .border((1.0, WHITE.with_alpha(0.16).to_paint()))
-                    .child(expand)
-                    .build(),
-            );
+        let play = AssetId::TABLER_PLAYER_PLAY_FILLED;
+        let face = Surface::Pill(IconButtonSize::Lg.edge() + 2.0 * Surface::Pill(0.0).padding_px());
+        let button = IconButton::new(
+            format!("{}-play", self.key),
+            *theme,
+            play,
+            format!("{action} {}", self.name),
+            IconButtonSize::Lg,
+            Finish::Plain,
+        )
+        .within(face)
+        .on_activate(move |_| toggle())
+        .build_with_glyph(IconSize::Lg.glyph(play, theme.colors.text.to_reference_paint()));
+        stage = stage.child(face.build(theme, vec![button])).child(
+            Container::new()
+                .style(Style::new().absolute_at(None, None, Some(INSET), Some(INSET)))
+                .child(expand)
+                .build(),
+        );
         if let Some(duration) = frame.clip.duration {
+            let height = TextRole::Caption.line_px(theme) + 2.0 * Surface::Pill(0.0).padding_px();
+            let stamp = TextRole::Caption
+                .text(theme, length(duration))
+                .wrap(false)
+                .build();
             stage = stage.child(
                 Container::new()
-                    .style(
-                        centered()
-                            .absolute_at(Some(10.0), None, None, Some(10.0))
-                            .background_paint(dark(0.68)),
-                    )
-                    .width(56.0)
-                    .height(26.0)
-                    .radius(8.0)
-                    .border((1.0, WHITE.with_alpha(0.16).to_paint()))
-                    .child(
-                        TextRole::Caption
-                            .text(theme, length(duration))
-                            .hsl_color(WHITE.to_reference_text_color())
-                            .build(),
-                    )
-                    .build(),
+                    .style(Style::new().absolute_at(Some(INSET), None, None, Some(INSET)))
+                    .child(Surface::Pill(height).build(theme, vec![stamp]))
+                    .build()
+                    .exclude_from_hit_testing(),
             );
         }
-
         stage.build()
     }
 
@@ -299,6 +286,7 @@ impl Video {
         let toggle: Rc<dyn Fn()> = Rc::new(move || video.toggle());
 
         let play = self.button(
+            theme,
             "play",
             action,
             if playing {
@@ -306,10 +294,11 @@ impl Video {
             } else {
                 AssetId::TABLER_PLAYER_PLAY_FILLED
             },
-            32.0,
+            Finish::Plain,
             toggle,
         );
         let mute = self.button(
+            theme,
             "mute",
             if muted { "Unmute" } else { "Mute" },
             if muted {
@@ -317,22 +306,16 @@ impl Video {
             } else {
                 AssetId::ARTISAN_VIDEO_SOUND
             },
-            32.0,
+            Finish::Plain,
             self.action(|s| {
                 s.muted = !s.muted;
                 s.sync_audio();
             }),
         );
         let mut controls = Container::row()
-            .height(38.0)
-            .radius(11.0)
-            .border((1.0, WHITE.with_alpha(0.14).to_paint()))
-            .style(
-                centered()
-                    .absolute_at(Some(8.0), None, Some(8.0), Some(8.0))
-                    .gap(4.0)
-                    .background_paint(dark(0.78)),
-            )
+            .width(Length::Pct(100.0))
+            .spaced(Space::S4)
+            .style(centered())
             .child(play);
         if width > 280.0 {
             let time = frame.clip.duration.map_or_else(
@@ -342,18 +325,21 @@ impl Video {
             controls = controls.child(
                 TextRole::Caption
                     .text(theme, time)
-                    .hsl_color(WHITE.to_reference_text_color())
+                    .hsl_color(theme.colors.text.to_reference_text_color())
                     .build(),
             );
         }
-        controls
-            .child(self.timeline(frame, playing))
+        let row = controls
+            .child(self.timeline(theme, frame, playing))
             .child(mute)
             .child(expand)
-            .build()
+            .build();
+        CONTROLS
+            .build(theme, vec![row])
+            .style(Style::new().absolute_at(Some(INSET), None, Some(INSET), Some(INSET)))
     }
 
-    fn timeline(&self, frame: &Frame, playing: bool) -> Element {
+    fn timeline(&self, theme: &ArtisanTheme, frame: &Frame, playing: bool) -> Element {
         let Some(duration) = frame.clip.duration else {
             return Container::new().style(Style::new().flex_grow(1.0)).build();
         };
@@ -368,29 +354,14 @@ impl Video {
         });
         let keyboard = Rc::clone(&seek);
         let step = Duration::from_secs(5);
-        Container::new()
-            .height(30.0)
-            .style(centered().flex_grow(1.0))
-            .child(
-                Container::new()
-                    .width(Length::Pct(100.0))
-                    .height(5.0)
-                    .radius(2.5)
-                    .style(Style::new().background_paint(BackgroundPaint::Solid(
-                        WHITE.with_alpha(0.35).to_reference_paint(),
-                    )))
-                    .child(
-                        Container::new()
-                            .width(Length::Pct(share * 100.0))
-                            .height(5.0)
-                            .radius(2.5)
-                            .style(Style::new().background_paint(BackgroundPaint::Solid(
-                                Oklch::new(0.76, 0.13, 250.0).to_reference_paint(),
-                            )))
-                            .build(),
-                    )
-                    .build(),
+        let palette = *theme;
+        Canvas::new()
+            .style(
+                Style::new()
+                    .height(Length::Px(Space::S20.px()))
+                    .flex_grow(1.0),
             )
+            .on_paint(move |bounds| paint_track(&palette, bounds, share))
             .build()
             .with_key(format!("{}-timeline", self.key))
             .cursor(CursorIcon::Pointer)
