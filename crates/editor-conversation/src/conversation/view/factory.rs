@@ -25,7 +25,6 @@ mod realize;
 mod requests;
 mod source_fields;
 mod stored_rows;
-pub(crate) use self::blobs::image_caption;
 use self::bubbles::{authored, media_width, truncate, user_bubble};
 pub(crate) use self::bubbles::{message_author, message_lip};
 use self::stored_rows::plain_block;

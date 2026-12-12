@@ -926,3 +926,31 @@ fn the_new_divider_sits_above_the_first_unseen_row_and_takes_new_work_headers_wi
         "open work puts the divider between the read commentary and the first unseen step"
     );
 }
+
+#[test]
+fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
+    for caption in [
+        TextContent::Inline("Generate a wide banner".into()),
+        TextContent::Stored(ContentRef {
+            id: ContentId("a".repeat(64)),
+            bytes: 1024,
+            lines: 10,
+        }),
+    ] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        let image = Item {
+            kind: ItemKind::Image {
+                blob: artisan_api::BlobHash("banner".into()),
+                caption: Some(caption),
+            },
+            run_id: None,
+            ..reply_in("run-a", 1)
+        };
+        let image_id = image.id.clone();
+        assert!(view.apply_item(image, None));
+        assert!(matches!(
+            expanded_rows(&view, None).as_slice(),
+            [Row::Image(id)] if *id == image_id
+        ));
+    }
+}
