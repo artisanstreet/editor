@@ -334,11 +334,11 @@ fn settings_stay_centered_when_zoom_changes_with_the_dialog_open() {
         let dialog = keyed_node(app, "settings-dialog").unwrap();
         let bounds = app.tree().visual_rect(dialog).unwrap();
         assert!(
-            (bounds.x * 2.0 + bounds.w - viewport.width).abs() < 2.0,
+            (bounds.x.mul_add(2.0, bounds.w) - viewport.width).abs() < 2.0,
             "{scale} {bounds:?}"
         );
         assert!(
-            (bounds.y * 2.0 + bounds.h - viewport.height).abs() < 2.0,
+            (bounds.y.mul_add(2.0, bounds.h) - viewport.height).abs() < 2.0,
             "{scale} {bounds:?}"
         );
         let close = keyed_node(app, "settings-close").unwrap();
