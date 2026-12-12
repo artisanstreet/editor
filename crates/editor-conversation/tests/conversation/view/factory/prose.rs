@@ -245,7 +245,13 @@ fn streaming_only_paints_complete_words_and_inline_markup_at_a_wrap() {
     let mut streaming = Streaming::start();
     let mut transcript = Transcript::open(&streaming.conversation, &streaming.core);
     let line = "The last word should stay on the same line while we finish the next";
+    streaming.stream(&format!("{line} "));
+    transcript.render(&mut streaming.conversation, &streaming.core);
+    let settled = transcript.text_bounds(line);
+    assert!(!settled.is_empty());
     for tail in [
+        "\nwo",
+        "\n**bold*",
         " wo",
         " wonderful",
         " *",
@@ -259,9 +265,10 @@ fn streaming_only_paints_complete_words_and_inline_markup_at_a_wrap() {
         transcript.render(&mut streaming.conversation, &streaming.core);
         let painted = transcript.texts();
         assert!(
-            painted.iter().any(|text| text.trim_end() == line),
+            painted.iter().any(|text| text == line),
             "unstable tail {tail:?} changed the visible line: {painted:?}"
         );
+        assert_eq!(transcript.text_bounds(line), settled, "{tail:?}");
     }
     streaming.stream(&format!(
         "{line} **bold** `code` [page](https://example.org)."

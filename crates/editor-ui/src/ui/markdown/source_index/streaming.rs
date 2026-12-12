@@ -31,6 +31,9 @@ pub(super) fn stable(source: &str, mut events: Events) -> Option<Events> {
     if end == source.len() {
         return Some(events);
     }
+    let end = slice(source, ..end)
+        .trim_end_matches([' ', '\t', '\r', '\n'])
+        .len();
     let mut visible = false;
     events.retain_mut(|(event, range)| {
         if matches!(event, Event::Start(_) | Event::End(_)) {

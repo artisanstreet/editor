@@ -183,6 +183,9 @@ impl PreparedReveal {
             .unwrap_or(0.0)
             * self.block_growth(slot)
     }
+    fn entering(&self) -> bool {
+        self.fresh.get() || (self.streaming.get() && self.presented.get())
+    }
     pub fn block_entrance(&self, slot: usize) -> Option<(f32, f32)> {
         if self.reduced.get() || self.swift.get() || self.rushed.get() {
             return None;
@@ -192,7 +195,7 @@ impl PreparedReveal {
             return None;
         }
         let started = blocks.entry(slot).or_insert_with(|| {
-            (!self.fresh.get())
+            (!self.entering())
                 .then(|| self.now.get().checked_sub(Duration::from_secs(1)))
                 .flatten()
         });
@@ -245,7 +248,7 @@ impl PreparedReveal {
         let now = self.now.get();
         let leaf = leaves.entry(slot).or_insert_with(|| Leaf {
             text: Arc::clone(text),
-            visible: if self.fresh.get() { 0 } else { text.len() },
+            visible: if self.entering() { 0 } else { text.len() },
             marks: VecDeque::new(),
         });
         if !Arc::ptr_eq(&leaf.text, text) {

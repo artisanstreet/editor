@@ -167,3 +167,19 @@ fn a_burst_fades_in_reading_order_and_a_correction_keeps_the_unchanged_prefix() 
     assert!(reveal.fades(0, &corrected).is_empty());
     assert!(!reveal.is_animating());
 }
+
+#[test]
+fn content_arriving_after_a_pending_row_animates_without_replaying_history() {
+    let now = Instant::now();
+    let existing = PreparedReveal::default();
+    existing.begin_frame(now, true, false, false, false);
+    assert!(existing.fades(0, &Arc::from("History.")).is_empty());
+    assert!(existing.block_entrance(1).is_none());
+
+    let pending = PreparedReveal::default();
+    pending.begin_frame(now, true, false, false, false);
+    pending.mark_presented();
+    pending.begin_frame(now + Duration::from_secs(1), true, false, false, false);
+    assert!(!pending.fades(0, &Arc::from("New words.")).is_empty());
+    assert!(pending.block_entrance(1).is_some());
+}
