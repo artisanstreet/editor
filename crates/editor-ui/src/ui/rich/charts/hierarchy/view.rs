@@ -1,10 +1,11 @@
 use super::{GROUP_HEADER, Tree, treemap};
 use crate::ui::kit::Space;
+use crate::ui::rich::charts::finish;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of_count, percent};
 use crate::ui::rich::charts::scene::{self, Probe};
 use crate::ui::rich::kit::{format_number, with_unit};
-use crate::ui::theme::{ArtisanTheme, Oklch};
+use crate::ui::theme::ArtisanTheme;
 use aqua_core::{
     BackgroundPaint, CornerRadii, DisplayItem, Hsla, InputEvent, Insets, NamedKey, Point, Rect,
 };
@@ -226,36 +227,6 @@ impl HierarchyState {
     }
 }
 
-fn branch_hue(tree: &Tree, focus: usize, node: usize) -> f32 {
-    const HUES: [f32; 8] = [262.0, 174.0, 72.0, 308.0, 204.0, 18.0, 127.0, 346.0];
-    let branch = tree.branch(focus, node).unwrap_or(0);
-    HUES[branch % HUES.len()]
-}
-
-fn tile_color(
-    theme: &ArtisanTheme,
-    tree: &Tree,
-    focus: usize,
-    part: &Part,
-    selected: bool,
-) -> Hsla {
-    let hue = branch_hue(tree, focus, part.node);
-    let tone = f32_of_count(tree.node(part.node).sibling % 4);
-    let dark = theme.colors.mode.is_dark();
-    let (lightness, chroma) = match (dark, part.group) {
-        (true, true) => (0.276, 0.05),
-        (true, false) => (tone.mul_add(-0.028, 0.462), 0.112),
-        (false, true) => (0.944, 0.032),
-        (false, false) => (tone.mul_add(0.032, 0.764), 0.095),
-    };
-    let highlight = if selected {
-        if dark { 0.055 } else { -0.05 }
-    } else {
-        0.0
-    };
-    Oklch::new(lightness + highlight, chroma, hue).to_reference_paint()
-}
-
 fn paint(
     bounds: Rect,
     theme: &ArtisanTheme,
@@ -263,10 +234,7 @@ fn paint(
     geometry: &Geometry,
     hover: Option<usize>,
 ) -> Vec<DisplayItem> {
-    let mut items = vec![DisplayItem::PushClip {
-        bounds,
-        radius: 0.0,
-    }];
+    let mut items = Vec::with_capacity(geometry.parts.len() * 2);
     for part in geometry.parts.iter() {
         let pad = 1.5;
         let rect = Rect {
@@ -280,13 +248,29 @@ fn paint(
         }
         let selected = hover == Some(part.node);
         let radius = if part.group { 9.0_f32 } else { 6.0_f32 };
-        let corners = CornerRadii::uniform(radius.min(rect.w.min(rect.h) * 0.5));
-        let fill = tile_color(theme, tree, geometry.focus, part, selected);
-        items.push(DisplayItem::BackgroundPaint {
-            bounds: rect,
-            corners,
-            background: BackgroundPaint::Solid(fill),
-        });
+        let radius = radius.min(rect.w.min(rect.h) * 0.5);
+        let corners = CornerRadii::uniform(radius);
+        let index = tree.branch(geometry.focus, part.node).unwrap_or(0);
+        if part.group || rect.w < 24.0 || rect.h < 18.0 {
+            let fill =
+                finish::series(theme, index).with_alpha(if part.group { 0.18 } else { 0.65 });
+            items.push(DisplayItem::BackgroundPaint {
+                bounds: rect,
+                corners,
+                background: BackgroundPaint::Solid(fill.to_reference_paint()),
+            });
+            if part.group {
+                items.extend(crate::ui::carved::face::Outline::of(theme).item(rect, radius));
+            }
+        } else {
+            let tone = f32_of_count(tree.node(part.node).sibling % 4);
+            let shade = if selected {
+                0.0
+            } else {
+                tone.mul_add(0.04, 0.06)
+            };
+            finish::tile(theme, rect, radius, index, shade, &mut items);
+        }
         if selected {
             items.push(DisplayItem::HslaBorder {
                 bounds: rect,
@@ -297,7 +281,6 @@ fn paint(
             });
         }
     }
-    items.push(DisplayItem::PopClip);
     items
 }
 fn reading(size: f64, unit: Option<&str>) -> String {
@@ -328,6 +311,23 @@ pub(crate) fn view(
     let draw_tree = Arc::clone(tree);
     let draw_probe = Rc::clone(&probe);
     let resize = Rc::clone(invalidate);
+    let scene = scene::Scene::drawn(
+        move |(w, h)| {
+            paint(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h,
+                },
+                &theme,
+                &draw_tree,
+                &draw_geometry,
+                hover,
+            )
+        },
+        scene::Clip::Bounds,
+    );
     let canvas = ui::Canvas::new()
         .style(
             Style::new()
@@ -337,7 +337,7 @@ pub(crate) fn view(
         )
         .on_paint(move |bounds| {
             scene::record_plot(&draw_probe, bounds, width, resize.as_ref());
-            paint(bounds, &theme, &draw_tree, &draw_geometry, hover)
+            scene.paint(bounds)
         })
         .build();
     let mut plot = ui::Container::new()
@@ -383,7 +383,8 @@ pub(crate) fn view(
     }) {
         let current = tree.node(node);
         let focused = tree.node(focus);
-        let swatch = Oklch::new(0.68, 0.14, branch_hue(tree, focus, node)).to_reference_paint();
+        let swatch =
+            finish::series(&theme, tree.branch(focus, node).unwrap_or(0)).to_reference_paint();
         let mut rows = vec![(
             Some(swatch),
             "Size".to_owned(),

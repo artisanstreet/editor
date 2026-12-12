@@ -1,4 +1,5 @@
 pub mod chart;
+pub(crate) mod finish;
 pub(crate) mod frame;
 pub(crate) mod heatmap;
 pub(crate) mod hierarchy;

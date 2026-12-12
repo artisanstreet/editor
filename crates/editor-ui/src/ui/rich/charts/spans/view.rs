@@ -1,4 +1,5 @@
 use super::Layout;
+use crate::ui::rich::charts::finish;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{
     Domain, f32_of_count, f64_of, index_of, nice_step, nice_ticks,
@@ -7,7 +8,7 @@ use crate::ui::rich::charts::scene::{self, Probe, Shape};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::geometry::CornerRadii;
 use aqua_core::scene::HslaShadowLayer;
-use aqua_core::{BackgroundPaint, DisplayItem, Hsla, InputEvent, NamedKey, Rect};
+use aqua_core::{DisplayItem, Hsla, InputEvent, NamedKey, Rect};
 use aqua_ui::collection::List;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
@@ -207,19 +208,22 @@ fn row_items(
             h: (bounds.h - 4.0).max(0.0),
         };
         let selected = hover == Some(*index);
-        let color = theme.colors.palette[span.color % 8]
-            .at(if selected {
-                Opacity::SpanHover
-            } else {
-                Opacity::Span
-            })
-            .to_reference_paint();
         let corners = CornerRadii::uniform(4.0);
         items.push(DisplayItem::BackgroundPaint {
             bounds: rect,
             corners,
-            background: BackgroundPaint::Solid(color),
+            background: {
+                let color = finish::series(theme, span.color);
+                let surface = theme.colors.background;
+                crate::ui::chrome::card::vertical(
+                    color.animate_to(surface, 0.56),
+                    color.animate_to(surface, 0.25),
+                )
+            },
         });
+        if rect.w >= 10.0 {
+            items.extend(crate::ui::carved::face::Outline::of(theme).item(rect, 4.0));
+        }
         if selected {
             items.push(DisplayItem::HslaShadow {
                 bounds: rect,
@@ -482,7 +486,7 @@ pub(crate) fn view(
     if let Some(span) = hover.and_then(|index| layout.spans.get(index)) {
         let mut rows = vec![
             (
-                Some(theme.colors.palette[span.color % 8].to_reference_paint()),
+                Some(finish::series(&theme, span.color).to_reference_paint()),
                 "Length".to_owned(),
                 layout.duration(span),
             ),

@@ -162,6 +162,11 @@ impl MarkdownPresenter {
                 ui::Text::new(value.to_owned())
                     .text_style(style)
                     .hsl_color(color.to_reference_text_color())
+                    .style(
+                        Style::new()
+                            .width(Length::Pct(100.0))
+                            .min_width(Length::Px(0.0)),
+                    )
                     .wrap(false)
                     .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                     .build()
@@ -179,8 +184,13 @@ impl MarkdownPresenter {
                 let text = ui::Text::new(label.text)
                     .text_style(style)
                     .hsl_color(current_theme.colors.text.to_reference_text_color())
+                    .style(
+                        Style::new()
+                            .width(Length::Pct(100.0))
+                            .min_width(Length::Px(0.0)),
+                    )
                     .wrap(false)
-                    .clip(true)
+                    .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                     .build();
                 let bar = ui::Container::new()
                     .width(Length::Pct((label.x1 - label.x0) * 100.0))
@@ -398,9 +408,12 @@ impl MarkdownPresenter {
                 )
             }),
             trail: Rc::new(move |entries, select| {
-                let mut trail = ui::Container::row()
-                    .spaced(Space::S2)
-                    .style(Style::new().wrap(true).align(aqua_ui::AlignItems::CENTER));
+                let mut trail = ui::Container::row().spaced(Space::S2).style(
+                    Style::new()
+                        .width(Length::Pct(100.0))
+                        .wrap(true)
+                        .align(aqua_ui::AlignItems::CENTER),
+                );
                 for (step, (node, name, current)) in entries.into_iter().enumerate() {
                     if step > 0 {
                         trail = trail.child(rich::narrative::callout::text(
@@ -419,6 +432,7 @@ impl MarkdownPresenter {
                                 )
                                 .style(
                                     Style::new()
+                                        .flex_grow(1.0)
                                         .min_width(Length::Px(0.0))
                                         .max_width(Length::Pct(100.0)),
                                 )

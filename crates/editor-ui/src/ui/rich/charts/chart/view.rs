@@ -4,6 +4,7 @@ use super::{
     plot::{self, EndLabel, Geometry, PlotLabel, Snapshot, Tick},
 };
 use crate::ui::kit::Space;
+use crate::ui::rich::charts::finish;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{Domain, f64_of, percent, reading};
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
@@ -415,7 +416,7 @@ fn hover_readout(
                 text = format!("{text} · {}", percent((value.abs() / scale) / total));
             }
             (
-                Some(theme.colors.palette[index % 8].to_reference_paint()),
+                Some(finish::series(theme, *index).to_reference_paint()),
                 model.series[*index].name.clone(),
                 text,
             )
@@ -604,7 +605,7 @@ fn chart_header(
         .map(|(i, series)| {
             (
                 series.name.clone(),
-                theme.colors.palette[i % 8].to_reference_paint(),
+                finish::series(theme, i).to_reference_paint(),
                 entry.hidden.get(i).copied().unwrap_or(false),
             )
         })

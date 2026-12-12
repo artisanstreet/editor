@@ -6,15 +6,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ui::kit::{IconSize, Space, TextRole};
-use aqua_core::geometry::CornerRadii;
-use aqua_core::{DisplayItem, Insets};
+use crate::ui::rich::charts::finish;
+use aqua_core::Insets;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
 use editor_assets::AssetId;
 
 use crate::ui::rich::charts::scene::{self, Shape};
 use crate::ui::rich::narrative::callout::{GlyphFactory, text};
-use crate::ui::theme::{ArtisanTheme, Opacity};
+use crate::ui::theme::ArtisanTheme;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -129,7 +129,7 @@ impl Stats {
             Style::new()
                 .width(Length::Pct(100.0))
                 .wrap(true)
-                .row_gap(Space::S16.px()),
+                .gap(Space::S8.px()),
         );
         for (index, tile) in self.tiles.iter().enumerate() {
             let tone = tile.tone();
@@ -140,40 +140,39 @@ impl Stats {
                     theme.colors.text_muted
                 }
             };
-            let edge = theme.colors.text.at(Opacity::Rule).to_reference_paint();
+            let face = *theme;
+            let surface = scene::Scene::drawn(
+                move |(w, h)| {
+                    let mut items = Vec::with_capacity(2);
+                    finish::tile(
+                        &face,
+                        aqua_core::Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w,
+                            h,
+                        },
+                        12.0,
+                        index,
+                        0.12,
+                        &mut items,
+                    );
+                    items
+                },
+                scene::Clip::Bounds,
+            );
             let mut cell = ui::Canvas::new()
                 .layout("column")
                 .gap(Space::S4.px())
                 .style(
                     Style::new()
                         .flex_grow(1.0)
-                        .min_width(Length::Px(120.0))
-                        .padding_insets(Insets {
-                            left: if index > 0 { Space::S16.px() } else { 0.0 },
-                            right: Space::S16.px(),
-                            top: 0.0,
-                            bottom: 0.0,
-                        }),
+                        .width(Length::Px(136.0))
+                        .min_width(Length::Px(136.0))
+                        .padding_insets(Insets::uniform(Space::S16.px())),
                 )
                 .scroll_stable()
-                .on_paint(move |bounds| {
-                    if index > 0 {
-                        vec![DisplayItem::HslaBorder {
-                            bounds,
-                            corners: CornerRadii::uniform(0.0),
-                            widths: Insets {
-                                left: 1.0,
-                                top: 0.0,
-                                right: 0.0,
-                                bottom: 0.0,
-                            },
-                            color: edge,
-                            dashed: false,
-                        }]
-                    } else {
-                        Vec::new()
-                    }
-                })
+                .on_paint(move |bounds| surface.paint(bounds))
                 .child(text(
                     theme,
                     &tile.value.text(false),
@@ -183,13 +182,15 @@ impl Stats {
                 .child(text(
                     theme,
                     &tile.label,
-                    TextRole::Caption,
-                    theme.colors.text_muted,
+                    TextRole::Label,
+                    theme.colors.text.with_alpha(0.87),
                 ));
             if tile.delta.is_some() || tile.sparkline.len() >= 2 {
-                let mut row = ui::Container::row()
-                    .gap(Space::S8.px())
-                    .style(Style::new().align(aqua_ui::AlignItems::CENTER));
+                let mut row = ui::Container::row().gap(Space::S8.px()).style(
+                    Style::new()
+                        .align(aqua_ui::AlignItems::CENTER)
+                        .width(Length::Pct(100.0)),
+                );
                 if let Some(delta) = &tile.delta {
                     let icon = match tile.trend() {
                         Some(Trend::Up) => AssetId::TABLER_CHEVRON_UP,
@@ -199,7 +200,24 @@ impl Stats {
                     row = row.child(
                         ui::Container::row()
                             .gap(Space::S2.px())
-                            .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+                            .style(
+                                Style::new()
+                                    .align(aqua_ui::AlignItems::CENTER)
+                                    .padding_insets(Insets {
+                                        left: 4.0,
+                                        right: 6.0,
+                                        top: 2.0,
+                                        bottom: 2.0,
+                                    })
+                                    .background_paint(aqua_core::BackgroundPaint::Solid(
+                                        theme
+                                            .colors
+                                            .background
+                                            .with_alpha(0.83)
+                                            .to_reference_paint(),
+                                    )),
+                            )
+                            .radius(6.0)
                             .child(glyph(icon, IconSize::Sm.px(), color.to_reference_paint()))
                             .child(text(theme, &delta.text(true), TextRole::Caption, color))
                             .build(),
@@ -222,22 +240,16 @@ impl Stats {
                             )
                         })
                         .collect();
-                    let spark_color = if tone == Tone::Neutral {
-                        theme.colors.palette[0]
-                    } else {
-                        color
-                    };
                     let shapes = vec![Shape::Line {
                         points,
                         width: 1.5,
-                        color: spark_color.to_reference_paint(),
+                        color: theme.colors.text.with_alpha(0.96).to_reference_paint(),
                         dash: false,
                     }];
                     let spark_scene = scene::Scene::of_shapes(shapes, scene::Clip::Overflow);
                     let spark = ui::Canvas::new()
-                        .width(64.0)
-                        .height(20.0)
-                        .style(Style::new().flex_shrink(0.0))
+                        .height(22.0)
+                        .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                         .on_paint(move |bounds| spark_scene.paint(bounds))
                         .build();
                     row = row.child(spark);
@@ -247,12 +259,7 @@ impl Stats {
             if hovered == Some(index)
                 && let Some(content) = tile.hint()
             {
-                cell = cell.child(hint(
-                    theme,
-                    tile.label.trim(),
-                    content,
-                    if index > 0 { 16.0 } else { 0.0 },
-                ));
+                cell = cell.child(hint(theme, tile.label.trim(), content, Space::S16.px()));
             }
             let mut cell = cell.build().with_key(format!("{id}-tile-{index}"));
             if tile.hint().is_some() {

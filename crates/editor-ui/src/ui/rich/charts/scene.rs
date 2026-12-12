@@ -1,3 +1,4 @@
+use crate::ui::carved::face::Outline;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,6 +28,14 @@ pub enum Shape {
         x1: f32,
         y1: f32,
         color: Hsla,
+    },
+    Tile {
+        x0: f32,
+        x1: f32,
+        y0: f32,
+        y1: f32,
+        fill: BackgroundPaint,
+        rim: Option<Outline>,
     },
     HoverBand {
         x0: f32,
@@ -258,6 +267,35 @@ pub(crate) fn shape_items(size: (f32, f32), shapes: &[Shape]) -> Vec<DisplayItem
                     corners: CornerRadii::uniform(0.0),
                     background: BackgroundPaint::Solid(*color),
                 });
+            }
+            Shape::Tile {
+                x0,
+                x1,
+                y0,
+                y1,
+                fill,
+                rim,
+            } => {
+                let a = at(bounds, (x0.min(*x1), y0.min(*y1)));
+                let b = at(bounds, (x0.max(*x1), y0.max(*y1)));
+                let tile = Rect::from_edges(a.x, a.y, b.x, b.y);
+                let short_edge = tile.w.min(tile.h);
+                if short_edge <= 0.0 {
+                    continue;
+                }
+                let radius = (short_edge * 0.2).min(6.0);
+                items.push(DisplayItem::BackgroundPaint {
+                    bounds: tile,
+                    corners: CornerRadii::uniform(radius),
+                    background: *fill,
+                });
+                if let Some(outline) = rim
+                    && short_edge >= 8.0
+                    && tile.w <= bounds.w * 2.0
+                    && tile.h <= bounds.h * 2.0
+                {
+                    items.extend(outline.item(tile, radius));
+                }
             }
             Shape::HoverBand { x0, x1, fill, ring } => {
                 let a = at(bounds, (x0.min(*x1), 0.0));

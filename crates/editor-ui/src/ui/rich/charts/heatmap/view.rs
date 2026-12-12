@@ -1,4 +1,6 @@
 use super::{Heatmap, HeatmapData, Ramp};
+use crate::ui::carved::face::Outline;
+use crate::ui::chrome::card;
 use crate::ui::kit::Space;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of, f32_of_count, f64_of, reading};
@@ -435,7 +437,7 @@ impl Heatmap {
                         Style::new()
                             .width(Length::Px(16.0))
                             .height(Length::Px(8.0))
-                            .background_paint(BackgroundPaint::Solid(color.to_reference_paint())),
+                            .background_paint(color),
                     )
                     .radius(RadiusTokens::value(RadiusStep::X2s))
                     .build(),
@@ -496,12 +498,13 @@ fn row_canvas(
             let x1 = f32_of(f64_of(column + 1) / columns);
             let inset = (x1 - x0) * 0.05;
             let (color, _) = ramp.colors(theme, ramp.position(value));
-            shapes.push(Shape::Rect {
+            shapes.push(Shape::Tile {
                 x0: x0 + inset,
                 x1: x1 - inset,
                 y0: 0.05,
                 y1: 0.95,
-                color: color.to_reference_paint(),
+                fill: color,
+                rim: None,
             });
         }
     }
@@ -548,9 +551,15 @@ impl Ramp {
         );
         for column in 0..columns {
             let value = model.cell(row, column);
-            let (fill, ink) = value.map_or((theme.colors.raised, theme.colors.text_muted), |v| {
-                self.colors(theme, self.position(v))
-            });
+            let (fill, ink) = value.map_or_else(
+                || {
+                    (
+                        BackgroundPaint::Solid(theme.colors.raised.to_reference_paint()),
+                        theme.colors.text_muted,
+                    )
+                },
+                |v| self.colors(theme, self.position(v)),
+            );
             let label = value.map_or_else(|| "–".to_owned(), |v| reading(v, None));
             let mut tile = ui::Container::new()
                 .style(
@@ -560,9 +569,10 @@ impl Ramp {
                         .align(aqua_ui::AlignItems::CENTER)
                         .justify(aqua_ui::JustifyContent::CENTER)
                         .clip(true)
-                        .background_paint(BackgroundPaint::Solid(fill.to_reference_paint())),
+                        .background_paint(fill),
                 )
-                .radius(5.0);
+                .radius(5.0)
+                .child(Outline::of(theme).layer(5.0));
             if cell_width
                 >= theme
                     .typography
@@ -603,22 +613,25 @@ impl Ramp {
         cells.build()
     }
 
-    fn colors(self, theme: &ArtisanTheme, position: f32) -> (Oklch, Oklch) {
+    fn colors(self, theme: &ArtisanTheme, position: f32) -> (BackgroundPaint, Oklch) {
         let t = position.abs();
         let lightness = if theme.colors.mode.is_dark() {
-            t.mul_add(0.58, 0.27)
+            t.mul_add(0.535, 0.293)
         } else {
-            t.mul_add(-0.48, 0.95)
+            t.mul_add(-0.50, 0.92)
         };
         let (chroma, hue) = match self {
-            Self::Sequential { .. } => (t.mul_add(0.07, 0.055), t.mul_add(-98.0, 268.0)),
-            Self::Diverging { .. } => (t * 0.135, if position < 0.0 { 62.0 } else { 181.0 }),
+            Self::Sequential { .. } => (t.mul_add(0.096, 0.074), t.mul_add(154.0, 261.0)),
+            Self::Diverging { .. } => (t * 0.145, if position < 0.0 { 345.0 } else { 247.0 }),
         };
         let ink = if lightness > 0.56 {
             Oklch::new(0.14, 0.018, 245.0)
         } else {
             Oklch::new(0.99, 0.005, 245.0)
         };
-        (Oklch::new(lightness, chroma, hue), ink)
+        let depth = (lightness - 0.56).abs().mul_add(0.22, 0.049);
+        let top = Oklch::new(lightness - depth, chroma, hue + 5.0);
+        let bottom = Oklch::new(lightness + depth, chroma * 0.78, hue - 8.0);
+        (card::vertical(top, bottom), ink)
     }
 }

@@ -1,5 +1,6 @@
 use super::model::{Model, Track, XScale, y_ticks};
 use super::{Axis, ChartStyle, Mark};
+use crate::ui::rich::charts::finish;
 use crate::ui::rich::charts::scale::{Domain, Ticks, f64_of, reading, ticks_within};
 use crate::ui::rich::charts::scene::Shape;
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
@@ -26,7 +27,7 @@ pub(crate) struct PlotLabel {
     pub color: Hsla,
 }
 fn series_color(theme: &ArtisanTheme, index: usize) -> Oklch {
-    theme.colors.palette[index % 8]
+    finish::series(theme, index)
 }
 fn hrule(y: f32, color: Hsla, dash: bool) -> Shape {
     Shape::Line {
@@ -534,7 +535,7 @@ impl Marks<'_> {
         let lanes = f64_of(shown.len().max(1));
         let floor = self.y.lo.max(0.0).min(self.y.hi);
         for (lane, index) in shown.iter().enumerate() {
-            let color = self.color(*index);
+            let fill = finish::bar(self.theme, *index);
             for (x, extent) in &tracks[*index] {
                 let Some((base, top)) = extent else { continue };
                 let (left, right) = if self.stacked {
@@ -546,12 +547,13 @@ impl Marks<'_> {
                     (left + lane_width * 0.06, left + lane_width * 0.94)
                 };
                 let base = if self.stacked { *base } else { floor };
-                shapes.push(Shape::Rect {
+                shapes.push(Shape::Tile {
                     x0: self.view.fraction(left),
                     y0: self.y.fraction_down(*top).clamp(0.0, 1.0),
                     x1: self.view.fraction(right),
                     y1: self.y.fraction_down(base).clamp(0.0, 1.0),
-                    color,
+                    fill,
+                    rim: Some(crate::ui::carved::face::Outline::of(self.theme)),
                 });
             }
         }
