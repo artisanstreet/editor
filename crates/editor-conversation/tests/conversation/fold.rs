@@ -416,7 +416,7 @@ fn sparse_forge_pages_stop_at_the_nearest_missing_section_of_open_work() {
     let folded = fold(&view, None, None);
     let expanded = super::expand(&view, folded.rows, &folded.runs);
     assert_eq!(expanded.work.len(), 1);
-    assert!(expanded.work[0].demand == super::WorkDemand::Scroll);
+    assert_eq!(expanded.work[0].demand, super::WorkDemand::Scroll);
     assert!(
         expanded
             .rows
@@ -570,9 +570,11 @@ fn a_folded_activity_keeps_its_counts_and_restores_its_middle_in_order_on_expans
     let tools: Vec<_> = restored
         .rows
         .iter()
-        .filter_map(|(row, _)| match row {
-            Row::WorkEntry { id, .. } => view.position_of(id),
-            _ => None,
+        .filter_map(|(row, _)| {
+            let Row::WorkEntry { id, .. } = row else {
+                return None;
+            };
+            view.position_of(id)
         })
         .collect();
     assert_eq!(tools, (101..=287).collect::<Vec<_>>());
@@ -918,8 +920,8 @@ fn missing_work_stays_at_its_prompt_and_only_open_sections_can_request_it() {
     assert!(sections(&view).work.is_empty());
     view.work_open.make_mut().insert(id, true);
     let reopened = sections(&view);
-    assert!(reopened.work[0].demand == WorkDemand::Visible);
-    assert!(reopened.work[1].demand == WorkDemand::Scroll);
+    assert_eq!(reopened.work[0].demand, WorkDemand::Visible);
+    assert_eq!(reopened.work[1].demand, WorkDemand::Scroll);
 }
 
 #[test]
