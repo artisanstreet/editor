@@ -33,6 +33,9 @@ thiserror.workspace = true
 getrandom.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+keyring = { version = "=3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
+sha2.workspace = true
+hex.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
