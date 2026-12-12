@@ -17,7 +17,22 @@ impl MarkdownPresenter {
         engine: &MarkdownEngine,
         source: &str,
     ) -> Result<PreparationProof, PresenterError> {
-        self.prepare_with(engine, source, None)
+        self.prepare_with(engine, source, None, false)
+    }
+
+    pub fn prepare_streaming(
+        &mut self,
+        engine: &MarkdownEngine,
+        source: &str,
+    ) -> Result<PreparationProof, PresenterError> {
+        self.prepare_with(engine, source, None, true)
+    }
+
+    #[must_use]
+    pub fn streaming(&self) -> bool {
+        self.projected
+            .as_ref()
+            .is_some_and(|document| document.streaming)
     }
 
     pub fn prepare_message(
@@ -27,7 +42,7 @@ impl MarkdownPresenter {
         vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
     ) -> Result<PreparationProof, PresenterError> {
         let marks = MessageMarks::new(source, vocabulary);
-        self.prepare_with(engine, source, Some(marks))
+        self.prepare_with(engine, source, Some(marks), false)
     }
 
     pub fn revise_mentions(
@@ -73,8 +88,9 @@ impl MarkdownPresenter {
         engine: &MarkdownEngine,
         source: &str,
         marks: Option<MessageMarks>,
+        streaming: bool,
     ) -> Result<PreparationProof, PresenterError> {
-        if self.projected.is_some() && self.marks == marks {
+        if self.projected.is_some() && self.marks == marks && self.streaming() == streaming {
             match source.strip_prefix(self.source.as_str()) {
                 Some("") => return Ok(PreparationProof(Arc::clone(&self.proof))),
                 Some(appended) => return self.prepare_appended(engine, appended),
@@ -88,6 +104,7 @@ impl MarkdownPresenter {
             engine,
             source,
             marks.as_ref(),
+            streaming,
             &mut self.fence_tokens,
         )?;
         self.source.clear();

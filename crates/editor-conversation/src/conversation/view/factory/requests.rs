@@ -1,3 +1,4 @@
+use super::super::work::Details;
 use super::{Part, RealizeRowError, RowFactory, Staleness, truncate};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -46,9 +47,14 @@ impl RowFactory {
             now,
         );
         let invalidate = Rc::clone(&self.invalidate);
+        let state = match (expanded, disclosed.is_some()) {
+            (true, _) => Details::Open,
+            (false, true) => Details::Closing,
+            (false, false) => Details::Closed,
+        };
         let result = super::super::work::activity_row(
             item,
-            expanded,
+            state,
             names,
             &self.theme,
             |text, color, mono| truncate(text, color, mono, &self.theme),

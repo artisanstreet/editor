@@ -356,7 +356,7 @@ fn row_directives_move_the_transcript_off_the_tail() {
 }
 
 #[test]
-fn details_grow_in_only_when_they_open() {
+fn details_animate_in_both_directions_and_settle_on_reduced_motion() {
     use editor_aqua::conversation::view::motion::RowMotion;
     let now = Instant::now();
     let mut motion = RowMotion::default();
@@ -364,7 +364,9 @@ fn details_grow_in_only_when_they_open() {
         motion.disclosed("tool".into(), true, false, now).is_none(),
         "already open on first sight"
     );
-    assert!(motion.disclosed("tool".into(), false, false, now).is_none());
+    assert!(motion.disclosed("tool".into(), false, false, now).is_some());
+    let now = now + Duration::from_millis(125);
+    assert!(motion.disclosed("tool".into(), false, false, now).is_some());
     assert!(motion.disclosed("tool".into(), true, false, now).is_some());
     assert!(motion.animating());
     assert!(

@@ -124,12 +124,9 @@ struct ImagePreview {
     focus_pending: bool,
 }
 
-const MOTION_REBUILD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
-
 #[derive(Default)]
 pub struct RootViews {
     noted: Invalidation,
-    motion_rebuilt: Cell<Option<web_time::Instant>>,
     #[cfg(feature = "qualification")]
     qualification_paint: crate::qualification::observation::PaintCollector,
     workspace_key: Option<u64>,

@@ -1,4 +1,4 @@
-use super::{MOTION_REBUILD_INTERVAL, RootViews, rail_refresh, read_watch};
+use super::{RootViews, rail_refresh, read_watch};
 use crate::core::Screen;
 use crate::shell::host::Shell;
 use crate::shell::refresh::Cause;
@@ -130,7 +130,10 @@ impl RootViews {
         let Some(reveals) = early_reveals else {
             return action_changed;
         };
-        let mut changed = self.noted.note(Cause::Reveals, reveals.frontier_changed);
+        let mut changed = self.noted.note(
+            Cause::Reveals,
+            reveals.frontier_changed || reveals.animating,
+        );
         let reveal_active = reveals.changed || reveals.animating;
         let retry = self.pending_stall.observe(
             reveals.pending && !reveals.changed && !reveals.animating,
@@ -320,19 +323,11 @@ impl RootViews {
             rows.publish_projections(&mut workspace.conversation, &shell.core),
         );
         let after_layout = rows.after_layout(ui);
-        let rebuilt_at = shell.core.clock().now();
-        let motion_due = after_layout.rebuild
-            && self.motion_rebuilt.get().is_none_or(|at| {
-                rebuilt_at.saturating_duration_since(at) >= MOTION_REBUILD_INTERVAL
-            });
-        if motion_due {
-            self.motion_rebuilt.set(Some(rebuilt_at));
-        }
         if after_layout.rebuild {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         self.noted.note(Cause::LayoutMotion, after_layout.rebuild);
-        changed |= self.noted.note(Cause::AfterLayout, motion_due);
+        changed |= self.noted.note(Cause::AfterLayout, after_layout.rebuild);
         let disclosure = workspace.conversation.advance_disclosure_frame(
             &shell.core,
             shell.core.clock().now(),

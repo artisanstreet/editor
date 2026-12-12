@@ -207,6 +207,7 @@ fn row_frame_with_body_observer(
         .style(
             Style::new()
                 .max_width(Length::Px(COLUMN_MAX))
+                .flex_shrink(0.0)
                 .align_self(aqua_ui::AlignSelf::CENTER),
         )
         .child(spacer(top));
