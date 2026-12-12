@@ -1,7 +1,7 @@
 use super::fold::{self, Row, RowKey};
 use super::thread::ThreadView;
 use artisan_api::ItemId;
-use editor_ui::motion::{MotionCurve, MotionDuration};
+use editor_ui::motion::MotionCurve;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use web_time::Instant;
 
@@ -52,6 +52,7 @@ pub struct Flight {
 pub(crate) struct Expansion {
     pub(crate) open: bool,
     from: f32,
+    velocity: f32,
     started: Instant,
 }
 
@@ -60,30 +61,51 @@ impl Expansion {
         Self {
             open,
             from,
+            velocity: 0.0,
             started,
         }
     }
 
-    pub(crate) fn sample(self, now: Instant) -> Option<f32> {
-        let target = if self.open { 1.0_f32 } else { 0.0 };
-        let distance = (target - self.from).abs();
-        let duration = if self.open {
-            MotionDuration::Medium
-        } else {
-            MotionDuration::Fast
-        };
-        let seconds = duration.as_duration().as_secs_f32() * distance.sqrt();
+    pub(crate) fn retarget(self, open: bool, now: Instant) -> Self {
+        if open == self.open {
+            return self;
+        }
+        let (from, velocity) = self.position(now).unwrap_or_else(|| (self.target(), 0.0));
+        Self {
+            open,
+            from,
+            velocity,
+            started: now,
+        }
+    }
+
+    const fn target(self) -> f32 {
+        if self.open { 1.0 } else { 0.0 }
+    }
+
+    fn position(self, now: Instant) -> Option<(f32, f32)> {
+        let travel = self.target() - self.from;
+        let seconds = if self.open { 0.4 } else { 0.325 } * travel.abs().sqrt();
         let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
         if elapsed >= seconds {
             return None;
         }
-        let eased = MotionCurve::EaseInOut.sample_f32(f64::from(elapsed / seconds));
-        Some((target - self.from).mul_add(eased, self.from))
+        let t = elapsed / seconds;
+        let progress = t * t * t.mul_add(t.mul_add(3.0, -8.0), 6.0);
+        let speed = 12.0 * t * (1.0 - t).powi(2) / seconds;
+        let brake = (1.0 - elapsed / seconds.min(0.05)).max(0.0);
+        let carry = self.velocity * brake;
+        let position = (carry * elapsed).mul_add(brake, travel.mul_add(progress, self.from));
+        let velocity = travel.mul_add(speed, carry * brake.mul_add(3.0, -2.0));
+        Some((position.clamp(0.0, 1.0), velocity))
     }
 
-    pub(crate) fn fraction(self, now: Instant) -> f32 {
-        self.sample(now)
-            .unwrap_or(if self.open { 1.0 } else { 0.0 })
+    pub(crate) fn sample(self, now: Instant) -> Option<f32> {
+        self.position(now).map(|(fraction, _)| fraction)
+    }
+
+    fn fraction(self, now: Instant) -> f32 {
+        self.sample(now).unwrap_or_else(|| self.target())
     }
 }
 
@@ -102,12 +124,7 @@ impl DisclosureState {
         now: Instant,
     ) {
         if let Some(flight) = self.disclosures.get_mut(&header) {
-            let from = self
-                .disclosure_fractions
-                .get(&header)
-                .copied()
-                .unwrap_or_else(|| flight.motion.fraction(now));
-            flight.motion = Expansion::new(open, from, now);
+            flight.motion = flight.motion.retarget(open, now);
             flight.landed = false;
             return;
         }
@@ -271,10 +288,11 @@ impl DisclosureState {
                 for key in &flight.keys {
                     let height = flight.heights.get(key).copied().unwrap_or(0.0);
                     let revealed = (frontier - top).clamp(0.0, height);
+                    let fade_distance = (1.75 * height).min(full - top).max(1.0);
                     let clip = RowClip {
                         height: revealed,
-                        opacity: MotionCurve::EaseOut
-                            .sample_f32(f64::from(revealed / height.max(1.0))),
+                        opacity: MotionCurve::EaseInOut
+                            .sample_f32(f64::from((frontier - top) / fade_distance)),
                     };
                     clips
                         .entry(key.clone())

@@ -130,12 +130,10 @@ impl RowMotion {
             return None;
         }
         if state.open != open {
-            let from = state
-                .motion
-                .map_or(if state.open { 1.0 } else { 0.0 }, |motion| {
-                    motion.fraction(now)
-                });
-            state.motion = Some(Expansion::new(open, from, now));
+            state.motion = Some(state.motion.map_or_else(
+                || Expansion::new(open, if state.open { 1.0 } else { 0.0 }, now),
+                |motion| motion.retarget(open, now),
+            ));
             state.open = open;
         }
         let grow = state.motion?.sample(now)?;

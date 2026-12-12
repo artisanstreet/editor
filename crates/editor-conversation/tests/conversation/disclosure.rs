@@ -43,9 +43,28 @@ fn a_tool_chain_reveals_rows_in_order_and_reverses_without_losing_its_height() {
     state.index_disclosure_rows(&closing);
     state.advance_disclosures(&closing, &heights, None, at(115), false);
     assert_eq!(before, state.disclosure_clips);
+    state.advance_disclosures(&closing, &heights, None, at(120), false);
+    assert!(state.disclosure_clips[&RowKey::Item(ItemId("a".into()))].height > top.height);
     state.advance_disclosures(&closing, &heights, None, at(160), false);
     assert!(state.disclosure_clips[&RowKey::Item(ItemId("a".into()))].height < top.height);
     let done = state.advance_disclosures(&closing, &heights, None, at(170), true);
     assert!(done.refold && !done.active);
     assert!(state.disclosure_clips.is_empty());
+}
+
+#[test]
+fn rapid_toggles_keep_position_and_momentum_even_between_painted_frames() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut motion = super::Expansion::new(true, 0.0, start);
+    for ms in [130, 155, 215, 289, 327, 469] {
+        let before = motion.fraction(at(ms));
+        let incoming = before - motion.fraction(at(ms - 1));
+        motion = motion.retarget(!motion.open, at(ms));
+        test_support::assert_near!(motion.fraction(at(ms)), before);
+        let outgoing = motion.fraction(at(ms + 1)) - before;
+        assert!((outgoing - incoming).abs() < 0.001);
+    }
+    assert!(motion.sample(at(900)).is_none());
+    test_support::assert_near!(motion.fraction(at(900)), 1.0);
 }

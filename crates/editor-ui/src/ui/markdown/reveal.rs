@@ -8,7 +8,9 @@ use web_time::Instant;
 
 use crate::ui::motion::{MotionCurve, MotionDuration};
 
-const FADE: Duration = MotionDuration::Quick.as_duration();
+const FADE: Duration = Duration::from_millis(210);
+const STAGGER: Duration = Duration::from_millis(12);
+const MAX_STAGGER: Duration = Duration::from_millis(96);
 const BLOCK: Duration = MotionDuration::Fast.as_duration();
 const MAX_LEAVES: usize = 128;
 
@@ -16,6 +18,41 @@ struct Leaf {
     text: Arc<str>,
     visible: usize,
     marks: VecDeque<(Range<usize>, Instant)>,
+}
+
+impl Leaf {
+    fn arrive(&mut self, now: Instant, stagger: bool) {
+        let mut start = self.visible;
+        let incoming = slice(&self.text, start..);
+        let limit = now + MAX_STAGGER;
+        let mut at = self
+            .marks
+            .back()
+            .map_or(now, |(_, last)| (*last + STAGGER).clamp(now, limit));
+        if stagger && incoming.len() <= 512 && at < limit {
+            let model = aqua_text::TextModel::new(incoming);
+            let stride = incoming.len().div_ceil(9);
+            while at < limit {
+                let boundary = (start - self.visible + stride - 1).min(incoming.len());
+                let next = model.next_grapheme(boundary) + self.visible;
+                if next == self.text.len() {
+                    break;
+                }
+                self.marks.push_back((start..next, at));
+                at += STAGGER;
+                start = next;
+            }
+        }
+        let at = at.min(limit);
+        if let Some((last, time)) = self.marks.back_mut()
+            && *time == at
+        {
+            last.end = self.text.len();
+        } else {
+            self.marks.push_back((start..self.text.len(), at));
+        }
+        self.visible = self.text.len();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -212,7 +249,7 @@ impl PreparedReveal {
             .set(self.settling.get() || elapsed < BLOCK / 2);
         let progress = MotionCurve::EaseOut
             .sample_f32((elapsed.as_secs_f64() / BLOCK.as_secs_f64()).clamp(0.0, 1.0));
-        let alpha = 0.65_f32.mul_add(progress, 0.35);
+        let alpha = 0.94_f32.mul_add(progress, 0.06);
         Some((alpha, 4.0 * (1.0 - alpha)))
     }
     fn block_growth(&self, slot: usize) -> f32 {
@@ -269,25 +306,15 @@ impl PreparedReveal {
             leaf.text = Arc::clone(text);
         }
         if !self.paused.get() && leaf.visible < text.len() {
-            let mut start = leaf.visible;
-            let incoming = slice(text, start..);
-            let mut at = now;
-            if self.streaming.get() && self.tail.get() == Some(slot) && incoming.len() <= 512 {
-                for part in incoming.split_inclusive(char::is_whitespace).take(5) {
-                    let end = start + part.len();
-                    if end == text.len() {
-                        break;
-                    }
-                    leaf.marks.push_back((start..end, at));
-                    start = end;
-                    at += Duration::from_millis(8);
-                }
-            }
-            leaf.marks.push_back((start..text.len(), at));
-            leaf.visible = text.len();
+            leaf.arrive(now, self.streaming.get() && self.tail.get() == Some(slot));
         }
-        leaf.marks
-            .retain(|(_, at)| now.saturating_duration_since(*at) < FADE);
+        while leaf
+            .marks
+            .front()
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= FADE)
+        {
+            leaf.marks.pop_front();
+        }
         let waiting = leaf.visible < text.len();
         if waiting {
             self.fully_visible.set(false);
@@ -298,13 +325,11 @@ impl PreparedReveal {
         let mut fades = Vec::with_capacity(leaf.marks.len() + usize::from(waiting));
         for (range, started) in &leaf.marks {
             let progress =
-                now.saturating_duration_since(*started).as_secs_f64() / FADE.as_secs_f64();
+                now.saturating_duration_since(*started).as_secs_f32() / FADE.as_secs_f32();
+            let eased = progress * progress.mul_add(1.25_f32.mul_add(-progress, 1.5), 0.75);
             fades.push(Fade {
                 range: range.clone(),
-                opacity: 0.65_f32.mul_add(
-                    MotionCurve::EaseOut.sample_f32(progress.clamp(0.0, 1.0)),
-                    0.35,
-                ),
+                opacity: 0.97_f32.mul_add(eased, 0.03),
             });
         }
         if waiting {
