@@ -256,7 +256,6 @@ fn a_reply_stays_inaccessible_and_unread_until_the_layout_is_visible() {
     assert!(!scene.conversation().is_landing());
     assert!(!exposed(&scene));
     assert!(!scene.acknowledged());
-    scene.conversation().skip_reveal();
     scene.rebuild();
     assert!(exposed(&scene));
     scene.frame();

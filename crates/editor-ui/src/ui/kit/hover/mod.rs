@@ -16,7 +16,7 @@ const FAST: Transition = Transition {
     duration: Duration::from_millis(250),
     easing: SMOOTH_OUT,
 };
-pub const REST_SCALE: f32 = 0.4;
+const REST_SCALE: f32 = 0.4;
 const RING_WIDTH: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

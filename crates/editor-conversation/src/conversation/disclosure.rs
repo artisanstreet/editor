@@ -50,7 +50,7 @@ pub struct Flight {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Expansion {
-    pub(crate) open: bool,
+    open: bool,
     from: f32,
     velocity: f32,
     started: Instant,

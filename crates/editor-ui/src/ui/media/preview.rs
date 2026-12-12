@@ -43,7 +43,7 @@ static NEXT_WAITER: AtomicU64 = AtomicU64::new(1 << 62);
 pub struct OpenPreview {
     pub fetcher: MediaFetcher,
     pub(crate) subject: Subject,
-    pub opener_key: String,
+    pub(crate) opener_key: String,
 }
 
 #[derive(Clone)]

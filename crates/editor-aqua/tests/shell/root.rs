@@ -45,14 +45,14 @@ fn replies(opened: &mut ThreadShell, count: u64) {
     reason = "one landing scenario walked step by step"
 )]
 fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
-    for expire in [false, true] {
+    for (motion, expire) in [
+        (Motion::Reduced, false),
+        (Motion::Full, false),
+        (Motion::Full, true),
+    ] {
         let clock = ManualClock::starting_at(1_700_000_000_000);
-        let mut opened = ThreadShell::open_at(
-            "landing-host",
-            "landing-thread",
-            Motion::Reduced,
-            clock.clock(),
-        );
+        let mut opened =
+            ThreadShell::open_at("landing-host", "landing-thread", motion, clock.clock());
         let window = opened.window("landing");
         let item = Arc::new(item(
             "landing-message",
@@ -89,10 +89,10 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
             },
             1,
         ));
-        let settle = std::time::Duration::from_secs(60);
-        let deadline = shell.core.clock().now() + settle;
         workspace.conversation_mut().landing =
-            Some(editor_aqua::conversation::controller::Landing::Settling { until: deadline });
+            Some(editor_aqua::conversation::controller::Landing::Settling {
+                since: shell.core.clock().now(),
+            });
         let mut root = RootViews::default();
         let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
         resources.ui.mount(|_| element).unwrap();
@@ -105,10 +105,12 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
             "landing must initially hide loaded rows"
         );
         if expire {
-            clock.advance(settle);
+            clock.advance(std::time::Duration::from_secs(60));
             let conversation = shell.entry.workspace_mut().unwrap().conversation_mut();
             assert!(conversation.expire_landing());
             assert!(conversation.is_landing());
+        } else if motion == Motion::Full {
+            clock.advance(std::time::Duration::from_millis(500));
         }
         let mut runtime = headless(window.clone());
         for frame in 1..=3 {
@@ -208,23 +210,36 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
     };
     assert!(markdown.borrow().projected_range(&key(0), 0).is_some());
     assert!(markdown.borrow().projected_range(&key(999), 0).is_none());
-    let sources: Vec<_> = resources
-        .ui
-        .tree()
-        .traverse()
-        .into_iter()
-        .filter_map(|node| {
-            let aqua_ui::tree::NodeKind::Text(text) = &resources.ui.tree().get(node)?.kind else {
-                return None;
-            };
-            text.selection_source
-                .as_ref()
-                .filter(|binding| binding.document == document)
-                .map(|binding| binding.slice.source)
-        })
-        .collect();
+    let mounted = |ui: &aqua::UiApp| {
+        ui.tree()
+            .traverse()
+            .into_iter()
+            .filter_map(|node| {
+                let aqua_ui::tree::NodeKind::Text(text) = &ui.tree().get(node)?.kind else {
+                    return None;
+                };
+                text.selection_source
+                    .as_ref()
+                    .filter(|binding| binding.document == document)
+                    .map(|binding| binding.slice.source)
+            })
+            .collect::<Vec<_>>()
+    };
+    let sources = mounted(&resources.ui);
     assert!(!sources.is_empty());
     assert!(sources.len() < 100);
+    shell
+        .entry
+        .workspace_mut()
+        .unwrap()
+        .conversation_mut()
+        .landing = None;
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
+    assert_eq!(
+        mounted(&resources.ui),
+        sources,
+        "revealing the thread should preserve the mounted text until scrolling"
+    );
     let removed = ItemId("reply-0".into());
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace

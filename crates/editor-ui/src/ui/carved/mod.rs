@@ -174,7 +174,7 @@ impl Carve {
     }
 
     #[must_use]
-    pub(crate) fn toward_ink(&self, base: Oklch, amount: f32) -> Oklch {
+    fn toward_ink(&self, base: Oklch, amount: f32) -> Oklch {
         mix(base, self.ink, amount)
     }
 }

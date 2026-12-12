@@ -864,8 +864,7 @@ fn requested_work(
         })
 }
 
-const LANDING_OVERSCAN_PIXELS: f32 = 320.0;
-const SETTLED_OVERSCAN_PIXELS: f32 = 600.0;
+const OVERSCAN_PIXELS: f32 = 320.0;
 
 fn overscan_from_environment(name: &str, fallback: f32) -> f32 {
     match std::env::var(name) {
@@ -882,9 +881,9 @@ fn overscan_from_environment(name: &str, fallback: f32) -> f32 {
 }
 
 fn transcript_overscan_pixels(conversation: &Conversation) -> f32 {
-    let settled = overscan_from_environment("AQUA_OVERSCAN_PX", SETTLED_OVERSCAN_PIXELS);
+    let settled = overscan_from_environment("AQUA_OVERSCAN_PX", OVERSCAN_PIXELS);
     if conversation.landing.is_some() {
-        overscan_from_environment("AQUA_LANDING_OVERSCAN_PX", LANDING_OVERSCAN_PIXELS).min(settled)
+        overscan_from_environment("AQUA_LANDING_OVERSCAN_PX", OVERSCAN_PIXELS).min(settled)
     } else {
         settled
     }
