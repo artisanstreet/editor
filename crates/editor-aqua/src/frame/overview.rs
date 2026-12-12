@@ -183,19 +183,15 @@ pub fn card(
             .branch
             .as_deref()
             .map(|branch| fact(theme, AssetId::TABLER_GIT_BRANCH, "Branch", branch)),
-        overview
-            .context
-            .as_ref()
-            .map(|reading| context(theme, reading)),
     ]
     .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    let goal_rule = (!facts.is_empty() && overview.goal.is_some())
+    .flatten();
+    let goal_rule = overview
+        .goal
+        .is_some()
         .then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
     let goal = overview.goal.as_ref().map(|goal| goal_row(theme, goal));
-    let rule = ((!facts.is_empty() || goal.is_some()) && listed)
-        .then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
+    let rule = listed.then(|| Divider::Rule.build(theme, SURFACE.padding_px()));
     let agents = listed.then(|| {
         let heading = (!overview.shells.is_empty()).then(|| {
             RowItem::new(
@@ -241,6 +237,7 @@ pub fn card(
     let fixed = Container::column()
         .style(Style::new().flex_shrink(0.0))
         .children(facts)
+        .child(context(theme, overview.context.as_ref()))
         .children(goal_rule)
         .children(goal)
         .children(rule)
@@ -339,15 +336,16 @@ fn fact(theme: &ArtisanTheme, icon: AssetId, title: &str, value: &str) -> Elemen
     .build()
 }
 
-fn context(theme: &ArtisanTheme, reading: &ContextReading) -> Element {
-    let percent = reading.percent().round();
+fn context(theme: &ArtisanTheme, reading: Option<&ContextReading>) -> Element {
+    const PENDING: &str = "Waiting for context usage.";
+    let percent = reading.map(ContextReading::percent);
     let theme = *theme;
     RowItem::new(
         "artisan-overview-context",
         theme,
         Row::Key,
         SURFACE,
-        reading.percent_sentence(),
+        reading.map_or_else(|| PENDING.to_owned(), ContextReading::percent_sentence),
     )
     .leading(IconSize::Md.glyph(
         AssetId::TABLER_ARROWS_HORIZONTAL,
@@ -355,19 +353,19 @@ fn context(theme: &ArtisanTheme, reading: &ContextReading) -> Element {
     ))
     .body(crate::ui::progress::bar(
         &theme,
-        reading.percent(),
+        percent.unwrap_or(0.0),
         crate::ui::progress::HEIGHT,
     ))
     .hint(move || {
-        hint_card(
-            &theme,
-            "Context Window",
-            &[
+        let phrases = match percent {
+            Some(percent) => vec![
                 Phrase::Muted("The context window is ".to_owned()),
-                Phrase::Strong(format!("{percent:.0}%")),
+                Phrase::Strong(format!("{:.0}%", percent.round())),
                 Phrase::Muted(" full.".to_owned()),
             ],
-        )
+            None => vec![Phrase::Muted(PENDING.to_owned())],
+        };
+        hint_card(&theme, "Context Window", &phrases)
     })
     .build()
 }
