@@ -70,7 +70,7 @@ class Sql(unittest.TestCase):
             'const HINT: &str = "Select All copies these lines; select a file from the list.";',
             'const UPDATE: &str = "UPDATE available. Delete from history to free space.";',
             'const LOOP: &str = "one select loop; each arm is one event source";',
-            'conn.query_row(include_str!("sql/coordination/get.sql"), [id], read)?;',
+            'conn.query_row(include_str!("sql/discovery.sql"), [id], read)?;',
         ))
         self.assertEqual(found(source), [])
         self.assertEqual(found('conn.execute("DELETE FROM items", [])?;', TESTS), [])

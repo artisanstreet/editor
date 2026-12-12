@@ -1,9 +1,8 @@
 use super::*;
-use crate::coordination::Record;
 use serde_json::json;
 
 #[test]
-fn stored_claims_are_dropped_so_the_remaining_records_still_read() {
+fn upgrading_cancels_only_queued_coordination_and_preserves_user_input() {
     let mut conn = Connection::open_in_memory().unwrap();
     migrate_to(&mut conn, 36, &Upgrade::of(&crate::Environment::system())).unwrap();
     let claim = json!({"id":"claim-1","owner":"owner","project":"project","revision":1,"updated_at":10,
@@ -25,27 +24,43 @@ fn stored_claims_are_dropped_so_the_remaining_records_still_read() {
         )
         .unwrap();
     }
+    let inputs = [
+        ("message-1", "cancelled"),
+        ("coordination-watch:1", "cancelled"),
+        ("coordination-receipt:1:2", "cancelled"),
+        ("user-input", "running"),
+    ];
+    for (position, (id, _)) in inputs.iter().enumerate() {
+        let body = json!({"id":id,"kind":{"type":"user_message"},"status":"running"});
+        conn.execute(
+            include_str!("insert_typed_item.sql"),
+            rusqlite::params![id, position + 1, "running", body.to_string()],
+        )
+        .unwrap();
+    }
     migrate(&mut conn, &Upgrade::of(&crate::Environment::system())).unwrap();
-    let records: Vec<Record> = conn
-        .prepare(include_str!("claims_migration/record_bodies.sql"))
+    for (id, expected) in inputs {
+        let body: String = conn
+            .query_row(include_str!("../../src/sql/items/by_id.sql"), [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["status"],
+            expected
+        );
+    }
+    let mut queued = conn
+        .prepare(include_str!("../../src/sql/pending/running_inputs.sql"))
+        .unwrap();
+    let pending = queued
+        .query_map(["t"], |row| row.get::<_, String>(0))
         .unwrap()
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .map(|body| crate::read::from_body(&body.unwrap()).unwrap())
-        .collect();
-    assert_eq!(
-        records
-            .iter()
-            .map(|record| record.id.as_str())
-            .collect::<Vec<_>>(),
-        ["message-1"]
-    );
-    let events: Vec<String> = conn
-        .prepare(include_str!("claims_migration/event_records.sql"))
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(events, ["message-1"]);
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].contains("user-input"));
+    for table in ["coordination_records", "coordination_events"] {
+        assert!(!conn.table_exists(None, table).unwrap());
+    }
 }

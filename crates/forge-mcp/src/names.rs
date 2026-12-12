@@ -6,7 +6,6 @@ pub(crate) fn canonical(name: &str) -> &str {
         "threads_touching" => "find_threads_touching_files",
         "thread_list" => "list_threads",
         "thread_create" => "create_thread",
-        "thread_send" => "message_thread",
         "thread_cancel" => "cancel_thread",
         "thread_update" => "update_thread",
         "requests_list" => "list_requests",

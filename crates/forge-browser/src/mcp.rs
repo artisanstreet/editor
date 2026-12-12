@@ -64,7 +64,7 @@ pub enum BrowserError {
 }
 
 impl ToolError for BrowserError {
-    fn failure(&self) -> Failure<'_> {
+    fn failure(&self) -> Failure {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::Call { source, .. } => match source {

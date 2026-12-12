@@ -2,7 +2,6 @@ pub mod admin;
 mod blobs;
 mod collection;
 mod content;
-pub mod coordination;
 mod data_lock;
 pub mod discovery;
 mod encoded;
@@ -308,7 +307,6 @@ struct Inner {
     queued_write_bytes: Arc<Semaphore>,
     events: feed::Feed,
     local_live: feed::Feed,
-    coordination: watch::Sender<()>,
     revocations: broadcast::Sender<DeviceId>,
     head: Arc<AtomicU64>,
     live_revision: AtomicU64,
@@ -964,7 +962,6 @@ impl Store {
                 queued_write_bytes: Arc::new(Semaphore::new(WRITE_QUEUE_BYTES)),
                 events,
                 local_live: feed::Feed::new(CHANGES),
-                coordination: watch::Sender::new(()),
                 revocations,
                 head,
                 live_revision: AtomicU64::new(0),
@@ -1064,15 +1061,6 @@ impl Store {
     }
 
     #[must_use]
-    pub fn watch_coordination(&self) -> watch::Receiver<()> {
-        self.inner.coordination.subscribe()
-    }
-
-    fn coordination_changed(&self) {
-        self.inner.coordination.send_replace(());
-    }
-
-    #[must_use]
     pub fn reads(&self) -> u64 {
         self.inner.reads.load(Ordering::Acquire)
     }
@@ -1119,9 +1107,6 @@ impl Store {
             .map_err(failed)?;
         if let Some(changes) = changes {
             self.inner.hot.committed(&changes);
-            if !changes.is_empty() {
-                self.coordination_changed();
-            }
             for envelope in changes {
                 if let Some(seq) = envelope.seq {
                     *cursor = (*cursor).max(seq);
@@ -1131,7 +1116,6 @@ impl Store {
         } else {
             *cursor = self.read(read::max_seq).await.map_err(failed)?;
             self.inner.hot.reset();
-            self.coordination_changed();
             self.relay_live(Event::Reset);
         }
         self.inner.head.fetch_max(*cursor, Ordering::AcqRel);

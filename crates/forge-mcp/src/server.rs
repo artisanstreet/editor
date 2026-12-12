@@ -1,6 +1,5 @@
 use artisan_api::ThreadId;
 use forge_runs::{ErrorClass, GatewayCaller, GatewayRefusal};
-use forge_store::coordination::Conflict;
 use serde_json::{Map, Number, Value, json};
 use std::future::Future;
 
@@ -71,13 +70,12 @@ impl Content {
 }
 
 #[derive(Debug)]
-pub enum Failure<'a> {
+pub enum Failure {
     Refused(String),
-    Stale(&'a Conflict),
     Broken,
 }
 
-impl Failure<'_> {
+impl Failure {
     pub fn classified(class: ErrorClass, error: &dyn std::error::Error) -> Self {
         match class {
             ErrorClass::NotFound | ErrorClass::Conflict | ErrorClass::BadRequest => {
@@ -89,7 +87,7 @@ impl Failure<'_> {
 }
 
 pub trait ToolError: std::error::Error + Send + Sync + 'static {
-    fn failure(&self) -> Failure<'_>;
+    fn failure(&self) -> Failure;
 }
 
 pub trait ToolSet: Send + Sync {
@@ -389,11 +387,6 @@ fn failed<E: ToolError>(server: &str, caller: &ThreadId, tool: &str, error: &E) 
     let (text, details) = match error.failure() {
         Failure::Refused(text) => {
             let details = json!({"code":"tool_failed","message":text,"retryable":false});
-            (text, details)
-        }
-        Failure::Stale(conflict) => {
-            let text = format!("Forge couldn't do that: {}", diagnostics::chain(error));
-            let details = json!({"code":"stale_revision","message":text,"retryable":true,"record":conflict.id,"current_revision":conflict.current_revision,"recovery":"get_coordination_record"});
             (text, details)
         }
         Failure::Broken => {

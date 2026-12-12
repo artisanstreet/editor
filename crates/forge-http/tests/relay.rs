@@ -656,7 +656,7 @@ async fn two_machines(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_starts_and_messages_a_thread_on_another_machine_of_its_account() {
+async fn an_agent_starts_and_reads_a_thread_on_another_machine_of_its_account() {
     let machines = two_machines(
         test_app(),
         artisan_api::EngineId::Codex,
@@ -694,11 +694,6 @@ async fn an_agent_starts_and_messages_a_thread_on_another_machine_of_its_account
         (Some("Build on the Mac"), mini_project)
     );
 
-    call(
-        "message_thread",
-        serde_json::json!({"thread": link, "text": "Also run the tests"}),
-    )
-    .await;
     let page = mini
         .hub
         .store()
@@ -731,24 +726,17 @@ async fn an_agent_starts_and_messages_a_thread_on_another_machine_of_its_account
         .collect();
     assert_eq!(
         messages,
-        [
-            (
-                "Run the macOS build".to_owned(),
-                Some("Plan the release".to_owned()),
-                Some("desktop".to_owned())
-            ),
-            (
-                "Also run the tests".to_owned(),
-                Some("Plan the release".to_owned()),
-                Some("desktop".to_owned())
-            ),
-        ],
-        "both messages land on the Mac, sent by the desktop agent"
+        [(
+            "Run the macOS build".to_owned(),
+            Some("Plan the release".to_owned()),
+            Some("desktop".to_owned())
+        ),],
+        "the prompt lands on the Mac, sent by the desktop agent"
     );
 
     let read = call("read_thread", serde_json::json!({"thread": link})).await;
     assert!(
-        read.contains("Build on the Mac") && read.contains("Also run the tests"),
+        read.contains("Build on the Mac") && read.contains("Run the macOS build"),
         "{read}"
     );
 }

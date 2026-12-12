@@ -30,6 +30,4 @@ DROP TABLE content_diffs;
 DROP TABLE work_spans;
 DROP TABLE outline_revisions;
 DROP TABLE continues;
-DROP TABLE coordination_events;
-DROP TABLE coordination_records;
 PRAGMA user_version=12;
