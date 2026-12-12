@@ -39,6 +39,86 @@ dev,resize,1,after,Private Data,42904,42616,13504,13484
 dev,resize,1,after,Shareable,4712,0,1104,0
 dev,resize,1,after,Stack,2632,2632,2236,2236
 dev,resize,1,after,WriteCombine subset,38492,38492,11360,11360
+release,cold,2,before,Total,739700,133640,145048,94276
+release,cold,2,before,Heap,74676,74612,74400,74396
+release,cold,2,before,Image,243492,4880,48548,1928
+release,cold,2,before,Managed Heap,0,0,0,0
+release,cold,2,before,Mapped File,362384,0,3012,0
+release,cold,2,before,Page Table,0,0,0,0
+release,cold,2,before,Private Data,52788,52500,16696,16676
+release,cold,2,before,Shareable,4712,0,1116,0
+release,cold,2,before,Stack,1648,1648,1276,1276
+release,cold,2,before,WriteCombine subset,49236,49236,15448,15448
+release,cold,2,after,Total,710128,104056,116060,64740
+release,cold,2,after,Heap,45096,45032,44832,44828
+release,cold,2,after,Image,243504,4880,49092,1928
+release,cold,2,after,Managed Heap,0,0,0,0
+release,cold,2,after,Mapped File,362384,0,3012,0
+release,cold,2,after,Page Table,0,0,0,0
+release,cold,2,after,Private Data,52784,52496,16728,16708
+release,cold,2,after,Shareable,4712,0,1120,0
+release,cold,2,after,Stack,1648,1648,1276,1276
+release,cold,2,after,WriteCombine subset,49236,49236,15448,15448
+release,cold,3,before,Total,729168,123108,135048,83764
+release,cold,3,before,Heap,75128,75064,74836,74832
+release,cold,3,before,Image,243492,4880,49052,1928
+release,cold,3,before,Managed Heap,0,0,0,0
+release,cold,3,before,Mapped File,362384,0,3012,0
+release,cold,3,before,Page Table,0,0,0,0
+release,cold,3,before,Private Data,41788,41500,5732,5712
+release,cold,3,before,Shareable,4712,0,1124,0
+release,cold,3,before,Stack,1664,1664,1292,1292
+release,cold,3,before,WriteCombine subset,38236,38236,4448,4448
+release,cold,3,after,Total,699716,93644,105568,54280
+release,cold,3,after,Heap,45620,45556,45320,45316
+release,cold,3,after,Image,243504,4880,49048,1928
+release,cold,3,after,Managed Heap,0,0,0,0
+release,cold,3,after,Mapped File,362384,0,3012,0
+release,cold,3,after,Page Table,0,0,0,0
+release,cold,3,after,Private Data,41792,41504,5736,5716
+release,cold,3,after,Shareable,4712,0,1132,0
+release,cold,3,after,Stack,1704,1704,1320,1320
+release,cold,3,after,WriteCombine subset,38236,38236,4448,4448
+release,cold,4,before,Total,728964,122904,134780,83520
+release,cold,4,before,Heap,74948,74884,74616,74612
+release,cold,4,before,Image,243492,4880,49044,1928
+release,cold,4,before,Managed Heap,0,0,0,0
+release,cold,4,before,Mapped File,362384,0,3012,0
+release,cold,4,before,Page Table,0,0,0,0
+release,cold,4,before,Private Data,41784,41496,5728,5708
+release,cold,4,before,Shareable,4712,0,1108,0
+release,cold,4,before,Stack,1644,1644,1272,1272
+release,cold,4,before,WriteCombine subset,38236,38236,4448,4448
+release,cold,4,after,Total,699292,93220,105068,53784
+release,cold,4,after,Heap,45260,45196,44876,44872
+release,cold,4,after,Image,243504,4880,49056,1928
+release,cold,4,after,Managed Heap,0,0,0,0
+release,cold,4,after,Mapped File,362384,0,3012,0
+release,cold,4,after,Page Table,0,0,0,0
+release,cold,4,after,Private Data,41784,41496,5728,5708
+release,cold,4,after,Shareable,4712,0,1120,0
+release,cold,4,after,Stack,1648,1648,1276,1276
+release,cold,4,after,WriteCombine subset,38236,38236,4448,4448
+release,cold,5,before,Total,729296,123236,135164,83908
+release,cold,5,before,Heap,75252,75188,74976,74972
+release,cold,5,before,Image,243492,4880,49036,1928
+release,cold,5,before,Managed Heap,0,0,0,0
+release,cold,5,before,Mapped File,362384,0,3012,0
+release,cold,5,before,Page Table,0,0,0,0
+release,cold,5,before,Private Data,41788,41500,5732,5712
+release,cold,5,before,Shareable,4712,0,1112,0
+release,cold,5,before,Stack,1668,1668,1296,1296
+release,cold,5,before,WriteCombine subset,38236,38236,4448,4448
+release,cold,5,after,Total,699264,93192,105020,53752
+release,cold,5,after,Heap,45232,45168,44844,44840
+release,cold,5,after,Image,243504,4880,49044,1928
+release,cold,5,after,Managed Heap,0,0,0,0
+release,cold,5,after,Mapped File,362384,0,3012,0
+release,cold,5,after,Page Table,0,0,0,0
+release,cold,5,after,Private Data,41784,41496,5728,5708
+release,cold,5,after,Shareable,4712,0,1116,0
+release,cold,5,after,Stack,1648,1648,1276,1276
+release,cold,5,after,WriteCombine subset,38236,38236,4448,4448
 release,idle,1,before,Total,699976,93916,99240,54404
 release,idle,1,before,Heap,46196,46132,45740,45736
 release,idle,1,before,Image,243492,4880,42584,1924
@@ -119,3 +199,23 @@ release,resize,1,after,Private Data,42704,42416,6548,6528
 release,resize,1,after,Shareable,4712,0,1108,0
 release,resize,1,after,Stack,1568,1568,1196,1196
 release,resize,1,after,WriteCombine subset,38300,38300,4448,4448
+release,sustained,1,before,Total,699928,93868,99372,54384
+release,sustained,1,before,Heap,46112,46048,45684,45680
+release,sustained,1,before,Image,243492,4880,42724,1924
+release,sustained,1,before,Managed Heap,0,0,0,0
+release,sustained,1,before,Mapped File,362384,0,3052,0
+release,sustained,1,before,Page Table,0,0,0,0
+release,sustained,1,before,Private Data,41644,41356,5588,5568
+release,sustained,1,before,Shareable,4712,0,1112,0
+release,sustained,1,before,Stack,1584,1584,1212,1212
+release,sustained,1,before,WriteCombine subset,38236,38236,4448,4448
+release,sustained,1,after,Total,670904,64832,70376,25400
+release,sustained,1,after,Heap,17080,17016,16704,16700
+release,sustained,1,after,Image,243504,4880,42712,1924
+release,sustained,1,after,Managed Heap,0,0,0,0
+release,sustained,1,after,Mapped File,362384,0,3052,0
+release,sustained,1,after,Page Table,0,0,0,0
+release,sustained,1,after,Private Data,41636,41348,5580,5560
+release,sustained,1,after,Shareable,4712,0,1112,0
+release,sustained,1,after,Stack,1588,1588,1216,1216
+release,sustained,1,after,WriteCombine subset,38236,38236,4448,4448
