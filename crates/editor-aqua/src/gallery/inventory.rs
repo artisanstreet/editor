@@ -357,7 +357,7 @@ fn entries() -> Vec<Entry> {
             id: "content-shimmer",
             label: "Shimmer text",
             group: "Components",
-            detail: "Working-status text with its sweep",
+            detail: "Compare the current status with six alternatives.",
             tab: Tab::Components,
             target: Target::Component("content-shimmer"),
             coverage: Coverage::Mounted,
