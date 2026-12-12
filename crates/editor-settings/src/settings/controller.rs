@@ -203,6 +203,45 @@ impl SettingsController {
         true
     }
 
+    pub fn advance_select_edges(
+        &self,
+        ui: &mut aqua::UiApp,
+        theme: &editor_ui::theme::ArtisanTheme,
+        reduced: bool,
+        now: web_time::Instant,
+    ) -> bool {
+        self.reported_menus.0.iter().any(|menu| match menu {
+            Menu::Version => self
+                .version_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Font => self
+                .font_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Streaming => self
+                .streaming_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Artwork => self
+                .artwork_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Subagents => self
+                .subagent_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Retention => self
+                .retention_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Zoom => self
+                .zoom_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+        })
+    }
+
     pub fn sync_editors(&self, ui: &mut aqua::UiApp) {
         let mut editors = vec![
             ("settings-search".to_owned(), Rc::clone(&self.search_editor)),
