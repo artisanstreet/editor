@@ -308,12 +308,12 @@ impl MarkdownPresenter {
                 if open {
                     effect(Effect::Open(OpenPreview {
                         fetcher: fetcher.clone(),
-                        opener_key: opener_key.clone(),
                         subject: Subject::Comparison {
                             model: Rc::clone(&comparison),
                             state,
                             invalidate: Rc::clone(&refresh),
                         },
+                        opener_key: opener_key.clone(),
                     }));
                 } else if changed {
                     refresh();

@@ -311,12 +311,12 @@ impl CompareState {
                 if (at.x - start.x).hypot(at.y - start.y) < 4.0 {
                     return false;
                 }
-                let dx = start.x - position.x * bounds.w;
+                let dx = position.x.mul_add(-bounds.w, start.x);
                 let dy = start.y - grip_y(position.y, bounds.h);
                 let offset = if dx.abs() <= 20.0 && dy.abs() <= 20.0 {
                     Point::new(dx, dy)
                 } else {
-                    Point::new(0.0, start.y - position.y * bounds.h)
+                    Point::new(0.0, position.y.mul_add(-bounds.h, start.y))
                 };
                 self.gesture = Gesture::Dragging { offset };
                 offset
@@ -462,17 +462,17 @@ impl CompareState {
             consent: self.waits_for_consent(),
             before: model.before.label_or("Before"),
             after: model.after.label_or("After"),
-            emit: Rc::clone(&emit),
+            emit,
         };
         let dragging = matches!(self.gesture, Gesture::Dragging { .. });
         let mut layers = vec![
-            self.layer(Side::After, theme, id, width, height, &emit),
+            self.layer(Side::After, theme, id, width, height, &interaction.emit),
             Container::new()
                 .width(width * position.x)
                 .height(height)
                 .clip(true)
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
-                .child(self.layer(Side::Before, theme, id, width, height, &emit))
+                .child(self.layer(Side::Before, theme, id, width, height, &interaction.emit))
                 .build(),
             corner(theme, interaction.before.clone(), true, dragging, width),
             corner(theme, interaction.after.clone(), false, dragging, width),
@@ -753,122 +753,122 @@ fn frame(
             .height(aqua_ui::style::Length::Px(width / aspect)),
     );
     let consent = interaction.consent;
-    let emit = Rc::clone(&interaction.emit);
+    let root = described(root, &interaction);
+    let emit = interaction.emit;
     let press = Rc::clone(&emit);
     let drag = Rc::clone(&emit);
     let release = Rc::clone(&emit);
     let finish = Rc::clone(&emit);
     let request = Rc::clone(&emit);
     let activate = Rc::clone(&emit);
-    described(root, &interaction)
-        .on_accessibility_request(move |access| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "the split is a fraction in 0..=1"
-            )]
-            let action = match access {
-                aqua_ui::tree::AccessibilityRequest::SetValue(percent) => {
-                    Action::Split((percent / 100.0) as f32)
-                }
-                aqua_ui::tree::AccessibilityRequest::Increment => Action::Key {
-                    key: Key::Named(NamedKey::Right),
-                    shift: false,
-                },
-                aqua_ui::tree::AccessibilityRequest::Decrement => Action::Key {
-                    key: Key::Named(NamedKey::Left),
-                    shift: false,
-                },
-                aqua_ui::tree::AccessibilityRequest::ShowContextMenu => return,
-            };
-            request(action);
-        })
-        .on_accessibility_activate(move || {
-            activate(Action::Key {
-                key: Key::Named(NamedKey::Enter),
+    root.on_accessibility_request(move |access| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the split is a fraction in 0..=1"
+        )]
+        let action = match access {
+            aqua_ui::tree::AccessibilityRequest::SetValue(percent) => {
+                Action::Split((percent / 100.0) as f32)
+            }
+            aqua_ui::tree::AccessibilityRequest::Increment => Action::Key {
+                key: Key::Named(NamedKey::Right),
                 shift: false,
+            },
+            aqua_ui::tree::AccessibilityRequest::Decrement => Action::Key {
+                key: Key::Named(NamedKey::Left),
+                shift: false,
+            },
+            aqua_ui::tree::AccessibilityRequest::ShowContextMenu => return,
+        };
+        request(action);
+    })
+    .on_accessibility_activate(move || {
+        activate(Action::Key {
+            key: Key::Named(NamedKey::Enter),
+            shift: false,
+        });
+    })
+    .focusable(true)
+    .cursor(if consent {
+        aqua_core::CursorIcon::Pointer
+    } else {
+        aqua_core::CursorIcon::ColResize
+    })
+    .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+        if !matches!(
+            &event.input,
+            RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
+        ) {
+            return InputResponse::default();
+        }
+        let Some(position) = event.local_position else {
+            return InputResponse::default();
+        };
+        press(Action::Press(position));
+        InputResponse {
+            focus: FocusRequest::Focus,
+            pointer_capture: CaptureRequest::Capture,
+            stop_propagation: true,
+            ..InputResponse::handled()
+        }
+    })
+    .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
+        if let Some(position) = event.local_position {
+            drag(Action::Move {
+                at: position,
+                bounds: Size::new(event.bounds.w, event.bounds.h),
             });
-        })
-        .focusable(true)
-        .cursor(if consent {
-            aqua_core::CursorIcon::Pointer
-        } else {
-            aqua_core::CursorIcon::ColResize
-        })
-        .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
-            if !matches!(
-                &event.input,
-                RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
-            ) {
-                return InputResponse::default();
-            }
-            let Some(position) = event.local_position else {
-                return InputResponse::default();
-            };
-            press(Action::Press(position));
-            InputResponse {
-                focus: FocusRequest::Focus,
-                pointer_capture: CaptureRequest::Capture,
-                stop_propagation: true,
-                ..InputResponse::handled()
-            }
-        })
-        .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
-            if let Some(position) = event.local_position {
-                drag(Action::Move {
-                    at: position,
-                    bounds: Size::new(event.bounds.w, event.bounds.h),
-                });
-            }
-            InputResponse::default()
-        })
-        .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
-            if !matches!(
-                event.input,
-                RoutedInput::Native(InputEvent::PointerUp(_, PointerButton::Primary))
-            ) {
-                return InputResponse::default();
-            }
-            if let Some(at) = event.local_position {
-                finish(Action::Move {
-                    at,
-                    bounds: Size::new(event.bounds.w, event.bounds.h),
-                });
-            }
-            release(Action::Release);
-            InputResponse {
-                stop_propagation: true,
-                pointer_capture: CaptureRequest::Release,
-                ..InputResponse::default()
-            }
-        })
-        .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-            let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
-                return InputResponse::default();
-            };
-            if !matches!(
-                key.key,
-                Key::Char(' ')
-                    | Key::Named(
-                        NamedKey::Enter
-                            | NamedKey::Left
-                            | NamedKey::Right
-                            | NamedKey::Up
-                            | NamedKey::Down
-                            | NamedKey::Home
-                            | NamedKey::End
-                    )
-            ) {
-                return InputResponse::default();
-            }
-            emit(Action::Key {
-                key: key.key,
-                shift: key.modifiers.contains(aqua_core::Modifiers::SHIFT),
+        }
+        InputResponse::default()
+    })
+    .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
+        if !matches!(
+            event.input,
+            RoutedInput::Native(InputEvent::PointerUp(_, PointerButton::Primary))
+        ) {
+            return InputResponse::default();
+        }
+        if let Some(at) = event.local_position {
+            finish(Action::Move {
+                at,
+                bounds: Size::new(event.bounds.w, event.bounds.h),
             });
-            InputResponse {
-                stop_propagation: true,
-                ..InputResponse::handled()
-            }
-        })
+        }
+        release(Action::Release);
+        InputResponse {
+            stop_propagation: true,
+            pointer_capture: CaptureRequest::Release,
+            ..InputResponse::default()
+        }
+    })
+    .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+        let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
+            return InputResponse::default();
+        };
+        if !matches!(
+            key.key,
+            Key::Char(' ')
+                | Key::Named(
+                    NamedKey::Enter
+                        | NamedKey::Left
+                        | NamedKey::Right
+                        | NamedKey::Up
+                        | NamedKey::Down
+                        | NamedKey::Home
+                        | NamedKey::End
+                )
+        ) {
+            return InputResponse::default();
+        }
+        emit(Action::Key {
+            key: key.key,
+            shift: key.modifiers.contains(aqua_core::Modifiers::SHIFT),
+        });
+        InputResponse {
+            stop_propagation: true,
+            ..InputResponse::handled()
+        }
+    })
 }
 
 fn described(
