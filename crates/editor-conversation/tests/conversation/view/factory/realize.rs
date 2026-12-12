@@ -272,3 +272,33 @@ fn a_cancelled_user_message_and_its_attachment_are_absent_from_the_transcript() 
             .shows_selector("sent-image-cancelled-input-0")
     );
 }
+
+#[test]
+fn a_refusal_explains_the_policy_without_exposing_the_engine_diagnostic() {
+    let reason = "The model’s safeguards flagged this request because it could help someone carry out a cyberattack.";
+    let mut refusal = item(
+        "refusal",
+        "bounded-thread",
+        2,
+        ItemKind::Error {
+            kind: ErrorKind::Refusal,
+            message: format!("{reason}\n\nBlocked by policy").into(),
+            retryable: false,
+        },
+    );
+    refusal.run_id = Some(RunId("bounded-run".into()));
+    let shown = show(refusal);
+    let text = shown.transcript.texts().join(" ");
+    assert!(
+        text.contains("Codex refused this request"),
+        "the title identifies the engine that refused the turn"
+    );
+    assert!(
+        text.contains(reason),
+        "the reader should see why the request was refused"
+    );
+    assert!(
+        !text.contains("Blocked by policy"),
+        "raw diagnostics belong behind Details"
+    );
+}

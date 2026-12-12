@@ -243,6 +243,7 @@ impl RowFactory {
                 let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
                 Ok(Some(self.failure_card(
                     item,
+                    row.model.author,
                     *state,
                     expanded,
                     cx.content_width,

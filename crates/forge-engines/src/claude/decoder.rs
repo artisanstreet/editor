@@ -75,6 +75,7 @@ enum Refusal {
     #[default]
     None,
     Declined {
+        policy: crate::safety::Policy,
         reason: Option<String>,
     },
     Rerouting {
@@ -979,6 +980,10 @@ impl ClaudeDecoder {
         }
         self.turn = MainTurn::Active {
             refusal: Refusal::Declined {
+                policy: match str_at(details, "category") {
+                    Some("cyber") => crate::safety::Policy::Cyber,
+                    Some(_) | None => crate::safety::Policy::Other,
+                },
                 reason: str_at(details, "explanation").map(str::to_owned),
             },
         };
@@ -1322,8 +1327,8 @@ impl ClaudeDecoder {
         self.interrupted_tools.clear();
         let refused = match std::mem::take(&mut self.turn) {
             MainTurn::Active {
-                refusal: Refusal::Declined { reason },
-            } => Some(reason),
+                refusal: Refusal::Declined { policy, reason },
+            } => Some(policy.refusal(reason.as_deref())),
             MainTurn::Idle | MainTurn::Active { .. } => None,
         };
         self.worked_this_turn = false;
@@ -1413,8 +1418,8 @@ impl ClaudeDecoder {
                 }
                 None => Outcome::failed(message),
             }
-        } else if let Some(reason) = refused {
-            self.refused(reason.as_deref(), out)
+        } else if let Some(message) = refused {
+            self.refused(message, out)
         } else {
             Outcome::done()
         };
@@ -1422,9 +1427,8 @@ impl ClaudeDecoder {
         self.result = TurnResult::Arrived(outcome);
     }
 
-    fn refused(&mut self, reason: Option<&str>, out: &mut Vec<EngineEvent>) -> Outcome {
+    fn refused(&mut self, message: String, out: &mut Vec<EngineEvent>) -> Outcome {
         let key = self.next_key("error");
-        let message = crate::safety::declined("Claude", reason);
         out.push(error_item(key, ErrorKind::Refusal, message, false));
         Outcome::Refused
     }

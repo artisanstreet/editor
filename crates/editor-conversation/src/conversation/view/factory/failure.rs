@@ -2,22 +2,161 @@ use super::RowFactory;
 use crate::conversation::adapter::Action;
 use crate::conversation::fold::{Diagnostic, Recovery, diagnostic};
 use crate::conversation::view::source_actions::CopySource;
-use aqua_core::LiveRegion;
+use aqua_core::{DisplayItem, LiveRegion};
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Container, Element};
+use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{ErrorKind, Item, ItemId, ItemKind};
+use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind};
 use editor_assets::AssetId;
-use editor_ui::kit::surface::tint;
+use editor_ui::carved::face::Outline;
+use editor_ui::chrome::card::hex;
+use editor_ui::kit::surface::frame;
 use editor_ui::kit::{
-    Button, ButtonSize, ButtonTone, IconSize, Label, Space, Spaced, Surface, TextRole, Tone,
+    Button, ButtonSize, ButtonTone, IconSize, Label, Space, Spaced, Surface, TextRole,
 };
+use editor_ui::theme::{ArtisanTheme, Oklch};
 use std::rc::Rc;
+
+struct Summary<'a> {
+    title: String,
+    body: &'a str,
+    color: Oklch,
+    icon: AssetId,
+}
+
+fn refusal_text(diagnostic: Diagnostic<'_>) -> (&str, Diagnostic<'_>) {
+    let fallback = "The model’s safeguards flagged this request.";
+    let Diagnostic::Inline(text) = diagnostic else {
+        return (fallback, diagnostic);
+    };
+    let (summary, details) = text.split_once("\n\n").unwrap_or((text, ""));
+    if !summary.starts_with("The model’s safeguards ") {
+        return (fallback, diagnostic);
+    }
+    (
+        summary,
+        if details.is_empty() {
+            Diagnostic::Empty
+        } else {
+            Diagnostic::Inline(details)
+        },
+    )
+}
+
+fn summary<'a>(
+    theme: &ArtisanTheme,
+    engine: Option<EngineId>,
+    kind: ErrorKind,
+    retryable: bool,
+    diagnostic: Diagnostic<'a>,
+) -> (Summary<'a>, Diagnostic<'a>) {
+    let colors = &theme.colors;
+    let name = match engine {
+        Some(EngineId::Claude) => "Claude",
+        Some(engine) => engine.display_name(),
+        None => "The model",
+    };
+    let (title, body, color) = match kind {
+        ErrorKind::Api if retryable => (
+            format!("{name} couldn’t finish this request"),
+            "You can try again in a moment or choose another model.",
+            colors.red.text,
+        ),
+        ErrorKind::Api => (
+            format!("{name} couldn’t process this request"),
+            "Check the error details before you try again.",
+            colors.red.text,
+        ),
+        ErrorKind::Refusal => {
+            let (body, details) = refusal_text(diagnostic);
+            return (
+                Summary {
+                    title: format!("{name} refused this request"),
+                    body,
+                    color: colors.ansi.0[5],
+                    icon: AssetId::TABLER_SHIELD_LOCK,
+                },
+                details,
+            );
+        }
+        ErrorKind::MaxTurns => (
+            format!("{name} reached the turn limit"),
+            "Send a follow-up message to continue where you left off.",
+            colors.amber.text,
+        ),
+        ErrorKind::Execution => (
+            "The agent couldn’t finish this step".to_owned(),
+            "Some changes may already be in place. Review them before you try again.",
+            colors.red.text,
+        ),
+    };
+    (
+        Summary {
+            title,
+            body,
+            color,
+            icon: AssetId::TABLER_ALERT_TRIANGLE,
+        },
+        diagnostic,
+    )
+}
+
+fn glow(color: Oklch, radius: f32) -> Element {
+    let color = hex(color);
+    Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0),Some(0.0),Some(0.0),Some(0.0)))
+        .scroll_stable()
+        .on_paint(move |bounds| {
+            let (w, h) = (bounds.w, bounds.h);
+            if w <= 2.0 || h <= 2.0 {
+                return Vec::new();
+            }
+            let source = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">
+<defs>
+<linearGradient id="rim" x1="0" y1="0" x2="0" y2="15" gradientUnits="userSpaceOnUse">
+<stop stop-color="{color}" stop-opacity=".95"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
+</linearGradient>
+<radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({middle} 0) scale({spread} 36)">
+<stop stop-color="{color}" stop-opacity=".34"/><stop offset=".28" stop-color="{color}" stop-opacity=".15"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<rect x=".5" y=".5" width="{width}" height="{height}" rx="{radius}" fill="url(#halo)" stroke="url(#rim)" stroke-width="1"/>
+</svg>"#,
+                middle = w * 0.5,
+                spread = w * 0.58,
+                width = w - 1.0,
+                height = h - 1.0,
+                radius = radius - 0.5,
+            );
+            vec![DisplayItem::SvgMask {
+                bounds,
+                source: source.into(),
+                tint: None,
+                opacity: 1.0,
+            }]
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
+fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
+    let radius = Surface::Card.radius_px();
+    Container::column()
+        .radius(radius)
+        .padded(Space::S16)
+        .style(frame(theme))
+        .child(content)
+        .child(Outline::of(theme).layer(radius))
+        .child(glow(color, radius))
+        .build()
+}
 
 impl RowFactory {
     pub(super) fn failure_card(
         &self,
         item: &Item,
+        engine: Option<EngineId>,
         state: Recovery,
         expanded: bool,
         width: Option<f32>,
@@ -32,7 +171,7 @@ impl RowFactory {
             unreachable!("invariant: failure row {id} belongs to an error")
         };
         let theme = &self.theme;
-        let diagnostic = diagnostic(message);
+        let (summary, diagnostic) = summary(theme, engine, *kind, *retryable, diagnostic(message));
         let (chevron, label) = if expanded {
             (AssetId::TABLER_CHEVRON_UP, "Hide details")
         } else {
@@ -58,9 +197,9 @@ impl RowFactory {
         });
         let (body, surface) = match state {
             Recovery::Failed => {
-                let (body, tone) =
-                    self.failure_summary(id, *kind, *retryable, width, details_button);
-                (body, Some(Surface::Callout(tone)))
+                let color = summary.color;
+                let body = self.failure_summary(id, *kind, summary, width, details_button);
+                (body, Some(color))
             }
             Recovery::Retrying => (
                 self.retry_label(AssetId::TABLER_REFRESH, "Retrying request", details_button),
@@ -85,7 +224,7 @@ impl RowFactory {
         }
         let content = content.build();
         match surface {
-            Some(surface) => surface.build(theme, vec![content]),
+            Some(color) => card(theme, color, content),
             None => content,
         }
         .style(Style::new().width(Length::Pct(100.0)))
@@ -113,49 +252,19 @@ impl RowFactory {
         &self,
         id: &ItemId,
         kind: ErrorKind,
-        retryable: bool,
+        summary: Summary<'_>,
         width: Option<f32>,
         details_button: Option<Element>,
-    ) -> (Element, Tone) {
+    ) -> Element {
         let theme = &self.theme;
-        let (title, explanation, tone) = match kind {
-            ErrorKind::Api if retryable => (
-                "The provider couldn’t finish this request",
-                "Try again in a moment or choose another model.",
-                Tone::Danger,
-            ),
-            ErrorKind::Api => (
-                "The provider returned an error",
-                "Check the details before sending another request.",
-                Tone::Danger,
-            ),
-            ErrorKind::Refusal => (
-                "The model declined this request",
-                "Review the reason and rephrase your request.",
-                Tone::Warning,
-            ),
-            ErrorKind::MaxTurns => (
-                "The agent reached its turn limit",
-                "Send a follow-up to continue from here.",
-                Tone::Warning,
-            ),
-            ErrorKind::Execution => (
-                "The agent ran into a problem",
-                "Check the details and any changes the agent made before continuing.",
-                Tone::Danger,
-            ),
-        };
-        let icon = IconSize::Md.glyph(
-            AssetId::TABLER_ALERT_TRIANGLE,
-            tint(theme, tone).to_reference_paint(),
-        );
+        let icon = IconSize::Md.glyph(summary.icon, summary.color.to_reference_paint());
         let heading = TextRole::LabelStrong
-            .text(theme, title.to_owned())
+            .text(theme, summary.title)
             .hsl_color(theme.colors.text.to_reference_text_color())
             .wrap(true)
             .build();
         let description = TextRole::Label
-            .text(theme, explanation.to_owned())
+            .text(theme, summary.body.to_owned())
             .hsl_color(theme.colors.text_muted.to_reference_text_color())
             .wrap(true)
             .build();
@@ -197,13 +306,12 @@ impl RowFactory {
             );
         }
         let lines = lines.child(controls.children(details_button).build());
-        let body = Container::row()
+        Container::row()
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::START))
             .child(icon)
             .child(lines.build())
-            .build();
-        (body, tone)
+            .build()
     }
 
     fn failure_details(&self, id: &ItemId, diagnostic: Diagnostic<'_>) -> Option<Element> {
