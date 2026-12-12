@@ -88,3 +88,64 @@ fn image_descriptions_stay_out_of_prose_and_selection_without_hiding_adjacent_li
     assert_eq!(visible.links.len(), 1);
     assert_eq!(destinations(&presenter).len(), 4);
 }
+
+#[test]
+fn separate_image_links_make_one_gallery_in_streamed_and_whole_replies() {
+    let engine = MarkdownEngine::new();
+    for source in [
+        "[Front](one.jpg)\n\n![Back](two.webp)\n\n**[Detail](three.png)**",
+        "- [Front](one.jpg)\n- ![Back](two.webp)\n- [Detail](three.png)",
+    ] {
+        let mut presenter = MarkdownPresenter::default();
+        for end in 1..=source.len() {
+            presenter
+                .prepare_streaming(&engine, source.get(..end).unwrap())
+                .unwrap();
+        }
+        assert_eq!(presenter.projected_count(), Some(1));
+        assert_eq!(
+            destinations(&presenter),
+            [
+                (MediaKind::Image, "one.jpg"),
+                (MediaKind::Image, "two.webp"),
+                (MediaKind::Image, "three.png")
+            ]
+        );
+        presenter.prepare(&engine, source).unwrap();
+        presenter.prepare_document(&engine).unwrap();
+        let [Block::Paragraph { spans, .. }] = presenter.document.as_ref().unwrap().blocks() else {
+            panic!("the whole reply must also show one gallery");
+        };
+        assert!(!has_prose(spans));
+        let mut images = Vec::new();
+        collect(spans, &mut images);
+        assert_eq!(images.len(), 3);
+    }
+}
+
+#[test]
+fn streaming_a_long_gallery_keeps_completed_images_and_stops_at_prose() {
+    let mut presenter = MarkdownPresenter::default();
+    let engine = MarkdownEngine::new();
+    let mut source = String::new();
+    for index in 0..18 {
+        use std::fmt::Write as _;
+        write!(source, "[Shot](shot-{index}.png").unwrap();
+        presenter.prepare_streaming(&engine, &source).unwrap();
+        assert_eq!(destinations(&presenter).len(), index);
+        source.push_str(")\n\n");
+        presenter.prepare_streaming(&engine, &source).unwrap();
+        assert_eq!(destinations(&presenter).len(), index + 1);
+    }
+    source.push_str("The next version.\n\n[Final](final.png)");
+    presenter.prepare(&engine, &source).unwrap();
+    presenter.prepare_document(&engine).unwrap();
+    assert_eq!(presenter.projected_count(), Some(4));
+    let document = presenter.document.as_ref().unwrap();
+    assert_eq!(document.blocks().len(), 4);
+    let Block::Paragraph { spans, .. } = &document.blocks()[2] else {
+        panic!("prose between galleries remains visible");
+    };
+    assert_eq!(spans_text(spans), "The next version.");
+    assert_eq!(destinations(&presenter).len(), 19);
+}

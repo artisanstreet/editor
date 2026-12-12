@@ -162,3 +162,35 @@ fn tight_list_item_followed_by_blockquote_table_or_rule_stays_balanced() {
         assert_balanced(&events);
     }
 }
+
+#[test]
+fn galleries_replay_in_order_without_crossing_explanations_or_other_media() {
+    let source = "Intro\n\n[One](a.jpg)\n\n![Two](b.webp)\n\nDetails\n\n[Three](c.png)\n\n[Clip](d.mp4)\n\n[Four](e.png)\n\n---\n\n[Five](f.png)";
+    let index = MarkdownIndex::build(source).unwrap();
+    assert_eq!(index.leaves().len(), 7);
+    let gallery: LeafRecord =
+        serde_json::from_slice(&serde_json::to_vec(&index.record(1).unwrap()).unwrap()).unwrap();
+    let range = gallery.leaf.source_range();
+    let chunk = source.get(range.clone()).unwrap();
+    let events = gallery.replay(range.start, chunk).unwrap();
+    let destinations = events
+        .iter()
+        .filter_map(|(event, _)| {
+            if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
+                Some(dest_url.as_ref())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(destinations, ["a.jpg", "b.webp"]);
+    assert_eq!(
+        index
+            .record(2)
+            .unwrap()
+            .exact_source(0, source)
+            .unwrap()
+            .trim(),
+        "Details"
+    );
+}

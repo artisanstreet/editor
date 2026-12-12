@@ -49,6 +49,13 @@ pub enum SourceIndexError {
     Storage(#[from] StorageError),
 }
 
+const fn cache_version(format: SourceIndexFormat) -> u32 {
+    match format {
+        SourceIndexFormat::Markdown => 2,
+        SourceIndexFormat::Literal => 1,
+    }
+}
+
 fn header(
     conn: &Connection,
     id: &ContentId,
@@ -61,11 +68,7 @@ fn header(
     }
     conn.query_row(
         include_str!("sql/sources/index_header.sql"),
-        params![
-            id.as_str(),
-            artisan_api::SOURCE_INDEX_VERSION,
-            format.as_str()
-        ],
+        params![id.as_str(), cache_version(format), format.as_str()],
         |row| {
             Ok(SourceIndexHeader {
                 format,
@@ -234,7 +237,7 @@ pub(crate) fn stage(conn: &Connection, prepared: &PreparedIndex, batch: usize) -
         insert
             .execute(params![
                 prepared.source.id.as_str(),
-                artisan_api::SOURCE_INDEX_VERSION,
+                cache_version(prepared.format),
                 leaf.ordinal,
                 leaf.source_start,
                 leaf.source_end,
@@ -279,7 +282,7 @@ pub(crate) fn publish(
         include_str!("sql/sources/insert_index.sql"),
         params![
             prepared.source.id.as_str(),
-            artisan_api::SOURCE_INDEX_VERSION,
+            cache_version(prepared.format),
             metadata_ref.id.as_str(),
             prepared.leaves.len() as u64,
             prepared.format.as_str()
@@ -317,7 +320,7 @@ pub(crate) fn range(
         .query_map(
             params![
                 id.as_str(),
-                index.version,
+                cache_version(query.format),
                 start,
                 limit,
                 query.format.as_str()

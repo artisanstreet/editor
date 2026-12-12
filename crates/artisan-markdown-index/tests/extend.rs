@@ -1,6 +1,8 @@
 use artisan_markdown_index::MarkdownIndex;
 
 const REPLIES: &[&str] = &[
+    "Before.\n\n[A](a.jpg)\n\n![B](b.png)\n\n**[C](c.gif)**\n\nAfter.\n",
+    "Photos\n\n- [A](a.jpg)\n- ![B](b.png)\n- [C](c.gif)\n- done\n\nAfter.\n",
     "# Plan\n\nFirst we read the code.\n\nThen we *change* it, carefully.\nStill the same paragraph.\n\nTitle\n=====\n\n## Steps\n\nDone.\n",
     "Intro paragraph.\n\n- one\n- two\n\n  continued item\n- three\n\nAfter the list.\n\n1. first\n2. second\n\nClosing words.\n",
     "Before.\n\n```rust\nfn main() {\n\n    println!(\"hi\");\n}\n```\n\nBetween.\n\n```\nunclosed fence\n\nstill code\n",
