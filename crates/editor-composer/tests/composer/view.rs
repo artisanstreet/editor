@@ -527,6 +527,81 @@ fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
 }
 
 #[test]
+fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
+    use crate::composer::picker::{Axis, PickerState};
+    use artisan_api::{EngineConfig, EngineId, Model, Speed};
+
+    let model = Model {
+        id: "gpt-6.2-sol".into(),
+        speeds: ["ultrafast", "standard", "priority"]
+            .map(|id| Speed {
+                id: id.into(),
+                label: id.into(),
+                description: None,
+                default: id == "standard",
+            })
+            .into(),
+        ..Model::default()
+    };
+    let mut picker = PickerState::default();
+    let config = EngineConfig {
+        model: Some(model.id.clone()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    let options = picker.axis_options(Axis::Speed, &config, Some(&model));
+    assert!(options[0].selected);
+    let mut fixture = ProjectsHost::with_projects(0);
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    let mut status = engine(
+        r#"{"state":"signed_in","account":null}"#,
+        r#"{"state":"fresh","observed_at":0}"#,
+    );
+    status.models = vec![model.clone()].into();
+    host.engines.insert(status.engine, status);
+    picker.menu = Some(crate::composer::picker::Menu::Model);
+    picker.refresh(host, Some(&config));
+    let mut mounted = Mounted::new(|dispatch| {
+        super::model_menu::model_menu(
+            &ArtisanTheme::resolved(),
+            host,
+            &picker,
+            Some(&config),
+            aqua_core::Size::new(600.0, 600.0),
+            &super::ModelMenuFrame {
+                scroll: 0.0,
+                spied: Some(EngineId::Codex),
+                engine_pill_x: Some(0.0),
+                axis_thumbs: Vec::new(),
+            },
+            (host.instance(), 0),
+            &dispatch,
+        )
+    });
+    let actions = mounted.press("composer-tuning-Speed-2");
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        ComposerAction::TooltipHover { content: Some(content), hovered: true, .. }
+            if content.text == "Superfast"
+    )));
+    let index = actions
+        .iter()
+        .find_map(|action| match action {
+            ComposerAction::ChooseAxis {
+                axis: Axis::Speed,
+                index,
+            } => Some(*index),
+            _ => None,
+        })
+        .unwrap();
+    let selected = &options[index].apply;
+    assert_eq!(selected.speed.as_deref(), Some("ultrafast"));
+    assert_eq!(super::model_details(selected, Some(&model)), ["Superfast"]);
+    let reopened = picker.axis_options(Axis::Speed, selected, Some(&model));
+    assert!(reopened[2].selected);
+    assert!(!reopened[0].selected);
+}
+
+#[test]
 fn model_trigger_shows_context_and_default_or_fixed_effort() {
     let model = artisan_api::Model {
         id: "gpt-oss-120b-medium".into(),

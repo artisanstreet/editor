@@ -899,6 +899,46 @@ fn vertical_track(
         .aria_label(label)
 }
 
+struct TuningActions<'a> {
+    dispatch: &'a Dispatch,
+    target: (editor_core::HostInstance, u64),
+}
+
+impl TuningActions<'_> {
+    fn explain(&self, button: Element, anchor: String, label: String) -> Element {
+        let dispatch = Rc::clone(self.dispatch);
+        let (instance, generation) = self.target;
+        let explain = move |hovered| {
+            dispatch(ComposerAction::TooltipHover {
+                instance,
+                generation,
+                anchor: anchor.clone(),
+                content: Some(super::super::picker::TooltipContent {
+                    anchor: anchor.clone(),
+                    advisory: None,
+                    text: label.clone(),
+                    placement: super::super::picker::TooltipPlacement::Above,
+                }),
+                hovered,
+            });
+        };
+        button
+            .on_hover_change(explain.clone())
+            .on_focus_change(explain)
+    }
+}
+
+fn speed_icon(level: artisan_api::SpeedLevel, color: Oklch) -> Element {
+    use artisan_api::SpeedLevel;
+
+    let bolt = || glyph(AssetId::TABLER_BOLT_FILLED, 16.0, color);
+    match level {
+        SpeedLevel::Normal => glyph(AssetId::ARTISAN_BOLT, 16.0, color),
+        SpeedLevel::Fast => bolt(),
+        SpeedLevel::Superfast => Container::row().child(bolt()).child(bolt()).build(),
+    }
+}
+
 fn horizontal_track(
     theme: &ArtisanTheme,
     palette: PickerPalette,
@@ -906,10 +946,11 @@ fn horizontal_track(
     label: &'static str,
     options: &[super::super::picker::AxisOption],
     thumb_index: Option<f32>,
-    dispatch: &Dispatch,
+    actions: &TuningActions<'_>,
 ) -> Element {
     let count = options.len().max(1);
     let col_width = TRACK_INNER_WIDTH / super::rows(count);
+    let compact = axis == super::super::picker::Axis::Speed && count > 2;
     let mono = axis == super::super::picker::Axis::Context;
     let outline = editor_ui::carved::face::Outline::of(theme);
     let mut track = Container::row().style(
@@ -939,12 +980,19 @@ fn horizontal_track(
         track = track.child(thumb);
     }
     for (index, option) in options.iter().enumerate() {
-        let emit = Rc::clone(dispatch);
+        let emit = Rc::clone(actions.dispatch);
         let color = if option.selected {
             WHITE
         } else {
             palette.ink_dim
         };
+        let speed = option
+            .apply
+            .speed
+            .as_deref()
+            .filter(|_| compact)
+            .and_then(artisan_api::SpeedLevel::from_native);
+        let anchor = format!("composer-tuning-{axis:?}-{index}");
         let button = Button::builder()
             .width(col_width)
             .height(OPT_HEIGHT)
@@ -961,20 +1009,25 @@ fn horizontal_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::CENTER),
             )
-            .child(
-                picker_text(theme, option.label.clone(), 12.0, 16.0, mono, color)
+            .child(match speed {
+                Some(level) => speed_icon(level, color),
+                None => picker_text(theme, option.label.clone(), 12.0, 16.0, mono, color)
                     .wrap(false)
                     .overflow(OverflowMode::EndEllipsis)
                     .build(),
-            )
+            })
             .on_activate(move || emit(ComposerAction::ChooseAxis { axis, index }))
             .build()
-            .with_key(format!("composer-tuning-{axis:?}-{index}"))
+            .with_key(anchor.clone())
             .role(Role::RadioButton)
             .aria_label(option.label.clone())
             .aria_checked(option.selected)
             .cursor(CursorIcon::Pointer);
-        track = track.child(button);
+        track = track.child(if compact {
+            actions.explain(button, anchor, option.label.clone())
+        } else {
+            button
+        });
     }
     track
         .child(outline.layer(TRACK_RADIUS))
@@ -1015,7 +1068,7 @@ fn tuning_control(
     axis: super::super::picker::Axis,
     options: &[super::super::picker::AxisOption],
     thumb_index: Option<f32>,
-    dispatch: &Dispatch,
+    actions: &TuningActions<'_>,
 ) -> Option<Element> {
     if options.is_empty() {
         return None;
@@ -1023,9 +1076,17 @@ fn tuning_control(
     let label = axis_label(axis);
     let vertical = axis_uses_vertical_track(axis, options);
     let track = if vertical {
-        vertical_track(theme, palette, axis, label, options, thumb_index, dispatch)
+        vertical_track(
+            theme,
+            palette,
+            axis,
+            label,
+            options,
+            thumb_index,
+            actions.dispatch,
+        )
     } else {
-        horizontal_track(theme, palette, axis, label, options, thumb_index, dispatch)
+        horizontal_track(theme, palette, axis, label, options, thumb_index, actions)
     };
     let control = Container::column()
         .style(Style::new().row_gap(CTRL_GAP).flex_shrink(0.0))
@@ -1063,7 +1124,7 @@ fn right_pane(
     picker: &super::super::picker::PickerState,
     current: Option<&artisan_api::EngineConfig>,
     axis_thumbs: &[(super::super::picker::Axis, f32)],
-    dispatch: &Dispatch,
+    actions: &TuningActions<'_>,
 ) -> Option<Element> {
     let config = picker.pane_config(host, current.cloned())?;
     let model = host.engines.get(&config.engine).and_then(|status| {
@@ -1087,7 +1148,7 @@ fn right_pane(
                     .map(super::rows)
             });
         controls.extend(tuning_control(
-            theme, palette, axis, &options, thumb, dispatch,
+            theme, palette, axis, &options, thumb, actions,
         ));
     }
     let notes: Vec<Element> = model
@@ -1206,7 +1267,10 @@ pub(crate) fn model_menu(
         picker,
         current,
         &frame.axis_thumbs,
-        dispatch,
+        &TuningActions {
+            dispatch,
+            target: tooltip_target,
+        },
     );
     let width = SHELL_MAX_WIDTH.min((viewport.w - MENU_VIEWPORT_MARGIN).max(SHELL_MIN_WIDTH));
     let content = Container::row()
