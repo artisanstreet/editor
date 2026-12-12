@@ -1,7 +1,7 @@
 use super::RowFactory;
 use crate::conversation::adapter::Action;
 use crate::conversation::fold::{Diagnostic, Recovery, diagnostic};
-use aqua_core::{DisplayItem, LiveRegion};
+use aqua_core::{BackgroundPaint, DisplayItem, LiveRegion};
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::style::{Length, Style};
@@ -293,6 +293,13 @@ impl RowFactory {
                 .hsl_color(theme.colors.text.to_reference_text_color())
                 .selectable(true),
         );
-        Some(Surface::Inset.build(theme, vec![literal]))
+        let inset = Surface::Inset.build(theme, vec![literal]);
+        Some(if theme.colors.mode.is_dark() {
+            inset.style(Style::new().background_paint(BackgroundPaint::Solid(
+                theme.colors.background.to_reference_paint(),
+            )))
+        } else {
+            inset
+        })
     }
 }
