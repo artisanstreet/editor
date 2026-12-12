@@ -180,7 +180,7 @@ macro_rules! catalog {
 }
 
 catalog! {
-    (ARTISAN_GAUGE, "artisan.gauge", Some("0 0 24 24"), true, "svg/artisan/gauge.svg"),
+    (ARTISAN_BOLT, "artisan.bolt", Some("0 0 24 24"), true, "svg/artisan/bolt.svg"),
     (ARTISAN_RAIL_BAG_BODY, "artisan.rail-bag-body", Some("0 0 24 24"), true, "svg/artisan/rail-bag-body.svg"),
     (ARTISAN_RAIL_BAG_HANDLE, "artisan.rail-bag-handle", Some("0 0 24 24"), true, "svg/artisan/rail-bag-handle.svg"),
     (ARTISAN_RAIL_BAG_ITEM_DOT, "artisan.rail-bag-item-dot", Some("0 0 24 24"), true, "svg/artisan/rail-bag-item-dot.svg"),

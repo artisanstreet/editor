@@ -1025,7 +1025,7 @@ fn speed_icon(level: artisan_api::SpeedLevel, color: Oklch) -> Element {
 
     let bolt = || glyph(AssetId::TABLER_BOLT_FILLED, 16.0, color);
     match level {
-        SpeedLevel::Normal => glyph(AssetId::ARTISAN_GAUGE, 18.0, color),
+        SpeedLevel::Normal => glyph(AssetId::ARTISAN_BOLT, 16.0, color),
         SpeedLevel::Fast => bolt(),
         SpeedLevel::Superfast => Container::row().child(bolt()).child(bolt()).build(),
     }
