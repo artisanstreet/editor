@@ -144,6 +144,17 @@ impl Sidebar {
         self.search.target() > 0.5 || self.search.running()
     }
 
+    pub(crate) fn thread_viewport(&self, height: f32) -> crate::sidebar::view::ThreadViewport {
+        crate::sidebar::view::ThreadViewport {
+            height,
+            left: if self.searching() {
+                0.0
+            } else {
+                crate::frame::view::TREE_LEFT
+            },
+        }
+    }
+
     pub(crate) fn take_search_focus(&mut self) -> bool {
         std::mem::take(&mut self.focus_search)
     }

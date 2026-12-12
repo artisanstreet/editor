@@ -280,7 +280,7 @@ impl SectionViews for RootViews {
                     &workspace.titles,
                     &shell.core,
                     theme,
-                    height,
+                    self.sidebar_views.sidebar.thread_viewport(height),
                     reduced,
                     &self.tree_emit(workspace),
                 )
@@ -321,7 +321,7 @@ impl SectionViews for RootViews {
             &workspace.titles,
             &shell.core,
             shell.preferences.theme(),
-            height,
+            self.sidebar_views.sidebar.thread_viewport(height),
             reduced,
             &self.tree_emit(workspace),
         );

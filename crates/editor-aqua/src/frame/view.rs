@@ -21,6 +21,7 @@ pub(crate) const WORDMARK_WIDTH: f32 = 1.45 * WORDMARK_SIZE;
 const WORDMARK_TRACKING: f32 = -0.05;
 const WORDMARK_HEIGHT: f32 = WORDMARK_SIZE * (LINE_HEIGHTS[0] + LINE_HEIGHTS[1] + LINE_HEIGHTS[2]);
 pub(crate) const INK_X: f32 = CONTROL_INSET_X + CONTROL_INK_INSET;
+pub(crate) const TREE_LEFT: f32 = INK_X - crate::sidebar::geometry::TOGGLE.pad().x.px();
 pub(crate) const FOOTER_LEFT: f32 = INK_X - AVATAR_INSET;
 const WORDMARK_ASCENT: f32 = 0.74;
 const WORDMARK_CONTENT: f32 = 0.972;
@@ -170,7 +171,6 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
 
 fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Element {
     let reveal = reveal(width);
-    let row = crate::sidebar::geometry::TOGGLE.pad().x.px();
     let column = Container::column()
         .style(grow().opacity(reveal))
         .children((search.is_some() || tree.is_some()).then(|| {
@@ -181,7 +181,7 @@ fn tree_view(width: f32, search: Option<Element>, tree: Option<Element>) -> Elem
                     .children(search)
                     .children(tree)
                     .build(),
-                INK_X - row,
+                TREE_LEFT,
                 TREE_GAP,
                 SHEET_PADDING,
                 TREE_GAP,

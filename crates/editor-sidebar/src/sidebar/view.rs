@@ -956,6 +956,35 @@ struct ThreadMetadata {
     drag: Option<editor_core::DraggedThread>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadViewport {
+    pub height: f32,
+    pub left: f32,
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "the scroll clip reaches the frame while row content keeps its one-sided inset"
+)]
+impl ThreadViewport {
+    #[must_use]
+    pub fn frame_style(self) -> Style {
+        Style::new().margin_insets(aqua_core::Insets {
+            left: -self.left,
+            ..aqua_core::Insets::default()
+        })
+    }
+
+    #[must_use]
+    pub fn content_style(self) -> Style {
+        Style::new().padding_insets(aqua_core::Insets {
+            left: self.left,
+            ..aqua_core::Insets::default()
+        })
+    }
+}
+
 fn thread_list_view(
     sidebar: &Sidebar,
     core: &Core,
@@ -968,7 +997,10 @@ fn thread_list_view(
         sidebar,
         core,
         theme,
-        viewport_height,
+        ThreadViewport {
+            height: viewport_height,
+            left: 0.0,
+        },
         super::geometry::entries(&sidebar.lists, sidebar.history_visible()),
         ThreadPane::Inbox,
         visuals,
@@ -985,7 +1017,7 @@ pub fn thread_entries_view(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    viewport_height: f32,
+    viewport: ThreadViewport,
     entries: Vec<super::geometry::Entry>,
     pane: ThreadPane,
     visuals: ThreadVisualFactory,
@@ -1089,6 +1121,21 @@ pub fn thread_entries_view(
             .build(),
             Entry::History => history_toggle(theme, fraction, &row_emit),
         };
+        let content = Container::column()
+            .style(viewport.content_style())
+            .children(match entry {
+                Entry::Thread(row, layout) if row.selected => {
+                    Some(editor_ui::carved::lamp::Lamp::Left.layer(
+                        theme,
+                        0.0,
+                        layout.height(theme) / 2.0,
+                        0.0,
+                    ))
+                }
+                _ => None,
+            })
+            .child(content)
+            .build();
         if history_index.is_some_and(|history| index > history) {
             Container::new()
                 .height(entry.height(theme))
@@ -1113,7 +1160,7 @@ pub fn thread_entries_view(
         sidebar,
         core,
         theme,
-        viewport_height,
+        viewport.height,
         &row_entries,
         pane,
         renderer,

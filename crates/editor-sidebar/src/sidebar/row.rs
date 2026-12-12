@@ -4,7 +4,6 @@ use editor_core::hosts::HostId;
 use editor_core::screen::DraggedThread;
 
 use super::list::{RowData, RowState};
-use editor_ui::carved::lamp::Lamp;
 use editor_ui::kit::{IconSize, TextRole, control::link::gradient_label};
 
 const STATE_DOT: f32 = 6.0;
@@ -327,11 +326,6 @@ fn thread_item(
     let row = layout.row();
     let item = RowItem::new(key, *theme, row, super::geometry::LIST, data.title.clone())
         .body(body.build());
-    let item = if data.selected {
-        item.face(Lamp::Left.layer(theme, 0.0, layout.height(theme) / 2.0, 0.0))
-    } else {
-        item
-    };
     match visuals.dot {
         Some(dot) => item.trailing(dot),
         None => item,
