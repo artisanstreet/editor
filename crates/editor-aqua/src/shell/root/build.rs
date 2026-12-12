@@ -469,7 +469,7 @@ impl RootViews {
             phase.covers().then(|| self.lost.cover(&shell.core, &cover)),
             !matches!(phase, crate::shell::lost::Phase::Away { .. }),
         );
-        Ok(view::workspace(
+        let root = view::workspace(
             workspace.selections.key,
             &theme,
             view::WorkspaceElements {
@@ -480,6 +480,11 @@ impl RootViews {
                 copy_menu: None,
                 image_preview,
             },
+        );
+        Ok(crate::sidebar::view::thread_drag(
+            &workspace.sidebar,
+            root,
+            &workspace.sidebar_emit(false),
         ))
     }
 

@@ -352,7 +352,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         editor_aqua::sidebar::view::ViewAction::ThreadDragStarted {
             payload: drag.clone(),
             instance: first,
-            position: aqua_core::Point::new(1.0, 2.0),
+            offset: aqua_core::Point::new(1.0, 2.0),
         }
     ));
     assert!(sidebar.drain_effects().is_empty());
@@ -363,7 +363,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         editor_aqua::sidebar::view::ViewAction::ThreadDragStarted {
             payload: drag.clone(),
             instance: replacement,
-            position: aqua_core::Point::new(1.0, 2.0),
+            offset: aqua_core::Point::new(1.0, 2.0),
         }
     ));
     assert!(matches!(
@@ -482,7 +482,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         editor_aqua::sidebar::view::ViewAction::ThreadDragStarted {
             payload: drag.clone(),
             instance: replacement,
-            position: aqua_core::Point::new(1.0, 2.0),
+            offset: aqua_core::Point::new(1.0, 2.0),
         },
     );
     assert_eq!(sidebar.drag_instance(&core, &drag), Some(replacement));

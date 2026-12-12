@@ -92,7 +92,7 @@ fn an_offline_machines_threads_cannot_be_dragged_into_projects_its_forge_cannot_
         ViewAction::ThreadDragStarted {
             payload: drag.clone(),
             instance,
-            position: aqua_core::Point::new(1.0, 2.0),
+            offset: aqua_core::Point::new(1.0, 2.0),
         },
     );
     assert!(sidebar.drain_effects().is_empty(), "no drag preview");

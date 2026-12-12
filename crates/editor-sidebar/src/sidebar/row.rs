@@ -338,16 +338,33 @@ fn thread_item(
     }
 }
 
+pub(super) struct Grip {
+    pub contact: u64,
+    pub payload: DraggedThread,
+    pub instance: editor_core::HostInstance,
+    pub offset: aqua_core::Point,
+}
+
+#[derive(Default)]
+pub(super) enum Press {
+    #[default]
+    Idle,
+    Waiting(u64),
+    Held(Grip),
+    Dragging(Grip),
+}
+
+pub(super) type ThreadPress = std::rc::Rc<std::cell::RefCell<Press>>;
+
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
     reason = "a thread row is built from its data, owning host instance, drag payload, visuals, layout, theme and emitter; the row wires pointer, drag, keyboard menu and context menu input on one element"
 )]
-pub(crate) fn build(
+pub(super) fn build(
     data: &RowData,
     host: HostId,
     instance: editor_core::HostInstance,
-    drag: Option<DraggedThread>,
+    drag: Option<(DraggedThread, ThreadPress)>,
     visuals: RowVisuals,
     layout: super::geometry::ThreadLayout,
     theme: &editor_ui::theme::ArtisanTheme,
@@ -355,9 +372,7 @@ pub(crate) fn build(
 ) -> aqua_ui::element::Element {
     use super::view::ViewAction;
     use aqua_core::{InputEvent, PointerButton};
-    use aqua_ui::input::{
-        CaptureRequest, DragPayload, DragRequest, EventPhase, InputKind, InputResponse, RoutedInput,
-    };
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 
     let open_host = host.clone();
     let open_thread = data.id.clone();
@@ -372,21 +387,10 @@ pub(crate) fn build(
     let pointer_host = host.clone();
     let pointer_thread = data.id.clone();
     let pointer_emit = std::rc::Rc::clone(emit);
-    let key_host = host.clone();
+    let key_host = host;
     let key_thread = data.id.clone();
     let key_emit = std::rc::Rc::clone(emit);
-    let pending = std::rc::Rc::new(std::cell::Cell::new(None::<(u64, aqua_core::Point)>));
-    let down_pending = std::rc::Rc::clone(&pending);
-    let move_pending = std::rc::Rc::clone(&pending);
-    let up_pending = std::rc::Rc::clone(&pending);
-    let cancel_pending = pending;
-    let draggable = drag.is_some();
-    let drag_emit = std::rc::Rc::clone(emit);
-    let drag_end = std::rc::Rc::clone(emit);
-    let drag_end_host = host;
-    let drag_end_thread = data.id.clone();
-    let mut element = item
-        .build()
+    item.build()
         .aria_selected(data.selected)
         .aria_description(format!(
             "{}; {}; Thread actions: Shift+F10",
@@ -428,14 +432,20 @@ pub(crate) fn build(
                     }
                 }
                 RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Primary)) => {
-                    if !draggable {
-                        return InputResponse::default();
+                    if let Some((payload, press)) = &drag
+                        && matches!(*press.borrow(), Press::Waiting(contact) if contact == pointer.contact)
+                    {
+                        press.replace(Press::Held(Grip {
+                            contact: pointer.contact,
+                            payload: payload.clone(),
+                            instance,
+                            offset: aqua_core::Point::new(
+                                pointer.position.x - event.bounds.x,
+                                pointer.position.y - event.bounds.y,
+                            ),
+                        }));
                     }
-                    down_pending.set(Some((pointer.contact, pointer.position)));
-                    InputResponse {
-                        pointer_capture: CaptureRequest::Capture,
-                        ..InputResponse::default()
-                    }
+                    InputResponse::default()
                 }
                 RoutedInput::ClipboardPaste(_)
                 | RoutedInput::ClipboardCut
@@ -455,51 +465,6 @@ pub(crate) fn build(
                 | RoutedInput::DragEnd { .. } => InputResponse::default(),
             },
         )
-        .on_input(InputKind::PointerUp, EventPhase::Bubble, move |_| {
-            up_pending.set(None);
-            InputResponse::default()
-        })
-        .on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
-            cancel_pending.set(None);
-            InputResponse::default()
-        })
-        .on_input(InputKind::DragEnd, EventPhase::Bubble, move |_| {
-            drag_end(ViewAction::ThreadDragEnded {
-                host: drag_end_host.clone(),
-                instance,
-                thread: drag_end_thread.clone(),
-            });
-            InputResponse::default()
-        });
-    if let Some(drag) = drag {
-        element = element.on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
-            let Some((contact, origin)) = move_pending.get() else {
-                return InputResponse::default();
-            };
-            let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input else {
-                return InputResponse::default();
-            };
-            if pointer.contact != contact {
-                return InputResponse::default();
-            }
-            let dx = pointer.position.x - origin.x;
-            let dy = pointer.position.y - origin.y;
-            if dx.hypot(dy) <= 2.0 {
-                return InputResponse::default();
-            }
-            move_pending.set(None);
-            drag_emit(ViewAction::ThreadDragStarted {
-                payload: drag.clone(),
-                instance,
-                position: pointer.position,
-            });
-            InputResponse {
-                drag: DragRequest::Start(DragPayload::new(drag.clone())),
-                ..InputResponse::handled()
-            }
-        });
-    }
-    element
 }
 
 pub(crate) fn drag_preview(

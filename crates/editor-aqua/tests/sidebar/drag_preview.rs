@@ -68,13 +68,14 @@ fn preview_tracks_offset_without_blocking_hit_testing_and_closes_on_drag_end() {
             position: Point::new(80.0, 30.0),
             buttons: 1,
         },
-        cursor_offset: Point::new(70.0, 20.0),
+        cursor_offset: Point::new(150.0, 240.0),
     };
     let mut preview = DragPreviewHost::open(
         &mut app,
         owner,
         instance,
         &snapshot,
+        Point::new(70.0, 20.0),
         &ArtisanTheme::resolved(),
     )
     .unwrap()
