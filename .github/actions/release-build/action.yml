@@ -15,6 +15,7 @@ runs:
         mkdir -p "$dir"
         rm -rf target
         if [[ "$RUNNER_OS" == Windows ]]; then
+          dir="$(cygpath -w "$dir")"
           cmd //c mklink //J target "$dir"
         else
           ln -sfn "$dir" target
@@ -34,9 +35,11 @@ runs:
       env:
         TARGET: ${{ inputs.target }}
       run: |
-        key="$(python3 src/release.py key)"
+        python=python3
+        if [[ "$RUNNER_OS" == Windows ]]; then python=python.exe; fi
+        key="$("$python" src/release.py key)"
         echo "ARTISAN_RELEASE_PUBLIC_KEY_HEX=$key" >> "$GITHUB_ENV"
-        python3 src/release.py stamp --version "$RELEASE_VERSION"
+        "$python" src/release.py stamp --version "$RELEASE_VERSION"
         rustup target add "$TARGET"
         rustup show
     - name: Build Forge

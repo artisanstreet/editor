@@ -208,7 +208,7 @@ jobs:
           export ARTISAN_AE_LINUX_PAYLOAD="$root/linux/ae-linux-$RELEASE_ARCH"
           cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
       - name: Package the Editor
-        run: python3 src/release.py package --binaries "target/$RELEASE_TARGET/release" --output dist --app editor --os windows --arch "$RELEASE_ARCH"
+        run: python.exe src/release.py package --binaries "target/$RELEASE_TARGET/release" --output dist --app editor --os windows --arch "$RELEASE_ARCH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-${{ matrix.os }}-${{ matrix.arch }}
