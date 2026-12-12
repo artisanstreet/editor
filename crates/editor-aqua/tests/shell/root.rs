@@ -599,7 +599,7 @@ fn ctrl_alt_b_swaps_the_overview_for_the_full_inspector() {
 }
 
 #[test]
-fn the_context_meter_respects_the_configured_compaction_window() {
+fn the_context_meter_starts_empty_then_respects_the_configured_compaction_window() {
     use artisan_api::{EngineConfig, EngineId, ProjectId, Run, RunId, RunState, Thread, Usage};
 
     const OPUS: &str = "claude-opus-5-5";
@@ -619,6 +619,18 @@ fn the_context_meter_respects_the_configured_compaction_window() {
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
     resources.ui.mount(|_| element).unwrap();
+
+    let context_percent = |ui: &aqua::UiApp| {
+        ui.tree()
+            .emit_semantics()
+            .into_iter()
+            .filter(|node| node.role == aqua_core::Role::ProgressIndicator)
+            .find_map(|node| node.numeric_range)
+            .expect("the overview shows the numeric thread context meter")
+            .value
+    };
+    resources.ui.layout().unwrap();
+    test_support::assert_near!(context_percent(&resources.ui), 0.0);
 
     for (option, saved_model, config_in_run, reported, expected) in [
         (CONFIGURED, OPUS, false, Some(1_000_000), 80.0),
@@ -689,15 +701,7 @@ fn the_context_meter_respects_the_configured_compaction_window() {
             },
         );
         rebuild(&mut root, &mut shell, &mut resources.ui, &window);
-        let meter = resources
-            .ui
-            .tree()
-            .emit_semantics()
-            .into_iter()
-            .filter(|node| node.role == aqua_core::Role::ProgressIndicator)
-            .find_map(|node| node.numeric_range)
-            .expect("the overview shows the numeric thread context meter");
-        test_support::assert_near!(meter.value, expected);
+        test_support::assert_near!(context_percent(&resources.ui), expected);
     }
 }
 
