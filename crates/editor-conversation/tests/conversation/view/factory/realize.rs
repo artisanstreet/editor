@@ -17,7 +17,8 @@ const REASON: &str = "The command runs the conversation tests against the shared
 const LIMIT: &str = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 6th, 2026 2:18 AM.";
 
 struct Shown {
-    _core: Core,
+    core: Core,
+    conversation: Conversation,
     _directory: tempfile::TempDir,
     transcript: Transcript,
 }
@@ -66,7 +67,8 @@ fn show(shown: Item) -> Shown {
     );
     transcript.render(&mut conversation, &core);
     Shown {
-        _core: core,
+        core,
+        conversation,
         _directory: directory,
         transcript,
     }
@@ -91,7 +93,7 @@ fn assert_wraps_inside_the_column(shown: &Shown, text: &str) {
 }
 
 #[test]
-fn a_long_run_error_wraps_inside_the_column() {
+fn error_details_can_be_revealed_and_hidden_without_leaking_into_the_transcript() {
     let mut error = item(
         "limit",
         "bounded-thread",
@@ -103,8 +105,39 @@ fn a_long_run_error_wraps_inside_the_column() {
         },
     );
     error.run_id = Some(RunId("bounded-run".into()));
-    let shown = show(error);
-    assert_wraps_inside_the_column(&shown, LIMIT);
+    let mut shown = show(error);
+    assert!(
+        shown.transcript.text_bounds(LIMIT).is_empty(),
+        "collapsed diagnostics must stay hidden"
+    );
+    for expanded in [true, false] {
+        let mut actions = shown.transcript.click("failure-details-limit");
+        assert_eq!(actions.len(), 1, "a click should toggle exactly once");
+        let action =
+            crate::conversation::adapter::ScopedAction::new(&shown.conversation, actions.remove(0))
+                .expect("the error belongs to the open conversation");
+        assert!(
+            action.dispatch(
+                &mut shown.conversation,
+                &mut crate::conversation::stored::StoredConversation::default(),
+                &shown.core,
+                true,
+                web_time::Instant::now(),
+            ),
+            "the scoped toggle should update the error"
+        );
+        shown
+            .transcript
+            .render(&mut shown.conversation, &shown.core);
+        if expanded {
+            assert_wraps_inside_the_column(&shown, LIMIT);
+        } else {
+            assert!(
+                shown.transcript.text_bounds(LIMIT).is_empty(),
+                "collapsed diagnostics must stay hidden"
+            );
+        }
+    }
 }
 
 #[test]
@@ -237,5 +270,35 @@ fn a_cancelled_user_message_and_its_attachment_are_absent_from_the_transcript() 
         !shown
             .transcript
             .shows_selector("sent-image-cancelled-input-0")
+    );
+}
+
+#[test]
+fn a_refusal_explains_the_policy_without_exposing_the_engine_diagnostic() {
+    let reason = "The model’s safeguards flagged this request because it could help someone carry out a cyberattack.";
+    let mut refusal = item(
+        "refusal",
+        "bounded-thread",
+        2,
+        ItemKind::Error {
+            kind: ErrorKind::Refusal,
+            message: format!("{reason}\n\nBlocked by policy").into(),
+            retryable: false,
+        },
+    );
+    refusal.run_id = Some(RunId("bounded-run".into()));
+    let shown = show(refusal);
+    let text = shown.transcript.texts().join(" ");
+    assert!(
+        text.contains("Codex refused this request"),
+        "the title identifies the engine that refused the turn"
+    );
+    assert!(
+        text.contains(reason),
+        "the reader should see why the request was refused"
+    );
+    assert!(
+        !text.contains("Blocked by policy"),
+        "raw diagnostics belong behind Details"
     );
 }

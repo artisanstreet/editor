@@ -129,7 +129,7 @@ expression: "replay(\"notices\")"
             kind: Error {
                 kind: Refusal,
                 message: Inline(
-                    "Codex declined this request. Blocked by policy",
+                    "The model’s safeguards flagged this request because it could help someone carry out a cyberattack.\n\nBlocked by policy",
                 ),
                 retryable: false,
             },

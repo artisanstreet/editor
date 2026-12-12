@@ -326,6 +326,7 @@ fn row_shape(rows: &[Row]) -> Vec<String> {
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
             | Row::Image(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..)) => other.anchor().map_or("-", |id| id.as_str()).to_owned(),
@@ -849,6 +850,7 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
             | Row::Image(_)
             | Row::Unread
             | Row::Status(_)
@@ -1010,5 +1012,94 @@ fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
             expanded_rows(&view, None).as_slice(),
             [Row::Image(id)] if *id == image_id
         ));
+    }
+}
+
+#[test]
+fn only_a_provider_retry_can_resolve_the_previous_error() {
+    use super::Recovery;
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    view.remember_run(run_with("a", RunStatus::Failed, 1, 2, None));
+    let failure = Item {
+        kind: ItemKind::Error {
+            kind: ErrorKind::Api,
+            message: "Provider overloaded".into(),
+            retryable: true,
+        },
+        status: Status::Failed,
+        ..reply_in("a", 1)
+    };
+    let id = failure.id.clone();
+    assert!(view.apply_item(failure, None), "the failure should appear");
+    for (continuation, status, expected) in [
+        (None, RunStatus::Done, Recovery::Failed),
+        (
+            Some(Continuation::Background),
+            RunStatus::Done,
+            Recovery::Failed,
+        ),
+        (
+            Some(Continuation::Overloaded),
+            RunStatus::Running,
+            Recovery::Retrying,
+        ),
+        (
+            Some(Continuation::UsageLimit),
+            RunStatus::Done,
+            Recovery::Recovered,
+        ),
+        (
+            Some(Continuation::Overloaded),
+            RunStatus::Failed,
+            Recovery::Retried,
+        ),
+    ] {
+        let next = run_with("b", status, 3, 4, continuation);
+        let folded = fold(&view, Some(&next), None);
+        assert!(
+            folded.rows.contains(&Row::Failure(id.clone(), expected)),
+            "unexpected state for {next:?}: {:?}",
+            folded.rows
+        );
+    }
+}
+
+#[test]
+fn expanding_a_large_failure_pages_its_text_unless_it_contains_credentials() {
+    for (suffix, visible) in [
+        ("more context", true),
+        ("Authorization: Bearer secret", false),
+    ] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        let failure = Item {
+            kind: ItemKind::Error {
+                kind: ErrorKind::Execution,
+                message: format!("{}{suffix}", "trace ".repeat(300)).into(),
+                retryable: false,
+            },
+            status: Status::Failed,
+            ..reply_in("a", 1)
+        };
+        let id = failure.id.clone();
+        assert!(
+            view.apply_item(failure, None),
+            "the failed item should appear"
+        );
+        for open in [false, true, false] {
+            view.ui.make_mut().entry(id.clone()).or_default().expanded = Some(open);
+            let folded = fold(&view, None, None);
+            let rows = expanded(&view, folded.rows, &folded.runs);
+            assert_eq!(
+                rows.iter().any(|(row, _)| matches!(
+                    row,
+                    Row::Text {
+                        slot: super::Slot::Plain(_),
+                        ..
+                    }
+                )),
+                open && visible,
+                "the trace should only be loaded when it can be shown"
+            );
+        }
     }
 }

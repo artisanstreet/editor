@@ -36,6 +36,7 @@ pub enum Row {
         run: Option<RunId>,
     },
     Prompt(ItemId),
+    Failure(ItemId, Recovery),
     Compaction(ItemId),
     Image(ItemId),
     Unread,
@@ -305,8 +306,55 @@ pub(crate) fn selection_order(agent_scope: bool, position: u64, slot: Slot) -> V
     }
 }
 
+const ROW_BYTES: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Diagnostic<'a> {
+    Empty,
+    Redacted,
+    Inline(&'a str),
+    Paged,
+}
+
+pub(crate) fn diagnostic(message: &artisan_api::TextContent) -> Diagnostic<'_> {
+    let Some(text) = message.inline() else {
+        return Diagnostic::Paged;
+    };
+    if text.trim().is_empty() {
+        return Diagnostic::Empty;
+    }
+    let lower = text.to_ascii_lowercase();
+    if [
+        "authorization:",
+        "bearer ",
+        "api_key=",
+        "api-key:",
+        "access_token",
+        "refresh_token",
+        "password=",
+        "cookie:",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "private key-----",
+        r#""api_key""#,
+        r#""password""#,
+        r#""token""#,
+    ]
+    .iter()
+    .any(|key| lower.contains(key))
+    {
+        return Diagnostic::Redacted;
+    }
+    if text.len() > ROW_BYTES {
+        Diagnostic::Paged
+    } else {
+        Diagnostic::Inline(text)
+    }
+}
+
 pub(crate) fn plain_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
-    const ROW_BYTES: usize = 1024;
     let mut ranges = Vec::new();
     let mut start = 0;
     while start < text.len() {
@@ -461,6 +509,7 @@ impl Row {
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -478,6 +527,7 @@ impl Row {
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -492,6 +542,7 @@ impl Row {
             | Self::WorkEntry { id, .. }
             | Self::Prompt(id)
             | Self::Compaction(id)
+            | Self::Failure(id, _)
             | Self::Image(id)
             | Self::AgentResult(id) => Some(id),
             Self::Work { members, .. } => members.entries().first(),
@@ -510,6 +561,7 @@ impl Row {
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -527,6 +579,7 @@ impl Row {
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -563,6 +616,7 @@ impl Row {
             | Self::WorkEntry { id, .. }
             | Self::Prompt(id)
             | Self::Compaction(id)
+            | Self::Failure(id, _)
             | Self::Image(id) => RowKey::Item(id.clone()),
             Self::Text {
                 id, slot, block, ..
@@ -597,6 +651,7 @@ impl Row {
             Self::Status(run) | Self::WorkHeader(run) => Some(run),
             Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
             | Self::Image(_)
             | Self::Unread
             | Self::AgentResult(_)
@@ -768,8 +823,17 @@ fn opener_claimed_by(
     run.is_live() && !has_later_run
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Recovery {
+    Failed,
+    Retrying,
+    Recovered,
+    Retried,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Turns {
+    retries: HashMap<RunId, Recovery>,
     roots: HashMap<RunId, RunId>,
 }
 
@@ -845,7 +909,27 @@ impl Turns {
             };
             previous = Some(run);
         }
-        Self { roots }
+        let mut retries = HashMap::new();
+        for (failed, next) in runs.iter().zip(runs.iter().skip(1)).rev() {
+            if matches!(
+                next.continuation,
+                Some(artisan_api::Continuation::Overloaded | artisan_api::Continuation::UsageLimit)
+            ) && roots.get(&failed.id) == roots.get(&next.id)
+            {
+                let recovery = match next.status() {
+                    artisan_api::RunStatus::Running => Recovery::Retrying,
+                    artisan_api::RunStatus::Done => Recovery::Recovered,
+                    artisan_api::RunStatus::Failed
+                    | artisan_api::RunStatus::Cancelled
+                    | artisan_api::RunStatus::Interrupted
+                    | artisan_api::RunStatus::Refused => {
+                        retries.get(&next.id).copied().unwrap_or(Recovery::Retried)
+                    }
+                };
+                retries.insert(failed.id.clone(), recovery);
+            }
+        }
+        Self { retries, roots }
     }
 
     fn of(&self, run: &RunId) -> RunId {
@@ -971,15 +1055,22 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
                 ..
             } if scope.is_none() => Some(Row::text(item.id.clone(), Slot::Prose)),
             ItemKind::Question { .. } => Some(Row::Prompt(item.id.clone())),
+            ItemKind::Error { .. } => {
+                let state = item
+                    .run_id
+                    .as_ref()
+                    .filter(|_| item.parent_id.is_none())
+                    .and_then(|run| turns.retries.get(run))
+                    .copied()
+                    .unwrap_or(Recovery::Failed);
+                Some(Row::Failure(item.id.clone(), state))
+            }
             ItemKind::Tool { .. } | ItemKind::Plan { .. }
                 if item.status == Status::AwaitingUser =>
             {
                 Some(Row::Prompt(item.id.clone()))
             }
             ItemKind::Compaction { .. } if !mid_run => Some(Row::Compaction(item.id.clone())),
-            ItemKind::Error { .. } => {
-                Some(Row::text(item.id.clone(), Slot::Plain(PlainSection::Error)))
-            }
             ItemKind::Image { .. } => Some(Row::Image(item.id.clone())),
             ItemKind::AssistantMessage { .. }
             | ItemKind::Tool { .. }
@@ -1070,6 +1161,7 @@ pub(crate) fn row_ids(row: &Row) -> impl Iterator<Item = &ItemId> {
         | Row::Text { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
+        | Row::Failure(..)
         | Row::Image(_)
         | Row::Unread
         | Row::Status(_)
@@ -1147,6 +1239,7 @@ fn head_every_run(
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
             | Row::Image(_)
             | Row::Unread
             | Row::Status(_)
@@ -1412,7 +1505,20 @@ pub(crate) fn expand(
                 });
                 emit(Row::Prompt(id));
             }
-            other @ (Row::Image(_)
+            Row::Failure(id, state)
+                if view.ui.get(&id).and_then(|ui| ui.expanded) == Some(true)
+                    && view.item(&id).is_some_and(|item| {
+                        matches!(
+                            &item.kind,
+                            ItemKind::Error { message, .. } if diagnostic(message) == Diagnostic::Paged
+                        )
+                    }) =>
+            {
+                emit(Row::Failure(id.clone(), state));
+                emit(Row::text(id, Slot::Plain(PlainSection::Error)));
+            }
+            other @ (Row::Failure(..)
+            | Row::Image(_)
             | Row::Projected { .. }
             | Row::WorkHeader(_)
             | Row::WorkEntry { .. }
@@ -1779,6 +1885,7 @@ fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
         | Row::Text { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
+        | Row::Failure(..)
         | Row::Image(_)
         | Row::Unread
         | Row::AgentResult(_)
@@ -1920,6 +2027,7 @@ fn version(
         | Row::Text { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
+        | Row::Failure(..)
         | Row::Image(_)
         | Row::Unread => row.anchor().into_iter().collect(),
     };

@@ -18,6 +18,7 @@ use web_time::Instant;
 mod blobs;
 mod bubbles;
 mod builder;
+mod failure;
 mod fingerprint;
 mod lifecycle;
 mod prose;

@@ -275,6 +275,7 @@ impl TranscriptObservations {
                 | Row::Text { .. }
                 | Row::Prompt(_)
                 | Row::Compaction(_)
+                | Row::Failure(..)
                 | Row::Image(_)
                 | Row::Unread
                 | Row::Status(_)
