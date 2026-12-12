@@ -543,12 +543,7 @@ impl Hub {
             })?;
         }
         let acceptance = forge_store::Acceptance {
-            title: message
-                .text
-                .lines()
-                .next()
-                .map(|line| line.trim().chars().take(80).collect::<String>())
-                .filter(|title| !title.is_empty()),
+            title: first_line_title(&message.text),
             remember_config: true,
             from_agent: None,
             sender: None,
@@ -1761,6 +1756,13 @@ impl Hub {
 #[cfg(test)]
 #[path = "../tests/lib/unit.rs"]
 mod tests;
+
+fn first_line_title(text: &str) -> Option<String> {
+    text.lines()
+        .next()
+        .map(|line| line.trim().chars().take(80).collect::<String>())
+        .filter(|title| !title.is_empty())
+}
 
 fn sender_line(sender: &artisan_api::Sender) -> String {
     let title = sender

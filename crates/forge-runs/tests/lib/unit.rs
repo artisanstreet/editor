@@ -4346,7 +4346,7 @@ async fn a_thread_without_a_project_works_in_its_own_folder() {
             .unwrap();
         threads.push(thread.id);
     }
-    for text in ["Sketch a parser", "And test it"] {
+    for text in ["Sketch a parser\nUse Rust", "And test it"] {
         for thread in &threads {
             hub.send_message(thread, message(text)).await.unwrap();
             test_support::wait::eventually(
@@ -4383,6 +4383,9 @@ async fn a_thread_without_a_project_works_in_its_own_folder() {
     };
     let (first, second) = (folder_of(&threads[0]), folder_of(&threads[1]));
     assert_ne!(first, second);
+    for id in &threads {
+        assert_eq!(hub.store().thread(id).await.unwrap().unwrap().title, None);
+    }
     for folder in [&first, &second] {
         assert!(folder.is_dir());
         assert_eq!(

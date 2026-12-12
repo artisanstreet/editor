@@ -1105,7 +1105,7 @@ pub(crate) async fn prepare(
             source,
         })?;
     let cwd = hub
-        .thread_folder(thread)
+        .thread_folder_with_input(thread, Some(&input.text))
         .await
         .map_err(|source| PrepareError::Folder {
             thread: thread.id.clone(),
