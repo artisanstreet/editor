@@ -1,4 +1,4 @@
-use super::super::{Span, spans_text};
+use super::super::{Block, MarkdownDocument, Span, spans_text};
 use super::{BodyServices, MarkdownPresenter, PresenterError};
 use crate::ui::kit::{Space, Spaced};
 use crate::ui::media::source::MediaSource;
@@ -28,8 +28,14 @@ fn has_prose(spans: &[Span]) -> bool {
         Span::Image { .. } => false,
         Span::Text(text) => !text.trim().is_empty(),
         Span::Emphasis(inner) | Span::Strong(inner) => has_prose(inner),
-        Span::Link { .. }
-        | Span::Html(_)
+        Span::Link { destination, .. } => !matches!(
+            MediaLink::parse(destination),
+            Some(MediaLink {
+                kind: MediaKind::Image,
+                ..
+            })
+        ),
+        Span::Html(_)
         | Span::Code(_)
         | Span::Command(_)
         | Span::MentionLead { .. }
@@ -64,6 +70,58 @@ fn collect<'a>(spans: &'a [Span], links: &mut Vec<Link<'a>>) {
 }
 
 impl MarkdownPresenter {
+    pub(super) fn group_document_images(&self, document: &mut MarkdownDocument) {
+        let projected = self
+            .projected
+            .as_ref()
+            .expect("invariant: document preparation follows projection");
+        let mut row = 0;
+        let mut consumed = 0;
+        document.blocks.retain_mut(|block| {
+            if let Block::List { ordered: false, items, range, .. } = block
+                && items.len() > 1
+                && items.iter().all(|item| {
+                    item.task.is_none() && matches!(item.blocks.as_slice(), [Block::Paragraph { spans, .. }] if !spans.is_empty() && !has_prose(spans))
+                })
+            {
+                let mut gallery = Vec::new();
+                for item in items {
+                    let [Block::Paragraph { spans, .. }] = item.blocks.as_mut_slice() else {
+                        unreachable!("image-only bullet has one paragraph");
+                    };
+                    if !gallery.is_empty() {
+                        gallery.push(Span::Text("\n".into()));
+                    }
+                    gallery.append(spans);
+                }
+                *block = Block::Paragraph { spans: gallery, range: range.clone() };
+                return true;
+            }
+            let Block::Paragraph { spans, range } = block else {
+                return true;
+            };
+            if range.start < consumed {
+                return false;
+            }
+            while projected
+                .range(row)
+                .is_some_and(|leaf| leaf.end <= range.start)
+            {
+                row += 1;
+            }
+            if let Some(leaf) = projected.range(row)
+                && leaf.start == range.start && leaf.end > range.end
+                && let Some(images) = projected.paragraph(row)
+                && !has_prose(images)
+            {
+                consumed = leaf.end;
+                *range = leaf;
+                *spans = images.to_vec();
+            }
+            true
+        });
+    }
+
     pub(super) fn release_links(&self, id: &str, row: usize) {
         let prefix = format!("{id}-link-{row}-");
         if let Some(keys) = self.image_ids.borrow_mut().get_mut(id) {
