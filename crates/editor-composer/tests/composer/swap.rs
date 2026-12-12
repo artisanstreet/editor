@@ -118,6 +118,26 @@ fn a_send_acknowledged_before_paint_still_shows_the_spinner() {
 }
 
 #[test]
+fn queued_send_requests_a_card_refresh_even_without_another_engine_event() {
+    for reduced in [false, true] {
+        let now = Instant::now();
+        let mut swap = PrimarySwap::default();
+        swap.observe(Primary::Stop, now, reduced);
+        swap.submitted();
+        assert_eq!(swap.observe(Primary::Stop, now, reduced), Primary::Sending);
+        let deadline = now + SEND_FEEDBACK;
+        assert!(!swap.feedback_elapsed(deadline - Duration::from_millis(1)));
+        swap.settle(deadline);
+        assert!(swap.feedback_elapsed(deadline));
+        assert_eq!(
+            swap.observe(Primary::Stop, deadline, reduced),
+            Primary::Stop
+        );
+        assert!(!swap.feedback_elapsed(deadline));
+    }
+}
+
+#[test]
 fn layers_cross_blur_and_scale() {
     assert_eq!(Layer::incoming(0.0), Layer::outgoing(1.0));
     let start = Layer::incoming(0.0);

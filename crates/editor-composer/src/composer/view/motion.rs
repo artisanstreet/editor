@@ -12,8 +12,12 @@ pub enum ModelUpdate {
 }
 
 impl ComposerOwner {
-    pub fn strip_moving(&self) -> bool {
+    pub fn needs_card_refresh(&self) -> bool {
         self.strip_moving.get()
+            || self
+                .primary_swap
+                .get()
+                .feedback_elapsed(web_time::Instant::now())
     }
 
     pub fn advance_model_menu(&self, app: &mut aqua::UiApp, now: web_time::Instant) -> ModelUpdate {
