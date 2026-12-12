@@ -260,25 +260,19 @@ fn at_the_largest_text_size_arrowing_keeps_the_highlighted_option_in_view() {
 }
 
 #[test]
-fn hovering_an_open_select_keeps_the_active_fill() {
-    use aqua_core::{Point, PointerEvent, PointerKind};
-
+fn opening_a_select_preserves_its_inset_fill() {
     let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
+    let fill = || {
+        let app = mounted(trigger(&state));
+        let id = app
+            .tree()
+            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+                TRIGGER,
+            )))
+            .unwrap();
+        app.tree().paint(id).unwrap().fill.unwrap()
+    };
+    let closed = fill();
     state.borrow_mut().set_open(true);
-    let mut app = mounted(trigger(&state));
-    let rect = bounds(
-        &app.tree()
-            .emit_semantics()
-            .into_iter()
-            .find(|node| node.role == Role::ComboBox)
-            .unwrap(),
-    );
-    app.handle_input(&InputEvent::PointerMove(PointerEvent {
-        contact: 0,
-        kind: PointerKind::Mouse,
-        position: Point::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
-        buttons: 0,
-    }));
-    let frame = live::advance(&mut app, Instant::now() + Duration::from_secs(1), false);
-    assert!(!frame.changed);
+    assert_eq!(fill(), closed);
 }

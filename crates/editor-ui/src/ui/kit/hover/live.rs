@@ -65,20 +65,6 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
 }
 
 #[must_use]
-pub(crate) fn fade_layer(style: Style) -> Element {
-    Container::new()
-        .style(style)
-        .style(
-            Style::new()
-                .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .opacity(0.0),
-        )
-        .build()
-        .with_key(LAYER)
-        .exclude_from_hit_testing()
-}
-
-#[must_use]
 pub fn track(element: Element) -> Element {
     element
         .on_input(InputKind::PointerEnter, EventPhase::Bubble, |event| {
@@ -122,7 +108,7 @@ pub fn advance(app: &mut aqua::UiApp, now: Instant, reduced: bool) -> Frame {
             let height = app.tree().rect(node).map_or(0.0, |rect| rect.h);
             let (opacity, transform) = pose(highlight, now, height);
             paint.opacity = Some(opacity);
-            paint.transform = paint.transform.map(|_| transform);
+            paint.transform = Some(transform);
             frame.changed |= app.tree_mut().set_paint(node, paint);
         }
         frame.animating |= highlight.running();
