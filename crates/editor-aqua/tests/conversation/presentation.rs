@@ -196,6 +196,73 @@ fn mounted_fresh_work_rows_enter_in_admission_order_across_factory_rebuilds() {
 }
 
 #[test]
+fn a_visible_status_keeps_the_tail_still_as_earlier_rows_animate() {
+    use editor_aqua::conversation::fold::{Row, RowKey};
+    use editor_aqua::conversation::scroll::enter_tail;
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    let opened = OpenThread::new("status-host", "status-thread");
+    let scope = opened.scope();
+    let queue = &opened.conversation.reveal;
+    let cache = Rc::default();
+    let motion = Rc::default();
+    let markdown = Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(804))));
+    let mut app = ui_app(800.0, 600.0);
+    markdown.borrow_mut().rebind(&mut app, Some(scope.clone()));
+    let start = Instant::now();
+    let earlier = RowKey::Item(ItemId("earlier".into()));
+    let mut offsets = Vec::new();
+    for (frame, settling) in [false, true, false, true, false].into_iter().enumerate() {
+        let now = start + Duration::from_millis(16 * u64::try_from(frame).unwrap());
+        queue
+            .borrow_mut()
+            .begin(earlier.clone(), (1, 1, 0), true, now);
+        queue.borrow_mut().finish(&earlier, settling);
+        let row = Row::Status(artisan_api::RunId("running".into()));
+        let key = row.key();
+        let mut model = row_model(row, []);
+        model.end = 192.0;
+        let factory = Rc::new(
+            row_factory_with(
+                services(&opened.core, &scope),
+                vec![realized(model)],
+                scope.clone(),
+                Rc::clone(&markdown),
+                false,
+                fixed_source(9000),
+                now,
+                Rc::new(|_| {}),
+                Rc::clone(&motion),
+            )
+            .with_admission(Rc::clone(queue))
+            .with_row_cache(Rc::clone(&cache)),
+        );
+        let list =
+            row_list(&factory, listed([key]), 24.0, 160.0).with_key("conversation-transcript");
+        if frame == 0 {
+            mount(&mut app, list);
+            assert!(enter_tail(&mut app));
+        } else {
+            assert!(
+                app.refresh_subtree("conversation-transcript", list)
+                    .unwrap()
+            );
+        }
+        app.build_frame().unwrap();
+        let node = node_with_key(&app, "conversation-transcript");
+        offsets.push(app.tree().scroll_offset(node).unwrap().y);
+    }
+    assert!(offsets[0] > 0.0);
+    assert!(
+        offsets
+            .windows(2)
+            .all(|pair| (pair[0] - pair[1]).abs() < 0.01),
+        "{offsets:?}"
+    );
+}
+
+#[test]
 fn mounted_live_reveal_requires_current_complete_coverage_and_host_lifetime() {
     exercise_mounted_live_reveal(false);
 }

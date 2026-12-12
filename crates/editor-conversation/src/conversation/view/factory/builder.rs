@@ -194,7 +194,12 @@ impl RowFactory {
         for (index, (row, _)) in conversation.rows.iter().enumerate() {
             rows.push(SnapshotRow {
                 disclosure: conversation.disclosures.row_disclosure(row),
-                held: crate::conversation::admission::behind_reveal(index, row, frontier),
+                held: crate::conversation::admission::behind_reveal(index, row, frontier)
+                    && self
+                        .row_cache
+                        .borrow()
+                        .get(&row.key())
+                        .is_none_or(|owner| !owner.admitted.get()),
             });
             if let Row::Text { id, slot, .. } = row.semantic() {
                 let key = BodyKey {
