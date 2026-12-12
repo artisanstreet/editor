@@ -279,15 +279,6 @@ pub(crate) fn conversation_edge_style(edge: crate::ui::scroll_edge::Edge) -> Sty
         .with(&corners.style(radius))
 }
 
-pub(crate) fn conversation_notice(theme: &ArtisanTheme, text: String) -> Element {
-    centered_body(
-        TextRole::Label
-            .text(theme, text)
-            .hsl_color(theme.colors.text_muted.to_reference_text_color())
-            .build(),
-    )
-}
-
 pub(crate) fn new_conversation(
     workspace: &crate::shell::workspace::Workspace,
     core: &crate::core::Core,

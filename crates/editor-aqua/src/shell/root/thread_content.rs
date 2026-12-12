@@ -498,26 +498,18 @@ impl RootViews {
                 let window = view.window();
                 window.in_flight || window.oldest.is_none() && !window.exhausted
             });
-            let body = match &workspace.conversation.load_error {
-                Some(_) => {
-                    self.thread_loading.reset();
-                    view::centered_body(aqua_ui::element::Container::new().build())
-                }
-                None if loading => view::centered_body(self.thread_loading.build(
+            let body = if loading && workspace.conversation.load_error.is_none() {
+                self.thread_loading.build(
                     theme,
                     core.clock(),
                     reduced_motion,
                     "conversation-loading",
-                )),
-                None if unavailable.is_some() => {
-                    self.thread_loading.reset();
-                    view::centered_body(aqua_ui::element::Container::new().build())
-                }
-                None => {
-                    self.thread_loading.reset();
-                    view::conversation_notice(theme, "No messages yet.".to_owned())
-                }
+                )
+            } else {
+                self.thread_loading.reset();
+                aqua_ui::element::Container::new().build()
             };
+            let body = view::centered_body(body);
             view::conversation_body(workspace, core, theme, width, body, Vec::new(), parts)?
         } else {
             let mut overlays = vec![
