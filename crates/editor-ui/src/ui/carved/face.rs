@@ -354,8 +354,8 @@ impl Outline {
     fn new(dark: bool) -> Self {
         if dark {
             Self {
-                rim: [super::black(0.52), super::black(0.72)],
-                glint: [super::white(0.08), super::white(0.015)],
+                rim: [super::black(0.40), super::black(0.64)],
+                glint: [super::white(0.18), super::white(0.045)],
             }
         } else {
             let shade = Oklch::new(0.21, 0.034, 264.665);
