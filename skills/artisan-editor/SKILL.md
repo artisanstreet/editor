@@ -1,26 +1,24 @@
 ---
 name: artisan-editor
-description: How to use Artisan Editor. The `artisan` MCP tools (other threads, agents on any harness, settings, skills, MCP servers) and the `artisan-<kind>` rich blocks for charts, comparisons, code references, images, 3D models and audio.
+description: How to use Artisan Editor. Covers the artisan MCP tools for threads, agents, settings, skills and MCP servers, plus rich blocks for images, comparisons, code references, stats and callouts.
 ---
 
 # Artisan Editor
 
 ## Rich blocks
 
-A fenced block with info string `artisan-<kind>` and one JSON object as its body draws as a native widget. The Editor renders no HTML.
+Prefer Markdown. Use only these six blocks when they make the reply easier to understand.
 
-````markdown
-```artisan-callout
-{ "kind": "risk", "title": "Breaking change", "body": "The CLI now rejects labels it used to accept." }
-```
-````
+- `artisan-image-compare` for matched before and after images
+- `artisan-image` for a single image or gallery
+- `artisan-code-ref` for a passage the reader can open in the project
+- `artisan-stats` for a few headline figures
+- `artisan-compare` for options evaluated against the same criteria
+- `artisan-callout` for an important warning or decision
 
-Kinds: `stats`, `chart`, `heatmap`, `distribution`, `concentration`, `funnel`, `sankey`, `hierarchy`, `spans`, `compare`, `callout`, `code-ref`, `annotated-code`, `file-tree`, `image`, `image-compare`, `model`, `audio`. Fields and examples are in [references/blocks.md](references/blocks.md); read it before using a kind for the first time.
+Read [the fields and examples](references/blocks.md) before using a block for the first time. Use the block name as the fenced code language and put one valid JSON object inside. Use real data and plain-text strings. The Editor renders no HTML.
 
-- Use a block only when it shows something prose would bury. Don't redraw what the transcript already shows (edits, commands, plans).
-- Valid JSON with plain-text strings and real, inline data. Titles state the finding.
-- Refs and media are project paths: `src/a.rs:42-60`.
-- Tables are Markdown, diagrams are `mermaid`, and colours are written as plain values.
+Use Markdown tables, lists, links and code fences for everything else. Use `mermaid` for diagrams and write colours as plain values. Avoid repeating edits, commands or plans already visible in the thread.
 
 ## The `artisan` MCP server
 
