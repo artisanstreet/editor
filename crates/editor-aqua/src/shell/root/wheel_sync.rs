@@ -17,6 +17,7 @@ impl RootViews {
         &mut self,
         conversation: &mut crate::conversation::controller::Conversation,
         ui: &mut UiApp,
+        now: aqua::Instant,
     ) {
         use crate::conversation::adapter::{ScrollDirective, ScrollResolution, resolve_scroll};
         self.take_scroll_request(conversation);
@@ -24,7 +25,9 @@ impl RootViews {
             return;
         };
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let landing = *action == crate::conversation::controller::ScrollAction::Tail;
+        if *action == crate::conversation::controller::ScrollAction::Tail {
+            self.scroll.wheel.cancel_transcript();
+        }
         let directive = match resolve_scroll(conversation, action, reduced) {
             ScrollResolution::Ready(directive @ ScrollDirective::FollowEnd) => directive,
             ScrollResolution::Cancelled => {
@@ -38,14 +41,11 @@ impl RootViews {
             ui,
             &mut self.scroll.smooth_scroll,
             &directive,
-            conversation.clock().now(),
+            now,
             0.0,
         )
         .is_some()
         {
-            if landing {
-                self.scroll.wheel.cancel_transcript();
-            }
             self.scroll.scroll_request = None;
         }
     }
@@ -79,7 +79,8 @@ impl RootViews {
         now: aqua::Instant,
     ) -> bool {
         if let Some(workspace) = shell.entry.workspace_mut() {
-            self.follow_tail_early(&mut workspace.conversation, ui);
+            self.scroll.frame_time = now;
+            self.follow_tail_early(&mut workspace.conversation, ui, now);
         }
         let advance = self.scroll.wheel.advance(ui, now);
         if advance.transcript_moved {

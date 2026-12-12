@@ -1,20 +1,28 @@
 use super::adapter::ScrollDirective;
 use super::controller::Conversation;
 use super::viewport::Input;
+use aqua::Instant;
 use aqua_ui::collection::{CollectionRevealAlignment, FollowMode, FollowState};
 use std::time::Duration;
-use web_time::Instant;
 
 #[derive(Debug, Default)]
-pub struct SmoothScroll {
-    pub destination: Option<f32>,
-    pub frame: Option<Instant>,
+pub enum SmoothScroll {
+    #[default]
+    Idle,
+    Tail {
+        frame: Instant,
+    },
+    Row {
+        destination: f32,
+        frame: Instant,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     Idle,
     FollowTail,
+    ReleaseTail,
     Scroll {
         offset: f32,
         continue_animation: bool,
@@ -23,8 +31,7 @@ pub enum Step {
 
 impl SmoothScroll {
     pub fn cancel(&mut self) {
-        self.destination = None;
-        self.frame = None;
+        *self = Self::Idle;
     }
 
     #[expect(
@@ -54,25 +61,36 @@ impl SmoothScroll {
                 Step::Idle
             };
         }
-        if self.destination.is_none() && (!following || self.frame.is_none()) {
-            self.frame = None;
-            return if following && !native_following {
-                Step::FollowTail
-            } else {
-                Step::Idle
-            };
-        }
         let max = maximum.max(0.0);
         let current = current.clamp(-max, 0.0);
-        let target = self.destination.unwrap_or(-max).clamp(-max, 0.0);
-        let elapsed = self
-            .frame
-            .replace(now)
-            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        let (target, elapsed) = match self {
+            Self::Row { destination, frame } => (
+                destination.clamp(-max, 0.0),
+                now.saturating_duration_since(std::mem::replace(frame, now)),
+            ),
+            Self::Tail { .. } | Self::Idle if !following => {
+                self.cancel();
+                return Step::Idle;
+            }
+            Self::Tail { frame } => (
+                -max,
+                now.saturating_duration_since(std::mem::replace(frame, now)),
+            ),
+            Self::Idle => {
+                *self = Self::Tail { frame: now };
+                (-max, Duration::ZERO)
+            }
+        };
         let distance = target - current;
         if distance.abs() <= 0.25 {
-            self.frame = None;
-            self.destination = None;
+            self.cancel();
+            if distance == 0.0 {
+                return if native_following {
+                    Step::ReleaseTail
+                } else {
+                    Step::Idle
+                };
+            }
             return Step::Scroll {
                 offset: target,
                 continue_animation: false,
@@ -143,6 +161,7 @@ pub fn apply_step(ui: &mut aqua::UiApp, step: Step, x: f32) -> bool {
     match step {
         Step::Idle => false,
         Step::FollowTail => enter_tail(ui),
+        Step::ReleaseTail => leave_tail(ui),
         Step::Scroll { offset, .. } => {
             let left = leave_tail(ui);
             ui.scroll_collection_to(TRANSCRIPT, aqua_core::Point::new(x, -offset)) || left
@@ -164,8 +183,9 @@ pub fn apply_directive(
         }
         ScrollDirective::EaseToEnd => {
             let left = leave_tail(ui);
-            smooth.destination = None;
-            smooth.frame = Some(now);
+            if !matches!(smooth, SmoothScroll::Tail { .. }) {
+                *smooth = SmoothScroll::Tail { frame: now };
+            }
             Some(left)
         }
         ScrollDirective::ToRow { index, animate } => {
@@ -176,8 +196,10 @@ pub fn apply_directive(
             )?;
             let left = leave_tail(ui);
             if *animate {
-                smooth.destination = Some(-target.y);
-                smooth.frame = Some(now);
+                *smooth = SmoothScroll::Row {
+                    destination: -target.y,
+                    frame: now,
+                };
                 Some(left)
             } else {
                 smooth.cancel();
