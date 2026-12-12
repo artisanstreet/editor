@@ -233,7 +233,7 @@ fn destinations(
                     .spaced(Space::S12)
                     .style(Style::new().align(AlignItems::CENTER))
                     .child(destination(glyph, tint, IconSize::Md.px()))
-                    .child(TextRole::Label.tracked(theme, label).build())
+                    .child(TextRole::Label.text(theme, label).build())
                     .build();
                 Container::new()
                     .height(BAR.edge())

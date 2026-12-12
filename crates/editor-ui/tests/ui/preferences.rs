@@ -177,3 +177,60 @@ fn a_larger_text_size_reflows_labels() {
     grows(account_menu, "Ada Lovelace");
     grows(suggested_prompt, "Tab");
 }
+
+#[test]
+fn font_preferences_keep_label_measurement_and_nested_text_in_sync() {
+    use aqua_text::{SharedFonts, SharedRuns};
+    use aqua_ui::element::Container;
+    use aqua_ui::tree::NodeKind;
+    use editor_ui::carved::Type;
+
+    let fonts = SharedFonts::new();
+    editor_ui::fonts::register_bundled_fonts(&fonts);
+    let words = "Conversation settings and notifications";
+    let width =
+        |style| aqua_text::layout::measure_text(&mut fonts.lock(), words, &style, None, 1.0).0;
+    let spline = preferences(SystemAccess::default()).theme();
+    let system = Preferences {
+        fonts: FontSet::System,
+        ..preferences(SystemAccess::default())
+    }
+    .theme();
+    for (theme, parent) in [(&spline, &system), (&system, &spline)] {
+        let label = TextRole::Label.style(theme);
+        let mut natural = label.clone();
+        natural.letter_spacing_em = Some(0.0);
+        let measured = width(label);
+        match theme.typography.fonts {
+            FontSet::Spline => assert!(measured < width(natural)),
+            FontSet::System => assert!((measured - width(natural)).abs() < 0.01),
+        }
+        let control = Type::sans(14.0, 20.0, 400);
+        let mut app = aqua::UiApp::new(fonts.clone(), SharedRuns::new());
+        app.mount(|_| {
+            Container::row()
+                .style(TextRole::Prose.inherit(parent))
+                .child(
+                    control
+                        .text(theme, theme.colors.text, words)
+                        .wrap(false)
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+        app.set_viewport(900.0, 100.0, 1.0);
+        app.build_frame().unwrap();
+        let tree = app.tree();
+        let node = tree
+            .traverse()
+            .into_iter()
+            .find(|node| matches!(&tree.get(*node).unwrap().kind, NodeKind::Text(_)))
+            .unwrap();
+        let actual = tree.rect(node).unwrap().w;
+        assert!(
+            (actual - measured).abs() <= 1.0,
+            "measured {measured}, laid out {actual}"
+        );
+    }
+}

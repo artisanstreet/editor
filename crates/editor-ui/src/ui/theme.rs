@@ -827,7 +827,6 @@ pub struct ProseTypography;
 pub struct ProseHeading {
     pub(crate) size_px: f32,
     pub(crate) line_px: f32,
-    pub(crate) tracking_px: f32,
     pub(crate) margin_top_px: f32,
     pub(crate) margin_bottom_px: f32,
 }
@@ -859,28 +858,24 @@ impl ProseTypography {
             1 => ProseHeading {
                 size_px: 30.0,
                 line_px: 37.5,
-                tracking_px: -1.35,
                 margin_top_px: 0.0,
                 margin_bottom_px: 80.0 / 3.0,
             },
             2 => ProseHeading {
                 size_px: 24.0,
                 line_px: 30.0,
-                tracking_px: -1.08,
                 margin_top_px: 48.0,
                 margin_bottom_px: 24.0,
             },
             3 => ProseHeading {
                 size_px: 20.0,
                 line_px: 27.5,
-                tracking_px: -0.9,
                 margin_top_px: 32.0,
                 margin_bottom_px: 12.0,
             },
             _ => ProseHeading {
                 size_px: 18.0,
                 line_px: 24.75,
-                tracking_px: -0.81,
                 margin_top_px: 27.0,
                 margin_bottom_px: 9.0,
             },
@@ -1158,13 +1153,6 @@ impl TypographyTokens {
     #[must_use]
     pub(crate) fn size(&self, px: f32) -> f32 {
         px * self.scale
-    }
-    #[must_use]
-    pub(crate) const fn heading_tracking_px(&self, heading: &ProseHeading) -> f32 {
-        match self.fonts {
-            FontSet::Spline => heading.tracking_px,
-            FontSet::System => 0.0,
-        }
     }
 }
 impl ArtisanTheme {

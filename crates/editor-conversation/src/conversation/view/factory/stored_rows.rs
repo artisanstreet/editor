@@ -56,7 +56,6 @@ impl RowFactory {
         ),
         RealizeRowError,
     > {
-        use aqua_ui::element::Text;
         use editor_ui::markdown::stored::{LeafPreparation, StoredPreparation};
         let RowContext {
             row,
@@ -83,7 +82,7 @@ impl RowFactory {
             .unwrap_or(row.model.version);
         let pending = |text: &str| {
             self.unsettled.set(true);
-            Text::new(text.to_owned()).build()
+            TextRole::Label.text(&self.theme, text.to_owned()).build()
         };
         let state = services.owner.borrow_mut().ensure(
             &self.scope,
@@ -279,7 +278,6 @@ impl RowFactory {
         batches: &mut Vec<Arc<aqua_ui::collection::SelectionSourceBatch>>,
     ) -> Result<aqua_ui::element::Element, RealizeRowError> {
         use crate::conversation::view::resources::ResourceKey;
-        use aqua_ui::element::Text;
         use editor_ui::markdown::literal::LiteralPreparation;
         use editor_ui::markdown::stored::StoredPreparation;
         let RowContext {
@@ -305,7 +303,7 @@ impl RowFactory {
             .unwrap_or(row.model.version);
         let pending = |text: &str| {
             self.unsettled.set(true);
-            Text::new(text.to_owned()).build()
+            TextRole::Label.text(&self.theme, text.to_owned()).build()
         };
         let state = services.owner.borrow_mut().ensure(
             &self.scope,

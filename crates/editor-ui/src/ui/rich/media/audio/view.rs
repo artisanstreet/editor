@@ -220,6 +220,7 @@ fn clock(time: Duration) -> String {
 fn text(theme: &ArtisanTheme, value: &str, role: TextRole, color: Oklch, mono: bool) -> Element {
     let mut style = role.style(theme);
     if mono {
+        style.letter_spacing_em = Some(0.0);
         style.families = vec![FontFamily::Named(theme.typography.mono.family.to_owned())];
     }
     ui::Text::new(value.to_owned())

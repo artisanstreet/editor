@@ -62,7 +62,7 @@ impl RowFactory {
     ) -> Result<aqua_ui::element::Element, RealizeRowError> {
         use crate::conversation::view::resources::ResourceKey;
         use crate::conversation::view::row_sources::{RowSourceAction, RowSourceActionKind};
-        use aqua_ui::element::Text;
+        use editor_ui::kit::TextRole;
         let theme = match &field {
             crate::conversation::content::SourceField::Question(_) => {
                 super::super::request::question_theme(item, self.theme)
@@ -102,7 +102,8 @@ impl RowFactory {
                     separator: Arc::from("\n\n"),
                     copies: Vec::new(),
                 };
-                let element = Text::new(text.clone())
+                let element = TextRole::Prose
+                    .text(&theme, text.clone())
                     .wrap(true)
                     .style(
                         aqua_ui::style::Style::new()

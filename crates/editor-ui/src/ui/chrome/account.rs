@@ -3,13 +3,14 @@ use crate::ui::chrome::card::POLAR_HAZE;
 use crate::ui::chrome::limits::{EngineLimits, Gauge, Limit};
 use crate::ui::chrome::menu::{Event, Menu, Spot};
 use crate::ui::engine::engine_icon;
+use crate::ui::kit::Face;
 use crate::ui::kit::hover::live;
 use crate::ui::kit::{Hover, Radius, Space, Surface};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::images::ImageHandle;
 use aqua::{Style, pct, px};
 use aqua_core::{CursorIcon, DisplayItem, ImageRef, Insets, Role, image::ImageFit};
-use aqua_text::{FontFamily, FontWeight, TextStyle};
+use aqua_text::FontWeight;
 use aqua_ui::element::{Element, Media};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
@@ -421,13 +422,12 @@ fn lease(image: &Arc<ImageHandle>) -> Arc<dyn std::any::Any + Send + Sync> {
 
 fn label(theme: &ArtisanTheme, text: &str, color: Oklch, weight: FontWeight) -> Element {
     aqua::ui::Text::new(text.to_owned())
-        .text_style(TextStyle {
-            families: vec![FontFamily::Named(theme.typography.sans.family.to_owned())],
-            size_px: theme.typography.size(TEXT),
-            line_height_px: theme.typography.size(LINE),
+        .text_style(Face::Sans.style(
+            theme,
+            theme.typography.size(TEXT),
+            theme.typography.size(LINE),
             weight,
-            ..TextStyle::default()
-        })
+        ))
         .wrap(false)
         .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
         .hsla_color(color.to_reference_paint())
