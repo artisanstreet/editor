@@ -38,8 +38,13 @@ pub(crate) fn bar(
 ) -> Element {
     Container::column()
         .style(Style::new().flex_shrink(0.0))
+        .spaced(Space::S8)
         .child(input_row(editor, indicator, Layout::Expanded))
-        .children(destinations(theme, emit, Layout::Expanded))
+        .child(
+            Container::column()
+                .children(destinations(theme, emit, Layout::Expanded))
+                .build(),
+        )
         .build()
 }
 
