@@ -11,6 +11,7 @@ pub mod controller;
 pub mod display;
 mod engine_view;
 pub mod engines;
+pub mod management;
 mod mcp_view;
 pub mod preferences;
 mod speech_view;

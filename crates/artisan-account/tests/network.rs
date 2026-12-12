@@ -1,4 +1,6 @@
 #![cfg(test)]
+#[path = "network/settings.rs"]
+mod settings;
 
 use artisan_account::network::{
     AccountProfile, CoreSessionClient, CountryCode, PlanTier, SessionToken,
