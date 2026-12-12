@@ -1,315 +1,352 @@
-use super::source::{MediaFetcher, MediaLoadError, MediaProvider, MediaSource, load_image_bytes};
-use crate::ui::kit::{Button, ButtonSize, ButtonTone, Space, Spaced, TextRole};
+mod decoder;
+mod view;
+
+use super::source::{MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::markdown::presenter::MediaServices;
+use crate::ui::rich::narrative::callout::GlyphFactory;
 use crate::ui::theme::ArtisanTheme;
 use aqua::images::{ImageAssets, ImageHandle};
-use aqua_ui::element::{Container, Element, Media};
+use aqua_ui::element::Element;
+use decoder::{Clip, Mode};
+use editor_audio::PlaybackState;
 use editor_core::delivery::{DeliverySender, OwnedDelivery};
 use editor_core::runtime::{AbortOnDropHandle, runtime};
-use std::cell::RefCell;
-use std::io::{Seek, Write};
-use std::num::NonZeroUsize;
-use std::process::Stdio;
-use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
-use tokio::io::AsyncReadExt;
-use tokio::sync::watch;
-
-const WIDTH: u32 = 768;
-const HEIGHT: u32 = 432;
-const FPS: u32 = 24;
-
-#[derive(Debug, thiserror::Error)]
-enum PlaybackError {
-    #[error("load the video")]
-    Load(#[from] MediaLoadError),
-    #[error("prepare the video input")]
-    Input(#[source] std::io::Error),
-    #[error("prepare the video input task")]
-    Task(#[from] tokio::task::JoinError),
-    #[error("start FFmpeg")]
-    Start(#[source] std::io::Error),
-    #[error("read video frames")]
-    Read(#[source] std::io::Error),
-    #[error("wait for FFmpeg")]
-    Wait(#[source] std::io::Error),
-    #[error("FFmpeg returned {0}")]
-    Decode(std::process::ExitStatus),
-}
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    num::NonZeroUsize,
+    rc::{Rc, Weak},
+    sync::Arc,
+    time::Duration,
+};
 
 enum Update {
-    Frame(Vec<u8>),
-    Finished(Result<(), PlaybackError>),
+    Frame {
+        clip: Arc<Clip>,
+        data: Vec<u8>,
+        position: Duration,
+        mode: Mode,
+    },
+    Ended,
+    Failed(decoder::Error),
 }
 
-fn input(bytes: &[u8]) -> std::io::Result<std::fs::File> {
-    let mut file = tempfile::tempfile()?;
-    file.write_all(bytes)?;
-    file.rewind()?;
-    Ok(file)
+struct Job {
+    updates: OwnedDelivery<Update>,
+    _worker: AbortOnDropHandle<()>,
 }
 
-async fn play(
-    source: MediaSource,
-    provider: MediaProvider,
-    frames: DeliverySender<Update>,
-    mut paused: watch::Receiver<bool>,
-    audio: editor_audio::Player,
-) -> Result<(), PlaybackError> {
-    let scope = provider.scope().to_owned();
-    let fetcher = MediaFetcher::new(scope, move |request| provider.fetch(request));
-    let video = load_image_bytes(
-        &source,
-        Some(&fetcher),
-        &editor_core::media_http::client(),
-        artisan_api::ImageSize::Original,
-    )
-    .await?;
-    let data = Arc::clone(&video.bytes);
-    let file = tokio::task::spawn_blocking(move || input(&data))
-        .await?
-        .map_err(PlaybackError::Input)?;
-    let mut command = tokio::process::Command::new("ffmpeg");
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
-    let mut decoder = command
-        .args(["-nostdin", "-loglevel", "error", "-protocol_whitelist", "fd,pipe", "-format_whitelist", "mov,matroska,avi,ogg", "-threads", "2", "-i", "fd:", "-an", "-vf"])
-        .arg(format!("fps={FPS},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"))
-        .args(["-threads","1","-pix_fmt","rgba","-f","rawvideo","pipe:1"])
-        .stdin(Stdio::from(file)).stdout(Stdio::piped()).stderr(Stdio::null())
-        .kill_on_drop(true).spawn().map_err(PlaybackError::Start)?;
-    let mut output = decoder
-        .stdout
-        .take()
-        .expect("invariant: the video decoder has piped output");
-    let mut soundtrack = Some(video.bytes);
-    drop(video.permit);
-    let mut clock = tokio::time::interval(Duration::from_secs(1) / FPS);
-    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        let mut frame = vec![0; (WIDTH * HEIGHT * 4) as usize];
-        if output
-            .read(&mut frame[..1])
-            .await
-            .map_err(PlaybackError::Read)?
-            == 0
-        {
-            break;
+impl Job {
+    fn new<F: Future<Output = Result<(), decoder::Error>> + Send + 'static>(
+        wake: &aqua::mailbox::Wake,
+        start: impl FnOnce(DeliverySender<Update>) -> F,
+    ) -> Self {
+        let updates = OwnedDelivery::new(NonZeroUsize::MIN);
+        updates.mailbox().set_waker(Arc::clone(wake));
+        let sender = updates.sender();
+        let work = start(updates.sender());
+        let worker = runtime().spawn(async move {
+            if let Err(error) = work.await {
+                sender.offer(Update::Failed(error)).await;
+            }
+        });
+        Self {
+            updates,
+            _worker: AbortOnDropHandle::new(worker),
         }
-        output
-            .read_exact(&mut frame[1..])
-            .await
-            .map_err(PlaybackError::Read)?;
-        if paused.wait_for(|paused| !paused).await.is_err() {
-            return Ok(());
-        }
-        if let Some(bytes) = soundtrack.take() {
-            audio.play_bytes(std::path::Path::new("video"), bytes);
-            clock.reset_immediately();
-        }
-        clock.tick().await;
-        if frames.send(Update::Frame(frame)).await.is_err() {
-            return Ok(());
-        }
-    }
-    let status = decoder.wait().await.map_err(PlaybackError::Wait)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(PlaybackError::Decode(status))
     }
 }
 
 enum Playback {
-    Starting,
-    Playing(ImageHandle),
-    Paused(ImageHandle),
-    Ended,
+    Consent,
+    Loading(Job),
+    Ready(Frame),
     Failed(&'static str),
 }
 
+struct Frame {
+    clip: Arc<Clip>,
+    image: ImageHandle,
+    position: Duration,
+    transport: Transport,
+}
+
+enum Transport {
+    Poster,
+    Playing(Job),
+    Seeking(Job),
+    Paused,
+    Ended,
+}
+
 struct Session {
-    key: String,
     source: MediaSource,
+    fetcher: MediaFetcher,
     assets: ImageAssets,
+    wake: aqua::mailbox::Wake,
     audio: editor_audio::Player,
-    frames: OwnedDelivery<Update>,
-    paused: watch::Sender<bool>,
+    muted: bool,
     playback: Playback,
-    worker: AbortOnDropHandle<()>,
 }
 
 impl Session {
-    fn start(key: String, source: MediaSource, media: &MediaServices) -> Self {
-        let frames = OwnedDelivery::new(NonZeroUsize::MIN);
-        frames.mailbox().set_waker(Arc::clone(&media.wake));
-        let (paused, control) = watch::channel(false);
-        let audio = editor_audio::Player::new();
-        let sender = frames.sender();
-        let playback = play(
-            source.clone(),
-            media.fetcher.provider(),
-            frames.sender(),
-            control,
-            audio.clone(),
-        );
-        let worker = AbortOnDropHandle::new(runtime().spawn(async move {
-            sender.offer(Update::Finished(playback.await)).await;
+    fn load(&mut self) {
+        self.playback = Playback::Loading(Job::new(&self.wake, |sender| {
+            decoder::prepare(self.source.clone(), self.fetcher.provider(), sender)
         }));
-        Self {
-            key,
-            source,
-            assets: media.image_assets.clone(),
-            audio,
-            frames,
-            paused,
-            playback: Playback::Starting,
-            worker,
+    }
+
+    fn seek(&mut self, position: Duration, play: bool) {
+        let Playback::Ready(frame) = &mut self.playback else {
+            return;
+        };
+        self.audio.pause();
+        let mode = if play { Mode::Play } else { Mode::Seek };
+        let job = Job::new(&self.wake, |sender| {
+            decoder::decode(Arc::clone(&frame.clip), position, mode, sender)
+        });
+        frame.transport = if play {
+            Transport::Playing(job)
+        } else {
+            Transport::Seeking(job)
+        };
+    }
+
+    fn toggle(&mut self) {
+        match &mut self.playback {
+            Playback::Consent => {
+                self.fetcher.allow_remote();
+                self.load();
+            }
+            Playback::Failed(_) => self.load(),
+            Playback::Loading(_) => {}
+            Playback::Ready(frame) => match frame.transport {
+                Transport::Playing(_) => {
+                    self.audio.pause();
+                    frame.transport = Transport::Paused;
+                }
+                Transport::Paused
+                | Transport::Poster
+                | Transport::Seeking(_)
+                | Transport::Ended => {
+                    let start = if matches!(frame.transport, Transport::Ended) {
+                        Duration::ZERO
+                    } else {
+                        frame.position
+                    };
+                    self.seek(start, true);
+                }
+            },
         }
     }
 
-    fn toggle(&mut self) -> bool {
-        match &self.playback {
-            Playback::Playing(frame) => {
-                self.paused.send_replace(true);
-                self.audio.pause();
-                self.playback = Playback::Paused(frame.clone());
-                true
+    fn sync_audio(&self) {
+        let Playback::Ready(frame) = &self.playback else {
+            return;
+        };
+        if self.muted || !matches!(frame.transport, Transport::Playing(_)) {
+            self.audio.pause();
+            return;
+        }
+        let snapshot = self.audio.snapshot();
+
+        match snapshot.state {
+            PlaybackState::Idle => self.audio.play(frame.clip.file.path()),
+            PlaybackState::Playing
+                if snapshot.position.abs_diff(frame.position) > Duration::from_millis(180) =>
+            {
+                self.audio.seek(frame.position);
             }
-            Playback::Paused(frame) => {
-                self.paused.send_replace(false);
+            PlaybackState::Paused | PlaybackState::Ended => {
+                self.audio.seek(frame.position);
                 self.audio.resume();
-                self.playback = Playback::Playing(frame.clone());
-                true
             }
-            Playback::Starting | Playback::Ended | Playback::Failed(_) => false,
+            PlaybackState::Playing | PlaybackState::Loading | PlaybackState::Failed(_) => {}
         }
     }
 
     fn drain(&mut self) -> bool {
-        if matches!(self.playback, Playback::Paused(_)) {
-            return false;
-        }
-        let updates = self.frames.drain();
+        let job = match &mut self.playback {
+            Playback::Loading(job)
+            | Playback::Ready(Frame {
+                transport: Transport::Playing(job) | Transport::Seeking(job),
+                ..
+            }) => job,
+            Playback::Ready(_) | Playback::Consent | Playback::Failed(_) => return false,
+        };
+        let updates = job.updates.drain();
         let changed = !updates.is_empty();
         for update in updates {
-            self.playback = match update {
-                Update::Frame(data) => {
-                    let frame = aqua_media::decode::DecodedImage::from_rgba(WIDTH, HEIGHT, data)
-                        .expect("invariant: read a complete RGBA frame");
-                    match self.assets.insert(frame) {
-                        Ok(image) => Playback::Playing(image),
+            match update {
+                Update::Frame {
+                    clip,
+                    data,
+                    position,
+                    mode,
+                } => {
+                    let decoded = aqua_media::decode::DecodedImage::from_rgba(
+                        u32::from(clip.width),
+                        u32::from(clip.height),
+                        data,
+                    )
+                    .expect("invariant: decoder delivered a full RGBA frame");
+                    match self.assets.insert(decoded) {
+                        Ok(image) => match mode {
+                            Mode::Poster => {
+                                self.playback = Playback::Ready(Frame {
+                                    clip,
+                                    image,
+                                    position,
+                                    transport: Transport::Poster,
+                                });
+                            }
+                            Mode::Play | Mode::Seek => {
+                                let Playback::Ready(frame) = &mut self.playback else {
+                                    unreachable!("playing a video requires its poster")
+                                };
+                                frame.image = image;
+                                frame.position = position;
+                                if mode == Mode::Seek {
+                                    frame.transport = Transport::Paused;
+                                }
+                            }
+                        },
                         Err(error) => {
                             tracing::warn!(%error,"display video frame");
-                            self.worker.abort();
-                            self.audio.pause();
-                            Playback::Failed("Not enough space to display this video")
+                            self.playback =
+                                Playback::Failed("Not enough space to display this video");
                         }
                     }
                 }
-                Update::Finished(result) => {
-                    self.audio.pause();
-                    match result {
-                        Ok(()) => Playback::Ended,
-                        Err(error) => {
-                            tracing::warn!(error = %diagnostics::chain(&error),"play video");
-                            if matches!(error, PlaybackError::Start(_)) {
-                                Playback::Failed("Inline playback needs FFmpeg on this device")
-                            } else {
-                                Playback::Failed("Couldn’t play this video")
-                            }
-                        }
-                    }
+                Update::Ended => {
+                    let Playback::Ready(frame) = &mut self.playback else {
+                        unreachable!("only an active video can finish")
+                    };
+                    frame.transport = Transport::Ended;
                 }
-            };
+                Update::Failed(error) => {
+                    tracing::warn!(error=%diagnostics::chain(&error),"play video");
+                    self.playback = Playback::Failed(match error {
+                        decoder::Error::Start(_) | decoder::Error::Probe(_) => {
+                            "Video requires FFmpeg and FFprobe"
+                        }
+                        decoder::Error::Load(_) => "Couldn’t load this video",
+                        decoder::Error::Input(_)
+                        | decoder::Error::Task(_)
+                        | decoder::Error::Seconds(_)
+                        | decoder::Error::Duration(_)
+                        | decoder::Error::Invalid
+                        | decoder::Error::Read(_)
+                        | decoder::Error::Wait(_)
+                        | decoder::Error::Metadata(_)
+                        | decoder::Error::Decode(_) => "Couldn’t decode this video",
+                    });
+                }
+            }
+            self.sync_audio();
         }
         changed
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct Video {
+    key: String,
+    name: String,
+    session: Rc<RefCell<Session>>,
+    active: Rc<RefCell<Weak<RefCell<Session>>>>,
+    glyph: GlyphFactory,
+    invalidate: Rc<dyn Fn()>,
+}
+
+impl Video {
+    fn toggle(&self) {
+        if let Some(previous) = self.active.borrow().upgrade()
+            && !Rc::ptr_eq(&previous, &self.session)
+            && matches!(
+                previous.borrow().playback,
+                Playback::Ready(Frame {
+                    transport: Transport::Playing(_),
+                    ..
+                })
+            )
+        {
+            previous.borrow_mut().toggle();
+        }
+        self.active.replace(Rc::downgrade(&self.session));
+        self.session.borrow_mut().toggle();
+        (self.invalidate)();
+    }
+
+    pub(super) fn aspect(&self) -> f32 {
+        match &self.session.borrow().playback {
+            Playback::Ready(frame) => frame.clip.aspect(),
+            Playback::Consent | Playback::Loading(_) | Playback::Failed(_) => 16.0 / 9.0,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Videos(Rc<RefCell<Option<Session>>>);
+pub(crate) struct Videos {
+    sessions: Rc<RefCell<BTreeMap<String, Rc<RefCell<Session>>>>>,
+    active: Rc<RefCell<Weak<RefCell<Session>>>>,
+}
 
 impl Videos {
     pub(crate) fn release(&self, prefix: &str) {
-        self.0
+        self.sessions
             .borrow_mut()
-            .take_if(|session| session.key.starts_with(prefix));
+            .retain(|key, _| !key.starts_with(prefix));
     }
 
     pub(crate) fn drain(&self) -> bool {
-        self.0.borrow_mut().as_mut().is_some_and(Session::drain)
+        let mut changed = false;
+        for session in self.sessions.borrow().values() {
+            changed |= session.borrow_mut().drain();
+        }
+        changed
     }
 
     pub(crate) fn view(
         &self,
         key: String,
-        source: MediaSource,
-        name: &str,
+        link: (MediaSource, String),
         theme: &ArtisanTheme,
         media: &MediaServices,
+        glyph: &GlyphFactory,
         invalidate: &Rc<dyn Fn()>,
     ) -> Element {
-        let current = self.0.borrow();
-        let active = current
-            .as_ref()
-            .filter(|session| session.key == key && session.source.raw() == source.raw());
-        let mut column = Container::column().spaced(Space::S4);
-        let action = match active.map(|session| &session.playback) {
-            Some(playback @ (Playback::Playing(image) | Playback::Paused(image))) => {
-                let width = media.width.min(768.0);
-                column = column.child(
-                    Media::new(image.clone())
-                        .width(width)
-                        .height(width * 9.0 / 16.0)
-                        .build(),
-                );
-                if matches!(playback, Playback::Playing(_)) {
-                    "Pause"
-                } else {
-                    "Resume"
-                }
+        let (source, name) = link;
+        let mut sessions = self.sessions.borrow_mut();
+        if sessions
+            .get(&key)
+            .is_some_and(|s| s.borrow().source.raw() != source.raw())
+        {
+            sessions.remove(&key);
+        }
+        let session = sessions.entry(key.clone()).or_insert_with(|| {
+            let mut session = Session {
+                source,
+                fetcher: media.fetcher.clone(),
+                assets: media.image_assets.clone(),
+                wake: Arc::clone(&media.wake),
+                audio: editor_audio::Player::new(),
+                muted: false,
+                playback: Playback::Consent,
+            };
+            if !session.fetcher.waits_for_consent(&session.source) {
+                session.load();
             }
-            Some(Playback::Failed(message)) => {
-                column = column.child(TextRole::Label.text(theme, *message).build());
-                "Retry"
-            }
-            Some(Playback::Ended) => "Replay",
-            Some(Playback::Starting) => "Cancel",
-            None if media.fetcher.waits_for_consent(&source) => "Load and play remote video",
-            None => "Play video",
+            Rc::new(RefCell::new(session))
+        });
+        let video = Video {
+            key,
+            name,
+            session: Rc::clone(session),
+            active: Rc::clone(&self.active),
+            glyph: Rc::clone(glyph),
+            invalidate: Rc::clone(invalidate),
         };
-        let player = self.clone();
-        let invalidate = Rc::clone(invalidate);
-        let media = media.clone();
-        let label = if name.is_empty() {
-            action.to_owned()
-        } else {
-            format!("{action} · {name}")
-        };
-        column
-            .child(
-                Button::text(key.clone(), *theme, ButtonTone::Neutral, label)
-                    .size(ButtonSize::Sm)
-                    .on_activate(move |_| {
-                        let mut current = player.0.borrow_mut();
-                        if let Some(active) = current
-                            .as_mut()
-                            .filter(|s| s.key == key && s.source.raw() == source.raw())
-                            && (active.toggle() || matches!(active.playback, Playback::Starting))
-                        {
-                            if matches!(active.playback, Playback::Starting) {
-                                current.take();
-                            }
-                        } else {
-                            *current = Some(Session::start(key.clone(), source.clone(), &media));
-                        }
-                        drop(current);
-                        invalidate();
-                    })
-                    .build(),
-            )
-            .build()
+        video.inline(theme, media)
     }
 }

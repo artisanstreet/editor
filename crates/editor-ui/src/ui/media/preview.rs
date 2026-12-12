@@ -48,6 +48,8 @@ pub struct OpenPreview {
 
 #[derive(Clone)]
 pub(crate) enum Subject {
+    #[cfg(not(target_arch = "wasm32"))]
+    Video(super::video::Video),
     Gallery {
         sources: Vec<MediaSource>,
         index: usize,
@@ -63,6 +65,8 @@ pub(crate) enum Subject {
 impl std::fmt::Debug for Subject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Video(_) => f.write_str("Video"),
             Self::Gallery { .. } => f.write_str("Gallery"),
             Self::Comparison { .. } => f.write_str("Comparison"),
         }
@@ -145,6 +149,8 @@ enum Content {
 }
 
 enum Picture {
+    #[cfg(not(target_arch = "wasm32"))]
+    Video(super::video::Video),
     Comparison(Box<FullComparison>),
     Loading,
     Upgrading(ImageHandle),
@@ -156,6 +162,8 @@ impl Picture {
     const fn image(&self) -> Option<&ImageHandle> {
         match self {
             Self::Upgrading(image) | Self::Settled(image) => Some(image),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Video(_) => None,
             Self::Comparison(_) | Self::Loading | Self::Failed(_) => None,
         }
     }
@@ -163,6 +171,8 @@ impl Picture {
     const fn failure(&self) -> Option<&ImageError> {
         match self {
             Self::Failed(error) => Some(error),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Video(_) => None,
             Self::Comparison(_) | Self::Loading | Self::Upgrading(_) | Self::Settled(_) => None,
         }
     }
@@ -354,6 +364,16 @@ impl Preview {
         now: Instant,
     ) -> Option<Self> {
         let mut preview = match request.subject {
+            #[cfg(not(target_arch = "wasm32"))]
+            Subject::Video(video) => Self::opened(
+                generation,
+                None,
+                host,
+                instance,
+                Content::Local,
+                Picture::Video(video),
+                now,
+            ),
             Subject::Gallery {
                 sources,
                 index,
@@ -425,6 +445,10 @@ impl Preview {
         if let Picture::Comparison(full) = &mut self.picture {
             return full.state.refresh();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Picture::Video(video) = &self.picture {
+            return video.refresh();
+        }
         let shown = self.picture.image().cloned();
         let next = match &self.content {
             Content::Local => shown.map(Picture::Settled),
@@ -482,6 +506,8 @@ impl Preview {
         }
         match action {
             Action::Compare(event) => match &mut self.picture {
+                #[cfg(not(target_arch = "wasm32"))]
+                Picture::Video(_) => false,
                 Picture::Comparison(full) => full.state.dispatch(event),
                 Picture::Loading
                 | Picture::Settled(_)
@@ -541,6 +567,8 @@ impl Preview {
                 }
                 None => false,
             },
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Zoom { .. } if matches!(self.picture, Picture::Video(_)) => false,
             Action::Zoom { .. } if matches!(self.picture, Picture::Comparison(_)) => false,
             Action::Zoom {
                 at,
@@ -666,6 +694,14 @@ impl Preview {
         reason = "image dimensions are bounded by the decoder"
     )]
     fn picture_size(&self, viewport: Size) -> (f32, f32) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Picture::Video(video) = &self.picture {
+            let aspect = video.aspect();
+            let width = (viewport.w - 64.0)
+                .min((viewport.h - 112.0) * aspect)
+                .max(1.0);
+            return (width, width / aspect);
+        }
         if let Picture::Comparison(full) = &self.picture {
             let aspect = full.state.aspect(&full.model);
             let width = (viewport.w - 32.0)
@@ -738,25 +774,35 @@ impl Preview {
                 .transform(transform),
         );
         let comparing = matches!(self.picture, Picture::Comparison(_));
-        stage = stage.child(if let Picture::Comparison(full) = &self.picture {
-            let comparison = Rc::clone(&emit);
-            full.state.slider(
-                &full.model,
-                theme,
-                "image-preview-compare",
-                width,
-                Rc::new(move |event| comparison(Action::Compare(event))),
-            )
-        } else if let Some(image) = self.picture.image() {
-            sliding_image(
+        stage = stage.child(match &self.picture {
+            #[cfg(not(target_arch = "wasm32"))]
+            Picture::Video(video) => {
+                let collapse = Rc::clone(&emit);
+                video.expanded(
+                    theme,
+                    width,
+                    height,
+                    Rc::new(move || collapse(Action::Close)),
+                )
+            }
+            Picture::Comparison(full) => {
+                let comparison = Rc::clone(&emit);
+                full.state.slider(
+                    &full.model,
+                    theme,
+                    "image-preview-compare",
+                    width,
+                    Rc::new(move |event| comparison(Action::Compare(event))),
+                )
+            }
+            Picture::Settled(image) | Picture::Upgrading(image) => sliding_image(
                 image,
                 width,
                 height,
                 slide,
                 8.0 * if self.forward { 1.0 } else { -1.0 } * (1.0 - slide),
-            )
-        } else {
-            Container::new()
+            ),
+            Picture::Failed(_) | Picture::Loading => Container::new()
                 .width(width)
                 .height(height)
                 .style(
@@ -794,7 +840,7 @@ impl Preview {
                             .build()
                         }),
                 )
-                .build()
+                .build(),
         });
         if let Some((image, started, forward)) = &self.outgoing {
             let outgoing = if reduced_motion {
@@ -813,10 +859,20 @@ impl Preview {
             }
         }
         let pressing = Rc::clone(&emit);
+        #[cfg(not(target_arch = "wasm32"))]
+        let video = matches!(self.picture, Picture::Video(_));
+        #[cfg(target_arch = "wasm32")]
+        let video = false;
         let stage = track(
             stage
                 .build()
                 .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+                    if video {
+                        return InputResponse {
+                            stop_propagation: true,
+                            ..InputResponse::default()
+                        };
+                    }
                     let primary = if let RoutedInput::Native(InputEvent::PointerDown(
                         pointer,
                         PointerButton::Primary,
@@ -849,7 +905,11 @@ impl Preview {
                 IconButton::corner_close(
                     "image-preview-close",
                     *theme,
-                    "Close image preview",
+                    if video {
+                        "Close video preview"
+                    } else {
+                        "Close image preview"
+                    },
                     FRAME.radius_px(),
                 )
                 .on_activate(move |_| close(Action::Close))
@@ -945,7 +1005,11 @@ impl Preview {
             root.build()
                 .with_key("image-preview")
                 .role(aqua_core::Role::Dialog)
-                .aria_label("Image preview")
+                .aria_label(if video {
+                    "Video preview"
+                } else {
+                    "Image preview"
+                })
                 .focusable(true)
                 .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
                     if let RoutedInput::Native(InputEvent::PointerDown(
