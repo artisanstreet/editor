@@ -129,7 +129,14 @@ impl MarkdownPresenter {
                 sources.collected.push(leaf.source);
                 (
                     Spacing::even(ProseTypography::PARAGRAPH_MARGIN_PX),
-                    leaf.element,
+                    self.linked_media(
+                        flow.id,
+                        index,
+                        Some(spans),
+                        leaf.element,
+                        flow.body.theme,
+                        flow.services,
+                    )?,
                 )
             }
             Block::Code(fence) => {

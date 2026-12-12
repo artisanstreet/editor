@@ -254,7 +254,15 @@ fn track_path(source: &MediaSource, fetcher: Option<&MediaFetcher>, id: &str) ->
                 fetcher.scope()
             )))
         }
-        Parsed::Url(_) | Parsed::Invalid => None,
+        Parsed::Url(url) => {
+            if fetcher?.waits_for_consent(source) {
+                return None;
+            }
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            url.hash(&mut hasher);
+            Some(PathBuf::from(format!("remote/{}.audio", hasher.finish())))
+        }
+        Parsed::Invalid => None,
     }
 }
 type Seek = Rc<dyn Fn(Duration)>;
@@ -448,10 +456,29 @@ impl AudioBlock {
             });
             let wake = crate::ui::media::wake_on(&state.0.borrow().wake);
             let name = track.shown_name();
+            if let Some(scope) = fetcher.filter(|scope| scope.waits_for_consent(&track.src)) {
+                let scope = scope.clone();
+                let redraw = Rc::clone(invalidate);
+                root = root.child(
+                    Button::text(
+                        format!("{row_id}-allow"),
+                        theme,
+                        ButtonTone::Neutral,
+                        format!("Load remote audio · {name}"),
+                    )
+                    .size(ButtonSize::Sm)
+                    .on_activate(move |_| {
+                        scope.allow_remote();
+                        redraw();
+                    })
+                    .build(),
+                );
+                continue;
+            }
             let result = match assets.request(fetcher, &track.src, &row_id, waiter, wake) {
                 None => Err(Unplayable::Loading),
                 Some(Err(AudioLoadError::Remote)) => Err(Unplayable::Failed {
-                    problem: editor_core::Problem::new("Only local audio files play here."),
+                    problem: editor_core::Problem::new("Remote audio requires consent."),
                     retryable: false,
                 }),
                 Some(Err(error)) => Err(Unplayable::Failed {

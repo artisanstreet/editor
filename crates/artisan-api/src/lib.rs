@@ -9,6 +9,7 @@ mod failure;
 mod ids;
 mod image;
 mod item;
+pub mod media;
 mod model;
 mod reassembly;
 mod request;

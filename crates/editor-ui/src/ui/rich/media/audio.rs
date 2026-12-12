@@ -10,6 +10,18 @@ pub(crate) struct AudioBlock {
     tracks: Vec<Track>,
 }
 impl AudioBlock {
+    pub(crate) fn linked(tracks: impl Iterator<Item = (MediaSource, String)>) -> Self {
+        Self {
+            tracks: tracks
+                .map(|(src, name)| Track {
+                    src,
+                    name: Some(name),
+                    transcript: None,
+                })
+                .collect(),
+        }
+    }
+
     pub(crate) fn resident_bytes(&self) -> usize {
         use crate::ui::rich::kit::{retained_optional, retained_vec};
         size_of::<Self>()

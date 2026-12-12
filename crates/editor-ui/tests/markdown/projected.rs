@@ -26,7 +26,7 @@ fn pieces(spans: &[Span], into: &mut Vec<Piece>) {
             }
             Span::MentionTail { kind, text } => into.push(Piece::Continued(*kind, text.clone())),
             Span::Emphasis(inner) | Span::Strong(inner) => pieces(inner, into),
-            Span::Link { label, .. } => pieces(label, into),
+            Span::Link { label, .. } | Span::Image { label, .. } => pieces(label, into),
         }
     }
 }

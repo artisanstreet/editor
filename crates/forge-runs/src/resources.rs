@@ -173,14 +173,23 @@ fn block_sources(value: &serde_json::Value, found: &mut Vec<String>) {
 #[must_use]
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "only images and fenced blocks carry sources; every other event is prose"
+    reason = "collect media destinations and fenced resources"
 )]
 pub(crate) fn written_sources(markdown: &str) -> Vec<Written> {
     let mut found = Vec::new();
     let mut block: Option<String> = None;
     for event in Parser::new(markdown) {
         match event {
-            Event::Start(Tag::Image { dest_url, .. }) => found.push(dest_url.into_string()),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                if let Some(link) = artisan_api::media::MediaLink::image(&dest_url) {
+                    found.push(link.source.to_owned());
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                if let Some(link) = artisan_api::media::MediaLink::parse(&dest_url) {
+                    found.push(link.source.to_owned());
+                }
+            }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
                 if info.trim_start().starts_with(BLOCK_PREFIX) =>
             {

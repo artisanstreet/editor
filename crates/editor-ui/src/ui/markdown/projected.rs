@@ -361,6 +361,16 @@ impl ProjectedDocument {
         Some(self.leaves.get(row)?.range.clone())
     }
 
+    pub(super) fn paragraph(&self, row: usize) -> Option<&[super::Span]> {
+        if let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) =
+            &self.leaves.get(row)?.content
+        {
+            Some(spans)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn code_fences(&self) -> impl Iterator<Item = &CodeFence> {
         self.leaves.iter().filter_map(|leaf| match &leaf.content {
             IndexedLeafContent::Block(Block::Code(fence)) => Some(fence),

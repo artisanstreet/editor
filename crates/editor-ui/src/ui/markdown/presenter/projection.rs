@@ -157,6 +157,14 @@ impl MarkdownPresenter {
             &self.selection_revision,
             &mut source_id,
         )?;
+        let element = self.linked_media(
+            id,
+            row,
+            projected.paragraph(row),
+            element,
+            body.theme,
+            services,
+        )?;
         Ok(ProjectedMarkdown {
             element,
             selection_sources,
