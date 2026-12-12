@@ -158,19 +158,22 @@ pub(crate) fn project_tab(
                     || "Choose a project".to_owned(),
                     |project| project.name.clone(),
                 );
-            let lead = project
-                .as_ref()
-                .map_or(Lead::Glyph(AssetId::TABLER_FOLDER), |id| {
-                    Lead::Avatar(
-                        editor_ui::project_mark::Mark::of(host, id, theme.colors.mode)
-                            .view(theme.colors.text_muted),
+            let lead = Lead::Avatar(project.as_ref().map_or_else(
+                || {
+                    IconSize::Md.glyph(
+                        AssetId::TABLER_FOLDER,
+                        theme.colors.text_muted.to_reference_paint(),
                     )
-                });
+                },
+                |id| {
+                    editor_ui::project_mark::Mark::of(host, id, theme.colors.mode)
+                        .view(theme.colors.text_muted)
+                },
+            ));
             let open = controller.picker.menu == Some(super::super::picker::Menu::Project);
             Some(fitted(
                 Trigger::new("composer-project", *theme, TriggerSize::Sm, name)
                     .lead(lead)
-                    .muted()
                     .open(open)
                     .on_activate(move || dispatch(ComposerAction::ToggleProject))
                     .build(),
