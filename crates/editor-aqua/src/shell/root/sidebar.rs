@@ -227,14 +227,19 @@ impl RootViews {
         theme: &crate::ui::theme::ArtisanTheme,
         now: web_time::Instant,
     ) -> Element {
+        let popout = self.sidebar_views.sidebar.searching();
+        let mut field = *theme;
+        if !popout {
+            field.colors.text_faint = theme.colors.text;
+        }
         let editor = crate::sidebar::view::search_editor(
             &workspace.sidebar,
-            theme,
+            &field,
             now,
             workspace.sidebar_emit(false),
         );
         let indicator = self.search_indicator(workspace, theme, now).0;
-        if self.sidebar_views.sidebar.searching() {
+        if popout {
             crate::frame::search::popout_input(editor, indicator)
         } else {
             crate::frame::search::bar(theme, editor, indicator, self.sidebar_views.sidebar.emit())
