@@ -462,13 +462,14 @@ async fn a_thread_reopened_through_another_forge_generation_shows_its_writes() {
 }
 
 #[tokio::test]
-async fn live_work_split_by_prompts_shares_one_page_budget() {
+async fn live_work_split_by_prompts_spends_one_page_on_the_newest_steps() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let thread = thread(&store).await;
     let live = RunId::from("live");
     run(&store, &thread, &live, RunStatus::Running).await;
-    for span in 0..4 {
+    let mut steps = Vec::new();
+    for (span, size) in [150, 150, 150, 40].into_iter().enumerate() {
         put(
             &store,
             &thread,
@@ -477,8 +478,8 @@ async fn live_work_split_by_prompts_shares_one_page_budget() {
             user(&format!("prompt {span}"), false),
         )
         .await;
-        for call in 0..150 {
-            put(
+        for call in 0..size {
+            let item = put(
                 &store,
                 &thread,
                 &live,
@@ -486,6 +487,7 @@ async fn live_work_split_by_prompts_shares_one_page_budget() {
                 shell(&format!("step {span}.{call}")),
             )
             .await;
+            steps.push(item.position);
         }
     }
     let page = store
@@ -499,12 +501,50 @@ async fn live_work_split_by_prompts_shares_one_page_budget() {
         )
         .await
         .unwrap();
-    let shipped = page
+    let shipped: Vec<_> = page
         .items
         .iter()
         .filter(|item| matches!(item.kind, ItemKind::Tool { .. }))
-        .count();
+        .map(|item| item.position)
+        .collect();
     let folded: u32 = page.work.iter().map(|span| span.count).sum();
-    assert!(shipped <= 100, "shipped {shipped} work items in one page");
-    assert_eq!(shipped + folded as usize, 600, "{:?}", page.work);
+    assert_eq!(shipped, steps[steps.len() - 100..]);
+    assert_eq!(shipped.len() + folded as usize, steps.len());
+    assert!(page.work.iter().all(|span| span.last < shipped[0]));
+
+    run(&store, &thread, &live, RunStatus::Interrupted).await;
+    let stopped = store
+        .transcript_rows(
+            &thread,
+            ItemsQuery {
+                before: None,
+                after: None,
+                limit: Some(50),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped.items, page.items);
+    assert_eq!(stopped.work, page.work);
+    let boundary = stopped.work.last().unwrap();
+    let earlier = store
+        .work_page(
+            &thread,
+            ItemsQuery {
+                before: Some(boundary.last + 1),
+                after: Some(boundary.first - 1),
+                limit: Some(100),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!earlier.more);
+    assert_eq!(
+        earlier
+            .items
+            .iter()
+            .map(|item| item.position)
+            .collect::<Vec<_>>(),
+        steps[300..390],
+    );
 }

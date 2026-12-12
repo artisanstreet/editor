@@ -98,27 +98,15 @@ impl DisclosureState {
             return;
         };
         let members: HashSet<_> = match &rows[index].0 {
-            Row::Work { members, .. } => members
-                .entries()
-                .iter()
-                .cloned()
-                .chain(
-                    members
-                        .spans()
-                        .iter()
-                        .map(|first| fold::span_member(*first)),
-                )
-                .collect(),
+            Row::Work { members, .. } => members.entries().iter().cloned().collect(),
             Row::WorkHeader(_) => HashSet::new(),
             Row::Chain { ids, .. } => ids.iter().cloned().collect(),
             Row::Projected { .. }
-            | Row::EarlierWork { .. }
             | Row::WorkEntry { .. }
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Image(_)
-            | Row::Gap
             | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)

@@ -55,7 +55,7 @@ fn read_evidence_requires_a_revealed_active_row_with_its_bottom_inside_the_clip(
 fn reveal_queue_holds_later_rows_until_the_prior_row_settles() {
     let now = std::time::Instant::now();
     let mut queue = RevealQueue::default();
-    let first = RowKey::Gap;
+    let first = RowKey::Item(artisan_api::ItemId("first".into()));
     let second = RowKey::Item(artisan_api::ItemId("second".into()));
     assert!(!queue.begin(first.clone(), (1, 1, 0), true, now));
     queue.finish(&first, true);

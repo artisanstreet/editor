@@ -27,8 +27,7 @@ fn a_watched_reply_stays_new_for_two_seconds_of_the_conversation_clock() {
     let clock = ManualClock::starting_at(1_700_000_000_000);
     let (_directory, _listener, mut core, mut conversation) = fixture_at(clock.clock());
     finish_tail(&mut conversation, &mut core);
-    clock.advance(LANDING_SETTLE);
-    assert!(conversation.expire_landing());
+    conversation.landed();
     let thread = conversation.open.as_ref().unwrap().1.clone();
     let reply = reply(&thread);
 
@@ -61,8 +60,7 @@ fn a_sent_message_arrives_once_when_it_first_shows_and_not_again_when_forge_echo
     let clock = ManualClock::starting_at(1_700_000_000_000);
     let (_directory, _listener, mut core, mut conversation) = fixture_at(clock.clock());
     finish_tail(&mut conversation, &mut core);
-    clock.advance(LANDING_SETTLE);
-    assert!(conversation.expire_landing());
+    conversation.landed();
     let (host, thread) = conversation.open.clone().unwrap();
     let sent = ItemId("sent".into());
     let forge = core.host_mut(&host).unwrap();

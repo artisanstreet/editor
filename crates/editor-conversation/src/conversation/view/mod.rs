@@ -20,7 +20,7 @@ use crate::conversation::fold::Row;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
-use editor_ui::kit::{Button, ButtonTone, Divider, IconSize, Space};
+use editor_ui::kit::{Divider, IconSize, Space};
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
@@ -90,46 +90,6 @@ pub fn scoped_dispatch(
     Some(Rc::new(move |action| emit(scope.bind(action))))
 }
 
-fn load_row(row: &Row, theme: &ArtisanTheme, dispatch: Dispatch) -> Option<Element> {
-    let (key, label, action) = match row {
-        Row::EarlierWork { first, .. } => (
-            format!("earlier-work-{first}"),
-            "Load earlier work",
-            Action::LoadEarlierWork(*first),
-        ),
-        Row::Gap => (
-            "load-newer".to_owned(),
-            "Load newer messages",
-            Action::LoadNewer,
-        ),
-        Row::Projected { .. }
-        | Row::Work { .. }
-        | Row::WorkHeader(_)
-        | Row::WorkEntry { .. }
-        | Row::Chain { .. }
-        | Row::Text { .. }
-        | Row::Prompt(_)
-        | Row::Compaction(_)
-        | Row::Image(_)
-        | Row::Unread
-        | Row::Status(_)
-        | Row::AgentResult(_)
-        | Row::AgentStatus(..) => return None,
-    };
-    let button = Button::text(key, *theme, ButtonTone::Neutral, label)
-        .on_activate(move |_| {
-            dispatch(action.clone());
-        })
-        .build();
-    Some(
-        Container::row()
-            .width(Length::Pct(100.0))
-            .style(Style::new().justify(JustifyContent::CENTER))
-            .child(button)
-            .build(),
-    )
-}
-
 pub(crate) fn row_frame(
     model: &RowModel,
     disclosure: RowDisclosure,
@@ -160,12 +120,10 @@ fn row_frame_with_body_observer(
         Row::Projected { .. }
         | Row::Work { .. }
         | Row::WorkHeader(_)
-        | Row::EarlierWork { .. }
         | Row::Chain { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Image(_)
-        | Row::Gap
         | Row::Unread
         | Row::Status(_)
         | Row::AgentResult(_)
@@ -289,6 +247,24 @@ pub fn thread_frame(
     viewport_width: f32,
     reveal: f32,
 ) -> Element {
+    thread_layout(
+        transcript,
+        overlays,
+        composer,
+        drawer,
+        viewport_width,
+        Some(reveal),
+    )
+}
+
+fn thread_layout(
+    transcript: Element,
+    overlays: Vec<Element>,
+    composer: Option<Element>,
+    drawer: Option<Element>,
+    viewport_width: f32,
+    opacity: Option<f32>,
+) -> Element {
     let mut body = Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0));
@@ -300,11 +276,15 @@ pub fn thread_frame(
             Some(EDGE_INSET.px()),
         ))
         .clip(true)
-        .opacity(reveal)
+        .opacity(opacity.unwrap_or(0.0))
         .child(transcript)
         .build()
         .with_key(TRANSCRIPT_FRAME);
-    body = body.child(transcript);
+    body = body.child(if opacity.is_some() {
+        transcript
+    } else {
+        transcript.exclude_from_hit_testing().aria_hidden()
+    });
     for overlay in overlays {
         body = body.child(overlay);
     }
@@ -368,12 +348,12 @@ pub fn layout_batched_thread_element(
         viewport,
         initial_height,
     );
-    thread_frame(
+    thread_layout(
         list,
         overlays,
         composer,
         drawer,
         viewport_width,
-        conversation.reveal(conversation.clock().now()),
+        (!conversation.is_landing()).then(|| conversation.reveal(conversation.clock().now())),
     )
 }

@@ -145,7 +145,6 @@ pub struct RootViews {
     context_reading: Option<crate::shell::context_meter::ContextReading>,
     lost: crate::shell::lost::LostScreen,
     thread_loading: crate::shell::connection::WordmarkLoader,
-    thread_landing: crate::shell::connection::WordmarkLoader,
     pending_stall: PendingStall,
     read_watch: Option<read_watch::ReadWatch>,
     composer_measurement: Rc<Cell<Option<f32>>>,
@@ -408,7 +407,7 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) -> bool {
-        self.step_animation(shell, ui, ctx, window)
+        self.step_animation(shell, ui, ctx, window) | self.confirm_landing(shell, ui, ctx, window)
     }
 
     fn reader_moved_transcript(&mut self) {

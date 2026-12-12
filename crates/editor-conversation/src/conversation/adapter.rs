@@ -2,7 +2,6 @@ use super::controller::{Conversation, ScrollAction};
 use super::fold::{self, Row, RowKey, RunSummary};
 use super::shared::Shared;
 use super::thread::{AnswerState, ItemUi};
-use super::viewport::Input;
 use artisan_api::{Answer, Item, ItemId, LiveTarget, RunId, Seq};
 use editor_core::Core;
 use std::collections::{BTreeMap, HashMap};
@@ -34,8 +33,6 @@ pub enum Action {
     },
     Jump(Seq),
     JumpLatest,
-    LoadNewer,
-    LoadEarlierWork(Seq),
     RetryStoredPage {
         body: super::presentation::BodyKey,
         offset: u64,
@@ -88,8 +85,6 @@ impl ScopedAction {
             | Action::Answer { .. }
             | Action::Jump(_)
             | Action::JumpLatest
-            | Action::LoadNewer
-            | Action::LoadEarlierWork(_)
             | Action::RetryStoredPage { .. } => None,
         }
     }
@@ -173,16 +168,6 @@ impl ScopedAction {
                 let before = conversation.view.as_ref().map(|view| view.viewport.clone());
                 conversation.jump(core, crate::conversation::viewport::Jump::Latest);
                 before != conversation.view.as_ref().map(|view| view.viewport.clone())
-            }
-            Action::LoadNewer => {
-                let before = conversation.view.as_ref().map(|view| view.viewport.clone());
-                conversation.viewport(core, Input::BottomReached);
-                before != conversation.view.as_ref().map(|view| view.viewport.clone())
-            }
-            Action::LoadEarlierWork(first) => {
-                let before = conversation.work_reading();
-                conversation.load_work(core, first);
-                before != conversation.work_reading()
             }
             Action::RetryStoredPage { body, offset } => stored.retry_page(&body, offset),
         }

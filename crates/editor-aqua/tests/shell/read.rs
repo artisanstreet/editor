@@ -227,6 +227,43 @@ impl ReadScene {
 }
 
 #[test]
+fn a_reply_stays_inaccessible_and_unread_until_the_layout_is_visible() {
+    let exposed = |scene: &ReadScene| {
+        scene
+            .resources
+            .ui
+            .a11y_nodes()
+            .unwrap()
+            .2
+            .into_iter()
+            .any(|node| node.semantic.label == "The final reply.")
+    };
+    let mut scene = ReadScene::open(
+        "landing-thread",
+        RunOutcome::Done,
+        (assistant_reply("The final reply."), Slot::Prose),
+        Focus::AtPaint,
+        None,
+        |conversation| {
+            conversation.landing = Some(editor_aqua::conversation::controller::Landing::Measuring);
+        },
+    );
+    scene.frame();
+    assert!(!exposed(&scene));
+    assert!(!scene.acknowledged());
+    scene.resources.ui.build_frame().unwrap();
+    scene.frame();
+    assert!(!scene.conversation().is_landing());
+    assert!(!exposed(&scene));
+    assert!(!scene.acknowledged());
+    scene.conversation().skip_reveal();
+    scene.rebuild();
+    assert!(exposed(&scene));
+    scene.frame();
+    assert_eq!(scene.read_seq(), Some(RUN_SEQ));
+}
+
+#[test]
 fn a_reply_painted_while_unfocused_is_read_once_the_window_gains_focus() {
     let mut scene = ReadScene::open(
         "read-thread",

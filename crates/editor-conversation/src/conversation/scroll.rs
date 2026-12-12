@@ -1,6 +1,5 @@
 use super::adapter::ScrollDirective;
 use super::controller::Conversation;
-use super::fold::Row;
 use super::viewport::Input;
 use aqua_ui::collection::{CollectionRevealAlignment, FollowMode, FollowState};
 use std::time::Duration;
@@ -88,64 +87,34 @@ impl SmoothScroll {
 }
 
 pub fn wants_older(viewport_height: f32, scroll_offset: f32) -> bool {
-    viewport_height > 0.0 && -scroll_offset < 1200.0
+    viewport_height > 0.0 && -scroll_offset < (3.0 * viewport_height).max(1200.0)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the scroll observation needs the viewport geometry plus the source-prefix and gap flags at once"
-)]
 pub(crate) fn scrolled(
     conversation: &Conversation,
-    top: usize,
-    viewport_height: f32,
-    scroll_offset: f32,
-    maximum: f32,
-    source_prefix: bool,
-    gap_shown: bool,
-    mut below_viewport: impl FnMut(usize) -> bool,
-) -> Vec<Input> {
-    let Some(view) = conversation.view.as_ref() else {
-        return Vec::new();
-    };
-    let mut inputs = Vec::new();
-    if wants_older(viewport_height, scroll_offset) && !source_prefix {
-        inputs.push(Input::TopReached);
+    visible: std::ops::Range<usize>,
+    at_end: bool,
+) -> Option<Input> {
+    let view = conversation.view.as_ref()?;
+    if at_end {
+        return Some(Input::BottomReached);
     }
-    let at_end = -scroll_offset >= maximum - 1.0;
-    if at_end || gap_shown {
-        inputs.push(Input::BottomReached);
-    } else {
-        let anchor = conversation
-            .rows
-            .iter()
-            .skip(top)
-            .find_map(|(row, _)| row.anchor().and_then(|id| view.position_of(id)))
-            .or(view.viewport.oldest)
-            .unwrap_or_default();
-        let through = conversation
-            .rows
-            .iter()
-            .enumerate()
-            .skip(top)
-            .take_while(|(index, _)| *index == top || !below_viewport(*index))
-            .filter_map(|(_, (row, _))| row.last_anchor())
-            .filter_map(|id| view.position_of(id))
-            .max()
-            .map_or(anchor, |through| through.max(anchor));
-        inputs.push(Input::ScrolledAway { anchor, through });
-    }
-    inputs
-}
-
-pub(crate) fn gap_visible(
-    rows: &[(Row, u64)],
-    revealed_count: usize,
-    last_below_viewport: bool,
-) -> bool {
-    revealed_count > 0
-        && matches!(rows.get(revealed_count - 1), Some((Row::Gap, _)))
-        && !last_below_viewport
+    let anchor = conversation
+        .rows
+        .iter()
+        .skip(visible.start)
+        .find_map(|(row, _)| row.anchor().and_then(|id| view.position_of(id)))
+        .or(view.viewport.oldest)?;
+    let through = conversation
+        .rows
+        .iter()
+        .skip(visible.start)
+        .take(visible.len())
+        .filter_map(|(row, _)| row.last_anchor())
+        .filter_map(|id| view.position_of(id))
+        .max()
+        .map_or(anchor, |through| through.max(anchor));
+    Some(Input::ScrolledAway { anchor, through })
 }
 
 const TRANSCRIPT: &str = "conversation-transcript";

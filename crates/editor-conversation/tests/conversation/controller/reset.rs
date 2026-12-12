@@ -249,6 +249,10 @@ fn the_landing_lock_holds_until_the_first_page_arrives() {
     assert!(conversation.is_landing());
     assert!(!conversation.expire_landing());
     clock.advance(LANDING_SETTLE);
-    assert!(!conversation.is_landing());
     assert!(conversation.expire_landing());
+    conversation.skip_reveal();
+    assert!(conversation.is_landing());
+    assert!(conversation.landing_wait().is_none());
+    conversation.landed();
+    assert!(!conversation.is_landing());
 }

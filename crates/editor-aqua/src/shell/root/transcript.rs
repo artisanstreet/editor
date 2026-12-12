@@ -19,7 +19,6 @@ impl RootViews {
         if let Some(deadline) = [
             self.lost.deadline(now, reduced),
             self.thread_loading.deadline(now, reduced),
-            self.thread_landing.deadline(now, reduced),
         ]
         .into_iter()
         .flatten()
@@ -31,10 +30,7 @@ impl RootViews {
             );
         }
         Self::request_landing_deadline(shell, ctx, window, now);
-        if self.lost.animating(reduced)
-            || self.thread_loading.animating(now, reduced)
-            || self.thread_landing.animating(now, reduced)
-        {
+        if self.lost.animating(reduced) || self.thread_loading.animating(now, reduced) {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
     }

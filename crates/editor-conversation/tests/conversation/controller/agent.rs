@@ -151,17 +151,7 @@ fn scrolling_up_into_a_subagent_task_stops_following_the_tail() {
             .is_following()
     );
 
-    let inputs = super::super::scroll::scrolled(
-        &conversation,
-        0,
-        600.0,
-        -100.0,
-        4000.0,
-        true,
-        false,
-        |index| index >= 1,
-    );
-    for input in inputs {
+    if let Some(input) = super::super::scroll::scrolled(&conversation, 0..1, false) {
         conversation.viewport(&core, input);
     }
 

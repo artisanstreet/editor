@@ -88,7 +88,6 @@ pub enum Cause {
     SidebarInput,
     WheelInput,
     Landed,
-    LandingAnimation,
     LoadingAnimation,
     Navigation,
     Projections,
@@ -162,7 +161,6 @@ impl Cause {
             Self::SidebarInput => "in_sidebar",
             Self::WheelInput => "in_wheel",
             Self::Landed => "landed",
-            Self::LandingAnimation => "landing_anim",
             Self::LoadingAnimation => "loading_anim",
             Self::Navigation => "navigation",
             Self::Projections => "projections",
@@ -217,7 +215,6 @@ impl Cause {
             | Self::PaletteInput
             | Self::SidebarInput
             | Self::WheelInput
-            | Self::LandingAnimation
             | Self::LoadingAnimation
             | Self::Navigation
             | Self::Projections
