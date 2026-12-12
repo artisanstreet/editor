@@ -975,10 +975,10 @@ impl From<ShadowLayer> for aqua_ui::style::HslaShadowLayer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ElevationTokens {
-    pub(crate) hairline: ShadowLayer,
-    pub(crate) raised: [ShadowLayer; 3],
-    pub(crate) floating: [ShadowLayer; 2],
-    pub(crate) overlay: [ShadowLayer; 2],
+    hairline: ShadowLayer,
+    raised: [ShadowLayer; 3],
+    floating: [ShadowLayer; 2],
+    overlay: [ShadowLayer; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

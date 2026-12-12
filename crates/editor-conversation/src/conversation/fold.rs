@@ -156,7 +156,7 @@ impl WorkMembers {
     }
 
     #[must_use]
-    pub(crate) fn spans(&self) -> &[Seq] {
+    fn spans(&self) -> &[Seq] {
         match self {
             Self::Section { spans, .. } => spans,
             Self::LaterSegments => &[],
