@@ -2099,7 +2099,7 @@ fn model_popup(
     theme: &crate::ui::theme::ArtisanTheme,
     host: &editor_core::HostData,
     assets: &aqua::images::ImageAssets,
-    now: std::time::Instant,
+    now: web_time::Instant,
 ) -> Option<aqua_ui::element::Element> {
     match owner.model_menu(
         theme,
