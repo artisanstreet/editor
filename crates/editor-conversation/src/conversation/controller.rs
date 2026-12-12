@@ -79,6 +79,7 @@ impl LoadFailure {
 pub enum Landing {
     Loading,
     Settling { until: Instant },
+    Measuring,
 }
 
 const LANDING_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -160,6 +161,7 @@ pub struct Conversation {
     pub agent: Option<ItemId>,
     pub view: Option<ThreadView>,
     pub rows: Shared<Vec<(Row, u64)>>,
+    pub(crate) work_boundaries: Vec<fold::WorkBoundary>,
     rows_epoch: u64,
     row_positions: RefCell<(u64, usize, HashMap<RowKey, usize>)>,
     pub(crate) runs: Shared<BTreeMap<RunId, RunSummary>>,
@@ -255,6 +257,7 @@ impl Conversation {
             agent: None,
             view: None,
             rows: Shared::default(),
+            work_boundaries: Vec::new(),
             rows_epoch: next_rows_epoch(),
             row_positions: RefCell::new((0, 0, HashMap::new())),
             runs: Shared::default(),
@@ -412,13 +415,16 @@ impl Conversation {
         };
         let jump = match self.landing {
             Some(Landing::Loading) => Vec::new(),
-            Some(Landing::Settling { .. }) | None => view.jump(Jump::Latest),
+            Some(Landing::Settling { .. } | Landing::Measuring) | None => view.jump(Jump::Latest),
         };
         if jump.iter().any(|effect| matches!(effect, Effect::Fetch(_))) {
             self.landing = Some(Landing::Loading);
         }
-        if self.landing.is_none() {
-            self.landed_at = Some(self.clock.now());
+        if self.landing.is_none() && !self.rows.is_empty() {
+            self.landed_at = None;
+            self.landing = Some(Landing::Settling {
+                until: self.clock.now() + LANDING_SETTLE,
+            });
         }
         self.pin_to_end(core, effects.into_iter().chain(jump));
     }
@@ -535,6 +541,7 @@ impl Conversation {
         self.agent_task = None;
         self.abandon_answers();
         self.work_reading = None;
+        self.work_boundaries.clear();
         self.landing = None;
         self.landed_at = None;
         self.away = false;
@@ -635,23 +642,13 @@ impl Conversation {
 
     pub fn skip_reveal(&mut self) {
         self.landed_at = None;
-        if self
-            .landing_deadline()
-            .is_some_and(|until| self.clock.now() >= until)
-        {
-            self.landing = None;
-        }
     }
 
     pub fn reveal(&self, now: Instant) -> f32 {
         if self.is_landing() {
             return 0.0;
         }
-        let since = match self.landing {
-            Some(Landing::Settling { until }) => Some(until),
-            Some(Landing::Loading) | None => self.landed_at,
-        };
-        since.map_or(1.0, |at| {
+        self.landed_at.map_or(1.0, |at| {
             editor_ui::motion::MotionCurve::EaseOut
                 .sample_f32(now.saturating_duration_since(at).as_secs_f64() / REVEAL.as_secs_f64())
         })
@@ -660,7 +657,7 @@ impl Conversation {
     pub const fn landing_deadline(&self) -> Option<Instant> {
         match self.landing {
             Some(Landing::Settling { until }) => Some(until),
-            Some(Landing::Loading) | None => None,
+            Some(Landing::Loading | Landing::Measuring) | None => None,
         }
     }
 
@@ -675,8 +672,7 @@ impl Conversation {
             .landing_deadline()
             .is_some_and(|deadline| now >= deadline)
         {
-            self.landed_at = self.landing_deadline();
-            self.landing = None;
+            self.landing = Some(Landing::Measuring);
             return true;
         }
         false
@@ -686,11 +682,7 @@ impl Conversation {
         self.agent.is_none()
             && self.load_error.is_none()
             && self.view.is_some()
-            && match self.landing {
-                Some(Landing::Loading) => true,
-                Some(Landing::Settling { until }) => self.clock.now() < until,
-                None => false,
-            }
+            && self.landing.is_some()
     }
 
     pub fn scroll_actions(&mut self) -> Vec<ScrollAction> {
@@ -774,7 +766,11 @@ impl Conversation {
             let folded = fold::fold(view, run.as_ref(), self.agent.as_ref());
             let fold_time = fold_started.elapsed();
             let expand_started = Instant::now();
-            let expanded = fold::expanded(view, folded.rows, &folded.runs);
+            let fold::Expansion {
+                rows: expanded,
+                work,
+            } = fold::expand(view, folded.rows, &folded.runs);
+            self.work_boundaries = work;
             let expanded = match self.unread_after.filter(|_| self.agent.is_none()) {
                 Some(after) => fold::mark_unread(expanded, view, &folded.turns, after),
                 None => expanded,
@@ -1215,10 +1211,6 @@ impl Conversation {
         }
     }
 
-    pub(crate) fn work_reading(&self) -> Option<Seq> {
-        self.work_reading
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "switching agents resets every per-agent task and reading in one place so none is left behind"
@@ -1383,14 +1375,12 @@ impl Conversation {
                     Row::Projected { .. }
                     | Row::Work { .. }
                     | Row::WorkHeader(_)
-                    | Row::EarlierWork { .. }
                     | Row::WorkEntry { .. }
                     | Row::Chain { .. }
                     | Row::Text { .. }
                     | Row::Prompt(_)
                     | Row::Compaction(_)
                     | Row::Image(_)
-                    | Row::Gap
                     | Row::Unread
                     | Row::Status(_)
                     | Row::AgentResult(_)
@@ -1752,6 +1742,9 @@ impl Conversation {
                     let rebuild_started = Instant::now();
                     self.rebuild(core);
                     if let Some((items, spans, apply)) = applied {
+                        if self.rows.is_empty() {
+                            self.landed();
+                        }
                         super::open_timing::page_applied(
                             items,
                             spans,

@@ -173,6 +173,14 @@ impl Surface {
     }
 }
 
+pub(crate) fn targets_transcript(ui: &UiApp, at: Point, delta_y: f32) -> bool {
+    let Some(node) = Surface::Transcript.node(ui) else {
+        return false;
+    };
+    let hit = aqua_ui::events::hit_test(ui.tree(), at);
+    under(ui, hit, node) && !closer_scroller(ui, hit, node, delta_y)
+}
+
 fn under(ui: &UiApp, hit: Option<NodeId>, surface: NodeId) -> bool {
     let mut cursor = hit;
     while let Some(node) = cursor {

@@ -85,7 +85,7 @@ impl Switching {
                 .collect();
             conversation.row_heights.extend(heights);
             clock.advance(SETTLED);
-            conversation.expire_landing();
+            conversation.landing = None;
         }
         Self {
             clock,
@@ -106,7 +106,7 @@ impl Switching {
             "bench: {thread} comes back from the shelf with its rows and their heights"
         );
         self.clock.advance(SETTLED);
-        self.conversation.expire_landing();
+        self.conversation.landing = None;
     }
 }
 

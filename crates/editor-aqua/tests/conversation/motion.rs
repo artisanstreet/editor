@@ -33,8 +33,15 @@ fn scroll_easing_uses_elapsed_time_and_preserves_tail_following() {
         scroll.step(true, true, false, false, false, offset, 100.0, now),
         Step::FollowTail
     );
-    assert!(wants_older(500.0, -1199.0));
-    assert!(!wants_older(500.0, -1200.0));
+}
+
+#[test]
+fn scrolling_up_in_a_tall_window_fetches_earlier_before_the_next_page_up() {
+    let remaining = -1800.0;
+    assert!(!wants_older(0.0, 0.0));
+    assert!(!wants_older(350.0, remaining));
+    assert!(wants_older(750.0, remaining));
+    assert!(wants_older(350.0, -850.0));
 }
 
 #[test]

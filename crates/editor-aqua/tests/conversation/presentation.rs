@@ -18,7 +18,7 @@ use test_support::editor::rows::{
     fixed_source, listed, realized, row_factory, row_factory_with, row_list, row_model,
     service_parts, services, source_ids,
 };
-use test_support::editor::ui::{click, mount, mounted, node_with_key, painted_texts, ui_app};
+use test_support::editor::ui::{mount, mounted, node_with_key, painted_texts, ui_app};
 use test_support::items::{self, assistant_reply, read_tool, user_message};
 use test_support::wait::wait_until;
 
@@ -38,7 +38,7 @@ fn measured_heights_ignore_stale_rows_and_invalid_values() {
     use editor_aqua::conversation::view::transcript::{HeightObservation, apply_heights};
     let active = Rc::new(std::cell::Cell::new(true));
     let height = |version, height| HeightObservation {
-        key: RowKey::Gap,
+        key: RowKey::Unread,
         version,
         height,
         active: Rc::clone(&active),
@@ -46,7 +46,7 @@ fn measured_heights_ignore_stale_rows_and_invalid_values() {
     let dir = tempfile::tempdir().unwrap();
     let core = test_core(dir.path());
     let mut conversation = Conversation::new(&core);
-    conversation.rows = Shared::new(vec![(Row::Gap, 7)]);
+    conversation.rows = Shared::new(vec![(Row::Unread, 7)]);
     assert!(!apply_heights(
         &mut conversation,
         [height(6, 40.0), height(7, f32::NAN)]
@@ -56,7 +56,7 @@ fn measured_heights_ignore_stale_rows_and_invalid_values() {
     assert!(!apply_heights(&mut conversation, [height(7, 48.0)]));
     active.set(false);
     assert!(!apply_heights(&mut conversation, [height(7, 55.0)]));
-    assert_eq!(conversation.row_heights.get(&RowKey::Gap), Some(&48.0));
+    assert_eq!(conversation.row_heights.get(&RowKey::Unread), Some(&48.0));
 }
 
 #[test]
@@ -536,7 +536,7 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
     use artisan_api::{Item, ItemKind, TextContent};
     use editor_aqua::conversation::adapter::RowModel;
     use editor_aqua::conversation::fold::{Row, RowKey};
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
 
     let opened = OpenThread::new("factory-host", "thread");
     let scope = opened.scope();
@@ -614,31 +614,6 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
     assert!(!markdown.borrow().accepts_projected(&scope, &proof, text));
     factory.dispose();
     assert!(factory.realize(0, &keys[0]).is_err());
-
-    let activations = Rc::new(Cell::new(0));
-    let activated = Rc::clone(&activations);
-    let gap_factory = row_factory_with(
-        services(&core, &scope),
-        vec![realized(RowModel {
-            version: 3,
-            ..row_model(Row::Gap, [])
-        })],
-        scope.clone(),
-        Rc::clone(&markdown),
-        true,
-        fixed_source(999),
-        std::time::Instant::now(),
-        Rc::new(move |_| activated.set(activated.get() + 1)),
-        Rc::default(),
-    )
-    .with_observations(
-        editor_aqua::conversation::view::transcript::TranscriptObservations::default(),
-    );
-    let gap = gap_factory.realize(0, &RowKey::Gap).unwrap().element;
-    let mut gap_app = mounted(800.0, 600.0, gap);
-    gap_app.build_frame().unwrap();
-    click(&mut gap_app, "load-newer");
-    assert_eq!(activations.get(), 1);
 
     let user_id = ItemId("user-message".into());
     let user_text = "First user paragraph.\n\nSecond user paragraph.";

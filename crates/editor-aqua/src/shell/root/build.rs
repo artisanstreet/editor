@@ -42,7 +42,6 @@ impl RootViews {
         {
             self.release_workspace_views(ui);
             self.thread_loading.reset();
-            self.thread_landing.reset();
             self.lost.reset();
             shell.failures.tear_down(ui);
             self.workspace_key = None;
@@ -210,7 +209,6 @@ impl RootViews {
             workspace.conversation_selection.rebind(ui, None);
             drop(self.media_views.media.take());
             self.thread_loading.reset();
-            self.thread_landing.reset();
             self.scroll.smooth_scroll.cancel();
             self.scroll.scroll_request = None;
         }

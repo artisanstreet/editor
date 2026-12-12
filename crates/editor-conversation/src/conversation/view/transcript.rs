@@ -25,6 +25,7 @@ pub struct RowSnapshot {
     pub source: Option<Rc<str>>,
     pub active: Rc<std::cell::Cell<bool>>,
     pub revealed: bool,
+    pub preparing: bool,
     pub reveal_ready: Option<Rc<std::cell::Cell<bool>>>,
     pub live: Option<crate::conversation::live::LiveBinding>,
     pub stored: Option<(
@@ -70,22 +71,72 @@ struct QueuedEvents {
     painted: Vec<(RowKey, Rc<PaintedRow>)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReaderMove {
+    Earlier,
+    Later,
+    Unspecified,
+}
+
+#[derive(PartialEq)]
+struct Layout {
+    clip: aqua_core::Rect,
+    rows: Vec<(aqua_ui::tree::KeyHash, aqua_core::Rect)>,
+}
+
+enum LayoutCheck {
+    Scheduled(Layout),
+    Measuring(Layout),
+}
+
 #[derive(Default)]
 struct ObservationState {
     events: QueuedEvents,
     painted: std::collections::HashMap<RowKey, Rc<PaintedRow>>,
-    key_hashes: std::collections::HashMap<RowKey, aqua_ui::tree::KeyHash>,
     keys_epoch: Option<u64>,
     row_keys: Vec<RowKey>,
     current_versions: std::collections::HashMap<RowKey, u64>,
-    reader_moved: bool,
-    reader_moves: u64,
-    reader_toward_end: Option<bool>,
+    reader: Option<ReaderMove>,
+    scroll_y: Option<f32>,
+    layout: Option<LayoutCheck>,
     #[cfg(feature = "qualification")]
     paint_serial: u64,
 }
 
 impl ObservationState {
+    fn visible_layout(
+        &self,
+        app: &aqua::UiApp,
+        viewport: CollectionViewport,
+        clip: aqua_core::Rect,
+        landing: Option<crate::conversation::controller::Landing>,
+    ) -> Option<Layout> {
+        let visible = viewport.visible.start..viewport.visible.end;
+        if clip.is_empty()
+            || visible.is_empty()
+            || viewport.mounted.start > visible.start
+            || viewport.mounted.end < visible.end
+        {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(visible.len());
+        for key in self.row_keys.get(visible)? {
+            let hash = row_key_hash(key);
+            let node = app.tree().last_node_with_key(hash)?;
+            let bounds = app.tree().pre_transform_rect(node)?;
+            if bounds.h > 0.0 && !bounds.intersect(clip).is_empty() {
+                let painted = self.painted.get(key)?;
+                if painted.snapshot.preparing
+                    && landing != Some(crate::conversation::controller::Landing::Measuring)
+                {
+                    return None;
+                }
+            }
+            rows.push((hash, bounds));
+        }
+        Some(Layout { clip, rows })
+    }
+
     fn sync_keys(&mut self, epoch: u64, rows: &[(Row, u64)]) {
         if self.keys_epoch == Some(epoch) {
             return;
@@ -132,11 +183,25 @@ impl TranscriptObservations {
     }
 
     pub fn note_reader_move(&self) {
-        self.0.borrow_mut().reader_moved = true;
+        self.0
+            .borrow_mut()
+            .reader
+            .get_or_insert(ReaderMove::Unspecified);
     }
 
     pub fn note_reader_direction(&self, toward_end: bool) {
-        self.0.borrow_mut().reader_toward_end = Some(toward_end);
+        self.0.borrow_mut().reader = Some(if toward_end {
+            ReaderMove::Later
+        } else {
+            ReaderMove::Earlier
+        });
+    }
+
+    pub fn needs_viewport(&self, conversation: &Conversation) -> bool {
+        let state = self.0.borrow();
+        conversation.is_landing()
+            || state.reader.is_some()
+            || state.keys_epoch != Some(conversation.rows_epoch())
     }
 
     pub(crate) fn viewport_callback(
@@ -205,14 +270,12 @@ impl TranscriptObservations {
                 Row::Projected { .. }
                 | Row::Work { .. }
                 | Row::WorkHeader(_)
-                | Row::EarlierWork { .. }
                 | Row::WorkEntry { .. }
                 | Row::Chain { .. }
                 | Row::Text { .. }
                 | Row::Prompt(_)
                 | Row::Compaction(_)
                 | Row::Image(_)
-                | Row::Gap
                 | Row::Unread
                 | Row::Status(_)
                 | Row::AgentResult(_)
@@ -264,23 +327,15 @@ impl TranscriptObservations {
     pub fn on_screen(&self, app: &aqua::UiApp, conversation: &Conversation) -> Vec<Rc<PaintedRow>> {
         let mut state = self.0.borrow_mut();
         state.sync_keys(conversation.rows_epoch(), &conversation.rows);
-        let ObservationState {
-            painted,
-            key_hashes,
-            current_versions,
-            ..
-        } = &mut *state;
-        painted
+        state
+            .painted
             .iter()
             .filter(|(key, painted)| {
                 painted.snapshot.active.get()
-                    && current_versions.get(*key) == Some(&painted.snapshot.version)
+                    && state.current_versions.get(*key) == Some(&painted.snapshot.version)
             })
             .filter_map(|(key, painted)| {
-                let hash = *key_hashes
-                    .entry(key.clone())
-                    .or_insert_with(|| row_key_hash(key));
-                let node = app.tree().last_node_with_key(hash)?;
+                let node = app.tree().last_node_with_key(row_key_hash(key))?;
                 let bounds = app.tree().pre_transform_rect(node)?;
                 let bounds = aqua_core::Rect {
                     h: (bounds.h - painted.snapshot.end).max(0.0),
@@ -294,42 +349,53 @@ impl TranscriptObservations {
             .collect()
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "one viewport observation feeding paging, follow, preparation and reveal from the same clip"
-    )]
+    pub fn confirm_layout(
+        &self,
+        conversation: &mut Conversation,
+        core: &editor_core::Core,
+        app: &aqua::UiApp,
+        scope: &PresentationScope,
+        viewport: CollectionViewport,
+        clip: aqua_core::Rect,
+    ) -> Result<bool, StaleViewportError> {
+        let mut state = self.0.borrow_mut();
+        match state.layout.take() {
+            Some(LayoutCheck::Scheduled(layout)) => {
+                state.layout = Some(LayoutCheck::Measuring(layout));
+                return Ok(true);
+            }
+            Some(check @ LayoutCheck::Measuring(_)) => state.layout = Some(check),
+            None if conversation.landing
+                != Some(crate::conversation::controller::Landing::Measuring) =>
+            {
+                return Ok(false);
+            }
+            None => {}
+        }
+        let latest = state
+            .events
+            .viewports
+            .iter()
+            .rfind(|event| event.active.get());
+        let viewport = latest.map_or(viewport, |event| event.viewport);
+        drop(state);
+        self.observe_viewport(conversation, core, app, scope, viewport, clip)
+    }
+
     pub fn observe_viewport(
         &self,
         conversation: &mut Conversation,
         core: &editor_core::Core,
         app: &aqua::UiApp,
-        markdown: &MarkdownOwners,
         scope: &PresentationScope,
         viewport: CollectionViewport,
         clip: aqua_core::Rect,
-    ) -> Result<(), StaleViewportError> {
+    ) -> Result<bool, StaleViewportError> {
         if !scope.current(conversation, core) {
             return Err(StaleViewportError);
         }
-        conversation.observe_visible_rows(
-            viewport.visible.start..viewport.visible.end,
-            viewport.mounted.start..viewport.mounted.end,
-        );
-        let source_prefix = conversation
-            .rows
-            .first()
-            .is_some_and(|(row, _)| row.visual().is_some_and(|visual| visual > 0)
-                || matches!(row.semantic(), Row::Text { id, slot, block, .. } if *block > 0 && conversation.view.as_ref().and_then(|view| view.item(id)).and_then(|item| slot.text(item)).is_some_and(|text| matches!(text, artisan_api::TextContent::Stored(_)))));
-        let following = conversation
-            .view
-            .as_ref()
-            .is_some_and(|view| view.viewport.state().is_following());
-        let revealed_count = conversation
-            .reveal_frontier
-            .as_ref()
-            .and_then(|frontier| conversation.row_position(frontier).map(|index| index + 1))
-            .unwrap_or(conversation.rows.len());
+        let visible = viewport.visible.start..viewport.visible.end;
+        conversation.observe_visible_rows(visible, viewport.mounted.start..viewport.mounted.end);
         let mut state = self.0.borrow_mut();
         state.sync_keys(conversation.rows_epoch(), &conversation.rows);
         let ObservationState {
@@ -341,127 +407,50 @@ impl TranscriptObservations {
             painted.snapshot.active.get()
                 && current_versions.get(key) == Some(&painted.snapshot.version)
         });
-        let is_ready = |row: &Row, _version: u64| {
-            crate::conversation::read::evidence(conversation, core, row, |row, item| {
-                if let Some((owner, proof)) = state
-                    .painted
-                    .get(&row.key())
-                    .and_then(|painted| painted.snapshot.stored.as_ref())
-                {
-                    return owner
-                        .upgrade()
-                        .is_some_and(|owner| proof.accepts(&owner.borrow(), scope, row, item));
-                }
-                let Row::Text {
-                    id,
-                    slot: Slot::Prose,
-                    block,
-                    ..
-                } = row.semantic()
-                else {
-                    return false;
-                };
-                let artisan_api::ItemKind::AssistantMessage {
-                    text: artisan_api::TextContent::Inline(source),
-                    ..
-                } = &item.kind
-                else {
-                    return false;
-                };
-                markdown.prepared_body_current(
-                    scope,
-                    &BodyKey {
-                        item: id.clone(),
-                        slot: Slot::Prose,
-                    },
-                    source,
-                    item.seq,
-                    *block,
-                )
-            })
-            .is_some()
+        let previous = state.scroll_y.replace(viewport.scroll_y);
+        let movement = match (state.reader.take(), previous) {
+            (Some(ReaderMove::Unspecified), Some(y)) if viewport.scroll_y < y => {
+                Some(ReaderMove::Earlier)
+            }
+            (Some(ReaderMove::Unspecified), Some(y)) if viewport.scroll_y > y => {
+                Some(ReaderMove::Later)
+            }
+            (movement, _) => movement,
         };
-        let last_body_ready = conversation.rows[..revealed_count.min(conversation.rows.len())]
-            .iter()
-            .rev()
-            .find_map(|(row, version)| {
-                matches!(row, Row::Text { .. }).then(|| is_ready(row, *version))
-            })
-            .unwrap_or(true);
+        if let Some(direction) = movement {
+            reader_scrolled(conversation, core, viewport, direction);
+        }
+        let ready = conversation.view.as_ref().is_some_and(|view| {
+            (view.viewport.loaded()
+                || view.viewport.requested == Some(crate::conversation::viewport::Fetch::Refresh))
+                && (!view.viewport.state().is_following()
+                    || (viewport.distance_from_end <= 1.0
+                        && viewport.visible.end == conversation.rows.len()))
+        });
+        let landing = conversation.is_landing();
+        if (!landing || ready)
+            && conversation.work_idle()
+            && conversation.load_error.is_none()
+            && let Some(first) = requested_work(conversation, viewport, movement)
         {
-            let ObservationState {
-                key_hashes,
-                current_versions,
-                ..
-            } = &mut *state;
-            if key_hashes.len() > current_versions.len().saturating_mul(2) {
-                key_hashes.retain(|key, _| current_versions.contains_key(key));
-            }
+            conversation.load_work(core, first);
         }
-        let mounted = viewport.mounted.start.min(conversation.rows.len())
-            ..viewport.mounted.end.min(conversation.rows.len());
-        let mut bounds = std::collections::HashMap::new();
-        for index in mounted.clone() {
-            let key = &state.row_keys[index];
-            let hash = if let Some(hash) = state.key_hashes.get(key) {
-                *hash
-            } else {
-                let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(format!("{key:?}")));
-                let key = key.clone();
-                state.key_hashes.insert(key, hash);
-                hash
-            };
-            if let Some(rect) = app
-                .tree()
-                .last_node_with_key(hash)
-                .and_then(|node| app.tree().visual_rect(node))
-            {
-                bounds.insert(index, rect);
-            }
+        let previous = state.layout.take().map(|check| match check {
+            LayoutCheck::Scheduled(layout) | LayoutCheck::Measuring(layout) => layout,
+        });
+        if !landing || !ready || !conversation.work_idle() {
+            return Ok(false);
         }
-        let near = |index: usize, reach: f32| {
-            bounds.get(&index).is_some_and(|rect| {
-                rect.bottom() > clip.y - reach && rect.y < clip.bottom() + reach
-            })
+        let Some(layout) = state.visible_layout(app, viewport, clip, conversation.landing) else {
+            return Ok(false);
         };
-        let preparing = |index: usize| {
-            conversation.rows.get(index).is_none_or(|(_, version)| {
-                state
-                    .row_keys
-                    .get(index)
-                    .and_then(|key| state.painted.get(key))
-                    .is_none_or(|painted| {
-                        !painted.snapshot.active.get() || painted.snapshot.version != *version
-                    })
-            })
-        };
-        let preparing_rows: Vec<bool> = mounted.clone().map(preparing).collect();
-        let mounted_start = mounted.start;
-        let reader_moved = std::mem::take(&mut state.reader_moved);
-        if reader_moved {
-            state.reader_moves = state.reader_moves.saturating_add(1);
+        if previous.as_ref() == Some(&layout) {
+            conversation.landed();
+            Ok(false)
+        } else {
+            state.layout = Some(LayoutCheck::Scheduled(layout));
+            Ok(true)
         }
-        drop(state);
-        if reader_moved {
-            reader_scrolled(conversation, core, viewport, source_prefix, revealed_count);
-        }
-        observer(
-            conversation,
-            core,
-            viewport,
-            following,
-            last_body_ready,
-            source_prefix,
-            near,
-            |index| {
-                index
-                    .checked_sub(mounted_start)
-                    .and_then(|offset| preparing_rows.get(offset))
-                    .copied()
-                    .unwrap_or(true)
-            },
-        );
-        Ok(())
     }
 }
 
@@ -788,118 +777,95 @@ fn reader_scrolled(
     conversation: &mut Conversation,
     core: &editor_core::Core,
     viewport: CollectionViewport,
-    source_prefix: bool,
-    revealed_count: usize,
+    movement: ReaderMove,
 ) {
     if let Some(position) = conversation
         .view
         .as_ref()
-        .and_then(|view| view.items.values().map(|item| item.position).max())
+        .and_then(|view| view.items.last_key_value().map(|(position, _)| *position))
     {
         conversation
             .reveal
             .borrow_mut()
             .rush(position.saturating_add(1));
     }
-    let maximum = viewport.distance_from_start + viewport.distance_from_end;
-    let gap_shown = crate::conversation::scroll::gap_visible(
-        &conversation.rows,
-        revealed_count,
-        viewport.visible.end < conversation.rows.len(),
-    );
-    let inputs = crate::conversation::scroll::scrolled(
+    let earlier = movement == ReaderMove::Earlier;
+    let gap = conversation
+        .view
+        .as_ref()
+        .is_some_and(|view| view.viewport.gap.is_some());
+    if let Some(input) = crate::conversation::scroll::scrolled(
         conversation,
-        viewport.visible.start,
-        viewport.viewport_height,
-        -viewport.scroll_y,
-        maximum,
-        source_prefix,
-        gap_shown,
-        |index| index >= viewport.visible.end,
-    );
-    for input in inputs {
+        viewport.visible.start..viewport.visible.end,
+        viewport.distance_from_end <= 1.0 && !(earlier && gap),
+    ) {
         conversation.viewport(core, input);
+    }
+    if earlier
+        && conversation.load_error.is_none()
+        && crate::conversation::scroll::wants_older(viewport.viewport_height, -viewport.scroll_y)
+        && !has_stored_prefix(conversation)
+    {
+        conversation.viewport(core, crate::conversation::viewport::Input::TopReached);
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the observer reads the viewport with follow, readiness and prefix flags and two row probes"
-)]
-pub fn observer(
-    conversation: &mut Conversation,
-    core: &editor_core::Core,
+fn has_stored_prefix(conversation: &Conversation) -> bool {
+    conversation.rows.first().is_some_and(|(row, _)| {
+        row.visual().is_some_and(|visual| visual > 0)
+            || matches!(row.semantic(), Row::Text { id, slot, block, .. }
+                if *block > 0 && conversation.view.as_ref()
+                    .and_then(|view| view.item(id))
+                    .and_then(|item| slot.text(item))
+                    .is_some_and(|text| matches!(text, artisan_api::TextContent::Stored(_))))
+    })
+}
+
+fn requested_work(
+    conversation: &Conversation,
     viewport: CollectionViewport,
-    following: bool,
-    last_body_ready: bool,
-    source_prefix: bool,
-    mut near: impl FnMut(usize, f32) -> bool,
-    mut preparing: impl FnMut(usize) -> bool,
-) {
-    let Some(view) = conversation.view.as_ref() else {
-        return;
-    };
-    let landing = conversation.landing.is_some();
-    let more = (!following || last_body_ready)
-        && !view.viewport.exhausted
-        && !view.viewport.in_flight
-        && conversation.load_error.is_none();
-    let at_tail = viewport.distance_from_end <= 0.25;
-    let older = more
-        && !source_prefix
-        && viewport.viewport_height > 0.0
-        && viewport.distance_from_start < 1200.0
-        && (!following || at_tail);
-    let work = conversation
-        .rows
+    movement: Option<ReaderMove>,
+) -> Option<Seq> {
+    use crate::conversation::fold::WorkDemand;
+    let visible = viewport.visible.start..viewport.visible.end;
+    if visible.is_empty() || viewport.viewport_height <= 0.0 {
+        return None;
+    }
+    conversation
+        .work_boundaries
         .iter()
-        .enumerate()
         .rev()
-        .find_map(|(index, (row, _))| match row {
-            Row::EarlierWork { first, .. }
-                if (index < viewport.visible.start && viewport.visible.start - index <= 8)
-                    || near(index, 1200.0) =>
-            {
-                Some(*first)
-            }
-            Row::Projected { .. }
-            | Row::Work { .. }
-            | Row::WorkHeader(_)
-            | Row::EarlierWork { .. }
-            | Row::WorkEntry { .. }
-            | Row::Chain { .. }
-            | Row::Text { .. }
-            | Row::Prompt(_)
-            | Row::Compaction(_)
-            | Row::Image(_)
-            | Row::Gap
-            | Row::Unread
-            | Row::Status(_)
-            | Row::AgentResult(_)
-            | Row::AgentStatus(..) => None,
-        });
-    let work_idle = conversation.work_idle() && conversation.load_error.is_none();
-    let settled = view.viewport.loaded();
-    let ready = settled
-        && work_idle
-        && work.is_none()
-        && (view.viewport.exhausted || viewport.distance_from_start >= 1200.0)
-        && !(viewport.mounted.start.min(conversation.rows.len())
-            ..viewport.mounted.end.min(conversation.rows.len()))
-            .any(|index| near(index, 0.0) && preparing(index));
-    if older {
-        conversation.viewport(core, crate::conversation::viewport::Input::TopReached);
-    }
-    if let Some(first) = work.filter(|_| work_idle) {
-        conversation.load_work(core, first);
-    }
-    if landing && ready {
-        conversation.landed();
-    }
+        .filter(|boundary| movement.is_some() || boundary.demand == WorkDemand::Visible)
+        .find_map(|boundary| {
+            let index = match &boundary.before {
+                Some(key) => conversation.row_position(key).or_else(|| {
+                    conversation
+                        .rows
+                        .iter()
+                        .position(|(row, _)| &row.semantic().key() == key)
+                })?,
+                None => conversation.rows.len(),
+            };
+            let on_screen = visible.contains(&index)
+                || (index == conversation.rows.len() && visible.end == index);
+            let close = match movement {
+                Some(ReaderMove::Earlier) => {
+                    (visible.start.saturating_sub(8)..=visible.end).contains(&index)
+                }
+                Some(ReaderMove::Later) => {
+                    viewport.distance_from_start > 0.0
+                        && (visible.start..=visible.end.saturating_add(8)).contains(&index)
+                }
+                Some(ReaderMove::Unspecified) => on_screen,
+                None => false,
+            };
+            (close || (on_screen && boundary.demand == WorkDemand::Visible))
+                .then_some(boundary.first)
+        })
 }
 
 const LANDING_OVERSCAN_PIXELS: f32 = 320.0;
-const SETTLED_OVERSCAN_PIXELS: f32 = 800.0;
+const SETTLED_OVERSCAN_PIXELS: f32 = 600.0;
 
 fn overscan_from_environment(name: &str, fallback: f32) -> f32 {
     match std::env::var(name) {

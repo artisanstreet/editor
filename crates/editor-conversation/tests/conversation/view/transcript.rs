@@ -8,15 +8,16 @@ use std::rc::Rc;
 
 const FRAMES: u16 = 1_000;
 
-fn gap(active: &Rc<Cell<bool>>) -> RowSnapshot {
+fn divider(active: &Rc<Cell<bool>>) -> RowSnapshot {
     RowSnapshot {
-        row: Row::Gap,
+        row: Row::Unread,
         version: 1,
         end: 0.0,
         item_seq: None,
         source: None,
         active: Rc::clone(active),
         revealed: true,
+        preparing: false,
         reveal_ready: None,
         live: None,
         stored: None,
@@ -29,7 +30,7 @@ fn a_transcript_whose_frames_never_complete_keeps_one_observation_per_row() {
     let markdown = Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(1))));
     let active = Rc::new(Cell::new(true));
     for frame in 0..FRAMES {
-        let (height, painted) = observations.callbacks(gap(&active), Rc::clone(&markdown));
+        let (height, painted) = observations.callbacks(divider(&active), Rc::clone(&markdown));
         let bounds = Rect {
             x: 0.0,
             y: 0.0,

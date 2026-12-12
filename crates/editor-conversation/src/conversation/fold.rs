@@ -21,11 +21,6 @@ pub enum Row {
         members: WorkMembers,
     },
     WorkHeader(RunId),
-    EarlierWork {
-        run: Option<RunId>,
-        first: Seq,
-        member: ItemId,
-    },
     WorkEntry {
         id: ItemId,
         run: Option<RunId>,
@@ -43,7 +38,6 @@ pub enum Row {
     Prompt(ItemId),
     Compaction(ItemId),
     Image(ItemId),
-    Gap,
     Unread,
     Status(RunId),
     AgentResult(ItemId),
@@ -440,9 +434,7 @@ pub enum RowKey {
     Chain(ItemId),
     Work(RunId, usize),
     Loose(ItemId),
-    EarlierWork(Seq),
     LooseSpan(Seq),
-    Gap,
     Unread,
     Status(RunId),
     AgentTask(ItemId),
@@ -464,14 +456,12 @@ impl Row {
             Self::Projected { row, .. } => row,
             Self::Work { .. }
             | Self::WorkHeader(_)
-            | Self::EarlierWork { .. }
             | Self::WorkEntry { .. }
             | Self::Chain { .. }
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Image(_)
-            | Self::Gap
             | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
@@ -483,14 +473,12 @@ impl Row {
             Self::Projected { visual, .. } => Some(*visual),
             Self::Work { .. }
             | Self::WorkHeader(_)
-            | Self::EarlierWork { .. }
             | Self::WorkEntry { .. }
             | Self::Chain { .. }
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Image(_)
-            | Self::Gap
             | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
@@ -508,12 +496,7 @@ impl Row {
             | Self::AgentResult(id) => Some(id),
             Self::Work { members, .. } => members.entries().first(),
             Self::Chain { ids, .. } => Some(ids.first()),
-            Self::WorkHeader(_)
-            | Self::Gap
-            | Self::Unread
-            | Self::Status(_)
-            | Self::AgentStatus(..)
-            | Self::EarlierWork { .. } => None,
+            Self::WorkHeader(_) | Self::Unread | Self::Status(_) | Self::AgentStatus(..) => None,
         }
     }
 
@@ -523,13 +506,11 @@ impl Row {
             Self::Work { members, .. } => members.entries().last(),
             Self::Chain { ids, .. } => Some(ids.last()),
             row @ (Self::WorkHeader(_)
-            | Self::EarlierWork { .. }
             | Self::WorkEntry { .. }
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Image(_)
-            | Self::Gap
             | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
@@ -540,7 +521,6 @@ impl Row {
     pub(crate) fn member(&self) -> Option<&ItemId> {
         match self.semantic() {
             Self::Work { .. } | Self::WorkHeader(_) => None,
-            Self::EarlierWork { member, .. } => Some(member),
             row @ (Self::Projected { .. }
             | Self::WorkEntry { .. }
             | Self::Chain { .. }
@@ -548,7 +528,6 @@ impl Row {
             | Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Image(_)
-            | Self::Gap
             | Self::Unread
             | Self::Status(_)
             | Self::AgentResult(_)
@@ -598,8 +577,6 @@ impl Row {
             Self::Work {
                 run: None, members, ..
             } => members.loose_key(),
-            Self::EarlierWork { first, .. } => RowKey::EarlierWork(*first),
-            Self::Gap => RowKey::Gap,
             Self::Unread => RowKey::Unread,
             Self::Status(run) => RowKey::Status(run.clone()),
             Self::AgentStatus(id, _) => RowKey::AgentStatus(id.clone()),
@@ -616,13 +593,11 @@ impl Row {
             Self::Work { run, .. }
             | Self::WorkEntry { run, .. }
             | Self::Chain { run, .. }
-            | Self::EarlierWork { run, .. }
             | Self::Text { run, .. } => run.as_ref(),
             Self::Status(run) | Self::WorkHeader(run) => Some(run),
             Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Image(_)
-            | Self::Gap
             | Self::Unread
             | Self::AgentResult(_)
             | Self::AgentStatus(..) => None,
@@ -1075,9 +1050,9 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
         } else if view.item(agent).and_then(agent_report).is_some() {
             rows.push(Row::AgentResult(agent.clone()));
         }
-    } else if view.window().gap.is_some() {
-        rows.push(Row::Gap);
-    } else if let Some(run) = latest.filter(|run| still_running(view, run)) {
+    } else if view.window().gap.is_none()
+        && let Some(run) = latest.filter(|run| still_running(view, run))
+    {
         rows.push(Row::Status(run.id.clone()));
     }
     if scope.is_none() {
@@ -1091,13 +1066,11 @@ pub(crate) fn row_ids(row: &Row) -> impl Iterator<Item = &ItemId> {
         Row::Work { .. } | Row::WorkHeader(_) => (None, None),
         Row::Chain { ids, .. } => (Some(ids.as_slice()), None),
         other @ (Row::Projected { .. }
-        | Row::EarlierWork { .. }
         | Row::WorkEntry { .. }
         | Row::Text { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Image(_)
-        | Row::Gap
         | Row::Unread
         | Row::Status(_)
         | Row::AgentResult(_)
@@ -1169,14 +1142,12 @@ fn head_every_run(
             }
             Row::Projected { .. }
             | Row::Work { .. }
-            | Row::EarlierWork { .. }
             | Row::WorkEntry { .. }
             | Row::Chain { .. }
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Image(_)
-            | Row::Gap
             | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)
@@ -1294,10 +1265,6 @@ fn head_every_run(
     headed_rows
 }
 
-pub(crate) fn span_member(first: Seq) -> ItemId {
-    ItemId::from(format!("unloaded-work:{first}"))
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "folding an unloaded span shares the fold pass's context, work buffer and flush"
@@ -1336,13 +1303,55 @@ pub fn expanded(
     rows: Vec<Row>,
     runs: &BTreeMap<RunId, RunSummary>,
 ) -> Vec<(Row, u64)> {
+    expand(view, rows, runs).rows
+}
+
+pub(crate) struct Expansion {
+    pub rows: Vec<(Row, u64)>,
+    pub work: Vec<WorkBoundary>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkDemand {
+    Visible,
+    Scroll,
+}
+
+pub(crate) struct WorkBoundary {
+    pub demand: WorkDemand,
+    pub first: Seq,
+    pub before: Option<RowKey>,
+}
+
+impl Expansion {
+    fn with_boundaries(rows: Vec<(Row, u64)>, boundaries: Vec<(Seq, usize, WorkDemand)>) -> Self {
+        let work = boundaries
+            .into_iter()
+            .map(|(first, index, demand)| WorkBoundary {
+                demand,
+                first,
+                before: rows.get(index).map(|(row, _)| row.key()),
+            })
+            .collect();
+        Self { rows, work }
+    }
+}
+
+pub(crate) fn expand(
+    view: &ThreadView,
+    rows: Vec<Row>,
+    runs: &BTreeMap<RunId, RunSummary>,
+) -> Expansion {
     let children = children(&view.shown().collect::<Vec<_>>());
     let mut expanded = Vec::new();
-    let mut emit = |row: Row| {
+    let mut boundaries = Vec::new();
+    let versioned = |row: Row| {
         let revision = version(view, &row, &children, runs);
-        expanded.push((row, revision));
+        (row, revision)
     };
-    for row in rows {
+    let newest = rows.iter().rposition(|row| matches!(row, Row::Work { .. }));
+    for (index, row) in rows.into_iter().enumerate() {
+        let mut emit = |row| expanded.push(versioned(row));
         match row {
             Row::Work {
                 run,
@@ -1364,21 +1373,19 @@ pub fn expanded(
                 if !open {
                     continue;
                 }
-                let mut rest = members.entries();
-                for first in members.spans() {
-                    let before = rest
-                        .iter()
-                        .take_while(|id| view.position_of(id).is_some_and(|at| at < *first))
-                        .count();
-                    expand_entries(view, run.as_ref(), &rest[..before], &mut emit);
-                    rest = &rest[before..];
-                    emit(Row::EarlierWork {
-                        run: run.clone(),
-                        first: *first,
-                        member: span_member(*first),
-                    });
-                }
-                expand_entries(view, run.as_ref(), rest, &mut emit);
+                let first_page = newest == Some(index)
+                    || run
+                        .as_ref()
+                        .is_some_and(|id| view.work_open.get(id) == Some(&true));
+                expand_section(
+                    view,
+                    run.as_ref(),
+                    &members,
+                    first_page,
+                    &mut expanded,
+                    &mut boundaries,
+                    &versioned,
+                );
             }
             Row::AgentResult(id) => emit(Row::Text {
                 id,
@@ -1408,19 +1415,45 @@ pub fn expanded(
             other @ (Row::Image(_)
             | Row::Projected { .. }
             | Row::WorkHeader(_)
-            | Row::EarlierWork { .. }
             | Row::WorkEntry { .. }
             | Row::Chain { .. }
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
-            | Row::Gap
             | Row::Unread
             | Row::Status(_)
             | Row::AgentStatus(..)) => emit(other),
         }
     }
-    expanded
+    Expansion::with_boundaries(expanded, boundaries)
+}
+
+fn expand_section(
+    view: &ThreadView,
+    run: Option<&RunId>,
+    members: &WorkMembers,
+    first_page: bool,
+    rows: &mut Vec<(Row, u64)>,
+    boundaries: &mut Vec<(Seq, usize, WorkDemand)>,
+    versioned: &impl Fn(Row) -> (Row, u64),
+) {
+    let mut rest = members.entries();
+    for first in members.spans() {
+        let count = rest
+            .iter()
+            .take_while(|id| view.position_of(id).is_some_and(|at| at < *first))
+            .count();
+        let (before, after) = rest.split_at(count);
+        expand_entries(view, run, before, &mut |row| rows.push(versioned(row)));
+        let demand = if first_page && after.is_empty() && members.spans().last() == Some(first) {
+            WorkDemand::Visible
+        } else {
+            WorkDemand::Scroll
+        };
+        boundaries.push((*first, rows.len(), demand));
+        rest = after;
+    }
+    expand_entries(view, run, rest, &mut |row| rows.push(versioned(row)));
 }
 
 #[expect(
@@ -1734,10 +1767,7 @@ const STATUS_GAP: f32 = 32.0;
 
 fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
     match row {
-        Row::Work { run, .. }
-        | Row::WorkEntry { run, .. }
-        | Row::Chain { run, .. }
-        | Row::EarlierWork { run, .. } => run.clone(),
+        Row::Work { run, .. } | Row::WorkEntry { run, .. } | Row::Chain { run, .. } => run.clone(),
         Row::WorkHeader(run) => Some(run.clone()),
         Row::Text {
             slot: slot @ Slot::Text(_),
@@ -1750,7 +1780,6 @@ fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Image(_)
-        | Row::Gap
         | Row::Unread
         | Row::AgentResult(_)
         | Row::AgentStatus(..)) => other
@@ -1806,14 +1835,12 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
                 | Row::WorkHeader(_)
                 | Row::WorkEntry { .. }
                 | Row::Chain { .. }
-                | Row::EarlierWork { .. }
                 | Row::Text {
                     slot: Slot::Text(_),
                     ..
                 },
                 Row::WorkEntry { .. }
                 | Row::Chain { .. }
-                | Row::EarlierWork { .. }
                 | Row::Text {
                     slot: Slot::Text(_),
                     ..
@@ -1889,13 +1916,11 @@ fn version(
             Vec::new()
         }
         Row::Projected { .. }
-        | Row::EarlierWork { .. }
         | Row::WorkEntry { .. }
         | Row::Text { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Image(_)
-        | Row::Gap
         | Row::Unread => row.anchor().into_iter().collect(),
     };
     while let Some(id) = stack.pop() {

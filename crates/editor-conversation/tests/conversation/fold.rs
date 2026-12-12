@@ -318,7 +318,6 @@ fn row_shape(rows: &[Row]) -> Vec<String> {
             } => format!("work {run}#{segment}"),
             Row::WorkHeader(run) => format!("header {run}"),
             Row::Chain { ids, .. } => format!("chain {}", ids.first()),
-            Row::EarlierWork { first, .. } => format!("earlier {first}"),
             Row::Status(run) => format!("status {run}"),
             Row::Unread => "new".to_owned(),
             other @ (Row::Projected { .. }
@@ -328,7 +327,6 @@ fn row_shape(rows: &[Row]) -> Vec<String> {
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Image(_)
-            | Row::Gap
             | Row::AgentResult(_)
             | Row::AgentStatus(..)) => other.anchor().map_or("-", |id| id.as_str()).to_owned(),
         })
@@ -659,6 +657,68 @@ fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
 }
 
 #[test]
+fn missing_work_stays_at_its_prompt_and_only_open_sections_can_request_it() {
+    use super::{WorkDemand, expand};
+
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let id = RunId("turn".into());
+    view.apply_page(
+        crate::conversation::viewport::Fetch::Tail,
+        artisan_api::ItemsPage {
+            items: vec![
+                prompt_in("turn", 1),
+                reply_in("turn", 4),
+                tool_in("turn", 7, Status::Done),
+                reply_in("turn", 8),
+            ],
+            work: vec![2, 5]
+                .into_iter()
+                .map(|first| WorkSpan {
+                    run_id: Some(id.clone()),
+                    first,
+                    last: first + 1,
+                    count: 2,
+                    worked: true,
+                })
+                .collect(),
+            runs: vec![run_with("turn", RunStatus::Interrupted, 1_000, 5_000, None)],
+            more: false,
+        },
+    );
+    let sections = |view: &ThreadView| {
+        let folded = fold(view, None, None);
+        expand(view, folded.rows, &folded.runs)
+    };
+    let open = sections(&view);
+    let rows: Vec<_> = open.rows.into_iter().map(|(row, _)| row).collect();
+    assert_eq!(
+        row_shape(&rows),
+        [
+            "prompt-1",
+            "work turn#0",
+            "reply-4",
+            "chain tool-7",
+            "reply-8"
+        ]
+    );
+    assert_eq!(open.work.len(), 2);
+    assert!(
+        open.work
+            .iter()
+            .all(|work| work.demand == WorkDemand::Scroll)
+    );
+    assert_eq!(open.work[0].before, Some(rows[2].key()));
+    assert_eq!(open.work[1].before, Some(rows[3].key()));
+
+    view.work_open.make_mut().insert(id.clone(), false);
+    assert!(sections(&view).work.is_empty());
+    view.work_open.make_mut().insert(id, true);
+    let reopened = sections(&view);
+    assert!(reopened.work[0].demand == WorkDemand::Visible);
+    assert!(reopened.work[1].demand == WorkDemand::Scroll);
+}
+
+#[test]
 fn a_clipped_tail_page_puts_one_header_at_the_top_not_between_replies() {
     let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
     view.apply_page(
@@ -784,14 +844,12 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
             Row::WorkHeader(run) => format!("header {run}"),
             other @ (Row::Projected { .. }
             | Row::Work { .. }
-            | Row::EarlierWork { .. }
             | Row::WorkEntry { .. }
             | Row::Chain { .. }
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Image(_)
-            | Row::Gap
             | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)

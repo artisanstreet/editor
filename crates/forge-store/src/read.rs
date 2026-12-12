@@ -707,39 +707,15 @@ pub(crate) fn transcript_page(
         runs.push(latest);
     }
     budget.items = DEFAULT_PAGE;
-    for run in runs.iter().filter(|run| run.status().is_live()) {
-        for span in work
-            .iter_mut()
-            .filter(|span| span.run_id.as_ref() == Some(&run.id))
-        {
-            let mut statement = conn
-                .prepare_cached(include_str!("sql/transcript/work_rows.sql"))
-                .at("transcript/work_rows.sql")?;
-            let mut rows = statement
-                .query(params![thread_id.as_str(), span.first, span.last])
-                .at("transcript/work_rows.sql")?;
-            let (newest, rest) = read_budgeted("transcript/work_rows.sql", &mut rows, &mut budget)?;
-            drop(rows);
-            drop(statement);
-            let shipped = u32::try_from(newest.len()).unwrap_or(u32::MAX);
-            if let Some(oldest) = newest.last().filter(|_| rest) {
-                span.last = conn
-                    .query_row(
-                        include_str!("sql/transcript/last_work_position.sql"),
-                        params![thread_id.as_str(), span.first, oldest.position],
-                        |row| row.get(0),
-                    )
-                    .at("transcript/last_work_position.sql")?;
-                span.count = span.count.saturating_sub(shipped);
-            } else if rest {
-                continue;
-            } else {
-                span.count = 0;
-            }
-            items.extend(newest);
-        }
-    }
-    work.retain(|span| span.count > 0);
+    include_open_work(
+        conn,
+        thread_id,
+        query,
+        &runs,
+        &mut work,
+        &mut items,
+        &mut budget,
+    )?;
     items.sort_by_key(|item| item.position);
     snapshot.commit().at("transcript/last_work_position.sql")?;
     Ok(ItemsPage {
@@ -748,6 +724,71 @@ pub(crate) fn transcript_page(
         more,
         work,
     })
+}
+
+fn include_open_work(
+    conn: &Connection,
+    thread_id: &ThreadId,
+    query: &ItemsQuery,
+    runs: &[Run],
+    work: &mut Vec<WorkSpan>,
+    items: &mut Vec<Item>,
+    budget: &mut Budget,
+) -> Result<()> {
+    let tail = query.after.is_none() && query.before.is_none();
+    let last_run = match (items.last(), work.last()) {
+        (Some(item), Some(span)) if item.position > span.last => item.run_id.as_ref(),
+        (_, Some(span)) => span.run_id.as_ref(),
+        (_, None) => return Ok(()),
+    };
+    let expanded: std::collections::HashSet<_> = runs
+        .iter()
+        .filter(|run| {
+            run.status().is_live()
+                || (tail
+                    && Some(&run.id) == last_run
+                    && run.status() != artisan_api::RunStatus::Done
+                    && run.continuation != Some(artisan_api::Continuation::Background))
+        })
+        .map(|run| &run.id)
+        .collect();
+    for span in work
+        .iter_mut()
+        .rev()
+        .filter(|span| span.run_id.as_ref().is_some_and(|id| expanded.contains(id)))
+    {
+        if budget.items == 0 || budget.bytes == 0 {
+            break;
+        }
+        let mut statement = conn
+            .prepare_cached(include_str!("sql/transcript/work_rows.sql"))
+            .at("transcript/work_rows.sql")?;
+        let mut rows = statement
+            .query(params![thread_id.as_str(), span.first, span.last])
+            .at("transcript/work_rows.sql")?;
+        let (newest, rest) = read_budgeted("transcript/work_rows.sql", &mut rows, budget)?;
+        if rest {
+            if let Some(oldest) = newest.last() {
+                span.last = conn
+                    .query_row(
+                        include_str!("sql/transcript/last_work_position.sql"),
+                        params![thread_id.as_str(), span.first, oldest.position],
+                        |row| row.get(0),
+                    )
+                    .at("transcript/last_work_position.sql")?;
+                span.count = span.count.saturating_sub(
+                    u32::try_from(newest.len())
+                        .expect("invariant: a work page fits its u32 request limit"),
+                );
+                items.extend(newest);
+            }
+            break;
+        }
+        span.count = 0;
+        items.extend(newest);
+    }
+    work.retain(|span| span.count > 0);
+    Ok(())
 }
 
 pub(crate) fn work_page(

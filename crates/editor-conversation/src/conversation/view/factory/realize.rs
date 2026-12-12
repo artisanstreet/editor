@@ -172,13 +172,11 @@ impl RowFactory {
                 Row::Projected { .. }
                 | Row::Work { .. }
                 | Row::WorkHeader(_)
-                | Row::EarlierWork { .. }
                 | Row::WorkEntry { .. }
                 | Row::Text { .. }
                 | Row::Prompt(_)
                 | Row::Compaction(_)
                 | Row::Image(_)
-                | Row::Gap
                 | Row::Unread
                 | Row::Status(_)
                 | Row::AgentResult(_)
@@ -200,11 +198,6 @@ impl RowFactory {
     ) -> Result<Option<Element>, RealizeRowError> {
         let row = cx.row;
         match &row.model.row {
-            Row::Gap | Row::EarlierWork { .. } => Ok(super::super::load_row(
-                &row.model.row,
-                &self.theme,
-                Rc::clone(&self.dispatch),
-            )),
             Row::Work {
                 run,
                 segment,
@@ -807,10 +800,8 @@ impl RowFactory {
                     Row::Projected { .. }
                     | Row::Work { .. }
                     | Row::WorkHeader(_)
-                    | Row::EarlierWork { .. }
                     | Row::Text { .. }
                     | Row::Compaction(_)
-                    | Row::Gap
                     | Row::Unread
                     | Row::Status(_)
                     | Row::AgentStatus(..) => (None, false),
@@ -889,11 +880,9 @@ impl RowFactory {
             Row::Work { .. } | Row::WorkHeader(_) => "rz_kind_work",
             Row::Status(_) => "rz_kind_status",
             Row::Projected { .. }
-            | Row::EarlierWork { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Image(_)
-            | Row::Gap
             | Row::Unread
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => "rz_kind_other",
@@ -959,6 +948,7 @@ impl RowFactory {
                     }),
                 active: Rc::clone(&self.active),
                 revealed: !row.held && !row.disclosure.hidden,
+                preparing: self.unsettled.get(),
                 reveal_ready: reveal.map(|(_, _, ready)| Rc::clone(ready)),
                 live: snapshot_live,
                 stored: stored_proof.map(|proof| (Rc::downgrade(&self.stored.owner), proof)),

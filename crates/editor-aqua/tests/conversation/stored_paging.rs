@@ -12,13 +12,14 @@ fn paint_serial_advances_at_callback_and_survives_observation_clear() {
 
     let observations = TranscriptObservations::default();
     let snapshot = RowSnapshot {
-        row: Row::Gap,
+        row: Row::Unread,
         version: 1,
         end: 0.0,
         item_seq: None,
         source: None,
         active: Rc::new(Cell::new(true)),
         revealed: true,
+        preparing: false,
         reveal_ready: None,
         live: None,
         stored: None,
