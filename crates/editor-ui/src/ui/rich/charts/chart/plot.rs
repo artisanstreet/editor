@@ -84,13 +84,6 @@ fn number_ticks(ticks: &Ticks, unit: Option<&str>, down: bool) -> Vec<Tick> {
         })
         .collect()
 }
-fn grid(theme: &ArtisanTheme, y: &[Tick], x: &[Tick]) -> Vec<Shape> {
-    let color = theme.colors.text.at(Opacity::Rule).to_reference_paint();
-    y.iter()
-        .map(|tick| hrule(tick.at, color, false))
-        .chain(x.iter().map(|tick| vrule(tick.at, color, false)))
-        .collect()
-}
 fn label_budget(width: f32, spacing: f32) -> usize {
     crate::ui::rich::charts::scale::index_of(f64::from(
         (width / spacing.max(1.0)).floor().clamp(2.0, 24.0),
@@ -170,7 +163,7 @@ pub(super) fn layout(
     let tick_unit = spec.normalize.then_some("%");
     let y_labels = number_ticks(&y, tick_unit, true);
     let x_labels = x_ticks(model, view, snapshot.width);
-    let mut shapes = grid(theme, &y_labels, &[]);
+    let mut shapes = Vec::new();
     let mut labels = Vec::new();
     annotations(theme, spec, model, view, &y, &mut shapes, &mut labels);
     if let Some(hover) = snapshot.hover.and_then(|index| model.xs.get(index)) {
@@ -241,7 +234,7 @@ pub(super) fn layout(
                 .to_reference_paint(),
         });
     }
-    let end_labels = end_labels(theme, spec, model, &tracks, view, &y, axis.unit.as_deref());
+    let end_labels = end_labels(theme, spec, &tracks, view, &y, axis.unit.as_deref());
     Geometry {
         shapes: shapes.into(),
         tracks,
@@ -311,7 +304,6 @@ const END_LABEL_SERIES_MAX: usize = 8;
 fn end_labels(
     theme: &ArtisanTheme,
     spec: &ChartStyle,
-    model: &Model,
     tracks: &[Track],
     view: Domain,
     y: &Ticks,
@@ -339,7 +331,6 @@ fn end_labels(
             } else {
                 (top, top)
             };
-            let name = &model.series.get(index)?.name;
             let value = if spec.normalize {
                 format!("{}%", crate::ui::rich::kit::format_number(value.round()))
             } else {
@@ -347,7 +338,7 @@ fn end_labels(
             };
             Some(EndLabel {
                 y: y.domain.fraction_down(anchor).clamp(0.0, 1.0),
-                text: format!("{name} {value}"),
+                text: value,
                 color: series_color(theme, index).to_reference_paint(),
             })
         })

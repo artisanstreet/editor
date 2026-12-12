@@ -163,49 +163,11 @@ fn tick_values(layout: &Layout, width: f32) -> (Domain, Vec<Tick>) {
             .collect(),
     )
 }
-fn row_shapes(
-    theme: &ArtisanTheme,
-    layout: &Layout,
-    domain: Domain,
-    ticks: &[Tick],
-    row: usize,
-) -> Vec<Shape> {
-    let line = |points, color, dash| Shape::Line {
-        points,
-        width: 1.0,
-        color,
-        dash,
-    };
-    let rule = theme.colors.text.at(Opacity::Rule).to_reference_paint();
-    let mut shapes = ticks
-        .iter()
-        .map(|tick| line(vec![(tick.at, 0.0), (tick.at, 1.0)], rule, false))
-        .collect::<Vec<_>>();
-    if layout
-        .lanes
-        .iter()
-        .skip(1)
-        .any(|lane| lane.first_row == row)
-    {
-        shapes.push(line(vec![(0.0, 0.0), (1.0, 0.0)], rule, false));
-    }
-    let marker = theme
-        .colors
-        .text
-        .at(Opacity::EventRule)
-        .to_reference_paint();
-    for item in &layout.markers {
-        let x = domain.fraction(item.at);
-        shapes.push(line(vec![(x, 0.0), (x, 1.0)], marker, true));
-    }
-    shapes
-}
 fn row_items(
     size: (f32, f32),
     theme: &ArtisanTheme,
     layout: &Layout,
     domain: Domain,
-    ticks: &[Tick],
     row: usize,
     hover: Option<usize>,
 ) -> Vec<DisplayItem> {
@@ -215,15 +177,25 @@ fn row_items(
         w: size.0,
         h: size.1,
     };
-    let mut items = vec![DisplayItem::PushClip {
-        bounds,
-        radius: 0.0,
-    }];
-    items.extend(scene::shape_items(
-        size,
-        &row_shapes(theme, layout, domain, ticks, row),
-    ));
-    items.push(DisplayItem::PopClip);
+    let marker = theme
+        .colors
+        .text
+        .at(Opacity::EventRule)
+        .to_reference_paint();
+    let markers = layout
+        .markers
+        .iter()
+        .map(|item| {
+            let x = domain.fraction(item.at);
+            Shape::Line {
+                points: vec![(x, 0.0), (x, 1.0)],
+                width: 1.0,
+                color: marker,
+                dash: true,
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut items = scene::shape_items(size, &markers);
     for index in &layout.row_spans[row] {
         let span = &layout.spans[*index];
         let x0 = domain.fraction(span.start);
@@ -311,7 +283,6 @@ pub(crate) fn view(
     let pitch = theme.density.control_sm;
     let model = Arc::clone(layout);
     let row_id = id.to_owned();
-    let row_ticks = ticks.clone();
     let row_state = state.clone();
     let row_invalidate = Rc::clone(&invalidate);
     let text = Rc::clone(&services.text);
@@ -341,8 +312,8 @@ pub(crate) fn view(
                 model
                     .lanes
                     .get(lane)
-                    .map(|lane| lane.name.clone())
-                    .unwrap_or_default()
+                    .filter(|lane| lane.first_row == row)
+                    .map_or_else(String::new, |lane| lane.name.clone())
             };
             let name = ui::Container::new()
                 .style(
@@ -364,9 +335,8 @@ pub(crate) fn view(
             let row_probe: Probe = Rc::new(Cell::new(None));
             let draw_probe = Rc::clone(&row_probe);
             let draw_model = Arc::clone(&model);
-            let draw_ticks = row_ticks.clone();
             let row_scene = scene::Scene::drawn(
-                move |size| row_items(size, &theme, &draw_model, domain, &draw_ticks, row, hover),
+                move |size| row_items(size, &theme, &draw_model, domain, row, hover),
                 scene::Clip::Overflow,
             );
             let canvas = ui::Canvas::new()

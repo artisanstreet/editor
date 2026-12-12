@@ -151,11 +151,16 @@ fn prepare_value(kind: &str, value: &serde_json::Value) -> Result<Envelope, Stri
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
     };
+    let (subtitle, caption) = if matches!(block, Prepared::Chart(_) | Prepared::Stats(_)) {
+        (None, None)
+    } else {
+        (field("subtitle"), field("caption"))
+    };
     Ok(Envelope {
         block,
         title: field("title"),
-        subtitle: field("subtitle"),
-        caption: field("caption"),
+        subtitle,
+        caption,
     })
 }
 

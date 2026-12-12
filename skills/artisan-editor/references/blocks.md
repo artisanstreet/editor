@@ -1,7 +1,8 @@
 # Rich blocks
 
-Use one JSON object per fence. All six blocks accept an optional `title`,
-`subtitle` and `caption`. If you include a title, state the finding.
+Use one JSON object per fence. If a `title` helps, state the finding.
+For stats, heatmaps and treemaps, put units in the data. Omit subtitles,
+captions and prose that repeats what the numbers already show.
 
 ## Markdown media
 

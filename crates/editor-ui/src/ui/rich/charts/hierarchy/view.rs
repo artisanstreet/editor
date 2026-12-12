@@ -356,13 +356,7 @@ pub(crate) fn view(
         let node = tree.node(part.node);
         let stacked = !part.group && h >= theme.typography.size(50.0);
         let show_value = stacked || w >= theme.typography.size(114.0);
-        let value = show_value.then(|| {
-            if w >= theme.typography.size(if stacked { 96.0 } else { 166.0 }) {
-                reading(node.size, unit.map(String::as_str))
-            } else {
-                format_number(node.size)
-            }
-        });
+        let value = show_value.then(|| format_number(node.size));
         plot = plot.child((services.label)(PartLabel {
             x: part.x,
             y: part.y * height,
