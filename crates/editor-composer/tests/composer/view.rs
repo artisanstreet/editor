@@ -870,7 +870,7 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
 }
 
 #[test]
-fn project_picker_scroll_edges_shade_the_list_without_hiding_it() {
+fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
     use crate::composer::{
         controller::ComposerTarget,
         persistence::DraftSessions,
@@ -916,45 +916,50 @@ fn project_picker_scroll_edges_shade_the_list_without_hiding_it() {
                 &dispatch,
             )
         });
-        let shade = |app: &aqua::UiApp, edge: Edge| {
+        let surface = editor_ui::chrome::card::Surfaces::of(theme)
+            .inner
+            .to_reference_paint();
+        let check_edge = |app: &aqua::UiApp, edge: Edge, visible: bool| {
             let key = match edge {
                 Edge::Top => super::PROJECT_EDGE_TOP,
                 Edge::Bottom => super::PROJECT_EDGE_BOTTOM,
             };
             let node = keyed(app, key).unwrap();
-            let shadow = app.tree().paint(node).unwrap().hsla_shadows[0];
+            let layer = app.tree().paint(node).unwrap().hsla_shadows[0];
+            let color = layer.color;
+            if !visible {
+                test_support::assert_near!(color.a, 0.0);
+                return;
+            }
+            let blends_toward_edge = match mode {
+                ThemeMode::Light => color.l > surface.l,
+                ThemeMode::Dark => color.l < surface.l,
+            };
             assert!(
-                shadow.inset,
-                "{mode:?}: the {edge:?} edge is an inset shadow"
-            );
-            shadow.color
-        };
-        let assert_scroll_shade = |color: aqua::style::Hsla, edge: Edge, when: &str| {
-            assert!(
-                color.a > 0.0 && color.a < 0.5 && color.l < 0.1,
-                "{mode:?}: {when}, the {edge:?} scroll edge must darken the list translucently, not paint an opaque band over it, got {color:?}"
+                layer.inset && color.a > 0.0 && color.a < 1.0 && blends_toward_edge,
+                "{mode:?} menu has the wrong {edge:?} scroll tint {color:?} over {surface:?}"
             );
         };
-        assert_scroll_shade(shade(&mounted.app, Edge::Bottom), Edge::Bottom, "on open");
+        check_edge(&mounted.app, Edge::Top, false);
+        check_edge(&mounted.app, Edge::Bottom, true);
         owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        assert_scroll_shade(
-            shade(&mounted.app, Edge::Bottom),
-            Edge::Bottom,
-            "once settled",
-        );
+        check_edge(&mounted.app, Edge::Bottom, true);
         let scroller = keyed(&mounted.app, super::PROJECT_SCROLL).unwrap();
         let bounds = mounted.app.tree().rect(scroller).unwrap();
-        mounted.app.handle_input(&InputEvent::Scroll {
-            at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-            delta: aqua_core::ScrollDelta { x: 0.0, y: 120.0 },
-        });
-        mounted.app.build_frame().unwrap();
-        owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        assert_scroll_shade(
-            shade(&mounted.app, Edge::Top),
-            Edge::Top,
-            "after scrolling down",
-        );
+        for (y, above, below) in [
+            (120.0, true, true),
+            (1000.0, true, false),
+            (-1000.0, false, true),
+        ] {
+            mounted.app.handle_input(&InputEvent::Scroll {
+                at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
+                delta: aqua_core::ScrollDelta { x: 0.0, y },
+            });
+            mounted.app.build_frame().unwrap();
+            owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
+            check_edge(&mounted.app, Edge::Top, above);
+            check_edge(&mounted.app, Edge::Bottom, below);
+        }
     }
 }
 
