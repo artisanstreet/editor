@@ -1,6 +1,6 @@
 use super::RowFactory;
 use crate::conversation::adapter::Action;
-use crate::conversation::fold::{Diagnostic, Recovery, SystemNotice, diagnostic};
+use crate::conversation::fold::{Diagnostic, GoalEvent, Recovery, SystemNotice, diagnostic};
 use aqua_core::{BackgroundPaint, DisplayItem, LiveRegion};
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Canvas, Container, Element};
@@ -15,6 +15,26 @@ use editor_ui::kit::{
 };
 use editor_ui::theme::{ArtisanTheme, Oklch};
 use std::rc::Rc;
+
+enum Presentation {
+    Card(Summary),
+    Inline(AssetId, String),
+}
+
+impl GoalEvent {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Set => "Goal set",
+            Self::Updated => "Goal updated",
+            Self::Paused => "Goal paused",
+            Self::Blocked => "Goal blocked",
+            Self::Complete => "Goal completed",
+            Self::Cleared => "Goal cleared",
+            Self::UsageLimited => "Goal paused at the usage limit",
+            Self::BudgetLimited => "Goal paused at the budget limit",
+        }
+    }
+}
 
 struct Summary {
     title: String,
@@ -76,6 +96,23 @@ fn summary<'a>(
                     icon: AssetId::TABLER_SHIELD_LOCK,
                 },
                 details,
+            );
+        }
+        ErrorKind::UsageLimit { resets_at } => {
+            let body = resets_at
+                .and_then(editor_ui::local_time::date_and_time)
+                .map_or_else(
+                    || "You can continue when your usage limit resets.".to_owned(),
+                    |time| format!("The provider scheduled a reset for {time}."),
+                );
+            return (
+                Summary {
+                    title: "Usage limit reached".to_owned(),
+                    body,
+                    color: colors.amber.text,
+                    icon: AssetId::TABLER_ALERT_TRIANGLE,
+                },
+                diagnostic,
             );
         }
         ErrorKind::MaxTurns => (
@@ -143,6 +180,13 @@ fn glow(color: Oklch) -> Element {
         .exclude_from_hit_testing()
 }
 
+pub(in crate::conversation::view) fn decision_card(
+    theme: &ArtisanTheme,
+    content: Element,
+) -> Element {
+    card(theme, theme.colors.amber.text, content)
+}
+
 fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
     let radius = Surface::Card.radius_px();
     Container::column()
@@ -174,7 +218,32 @@ impl RowFactory {
         };
         let theme = &self.theme;
         let (summary, diagnostic) = summary(theme, engine, *kind, *retryable, diagnostic(message));
-        self.status_card(id, summary, diagnostic, Some(state), expanded)
+        let presentation = match state {
+            Recovery::Failed => Presentation::Card(summary),
+            Recovery::Retrying => {
+                Presentation::Inline(AssetId::TABLER_REFRESH, "Retrying the request".into())
+            }
+            Recovery::Recovered => {
+                Presentation::Inline(AssetId::TABLER_CHECK, "Request completed on retry".into())
+            }
+            Recovery::Retried => {
+                Presentation::Inline(AssetId::TABLER_REFRESH, "Request retried".into())
+            }
+        };
+        self.status_card(id, presentation, diagnostic, expanded)
+    }
+
+    pub(super) fn compaction_warning(&self) -> Element {
+        let color = self.theme.colors.amber.text;
+        let summary = Summary {
+            title: "The conversation couldn’t be summarized".into(),
+            body: "There may be less room for new messages in this conversation.".into(),
+            color,
+            icon: AssetId::TABLER_ALERT_TRIANGLE,
+        };
+        card(&self.theme, color, self.failure_summary(summary, None))
+            .style(Style::new().width(Length::Pct(100.0)))
+            .aria_live(LiveRegion::Polite)
     }
 
     pub(super) fn system_card(
@@ -188,6 +257,32 @@ impl RowFactory {
         };
         let details = diagnostic(text);
         let (title, body, details) = match notice {
+            SystemNotice::SwitchedModel(model) => {
+                let title = if model.is_empty() {
+                    "Model switched".to_owned()
+                } else {
+                    format!("Switched to {model}")
+                };
+                return self.status_card(
+                    &item.id,
+                    Presentation::Inline(AssetId::TABLER_ARROW_RIGHT, title),
+                    details,
+                    expanded,
+                );
+            }
+            SystemNotice::Goal(event) => {
+                let icon = if *event == GoalEvent::Complete {
+                    AssetId::TABLER_CHECK
+                } else {
+                    AssetId::TABLER_TARGET_ARROW
+                };
+                return self.status_card(
+                    &item.id,
+                    Presentation::Inline(icon, event.label().into()),
+                    details,
+                    expanded,
+                );
+            }
             SystemNotice::DiskLow(free) => (
                 "Disk space is running low",
                 format!(
@@ -229,15 +324,14 @@ impl RowFactory {
             color: self.theme.colors.amber.text,
             icon: AssetId::TABLER_ALERT_TRIANGLE,
         };
-        self.status_card(&item.id, summary, details, None, expanded)
+        self.status_card(&item.id, Presentation::Card(summary), details, expanded)
     }
 
     fn status_card(
         &self,
         id: &ItemId,
-        summary: Summary,
+        presentation: Presentation,
         diagnostic: Diagnostic<'_>,
-        recovery: Option<Recovery>,
         expanded: bool,
     ) -> Element {
         let theme = &self.theme;
@@ -267,28 +361,14 @@ impl RowFactory {
             .build()
             .aria_expanded(expanded)
         });
-        let (body, surface) = match recovery {
-            None | Some(Recovery::Failed) => {
+        let (body, surface) = match presentation {
+            Presentation::Card(summary) => {
                 let color = summary.color;
-                let body = self.failure_summary(summary, details_button);
-                (body, Some(color))
+                (self.failure_summary(summary, details_button), Some(color))
             }
-            Some(Recovery::Retrying) => (
-                self.retry_label(AssetId::TABLER_REFRESH, "Retrying request", details_button),
-                None,
-            ),
-            Some(Recovery::Recovered) => (
-                self.retry_label(
-                    AssetId::TABLER_CHECK,
-                    "Request completed on retry",
-                    details_button,
-                ),
-                None,
-            ),
-            Some(Recovery::Retried) => (
-                self.retry_label(AssetId::TABLER_REFRESH, "Request retried", details_button),
-                None,
-            ),
+            Presentation::Inline(icon, label) => {
+                (self.event_label(icon, label, details_button), None)
+            }
         };
         let mut content = Container::column().spaced(Space::S8).child(body);
         if expanded && let Some(details) = self.failure_details(diagnostic) {
@@ -303,7 +383,7 @@ impl RowFactory {
         .aria_live(LiveRegion::Polite)
     }
 
-    fn retry_label(&self, glyph: AssetId, words: &str, button: Option<Element>) -> Element {
+    fn event_label(&self, glyph: AssetId, words: String, button: Option<Element>) -> Element {
         let theme = &self.theme;
         Container::row()
             .spaced(Space::S8)
@@ -311,7 +391,7 @@ impl RowFactory {
             .child(IconSize::Md.glyph(glyph, theme.colors.text_muted.to_reference_paint()))
             .child(
                 TextRole::Label
-                    .text(theme, words.to_owned())
+                    .text(theme, words)
                     .hsl_color(theme.colors.text_muted.to_reference_text_color())
                     .wrap(true)
                     .build(),

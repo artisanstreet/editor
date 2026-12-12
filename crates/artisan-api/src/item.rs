@@ -515,6 +515,7 @@ pub enum ErrorKind {
     Api,
     Refusal,
     MaxTurns,
+    UsageLimit { resets_at: Option<Timestamp> },
     DiskFull,
     Execution,
 }
@@ -584,6 +585,8 @@ impl Item {
                 kind,
                 NoticeKind::Goal { .. }
                     | NoticeKind::YouShouldKnow { .. }
+                    | NoticeKind::Reroute { .. }
+                    | NoticeKind::Safety
                     | NoticeKind::DiskLow { .. }
                     | NoticeKind::ImageUnavailable
                     | NoticeKind::UnsupportedInput

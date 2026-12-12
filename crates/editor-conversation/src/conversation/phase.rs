@@ -10,6 +10,7 @@ pub enum Phase {
     Replying,
     Compacting,
     WaitingOnYou,
+    SafetyCheck,
     Background,
     Settled(RunOutcome),
 }
@@ -46,6 +47,10 @@ pub(crate) fn turn_phase<S: BuildHasher>(
         .max_by_key(|item| item.position);
     if let Some(item) = latest {
         match &item.kind {
+            ItemKind::Notice {
+                kind: artisan_api::NoticeKind::Safety,
+                ..
+            } if item.run_id.as_ref() == Some(&run.id) => return Phase::SafetyCheck,
             ItemKind::AssistantMessage { .. }
                 if item.status == Status::Running
                     || live.contains_key(&LiveTarget::Text {
@@ -104,6 +109,7 @@ pub(crate) fn turn_phase<S: BuildHasher>(
 #[must_use]
 pub(crate) const fn status_copy(phase: Phase) -> Option<&'static str> {
     match phase {
+        Phase::SafetyCheck => Some("Checking the reply for safety"),
         Phase::Thinking => Some("Thinking"),
         Phase::Working => Some("Working"),
         Phase::WaitingOnYou => Some("Waiting for you"),
@@ -120,16 +126,19 @@ pub(crate) fn section_title(phase: Phase, worked: bool, elapsed_ms: u64) -> Stri
         Phase::Unknown => "Thought".to_owned(),
         Phase::Settled(RunOutcome::Done) if worked => format!("Worked for {elapsed}"),
         Phase::Settled(RunOutcome::Done) => format!("Thought for {elapsed}"),
-        Phase::Settled(RunOutcome::Failed | RunOutcome::Refused) => {
+        Phase::Settled(RunOutcome::Refused) => format!("Request refused after {elapsed}"),
+        Phase::Settled(RunOutcome::Failed) => {
             format!("Failed after {elapsed}")
         }
-        Phase::Settled(RunOutcome::Cancelled | RunOutcome::Interrupted) => {
+        Phase::Settled(RunOutcome::Interrupted) => format!("Interrupted after {elapsed}"),
+        Phase::Settled(RunOutcome::Cancelled) => {
             format!("Stopped after {elapsed}")
         }
         Phase::Thinking
         | Phase::Working
         | Phase::Replying
         | Phase::Compacting
+        | Phase::SafetyCheck
         | Phase::WaitingOnYou
         | Phase::Background
             if worked =>
@@ -140,6 +149,7 @@ pub(crate) fn section_title(phase: Phase, worked: bool, elapsed_ms: u64) -> Stri
         | Phase::Working
         | Phase::Replying
         | Phase::Compacting
+        | Phase::SafetyCheck
         | Phase::WaitingOnYou
         | Phase::Background => format!("Thinking for {elapsed}"),
     }

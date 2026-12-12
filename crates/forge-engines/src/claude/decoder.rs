@@ -1405,13 +1405,20 @@ impl ClaudeDecoder {
             let status = frame["api_error_status"].as_u64();
             let retryable = status.is_some_and(|code| code == 429 || code >= 500);
             let key = self.next_key("error");
+            let limit = self
+                .limit_reached
+                .take()
+                .or_else(|| usage_limit_text(&message).then_some(LimitReached { resets_at: None }));
+            let kind = match &limit {
+                Some(limit) => ErrorKind::UsageLimit {
+                    resets_at: limit.resets_at,
+                },
+                None => kind,
+            };
             out.push(error_item(key, kind, message.clone(), retryable));
-            match self.limit_reached.take() {
+            match limit {
                 Some(LimitReached { resets_at }) => {
                     Outcome::retryable(message, Retry::UsageLimit { resets_at })
-                }
-                None if usage_limit_text(&message) => {
-                    Outcome::retryable(message, Retry::UsageLimit { resets_at: None })
                 }
                 None if retryable || message.to_lowercase().contains("overloaded") => {
                     Outcome::retryable(message, Retry::Overloaded)

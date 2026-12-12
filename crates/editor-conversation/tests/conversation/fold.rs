@@ -1058,6 +1058,13 @@ fn only_a_provider_retry_can_resolve_the_previous_error() {
     ] {
         let next = run_with("b", status, 3, 4, continuation);
         let folded = fold(&view, Some(&next), None);
+        if expected == Recovery::Recovered {
+            let recovered = Row::Failure(id.clone(), expected);
+            assert!(!expanded_rows(&view, Some(&next)).contains(&recovered));
+            view.work_open.make_mut().insert(RunId("a".into()), true);
+            assert!(expanded_rows(&view, Some(&next)).contains(&recovered));
+            continue;
+        }
         assert!(
             folded.rows.contains(&Row::Failure(id.clone(), expected)),
             "unexpected state for {next:?}: {:?}",
@@ -1143,6 +1150,21 @@ fn notices_keep_their_meaning_when_work_is_collapsed() {
             "Disk almost full",
             Some(SystemNotice::ProviderWarning),
         ),
+        (
+            NoticeKind::Reroute {
+                model: " gpt-5.6 ".into(),
+            },
+            "Reason",
+            Some(SystemNotice::SwitchedModel("gpt-5.6".into())),
+        ),
+        (
+            NoticeKind::Goal {
+                state: "complete".into(),
+            },
+            "Verify the layout",
+            Some(SystemNotice::Goal(super::GoalEvent::Complete)),
+        ),
+        (NoticeKind::Safety, "Safety check", None),
         (NoticeKind::Info, "  ", None),
     ] {
         let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
@@ -1203,4 +1225,19 @@ fn long_warnings_page_only_after_disclosure_and_keep_distinct_row_keys() {
             assert_ne!(notice.key(), details.key());
         }
     }
+}
+
+#[test]
+fn only_receipts_disappear_from_peer_messages() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let mut receipt = peer_message_in("a", 1);
+    receipt.id = ItemId("coordination-receipt:1".into());
+    let update = peer_message_in("a", 2);
+    let keep = update.id.clone();
+    let hide = receipt.id.clone();
+    assert!(view.apply_item(receipt, None));
+    assert!(view.apply_item(update, None));
+    let rows = expanded_rows(&view, None);
+    assert!(rows.iter().any(|row| row.anchor() == Some(&keep)));
+    assert!(!rows.iter().any(|row| row.anchor() == Some(&hide)));
 }

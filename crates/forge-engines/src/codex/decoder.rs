@@ -467,7 +467,7 @@ impl Decoder {
                 if notice.will_retry {
                     out.push(EngineEvent::Live {
                         target: LiveKind::Status,
-                        text: format!("{message} Retrying…"),
+                        text: "Retrying the request".to_owned(),
                         append: false,
                     });
                     return;
@@ -476,7 +476,7 @@ impl Decoder {
                     self.last_error = Some(message.clone());
                     self.last_retry = retry;
                 }
-                self.failure_item(scope, policy, &message, out);
+                self.failure_item(scope, policy, retry, &message, out);
             }
             Notification::Warning(warning) => {
                 if let Some(message) = warning.message.filter(|text| !text.trim().is_empty()) {
@@ -574,13 +574,13 @@ impl Decoder {
                 TurnStatus::Failed => {
                     let policy = turn.error.as_ref().and_then(CodexError::refusal_policy);
                     let message = message.unwrap_or_else(|| "Codex failed this turn".to_owned());
-                    if self.last_error.as_deref() != Some(message.as_str()) {
-                        self.failure_item(None, policy, &message, out);
-                    }
                     let retry = match turn.error.as_ref() {
                         Some(error) if error.codex_error_info.is_some() => error.retry(),
                         _ => self.last_retry,
                     };
+                    if self.last_error.as_deref() != Some(message.as_str()) {
+                        self.failure_item(None, policy, retry, &message, out);
+                    }
                     match (policy.is_some(), retry) {
                         (true, _) => Outcome::Refused,
                         (false, Some(retry)) => Outcome::retryable(message, retry),
@@ -1290,6 +1290,7 @@ impl Decoder {
         &mut self,
         scope: Scope,
         policy: Option<crate::safety::Policy>,
+        retry: Option<crate::Retry>,
         message: &str,
         out: &mut Vec<EngineEvent>,
     ) {
@@ -1297,7 +1298,11 @@ impl Decoder {
             let declined = policy.refusal(Some(message));
             self.error_item(scope, ErrorKind::Refusal, &declined, out);
         } else {
-            self.error_item(scope, ErrorKind::Api, message, out);
+            let kind = match retry {
+                Some(crate::Retry::UsageLimit { resets_at }) => ErrorKind::UsageLimit { resets_at },
+                Some(crate::Retry::Overloaded) | None => ErrorKind::Api,
+            };
+            self.error_item(scope, kind, message, out);
         }
     }
 

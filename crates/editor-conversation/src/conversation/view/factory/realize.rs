@@ -705,9 +705,10 @@ impl RowFactory {
                 return Err(RealizeRowError::Changed(Part::Item));
             };
             let phase = match item.status {
+                Status::Failed => return Ok(Some(self.compaction_warning())),
                 Status::Running => CompactionPhase::Running,
                 Status::Done => CompactionPhase::Done,
-                Status::AwaitingUser | Status::Failed | Status::Declined | Status::Cancelled => {
+                Status::AwaitingUser | Status::Declined | Status::Cancelled => {
                     CompactionPhase::Stopped
                 }
             };

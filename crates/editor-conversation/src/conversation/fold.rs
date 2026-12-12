@@ -318,6 +318,20 @@ pub enum SystemNotice {
     ImageUnavailable,
     UnsupportedInput,
     ProviderWarning,
+    SwitchedModel(String),
+    Goal(GoalEvent),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GoalEvent {
+    Set,
+    Updated,
+    Paused,
+    Blocked,
+    Complete,
+    Cleared,
+    UsageLimited,
+    BudgetLimited,
 }
 
 impl SystemNotice {
@@ -338,10 +352,18 @@ impl SystemNotice {
             NoticeKind::UnsupportedInput => Some(Self::UnsupportedInput),
             NoticeKind::ProviderWarning => Some(Self::ProviderWarning),
             NoticeKind::Info => Self::legacy(text.inline()?),
-            NoticeKind::Goal { .. }
-            | NoticeKind::Safety
-            | NoticeKind::Reroute { .. }
-            | NoticeKind::YouShouldKnow { .. } => None,
+            NoticeKind::Reroute { model } => Some(Self::SwitchedModel(model.trim().to_owned())),
+            NoticeKind::Goal { state } => Some(Self::Goal(match state.as_str() {
+                "active" => GoalEvent::Set,
+                "complete" | "completed" => GoalEvent::Complete,
+                "paused" => GoalEvent::Paused,
+                "blocked" => GoalEvent::Blocked,
+                "usageLimited" | "usage_limited" => GoalEvent::UsageLimited,
+                "budgetLimited" | "budget_limited" => GoalEvent::BudgetLimited,
+                "cleared" => GoalEvent::Cleared,
+                _ => GoalEvent::Updated,
+            })),
+            NoticeKind::Safety | NoticeKind::YouShouldKnow { .. } => None,
         }
     }
 
@@ -787,11 +809,14 @@ pub(crate) fn composer_only(item: &Item) -> bool {
             .inline()
             .is_some_and(|message| message.trim().is_empty()),
         ItemKind::Notice {
-            kind: NoticeKind::Goal { .. } | NoticeKind::YouShouldKnow { .. },
+            kind: NoticeKind::Safety | NoticeKind::YouShouldKnow { .. },
             ..
         }
         | ItemKind::Question { .. } => true,
-        ItemKind::UserMessage { .. } => matches!(item.status, Status::Cancelled),
+        ItemKind::UserMessage { .. } => {
+            matches!(item.status, Status::Cancelled)
+                || item.id.as_str().starts_with("coordination-receipt:")
+        }
         ItemKind::AssistantMessage { .. }
         | ItemKind::Tool { .. }
         | ItemKind::Agent { .. }
@@ -1136,14 +1161,16 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
                     .and_then(|run| turns.retries.get(run))
                     .copied()
                     .unwrap_or(Recovery::Failed);
-                Some(Row::Failure(item.id.clone(), state))
+                (state != Recovery::Recovered).then(|| Row::Failure(item.id.clone(), state))
             }
             ItemKind::Tool { .. } | ItemKind::Plan { .. }
                 if item.status == Status::AwaitingUser =>
             {
                 Some(Row::Prompt(item.id.clone()))
             }
-            ItemKind::Compaction { .. } if !mid_run => Some(Row::Compaction(item.id.clone())),
+            ItemKind::Compaction { .. } if !mid_run || item.status == Status::Failed => {
+                Some(Row::Compaction(item.id.clone()))
+            }
             ItemKind::Image { .. } => Some(Row::Image(item.id.clone())),
             ItemKind::AssistantMessage { .. }
             | ItemKind::Tool { .. }
@@ -1736,6 +1763,14 @@ fn expand_entries(
                             id,
                             run: run.cloned(),
                         });
+                    }
+                }
+                Some(ItemKind::Error { message, .. }) => {
+                    emit(Row::Failure(id.clone(), Recovery::Recovered));
+                    if view.ui.get(&id).and_then(|ui| ui.expanded) == Some(true)
+                        && diagnostic(message) == Diagnostic::Paged
+                    {
+                        emit(Row::text(id, Slot::Plain(PlainSection::Error)));
                     }
                 }
                 Some(ItemKind::Compaction { .. }) => emit(Row::Compaction(id)),

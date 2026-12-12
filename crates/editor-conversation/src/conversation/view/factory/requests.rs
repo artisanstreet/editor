@@ -86,12 +86,9 @@ impl RowFactory {
     ) -> Result<Option<aqua_ui::element::Element>, RealizeRowError> {
         let collected = RefCell::new(Vec::new());
         let used = RefCell::new(std::collections::HashSet::new());
-        let result = super::super::notice::render(
-            item,
-            &self.theme,
-            |text, color| truncate(text, color, false, &self.theme),
-            |field| self.source_field(owner, item, field, &collected, &used),
-        )?;
+        let result = super::super::notice::render(item, &self.theme, |field| {
+            self.source_field(owner, item, field, &collected, &used)
+        })?;
         owner.retain_batches(&used.into_inner());
         batches.extend(collected.into_inner());
         Ok(result)

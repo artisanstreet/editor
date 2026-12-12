@@ -19,6 +19,7 @@ mod blobs;
 mod bubbles;
 mod builder;
 mod failure;
+pub(super) use failure::decision_card;
 mod fingerprint;
 mod lifecycle;
 mod prose;

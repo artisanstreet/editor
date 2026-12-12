@@ -40,7 +40,7 @@ Group "Artisan Editor"
       Group "OpenCode"
         Label "I'll run the shell command first."
     ListItem
-      Label "Approval requested"
+      Label "Allow this command to run?"
       Label "$ "
       Label "echo hello"
       Button "Approve"
