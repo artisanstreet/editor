@@ -1,5 +1,5 @@
 use crate::ui::asset::source_asset_glyph;
-use crate::ui::chrome::card::{POLAR_HAZE, Surfaces, outlined};
+use crate::ui::chrome::card::POLAR_HAZE;
 use crate::ui::chrome::limits::{EngineLimits, Gauge, Limit};
 use crate::ui::chrome::menu::{Event, Menu, Spot};
 use crate::ui::engine::engine_icon;
@@ -172,19 +172,6 @@ impl std::fmt::Debug for Sheet<'_> {
     }
 }
 
-#[must_use]
-fn menu_surface(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
-    let surface = Surface::Menu;
-    outlined(
-        theme,
-        Surfaces::of(theme).bg,
-        surface.radius_px(),
-        surface.elevation().shadows(theme),
-        children,
-    )
-    .style(Style::new().padding(px(surface.padding_px())))
-}
-
 pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
     let palette = Palette::of(theme);
     let entry = |spot, title: &str, icon| item(theme, &palette, spot, title, icon, &sheet.emit);
@@ -202,7 +189,8 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
         .children(limits(theme, &palette, &sheet.account.limits))
         .child(entry(Spot::SignOut, "Sign out", AssetId::TABLER_LOGOUT))
         .build();
-    menu_surface(theme, vec![content])
+    Surface::Menu
+        .build(theme, vec![content])
         .style(Style::new().width(px(sheet.width)))
         .with_key("artisan-account-menu")
         .role(Role::Menu)

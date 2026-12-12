@@ -63,7 +63,7 @@ pub fn project_menu(
                     scroller: PROJECT_SCROLL,
                     top: PROJECT_EDGE_TOP,
                     bottom: PROJECT_EDGE_BOTTOM,
-                    color: editor_ui::scroll_edge::glass_shadow(theme),
+                    color: editor_ui::scroll_edge::inset_shadow_color(theme),
                     viewport_height: super::rows(count.min(PROJECT_ROWS_SHOWN)) * row.height(theme),
                     bleed: aqua_core::Insets {
                         left: pad,

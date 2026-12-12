@@ -23,14 +23,16 @@ pub fn build(theme: &ArtisanTheme, width: f32, progress: f32, children: Vec<Elem
                     ..CornerRadii::default()
                 })
                 .padding_insets(Insets::uniform(pad))
+                .shadows(SHEET.elevation().shadows(theme))
                 .background_paint(aqua_core::BackgroundPaint::Solid(
-                    crate::ui::chrome::card::Surfaces::of(theme)
-                        .inner
+                    super::Underlay::Card
+                        .floating_fill(&crate::ui::chrome::card::Surfaces::of(theme))
                         .to_reference_paint(),
                 ))
                 .transform(Transform2D::translate(-width * hidden, 0.0)),
         )
         .children(children)
+        .child(crate::ui::carved::face::Outline::of(theme).layer(Radius::Well.px()))
         .build()
         .with_key(TURN_SHEET);
     Container::column()

@@ -908,7 +908,7 @@ impl Preview {
                         "Previous image"
                     },
                     nav_size,
-                    Finish::Glass,
+                    Finish::Floating(crate::ui::kit::Underlay::Frame),
                 )
                 .disabled(if forward {
                     self.gallery_index() + 1 == self.gallery_count()

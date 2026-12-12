@@ -154,7 +154,6 @@ pub const TAB_CARD_TAB_HEIGHT_PX: f32 = 36.0;
 const TAB_RADIUS: f32 = Radius::Panel.px();
 const FILLET_RADIUS: f32 = Inset::Frame.px();
 const CARD_RADIUS: f32 = Radius::Panel.px();
-const SHEET_TO_SIDEBAR: f32 = 0.47;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GeometryKey {
@@ -323,7 +322,6 @@ pub struct PathPass {
 #[derive(Clone, Debug)]
 pub struct PreparedTabCard {
     shadows: Vec<ShadowPass>,
-    backdrop: Option<aqua_core::DisplayItem>,
     paths: Vec<PathPass>,
 }
 
@@ -334,22 +332,6 @@ fn outside(rect: Rect, reach: Rect) -> [Rect; 4] {
         Rect::from_edges(reach.x, rect.y, rect.x, rect.bottom()),
         Rect::from_edges(rect.right(), rect.y, reach.right(), rect.bottom()),
     ]
-}
-
-fn card_fills(theme: &ArtisanTheme) -> Vec<BackgroundPaint> {
-    let glass =
-        crate::ui::kit::surface::glass::fills(theme, crate::ui::kit::surface::glass::Shade::Clear);
-    let settle = theme.colors.mode.is_dark().then(|| {
-        BackgroundPaint::Solid(
-            Oklch::new(0.0, 0.0, 0.0)
-                .with_alpha(SHEET_TO_SIDEBAR)
-                .to_reference_paint(),
-        )
-    });
-    settle
-        .into_iter()
-        .chain(glass.into_iter().take(2))
-        .collect()
 }
 
 impl PreparedTabCard {
@@ -367,7 +349,6 @@ impl PreparedTabCard {
             });
             items.push(DisplayItem::PopClip);
         }
-        items.extend(self.backdrop.iter().cloned());
         for path in &self.paths {
             items.push(DisplayItem::VectorPath {
                 transformed_window_logical_bounds: path.transformed_window_logical_bounds,
@@ -377,10 +358,6 @@ impl PreparedTabCard {
         items
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one tab card constructor wiring its strip and geometry"
-    )]
     fn new(
         theme: &ArtisanTheme,
         bounds: Rect,
@@ -390,6 +367,12 @@ impl PreparedTabCard {
         solid: Option<Oklch>,
         radius: f32,
     ) -> Self {
+        if tab_width <= 0.0 {
+            return Self {
+                shadows: Vec::new(),
+                paths: Vec::new(),
+            };
+        }
         let reveal = reveal.clamp(0.0, 1.0);
         let geometry = cache.get(GeometryKey {
             size: bounds.size(),
@@ -401,30 +384,6 @@ impl PreparedTabCard {
         let strip = strip_right(local, tab_width, reveal);
         let mut shadows = Vec::new();
         let mut paths = Vec::new();
-        if tab_width <= 0.0 {
-            let backdrop = solid
-                .is_none()
-                .then(|| aqua_core::DisplayItem::BackdropBlurRounded {
-                    bounds: Rect::from_edges(
-                        bounds.x,
-                        bounds.y + TAB_CARD_TAB_HEIGHT_PX,
-                        bounds.right(),
-                        bounds.bottom(),
-                    ),
-                    corners: CornerRadii {
-                        top_left: 0.0,
-                        top_right: if reveal < 1.0 { radius } else { 0.0 },
-                        bottom_right: radius,
-                        bottom_left: radius,
-                    },
-                    radius: crate::ui::kit::surface::glass::BLUR,
-                });
-            return Self {
-                shadows,
-                backdrop,
-                paths,
-            };
-        }
         let body_y = bounds.y + TAB_CARD_TAB_HEIGHT_PX;
         let (right, top_right, bottom_right, bottom) =
             strip.map_or((bounds.x + tab_width, TAB_RADIUS, 0.0, body_y), |right| {
@@ -472,28 +431,8 @@ impl PreparedTabCard {
                 });
             }
         }
-        let backdrop = solid
-            .is_none()
-            .then(|| aqua_core::DisplayItem::BackdropBlurPath {
-                transformed_window_logical_bounds: bounds,
-                path: Arc::new(VectorPath {
-                    commands_local: geometry.shell.clone(),
-                    origin_window_logical: bounds.origin(),
-                    element_transform: Transform2D::IDENTITY,
-                    style: PathPaint::Fill {
-                        rule: FillRule::NonZero,
-                    },
-                    background: BackgroundPaint::Solid(
-                        Oklch::new(1.0, 0.0, 0.0).to_reference_paint(),
-                    ),
-                }),
-                radius: crate::ui::kit::surface::glass::BLUR,
-            });
-        let fills = solid.map_or_else(
-            || card_fills(theme),
-            |color| vec![BackgroundPaint::Solid(color.to_reference_paint())],
-        );
-        paths.extend(fills.into_iter().map(|background| PathPass {
+        let fill = solid.unwrap_or_else(|| crate::ui::chrome::card::Surfaces::of(theme).bg);
+        paths.push(PathPass {
             transformed_window_logical_bounds: bounds,
             path: Arc::new(VectorPath {
                 commands_local: geometry.shell.clone(),
@@ -502,9 +441,9 @@ impl PreparedTabCard {
                 style: PathPaint::Fill {
                     rule: FillRule::NonZero,
                 },
-                background,
+                background: BackgroundPaint::Solid(fill.to_reference_paint()),
             }),
-        }));
+        });
         let outline = Outline::of(theme);
         let mut edges = geometry.edges.iter();
         paths.extend(
@@ -515,10 +454,6 @@ impl PreparedTabCard {
                     path,
                 }),
         );
-        Self {
-            shadows,
-            backdrop,
-            paths,
-        }
+        Self { shadows, paths }
     }
 }

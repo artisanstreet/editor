@@ -29,7 +29,7 @@ pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element 
         .iter()
         .map(|phrase| {
             let (words, color) = match phrase {
-                Phrase::Muted(words) => (words, theme.colors.text_muted_glass),
+                Phrase::Muted(words) => (words, theme.colors.text_muted),
                 Phrase::Strong(words) => (words, theme.colors.text),
             };
             StyledSpan::new(words, TextRole::Caption.style(theme)).hsl_color(channels(color))

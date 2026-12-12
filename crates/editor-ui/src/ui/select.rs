@@ -464,17 +464,12 @@ impl<V: Clone + Eq + 'static> Select<V> {
             super::carved::glyph::glyph(super::carved::glyph::Icon::Selector, 13.0, carve.ink_dim);
         let state = Rc::clone(&self.state);
         let open_change = self.open_change.clone();
-        let well = if open {
-            carve.toward_ink(carve.well, 0.06)
-        } else {
-            carve.well
-        };
         let mut button = Button::builder()
             .width(Length::Pct(100.0))
             .height(super::carved::button::HEIGHT)
             .gap(10.0)
             .radius(super::carved::RADIUS_MD)
-            .fill(well.to_paint())
+            .fill(carve.well.to_paint())
             .style(
                 Style::new()
                     .min_width(Length::Px(148.0))
@@ -520,10 +515,7 @@ impl<V: Clone + Eq + 'static> Select<V> {
         if !disabled {
             trigger = trigger
                 .cursor(aqua_core::CursorIcon::Pointer)
-                .focus_visible_style(focus_ring(&theme))
-                .hover_style(
-                    Style::new().background(carve.toward_ink(carve.well, 0.04).to_paint()),
-                );
+                .focus_visible_style(focus_ring(&theme));
             let state = self.state;
             let entries = self.entries;
             let change = self.change;

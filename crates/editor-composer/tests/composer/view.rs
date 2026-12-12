@@ -870,7 +870,7 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
 }
 
 #[test]
-fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
+fn project_picker_scroll_edges_shade_the_list_without_hiding_it() {
     use crate::composer::{
         controller::ComposerTarget,
         persistence::DraftSessions,
@@ -929,15 +929,15 @@ fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
             );
             shadow.color
         };
-        let assert_glass_shade = |color: aqua::style::Hsla, edge: Edge, when: &str| {
+        let assert_scroll_shade = |color: aqua::style::Hsla, edge: Edge, when: &str| {
             assert!(
                 color.a > 0.0 && color.a < 0.5 && color.l < 0.1,
-                "{mode:?}: {when}, the {edge:?} scroll edge must darken the glass translucently, not paint an opaque band over it, got {color:?}"
+                "{mode:?}: {when}, the {edge:?} scroll edge must darken the list translucently, not paint an opaque band over it, got {color:?}"
             );
         };
-        assert_glass_shade(shade(&mounted.app, Edge::Bottom), Edge::Bottom, "on open");
+        assert_scroll_shade(shade(&mounted.app, Edge::Bottom), Edge::Bottom, "on open");
         owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        assert_glass_shade(
+        assert_scroll_shade(
             shade(&mounted.app, Edge::Bottom),
             Edge::Bottom,
             "once settled",
@@ -950,7 +950,7 @@ fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
         });
         mounted.app.build_frame().unwrap();
         owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        assert_glass_shade(
+        assert_scroll_shade(
             shade(&mounted.app, Edge::Top),
             Edge::Top,
             "after scrolling down",

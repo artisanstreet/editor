@@ -20,8 +20,7 @@ pub use divider::Divider;
 pub use hover::{Highlight, Hover, live};
 pub use problem::ProblemNotice;
 pub use row::{Density, Pad, Row, RowItem, RowKind};
-pub use surface::{Media, Picker, Surface, Tone, Tooltip};
-pub(crate) use tokens::Elevation;
+pub use surface::{Media, Picker, Surface, Tone, Tooltip, Underlay};
 pub use tokens::{
     Corner, Corners, Face, IconSize, Inset, Radius, Space, Spaced, TextRole, TextSpec, concentric,
 };

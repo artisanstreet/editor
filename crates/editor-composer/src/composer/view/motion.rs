@@ -59,7 +59,7 @@ impl ComposerOwner {
     ) -> bool {
         let controller = self.controller.borrow();
         let picker = &controller.picker;
-        let shadow = editor_ui::scroll_edge::glass_shadow(theme);
+        let shadow = editor_ui::scroll_edge::inset_shadow_color(theme);
         match picker.menu {
             Some(super::super::picker::Menu::Project) => editor_ui::scroll_edge::EdgeSurface {
                 edges: &picker.project_edges,
