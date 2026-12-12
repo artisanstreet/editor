@@ -144,7 +144,7 @@ impl Notifications {
             .insert(thread.clone());
         Some(Notification {
             tag: tag(host.id(), thread),
-            title: info.title.clone().unwrap_or_else(|| "A thread".into()),
+            title: crate::frame::projects::title_of(info.title.as_deref()).to_owned(),
             body,
             actions: Vec::new(),
         })

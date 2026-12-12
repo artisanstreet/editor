@@ -142,7 +142,7 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
     let thread = Thread {
         id: thread_id.clone(),
         project_id: ProjectId::scratch(),
-        title: Some("Fix the build".into()),
+        title: None,
         config: EngineConfig::new(EngineId::Claude),
         activity_seq: 2,
         activity_at: 0,
@@ -216,21 +216,17 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
                 .workspace_mut()
                 .expect("a signed-in shell shows a workspace");
             shell.core.drain_with(|core, event| {
-                shown.extend(
-                    workspace
-                        .handle_event(core, &event, false)
-                        .show
-                        .into_iter()
-                        .map(|notification| notification.tag),
-                );
+                shown.extend(workspace.handle_event(core, &event, false).show);
             });
             !shown.is_empty()
         },
     );
     let posted = tag(&host.id, &thread_id);
-    assert_eq!(shown, std::slice::from_ref(&posted));
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].title, "New thread");
+    assert_eq!(shown[0].tag, posted);
     assert_eq!(
-        activation(&shell, &posted),
+        activation(&shell, &shown[0].tag),
         Some(Screen::Thread {
             host: host.id,
             thread: thread_id,
