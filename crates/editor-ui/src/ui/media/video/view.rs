@@ -1,0 +1,563 @@
+use super::{
+    ArtisanTheme, Duration, Element, Frame, MediaServices, Playback, Rc, Transport, Video,
+};
+use crate::ui::{
+    carved::{
+        Carve,
+        face::{Face, Outline},
+    },
+    kit::{
+        Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, IconSize,
+        Media as MediaKind, Space, Spaced, Surface, TextRole, Underlay, concentric,
+    },
+    media::preview::{Effect, OpenPreview, Subject},
+    progress,
+    theme::{Oklch, Opacity, ThemeMode},
+};
+use aqua_core::{
+    BackgroundPaint, BackgroundStop, CornerRadii, CursorIcon, DisplayItem, GradientColorSpace,
+    InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Rect, Role,
+};
+use aqua_ui::{
+    element::{Canvas, Container, Media, ui},
+    input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedInput},
+    style::{Axis, Length, Style},
+};
+use editor_assets::AssetId;
+
+const FRAME: Surface = Surface::Media(MediaKind::Frame);
+
+const INSET: f32 = Space::S8.px();
+
+fn centered() -> Style {
+    Style::new()
+        .align(aqua_ui::AlignItems::CENTER)
+        .justify(aqua_ui::JustifyContent::CENTER)
+}
+
+fn length(time: Duration) -> String {
+    clock(
+        time.as_secs()
+            .saturating_add(u64::from(time.subsec_nanos() != 0)),
+    )
+}
+
+fn clock(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
+    BackgroundPaint::LinearGradient {
+        angle,
+        color_space: GradientColorSpace::Oklab,
+        stops: [
+            BackgroundStop {
+                percentage: 0.0,
+                color: from.to_reference_paint(),
+            },
+            BackgroundStop {
+                percentage: 1.0,
+                color: to.to_reference_paint(),
+            },
+        ],
+    }
+}
+
+const FILL: f32 = 4.0;
+
+pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) -> Container {
+    let carve = Carve::of(theme);
+    let thickness = 2.0_f32.mul_add(progress::INSET, FILL);
+    let edge = (reach - thickness) / 2.0;
+    let end = Some(-progress::INSET);
+    let well = progress::track_style(&carve, theme.colors.pressed, thickness);
+    let style = match axis {
+        Axis::Row => well
+            .absolute_at(end, Some(edge), end, None)
+            .height(Length::Px(thickness)),
+        Axis::Column => well
+            .absolute_at(Some(edge), end, None, end)
+            .width(Length::Px(thickness)),
+    };
+    let palette = *theme;
+    Container::new()
+        .child(
+            Container::new()
+                .style(style)
+                .child(carve.outline().layer(thickness / 2.0))
+                .build()
+                .exclude_from_hit_testing(),
+        )
+        .child(
+            Canvas::new()
+                .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+                .on_paint(move |bounds| paint_fill(&palette, bounds, axis, share))
+                .build()
+                .exclude_from_hit_testing(),
+        )
+}
+
+fn paint_fill(theme: &ArtisanTheme, bounds: Rect, axis: Axis, share: f32) -> Vec<DisplayItem> {
+    let x = bounds.x + bounds.w / 2.0;
+    let y = bounds.y + bounds.h / 2.0;
+    let (fill, angle, cx, cy) = match axis {
+        Axis::Row => {
+            let fill = Rect {
+                x: bounds.x,
+                y: y - FILL / 2.0,
+                w: bounds.w * share,
+                h: FILL,
+            };
+            (fill, 90.0, fill.x + fill.w, y)
+        }
+        Axis::Column => {
+            let h = bounds.h * share;
+            let fill = Rect {
+                x: x - FILL / 2.0,
+                y: bounds.y + bounds.h - h,
+                w: FILL,
+                h,
+            };
+            (fill, 0.0, x, fill.y)
+        }
+    };
+    let thumb = Rect {
+        x: cx - 8.0,
+        y: cy - 8.0,
+        w: 16.0,
+        h: 16.0,
+    };
+    let radius = 5.0;
+    let mut items = vec![
+        DisplayItem::BackgroundPaint {
+            bounds: fill,
+            corners: CornerRadii::uniform(FILL / 2.0),
+            background: gradient(angle, theme.colors.link_gradient),
+        },
+        Face::pill(radius).item(thumb),
+    ];
+    items.extend(
+        Outline::of(theme)
+            .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
+            .item(thumb, radius),
+    );
+    items
+}
+
+fn shade(theme: &ArtisanTheme, height: f32) -> Element {
+    let black = theme.colors.black;
+    Container::new()
+        .height((height - 2.0).clamp(0.0, 120.0))
+        .radius(concentric(FRAME.radius_px(), 1.0))
+        .style(
+            Style::new()
+                .absolute_at(Some(1.0), None, Some(1.0), Some(1.0))
+                .background_paint(gradient(
+                    180.0,
+                    [black.at(Opacity::Clear), black.at(Opacity::Backdrop)],
+                )),
+        )
+        .build()
+        .exclude_from_hit_testing()
+}
+
+impl Video {
+    pub(in crate::ui::media) fn refresh(&self) -> bool {
+        let changed = self.session.borrow_mut().drain();
+        if changed {
+            (self.invalidate)();
+        }
+        changed
+    }
+
+    pub(super) fn inline(&self, theme: &ArtisanTheme, media: &MediaServices) -> Element {
+        let aspect = self.aspect();
+        let width = media.width.min(720.0).min(480.0 * aspect).max(1.0);
+        let video = self.clone();
+        let effect = Rc::clone(&media.effect);
+        let fetcher = media.fetcher.clone();
+        self.view(
+            theme,
+            width,
+            width / aspect,
+            false,
+            Rc::new(move || {
+                effect(Effect::Open(OpenPreview {
+                    fetcher: fetcher.clone(),
+                    subject: Subject::Video(video.clone()),
+                    opener_key: format!("{}-expand", video.key),
+                }));
+            }),
+        )
+    }
+
+    pub(in crate::ui::media) fn expanded(
+        &self,
+        theme: &ArtisanTheme,
+        width: f32,
+        height: f32,
+        collapse: Rc<dyn Fn()>,
+    ) -> Element {
+        let mut full = self.clone();
+        full.key = format!("{}-preview", self.key);
+        full.view(theme, width, height, true, collapse)
+    }
+
+    fn button(
+        &self,
+        theme: &ArtisanTheme,
+        id: &str,
+        label: &str,
+        icon: AssetId,
+        finish: Finish,
+        activate: Rc<dyn Fn()>,
+    ) -> Element {
+        IconButton::new(
+            format!("{}-{id}", self.key),
+            *theme,
+            icon,
+            format!("{label} {}", self.name),
+            IconButtonSize::Lg,
+            finish,
+        )
+        .on_activate(move |_| activate())
+        .build_with_glyph(IconSize::Lg.glyph(icon, theme.colors.text.to_reference_paint()))
+    }
+
+    fn expand_button(
+        &self,
+        theme: &ArtisanTheme,
+        expanded: bool,
+        poster: bool,
+        resize: Rc<dyn Fn()>,
+    ) -> Element {
+        self.button(
+            theme,
+            "expand",
+            if expanded { "Collapse" } else { "Expand" },
+            if expanded {
+                AssetId::ARTISAN_VIDEO_SHRINK
+            } else {
+                AssetId::ARTISAN_VIDEO_EXPAND
+            },
+            if poster {
+                Finish::Floating(Underlay::Inset)
+            } else {
+                Finish::Plain
+            },
+            resize,
+        )
+    }
+
+    fn view(
+        &self,
+        theme: &ArtisanTheme,
+        width: f32,
+        height: f32,
+        expanded: bool,
+        resize: Rc<dyn Fn()>,
+    ) -> Element {
+        let session = self.session.borrow();
+        let mut stage = Container::new()
+            .width(width)
+            .height(height)
+            .radius(FRAME.radius_px())
+            .clip(true)
+            .style(
+                centered()
+                    .flex_shrink(0.0)
+                    .background_paint(BackgroundPaint::Solid(
+                        theme.colors.surface.to_reference_paint(),
+                    )),
+            );
+        let video = self.clone();
+        let toggle: Rc<dyn Fn()> = Rc::new(move || video.toggle());
+        match &session.playback {
+            Playback::Loading(_) => stage
+                .child(
+                    TextRole::Label
+                        .text(theme, "Loading video…")
+                        .hsl_color(theme.colors.text.to_reference_text_color())
+                        .build(),
+                )
+                .build(),
+            Playback::Consent | Playback::Failed(_) => {
+                let label = if let Playback::Failed(message) = &session.playback {
+                    format!("{message} · Retry")
+                } else {
+                    "Load remote video".to_owned()
+                };
+                stage
+                    .child(
+                        Button::text(self.key.clone(), *theme, ButtonTone::Neutral, label)
+                            .size(ButtonSize::Sm)
+                            .on_activate(move |_| toggle())
+                            .build(),
+                    )
+                    .build()
+            }
+            Playback::Ready(frame) => {
+                let playing = matches!(frame.transport, Transport::Playing(_));
+                let poster = matches!(frame.transport, Transport::Poster | Transport::Ended);
+                let action = if playing {
+                    "Pause"
+                } else if matches!(frame.transport, Transport::Ended) {
+                    "Replay"
+                } else {
+                    "Play"
+                };
+                let surface = Rc::clone(&toggle);
+                stage = stage.child(
+                    ui::Button::builder()
+                        .style(
+                            centered()
+                                .absolute_at(Some(0.0), Some(0.0), None, None)
+                                .width(Length::Px(width))
+                                .height(Length::Px(height)),
+                        )
+                        .radius(FRAME.radius_px())
+                        .border((1.0, theme.colors.line.to_paint()))
+                        .child(
+                            Media::new(frame.image.clone())
+                                .style(
+                                    Style::new()
+                                        .radius(Length::Px(concentric(FRAME.radius_px(), 1.0))),
+                                )
+                                .width((width - 2.0).max(1.0))
+                                .height((height - 2.0).max(1.0))
+                                .build(),
+                        )
+                        .on_activate(move || surface())
+                        .build()
+                        .with_key(format!("{}-surface", self.key))
+                        .role(Role::Button)
+                        .aria_label(format!("{action} {}", self.name))
+                        .keyboard_activation()
+                        .focusable(true)
+                        .cursor(CursorIcon::Pointer),
+                );
+                let overlay = ArtisanTheme {
+                    typography: theme.typography,
+                    interaction: theme.interaction,
+                    ..*ArtisanTheme::for_mode_and_contrast(ThemeMode::Dark, theme.colors.contrast)
+                };
+                let theme = &overlay;
+                let expand = self.expand_button(theme, expanded, poster, resize);
+                if poster {
+                    self.poster(stage, theme, frame, expand, toggle, action)
+                } else {
+                    stage
+                        .child(shade(theme, height))
+                        .child(self.controls(theme, width, height, frame, expand))
+                        .build()
+                }
+            }
+        }
+    }
+
+    fn poster(
+        &self,
+        mut stage: Container,
+        theme: &ArtisanTheme,
+        frame: &Frame,
+        expand: Element,
+        toggle: Rc<dyn Fn()>,
+        action: &str,
+    ) -> Element {
+        let play = AssetId::TABLER_PLAYER_PLAY_FILLED;
+        let face = Surface::Pill(
+            2.0_f32.mul_add(Surface::Pill(0.0).padding_px(), IconButtonSize::Lg.edge()),
+        );
+        let button = IconButton::new(
+            format!("{}-play", self.key),
+            *theme,
+            play,
+            format!("{action} {}", self.name),
+            IconButtonSize::Lg,
+            Finish::Plain,
+        )
+        .within(face)
+        .on_activate(move |_| toggle())
+        .build_with_glyph(IconSize::Lg.glyph(play, theme.colors.text.to_reference_paint()));
+        stage = stage.child(face.build(theme, vec![button])).child(
+            Container::new()
+                .style(Style::new().absolute_at(None, None, Some(INSET), Some(INSET)))
+                .child(expand)
+                .build(),
+        );
+        if let Some(duration) = frame.clip.duration {
+            let height = 2.0_f32.mul_add(
+                Surface::Pill(0.0).padding_px(),
+                TextRole::Caption.line_px(theme),
+            );
+            let stamp = TextRole::Caption
+                .text(theme, length(duration))
+                .wrap(false)
+                .build();
+            stage = stage.child(
+                Container::new()
+                    .style(Style::new().absolute_at(Some(INSET), None, None, Some(INSET)))
+                    .child(Surface::Pill(height).build(theme, vec![stamp]))
+                    .build()
+                    .exclude_from_hit_testing(),
+            );
+        }
+        stage.build()
+    }
+
+    fn controls(
+        &self,
+        theme: &ArtisanTheme,
+        width: f32,
+        height: f32,
+        frame: &Frame,
+        expand: Element,
+    ) -> Element {
+        let playing = matches!(frame.transport, Transport::Playing(_));
+        let action = if playing { "Pause" } else { "Play" };
+        let video = self.clone();
+        let toggle: Rc<dyn Fn()> = Rc::new(move || video.toggle());
+
+        let play = self.button(
+            theme,
+            "play",
+            action,
+            if playing {
+                AssetId::TABLER_PLAYER_PAUSE_FILLED
+            } else {
+                AssetId::TABLER_PLAYER_PLAY_FILLED
+            },
+            Finish::Plain,
+            toggle,
+        );
+        let mut row = Container::row()
+            .width(Length::Pct(100.0))
+            .spaced(Space::S8)
+            .style(centered())
+            .child(play);
+        if width >= 184.0 {
+            row = row.child(
+                TextRole::LabelStrong
+                    .text(theme, clock(frame.position.as_secs()))
+                    .wrap(false)
+                    .build(),
+            );
+            if width >= 240.0
+                && let Some(duration) = frame.clip.duration
+            {
+                row = row.child(
+                    TextRole::Label
+                        .text(theme, format!("/  {}", length(duration)))
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                        .wrap(false)
+                        .build(),
+                );
+            }
+        }
+        let buttons = row
+            .child(Container::new().style(Style::new().flex_grow(1.0)).build())
+            .child(self.speaker(theme, height))
+            .child(expand)
+            .build();
+        let inset = Space::S12.px();
+        let mut controls = Container::column().style(Style::new().absolute_at(
+            Some(inset),
+            None,
+            Some(inset),
+            Some(INSET),
+        ));
+        if let Some(duration) = frame.clip.duration {
+            controls = controls.child(
+                Container::row()
+                    .width(Length::Pct(100.0))
+                    .child(Container::new().width(INSET).build())
+                    .child(self.timeline(theme, frame, playing, duration))
+                    .child(Container::new().width(INSET).build())
+                    .build(),
+            );
+        }
+        controls.child(buttons).build()
+    }
+
+    fn timeline(
+        &self,
+        theme: &ArtisanTheme,
+        frame: &Frame,
+        playing: bool,
+        duration: Duration,
+    ) -> Element {
+        let share = (frame.position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+        let session = Rc::clone(&self.session);
+        let invalidate = Rc::clone(&self.invalidate);
+        let position = frame.position;
+        let seek = Rc::new(move |target: Duration| {
+            let target = target.min(duration.saturating_sub(Duration::from_millis(100)));
+            session.borrow_mut().seek(target, playing);
+            invalidate();
+        });
+        let keyboard = Rc::clone(&seek);
+        let step = Duration::from_secs(5);
+        let reach = Space::S20.px();
+        track(theme, Axis::Row, share, reach)
+            .height(reach)
+            .style(Style::new().flex_grow(1.0))
+            .build()
+            .with_key(format!("{}-timeline", self.key))
+            .cursor(CursorIcon::Pointer)
+            .role(Role::Slider)
+            .aria_label(format!("Seek {}", self.name))
+            .aria_range(NumericRangeSemantics {
+                min: 0.0,
+                max: duration.as_secs_f64(),
+                value: position.as_secs_f64(),
+                step: step.as_secs_f64(),
+            })
+            .focusable(true)
+            .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+                let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
+                    return InputResponse::default();
+                };
+                let target = match key.key {
+                    Key::Named(NamedKey::Left | NamedKey::Down) => position.saturating_sub(step),
+                    Key::Named(NamedKey::Right | NamedKey::Up) => position.saturating_add(step),
+                    Key::Named(NamedKey::Home) => Duration::ZERO,
+                    Key::Named(NamedKey::End) => duration,
+                    Key::Char(_) | Key::Named(_) => return InputResponse::default(),
+                };
+                keyboard(target);
+                InputResponse {
+                    stop_propagation: true,
+                    ..InputResponse::handled()
+                }
+            })
+            .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+                if matches!(
+                    &event.input,
+                    RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
+                ) {
+                    return InputResponse {
+                        pointer_capture: CaptureRequest::Capture,
+                        stop_propagation: true,
+                        ..InputResponse::default()
+                    };
+                }
+                InputResponse::default()
+            })
+            .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
+                if let RoutedInput::Native(InputEvent::PointerUp(pointer, PointerButton::Primary)) =
+                    &event.input
+                {
+                    let fraction = ((pointer.position.x - event.bounds.x)
+                        / event.bounds.w.max(1.0))
+                    .clamp(0.0, 1.0);
+                    seek(duration.mul_f32(fraction));
+                    return InputResponse {
+                        pointer_capture: CaptureRequest::Release,
+                        stop_propagation: true,
+                        ..InputResponse::default()
+                    };
+                }
+                InputResponse::default()
+            })
+    }
+}
