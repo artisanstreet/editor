@@ -599,7 +599,7 @@ pub(crate) fn page(
             Avatar {
                 edge: 64.0,
                 radius: RADIUS_MD,
-                initial: Type::sans(24.0, 32.0, 500).untracked(),
+                initial: Type::sans(24.0, 32.0, 500),
                 ring: false,
             },
         ))

@@ -25,7 +25,7 @@ use editor_ui::{
 pub(crate) const CONTROL_WIDTH: f32 = 148.0;
 const ROW_HEIGHT: f32 = 64.0;
 const PAD_X: f32 = 20.0;
-const SECTION_TITLE: Type = Type::heading(15.2, 19.0, 500);
+const SECTION_TITLE: Type = Type::sans(15.2, 19.0, 500);
 pub(crate) const LABEL: Type = Type::sans(15.0, 20.0, 400);
 pub(crate) const DESC: Type = Type::sans(13.44, 19.0, 400);
 const META: Type = Type::sans(13.0, 18.0, 400);
@@ -50,7 +50,7 @@ fn ink_color(theme: &ArtisanTheme, ink: Ink) -> editor_ui::theme::Oklch {
 
 fn styled(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: String, wraps: bool) -> Element {
     let color = ink_color(theme, ink);
-    role.tracked(theme, value)
+    role.text(theme, value)
         .hsl_color(color.to_reference_text_color())
         .wrap(wraps)
         .build()

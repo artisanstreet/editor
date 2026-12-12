@@ -152,8 +152,6 @@ impl PreparedInline {
             base.size_px = theme.typography.size(spec.size_px);
             base.line_height_px = theme.typography.size(spec.line_px);
             base.weight = ProseTypography::HEADING_WEIGHT;
-            base.letter_spacing_em =
-                Some(theme.typography.heading_tracking_px(&spec) / spec.size_px);
         }
         if let Some(header) = table_header {
             base.size_px = theme.typography.size(ProseTypography::TABLE_SIZE_PX);
@@ -586,7 +584,6 @@ pub(crate) fn interactive_leaf(
         base.size_px = theme.typography.size(spec.size_px);
         base.line_height_px = theme.typography.size(spec.line_px);
         base.weight = ProseTypography::HEADING_WEIGHT;
-        base.letter_spacing_em = Some(theme.typography.heading_tracking_px(&spec) / spec.size_px);
     }
     if let Some(header) = table_header {
         base.size_px = theme.typography.size(ProseTypography::TABLE_SIZE_PX);

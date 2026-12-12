@@ -1,3 +1,4 @@
+use crate::ui::kit::Face;
 use std::sync::Arc;
 
 use super::theme::{ArtisanTheme, Oklch};
@@ -6,7 +7,7 @@ use aqua_core::{
     Transform2D,
     vector::{FillRule, PathCommand, PathPaint, VectorPath},
 };
-use aqua_text::{FontFamily, FontWeight, TextStyle};
+use aqua_text::FontWeight;
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Canvas, Container, Element, Text},
@@ -202,13 +203,12 @@ pub(crate) fn keycap(
 fn word(theme: &ArtisanTheme, label: String) -> Element {
     let key = Key::of(theme);
     Text::new(label)
-        .text_style(TextStyle {
-            families: vec![FontFamily::Named(theme.typography.sans.family.to_owned())],
-            size_px: key.legend().round(),
-            line_height_px: key.face_height(),
-            weight: FontWeight::MEDIUM,
-            ..TextStyle::default()
-        })
+        .text_style(Face::Sans.style(
+            theme,
+            key.legend().round(),
+            key.face_height(),
+            FontWeight::MEDIUM,
+        ))
         .hsl_color(theme.colors.text_muted.to_reference_text_color())
         .wrap(false)
         .build()

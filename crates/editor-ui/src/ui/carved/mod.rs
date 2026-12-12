@@ -7,9 +7,10 @@ pub mod menu;
 pub mod tabs;
 pub mod well;
 
+use crate::ui::kit::Face;
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::ShadowLayer;
-use aqua_text::{FontFamily, FontWeight, TextStyle};
+use aqua_text::{FontWeight, TextStyle};
 
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 9.0;
@@ -220,8 +221,7 @@ pub struct Type {
     size: f32,
     line: f32,
     weight: FontWeight,
-    tracking: f32,
-    mono: bool,
+    face: Face,
 }
 
 impl Type {
@@ -231,19 +231,7 @@ impl Type {
             size,
             line,
             weight: FontWeight(weight),
-            tracking: -0.04,
-            mono: false,
-        }
-    }
-
-    #[must_use]
-    pub const fn heading(size: f32, line: f32, weight: u16) -> Self {
-        Self {
-            size,
-            line,
-            weight: FontWeight(weight),
-            tracking: -0.045,
-            mono: false,
+            face: Face::Sans,
         }
     }
 
@@ -253,33 +241,18 @@ impl Type {
             size,
             line,
             weight: FontWeight(weight),
-            tracking: 0.0,
-            mono: true,
+            face: Face::Mono,
         }
-    }
-
-    #[must_use]
-    pub const fn untracked(mut self) -> Self {
-        self.tracking = 0.0;
-        self
     }
 
     #[must_use]
     pub fn style(self, theme: &ArtisanTheme) -> TextStyle {
-        let family = if self.mono {
-            theme.typography.mono.family
-        } else {
-            theme.typography.sans.family
-        };
-        let tracks = theme.typography.tracking_em != 0.0;
-        TextStyle {
-            families: vec![FontFamily::Named(family.to_owned())],
-            size_px: theme.typography.size(self.size),
-            line_height_px: theme.typography.size(self.line),
-            weight: self.weight,
-            letter_spacing_em: (tracks && self.tracking != 0.0).then_some(self.tracking),
-            ..TextStyle::default()
-        }
+        self.face.style(
+            theme,
+            theme.typography.size(self.size),
+            theme.typography.size(self.line),
+            self.weight,
+        )
     }
 
     #[must_use]
