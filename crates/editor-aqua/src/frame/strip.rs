@@ -26,6 +26,7 @@ pub const RADIUS: Radius = Radius::Panel;
 const MIN_WIDTH: f32 = 96.0;
 const MAX_WIDTH: f32 = 720.0;
 const PULSE_MS: u32 = 1_600;
+pub(crate) const OUTLINE_HEADER: &str = "artisan-thread-outline-header";
 pub const OUTLINE_CHEVRON: &str = "artisan-thread-outline-chevron";
 const OUTLINE_EDGE: IconSize = IconSize::Md;
 
@@ -107,6 +108,12 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, reduced: bool, emit: Rc<dyn Fn(Even
                 .map(|flip| outline(theme, flip, Rc::clone(&emit))),
         )
         .build();
+    let content = match tab.outline {
+        Some(progress) => content
+            .style(Style::new().transform(header_shift(progress)))
+            .with_key(OUTLINE_HEADER),
+        None => content,
+    };
     let row = RowItem::new(
         format!("artisan-tab-row-{}", tab.id),
         *theme,
@@ -282,10 +289,17 @@ fn title(label: Element, pulsing: bool) -> Element {
 }
 
 #[must_use]
+pub(crate) fn header_shift(progress: f32) -> Transform2D {
+    Transform2D::translate(0.0, crate::ui::kit::Inset::Edge.px() * progress)
+}
+
+#[must_use]
 pub(crate) fn flip(progress: f32) -> Transform2D {
     let centre = OUTLINE_EDGE.px() / 2.0;
+    let scale = 2.0f32.mul_add(-progress, 1.0);
+    let scale = scale.abs().max(0.01).copysign(scale);
     Transform2D::translate(0.0, -centre)
-        .then(Transform2D::scale(1.0, 2.0f32.mul_add(-progress, 1.0)))
+        .then(Transform2D::scale(1.0, scale))
         .then(Transform2D::translate(0.0, centre))
 }
 
