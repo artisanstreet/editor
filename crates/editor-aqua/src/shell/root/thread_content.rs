@@ -521,9 +521,10 @@ impl RootViews {
             view::conversation_body(workspace, core, theme, width, body, Vec::new(), parts)?
         } else {
             let top_color = match theme.colors.mode {
-                crate::ui::theme::ThemeMode::Light => {
-                    crate::ui::scroll_edge::inset_shadow_color(theme)
-                }
+                crate::ui::theme::ThemeMode::Light => theme
+                    .colors
+                    .white
+                    .at(crate::ui::theme::Opacity::ScrollEdgeTint),
                 crate::ui::theme::ThemeMode::Dark => theme.colors.background,
             };
             let mut overlays = vec![
