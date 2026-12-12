@@ -74,6 +74,7 @@ pub(crate) enum Menu {
     Font,
     Streaming,
     Artwork,
+    Subagents,
     Retention,
     Zoom,
     Contrast,
@@ -96,6 +97,7 @@ pub struct SettingsController {
     pub(crate) reported_prompt_dirty: bool,
     pub(crate) reported_menus: OpenMenus,
     pub mcp_editors: Vec<Rc<RefCell<Editor>>>,
+    pub subagent_select: Rc<RefCell<editor_ui::select::SelectState<artisan_api::SubagentLimit>>>,
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
@@ -136,6 +138,9 @@ impl Default for SettingsController {
             mcp_editors: (0..6)
                 .map(|_| Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))))
                 .collect(),
+            subagent_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
+                web_time::Instant::now(),
+            ))),
             retention_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),

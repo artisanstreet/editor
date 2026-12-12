@@ -1758,9 +1758,9 @@ fn a_forge_backed_page_says_what_to_do_about_a_forge_that_refuses_this_editor() 
 }
 
 #[test]
-fn rapid_subagent_steps_accumulate_while_the_first_save_is_pending() {
+fn subagent_selection_tracks_the_latest_choice_while_the_first_save_is_pending() {
     use editor_aqua::settings::controller::SettingsController;
-    use editor_aqua::settings::view::{SubagentChange, ViewAction, dispatch};
+    use editor_aqua::settings::view::{ViewAction, dispatch};
     use serde_json::json;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1770,25 +1770,22 @@ fn rapid_subagent_steps_accumulate_while_the_first_save_is_pending() {
     connect_live(&mut core, &config);
     let instance = core.host(&config.id).unwrap().instance();
     let mut settings = SettingsController::default();
-    for (change, expected) in [
-        (SubagentChange::Limit, json!(1)),
-        (SubagentChange::Decrease, json!(1)),
-        (SubagentChange::Increase, json!(2)),
-        (SubagentChange::Increase, json!(3)),
-        (SubagentChange::Decrease, json!(2)),
-        (SubagentChange::Unlimited, json!(null)),
+    for choice in [
+        std::num::NonZeroU32::new(1),
+        std::num::NonZeroU32::new(50),
+        None,
     ] {
         dispatch(
             &mut settings,
             &mut core,
-            ViewAction::SubagentLimit(config.id.clone(), instance, change),
+            ViewAction::SubagentLimit(config.id.clone(), instance, choice),
         );
         assert_eq!(
             core.host(&config.id)
                 .unwrap()
                 .setting(artisan_api::SUBAGENT_LIMIT_KEY),
-            Some(&expected),
-            "after {change:?}"
+            Some(&json!(choice)),
+            "after {choice:?}"
         );
     }
     let _held = forge.take("PUT", "/settings/subagent_limit");
