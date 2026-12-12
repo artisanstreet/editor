@@ -18,6 +18,22 @@ fn paint(
     source: (u32, u32),
     view: impl FnOnce(ImageHandle) -> Element,
 ) -> RgbaImage {
+    let [frame] = frames(size, scale, source, [0.0], view);
+    frame.image
+}
+
+struct Frame {
+    image: RgbaImage,
+    animated: bool,
+}
+
+fn frames<const N: usize>(
+    size: Size,
+    scale: f32,
+    source: (u32, u32),
+    times: [f64; N],
+    view: impl FnOnce(ImageHandle) -> Element,
+) -> [Frame; N] {
     let assets = ImageAssets::default();
     let (width, height) = source;
     let red = [255, 0, 0, 255].repeat((width * height) as usize);
@@ -40,22 +56,30 @@ fn paint(
     app.set_viewport(size.w, size.h, scale);
     app.build_frame().unwrap();
     let mut managed = ManagedUiApp::new(app, assets);
-    let mut lower = Lowering::new(fonts, runs).with_frozen_shaders(Instant::ZERO);
+    let mut lower = Lowering::new(fonts, runs);
     for upload in managed.synchronize_images(Instant::ZERO).unwrap() {
         lower.register_image(upload.layer, upload.width, upload.height, &upload.rgba);
     }
     let mut gpu = RefBackend::new();
-    let frame = lower
-        .lower(
-            managed.ui().scene(),
-            size,
-            scale,
-            gpu.capabilities().plan_limits(),
-        )
-        .unwrap();
-    gpu.upload(frame.uploads).unwrap();
-    let result = render(&mut gpu, &frame.plan).unwrap();
-    RgbaImage::from_raw(result.extent.width, result.extent.height, result.rgba8).unwrap()
+    times.map(|seconds| {
+        let frame = lower
+            .at(Instant::from_secs_f64(seconds))
+            .lower(
+                managed.ui().scene(),
+                size,
+                scale,
+                gpu.capabilities().plan_limits(),
+            )
+            .unwrap();
+        gpu.upload(frame.uploads).unwrap();
+        let result = render(&mut gpu, &frame.plan).unwrap();
+        let image =
+            RgbaImage::from_raw(result.extent.width, result.extent.height, result.rgba8).unwrap();
+        Frame {
+            image,
+            animated: frame.report.animated(),
+        }
+    })
 }
 
 fn corners(image: &RgbaImage, inset: u32) -> [u8; 4] {
@@ -96,6 +120,64 @@ fn drafts_keep_the_same_clear_corners_from_preparation_through_reveal() {
             r > 200 && g < 40 && a > 240,
             "{state:?} must still show the preview"
         );
+    }
+}
+
+#[test]
+fn waiting_light_crosses_the_thumbnail_from_bottom_left_to_top_right() {
+    let theme = ArtisanTheme::resolved();
+    for preview in [true, false] {
+        let [start, middle, end, next] = frames(
+            Size::new(72.0, 72.0),
+            1.25,
+            (16, 8),
+            [0.5, 0.8, 1.1, 2.5],
+            |image| {
+                AttachmentTile::new("draft", theme, "photo.jpg")
+                    .preview(preview.then_some(image), None)
+                    .readiness(Readiness::Waiting)
+                    .build()
+            },
+        );
+        let light = |frame: &Frame, x, y| frame.image.get_pixel(x, y)[1];
+        for (x, y, peak, other) in [
+            (22, 67, &start, &middle),
+            (45, 45, &middle, &end),
+            (67, 22, &end, &start),
+        ] {
+            assert!(peak.animated, "waiting must keep repainting");
+            assert!(
+                light(peak, x, y) > light(other, x, y),
+                "missing sweep at ({x}, {y}) with preview = {preview}"
+            );
+            assert_eq!(corners(&peak.image, 1), [0; 4]);
+        }
+        assert_eq!(start.image, next.image, "the sweep must repeat");
+    }
+}
+
+#[test]
+fn reduced_motion_and_settled_drafts_do_not_animate() {
+    let theme = ArtisanTheme::resolved();
+    for (state, reduced, failed) in [
+        (Readiness::Waiting, true, false),
+        (Readiness::Waiting, false, true),
+        (Readiness::Preparing, false, false),
+        (Readiness::Ready, false, false),
+    ] {
+        let [first, later] = frames(Size::new(72.0, 72.0), 1.0, (16, 8), [0.5, 0.8], |image| {
+            AttachmentTile::new("draft", theme, "photo.jpg")
+                .preview(Some(image), None)
+                .readiness(state)
+                .reduced_motion(reduced)
+                .error(failed.then(|| editor_core::Problem::new("Couldn't attach photo.jpg.")))
+                .build()
+        });
+        assert!(
+            !first.animated && !later.animated,
+            "unexpected repaint in {state:?}"
+        );
+        assert_eq!(first.image, later.image, "unexpected motion in {state:?}");
     }
 }
 
@@ -200,7 +282,7 @@ fn narrow_messages_keep_the_picture_when_the_bubble_tail_cannot_fit() {
 }
 
 #[test]
-fn a_failed_preview_keeps_retry_and_remove_separate_from_open() {
+fn attachment_controls_work_through_shimmer_and_failure_overlays() {
     use aqua_core::{
         InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
         PointerKind,
@@ -223,6 +305,14 @@ fn a_failed_preview_keeps_retry_and_remove_separate_from_open() {
         .on_remove(record("remove"))
         .on_activate(record("open"))
         .build();
+    let assets = ImageAssets::default();
+    let photo = DecodedImage::from_rgba(1, 1, vec![255, 0, 0, 255]).unwrap();
+    let waiting = AttachmentTile::new("waiting", theme, "waiting.jpg")
+        .readiness(Readiness::Waiting)
+        .preview(Some(assets.insert(photo).unwrap()), None)
+        .on_activate(record("preview"))
+        .on_remove(record("cancel"))
+        .build();
     let retry = record("sent");
     let edge = MediaFrame::sent_attachment_edge(true, 2);
     let sent = MediaFrame::sent_attachment(
@@ -233,40 +323,43 @@ fn a_failed_preview_keeps_retry_and_remove_separate_from_open() {
     .error(true)
     .build()
     .style(Style::new().transform(MediaFrame::sent_attachment_tilt(0, 2, edge)));
-    app.mount(|_| Container::row().child(tile).child(sent).build())
-        .unwrap();
+    app.mount(|_| {
+        Container::row()
+            .child(tile)
+            .child(waiting)
+            .child(sent)
+            .build()
+    })
+    .unwrap();
     app.set_viewport(480.0, 200.0, 1.25);
     app.build_frame().unwrap();
-    app.handle_input(&InputEvent::PointerMove(PointerEvent {
+    let pointer = |position, buttons| PointerEvent {
         contact: 0,
         kind: PointerKind::Mouse,
-        position: Point::new(36.0, 36.0),
-        buttons: 0,
-    }));
+        position,
+        buttons,
+    };
+    app.handle_input(&InputEvent::PointerMove(pointer(Point::new(36.0, 36.0), 0)));
     app.advance_clock(1.0);
     app.build_frame().unwrap();
     assert!(
         !app.host().render_plan().is_empty(),
         "hovering the failed preview must reveal the full problem"
     );
-    for position in [Point::new(15.0, 57.0), Point::new(57.0, 15.0)] {
-        let pointer = PointerEvent {
-            contact: 0,
-            kind: PointerKind::Mouse,
-            position,
-            buttons: 1,
-        };
-        app.handle_input(&InputEvent::PointerMove(PointerEvent {
-            buttons: 0,
-            ..pointer
-        }));
+    for position in [
+        Point::new(15.0, 57.0),
+        Point::new(57.0, 15.0),
+        Point::new(108.0, 36.0),
+        Point::new(129.0, 15.0),
+    ] {
+        app.handle_input(&InputEvent::PointerMove(pointer(position, 0)));
         app.build_frame().unwrap();
-        app.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Primary));
+        app.handle_input(&InputEvent::PointerDown(
+            pointer(position, 1),
+            PointerButton::Primary,
+        ));
         app.handle_input(&InputEvent::PointerUp(
-            PointerEvent {
-                buttons: 0,
-                ..pointer
-            },
+            pointer(position, 0),
             PointerButton::Primary,
         ));
     }
@@ -281,5 +374,8 @@ fn a_failed_preview_keeps_retry_and_remove_separate_from_open() {
     };
     app.handle_input(&InputEvent::KeyDown(enter));
     app.handle_input(&InputEvent::KeyUp(enter));
-    assert_eq!(*actions.borrow(), ["retry", "remove", "sent"]);
+    assert_eq!(
+        *actions.borrow(),
+        ["retry", "remove", "preview", "cancel", "sent"]
+    );
 }

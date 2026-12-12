@@ -99,33 +99,6 @@ pub fn spinning(
         .build()
 }
 
-pub(crate) fn pulsing(
-    child: aqua_ui::element::Element,
-    pulse: aqua_core::scene::QuadPulse,
-    reduced_motion: bool,
-) -> aqua_ui::element::Element {
-    use aqua_core::DisplayItem;
-    use aqua_ui::{
-        element::{Canvas, Element},
-        style::Style,
-    };
-    if reduced_motion {
-        return child;
-    }
-    let edge = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-    let before = Canvas::new()
-        .style(edge())
-        .on_paint(move |_| vec![DisplayItem::PushQuadPulse(pulse)])
-        .build()
-        .exclude_from_hit_testing();
-    let after = Canvas::new()
-        .style(edge())
-        .on_paint(|_| vec![DisplayItem::PopQuadPulse])
-        .build()
-        .exclude_from_hit_testing();
-    Element::fragment(vec![before, child, after])
-}
-
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum MotionDuration {
     Quick,
