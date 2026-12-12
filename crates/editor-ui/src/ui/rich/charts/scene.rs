@@ -42,6 +42,16 @@ pub enum Shape {
     },
 }
 
+pub(crate) fn record_plot(probe: &Probe, bounds: Rect, width: f32, resize: &dyn Fn()) {
+    let last = probe.replace(Some(bounds));
+    if bounds.w > 0.0
+        && (bounds.w - width).abs() > 0.5
+        && last.is_none_or(|prev| (prev.w - bounds.w).abs() > 0.5)
+    {
+        resize();
+    }
+}
+
 pub(crate) fn fractions(probe: &Probe, position: Point) -> Option<(f32, f32)> {
     let bounds = probe.get()?;
     if bounds.w <= 0.0 || bounds.h <= 0.0 {

@@ -12,53 +12,6 @@ pub(crate) enum Tone {
     Accent,
 }
 
-pub(crate) fn sequential_color(
-    theme: &crate::ui::theme::ArtisanTheme,
-    t: f32,
-) -> crate::ui::theme::Oklch {
-    const STEPS: [usize; 7] = [3, 4, 5, 6, 7, 8, 11];
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the fraction is clamped to the ramp"
-    )]
-    let index = (t.clamp(0.0, 1.0) * 6.0).round() as usize;
-    theme.colors.accent.step(STEPS[index])
-}
-
-pub(crate) fn diverging_color(
-    theme: &crate::ui::theme::ArtisanTheme,
-    t: f32,
-) -> crate::ui::theme::Oklch {
-    let colors = &theme.colors;
-    let t = t.clamp(-1.0, 1.0);
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the fraction is clamped to the ramp"
-    )]
-    let index = (t.abs() * 4.0).round() as usize;
-    if index == 0 {
-        return colors.raised;
-    }
-    let side = if t < 0.0 {
-        [
-            colors.red.bg,
-            colors.red.border,
-            colors.red.solid,
-            colors.red.text,
-        ]
-    } else {
-        [
-            colors.accent.step(3),
-            colors.accent.step(6),
-            colors.accent.step(8),
-            colors.accent.step(11),
-        ]
-    };
-    side[index - 1]
-}
-
 pub(crate) fn format_number(value: f64) -> String {
     crate::ui::locale::with_system(|formats| compact_number(formats, value))
 }

@@ -83,17 +83,6 @@ impl MarkdownPresenter {
                   line,
                   weight,
                   color: crate::ui::theme::Oklch| {
-                if role == HeatmapTextRole::Ramp {
-                    return charts::frame::mark_text(
-                        &current_theme,
-                        value,
-                        size,
-                        line,
-                        weight,
-                        color,
-                        true,
-                    );
-                }
                 let style = aqua_text::TextStyle {
                     families: vec![aqua_text::FontFamily::Named(
                         current_theme.typography.sans.family.to_owned(),
@@ -107,7 +96,7 @@ impl MarkdownPresenter {
                     .text_style(style)
                     .hsl_color(color.to_reference_text_color())
                     .wrap(false);
-                if role == HeatmapTextRole::RowLabel {
+                if matches!(role, HeatmapTextRole::RowLabel | HeatmapTextRole::Tick) {
                     text = text.overflow(aqua_text::overflow::OverflowMode::EndEllipsis);
                 } else {
                     text = text.clip(true);

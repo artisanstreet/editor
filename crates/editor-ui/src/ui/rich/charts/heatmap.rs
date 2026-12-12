@@ -1,4 +1,4 @@
-use super::scale::{Domain, f32_of};
+use super::scale::f32_of;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -35,12 +35,9 @@ pub(crate) struct HeatmapData {
     y: Vec<String>,
     values: Vec<Vec<Option<f64>>>,
     unit: Option<String>,
-    scale: Scale,
-    domain: Domain,
-    reach: f64,
     rows: usize,
     columns: usize,
-    has_data: bool,
+    ramp: Option<Ramp>,
 }
 impl std::ops::Deref for Heatmap {
     type Target = HeatmapData;
@@ -78,23 +75,29 @@ impl TryFrom<HeatmapSpec> for Heatmap {
             .max()
             .unwrap_or(0)
             .max(spec.x.len());
-        let has_data = finite().next().is_some();
-        let domain = Domain::of(finite()).unwrap_or_else(|| Domain::new(0.0, 1.0));
-        let reach = finite().map(f64::abs).fold(0.0, f64::max);
-        if !domain.lo.is_finite() || !domain.hi.is_finite() || !domain.span().is_finite() {
-            return Err("heatmap range exceeds the finite preview domain".to_owned());
-        }
+        let mut values = finite();
+        let ramp = if let Some(first) = values.next() {
+            let (lo, hi) = values.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            if !(hi - lo).is_finite() {
+                return Err("heatmap range exceeds the finite preview domain".to_owned());
+            }
+            Some(match spec.scale {
+                Scale::Sequential => Ramp::Sequential { lo, hi },
+                Scale::Diverging => Ramp::Diverging {
+                    reach: lo.abs().max(hi.abs()),
+                },
+            })
+        } else {
+            None
+        };
         Ok(Self(Arc::new(HeatmapData {
             x: spec.x,
             y: spec.y,
             values: spec.values,
             unit: spec.unit,
-            scale: spec.scale,
-            domain,
-            reach,
             rows,
             columns,
-            has_data,
+            ramp,
         })))
     }
 }
@@ -128,18 +131,23 @@ impl Heatmap {
     fn y_label(&self, row: usize) -> String {
         Self::label(&self.y, row)
     }
+}
 
-    fn position(&self, value: f64) -> f32 {
-        match self.scale {
-            Scale::Sequential => self.domain.fraction(value).clamp(0.0, 1.0),
-            Scale::Diverging => {
-                let reach = self.reach;
-                if reach > 0.0 {
-                    f32_of(value / reach).clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ramp {
+    Sequential { lo: f64, hi: f64 },
+    Diverging { reach: f64 },
+}
+
+impl Ramp {
+    fn position(self, value: f64) -> f32 {
+        match self {
+            Self::Sequential { lo, hi } if hi > lo => {
+                f32_of((value - lo) / (hi - lo)).clamp(0.0, 1.0)
             }
+            Self::Sequential { .. } => 0.5,
+            Self::Diverging { reach } if reach > 0.0 => f32_of(value / reach).clamp(-1.0, 1.0),
+            Self::Diverging { .. } => 0.0,
         }
     }
 }

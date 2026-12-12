@@ -1,8 +1,7 @@
 use crate::ui::kit::{Space, Spaced, Surface, TextRole, Tone, Tooltip};
 use crate::ui::rich::narrative::callout::{text, text_with_wrap};
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity, RadiusStep, RadiusTokens};
+use crate::ui::theme::{ArtisanTheme, Opacity, RadiusStep, RadiusTokens};
 use aqua_core::{Hsla, Insets};
-use aqua_text::FontWeight;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
 
@@ -24,35 +23,6 @@ pub(crate) struct PlotFrame {
     pub x_title: Option<String>,
     pub y_axis_width: f32,
     pub height: f32,
-}
-
-pub(crate) fn mark_text(
-    theme: &ArtisanTheme,
-    value: &str,
-    size: f32,
-    line: f32,
-    weight: FontWeight,
-    color: Oklch,
-    wrap: bool,
-) -> Element {
-    let style = aqua_text::TextStyle {
-        size_px: size,
-        line_height_px: line,
-        weight,
-        ..TextRole::Caption.style(theme)
-    };
-    let paint = color.to_reference_text_color();
-    ui::Text::new(value.to_owned())
-        .text_style(style.clone())
-        .hsl_color(paint)
-        .spans(vec![aqua_text::StyledSpan::new(value, style).hsl_color([
-            paint.hue_degrees,
-            paint.saturation,
-            paint.lightness,
-            paint.alpha,
-        ])])
-        .wrap(wrap)
-        .build()
 }
 
 pub(crate) fn empty(theme: &ArtisanTheme, label: &str) -> Element {
