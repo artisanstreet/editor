@@ -16,43 +16,31 @@ fn model() -> ImageCompare {
 }
 
 #[test]
-fn slider_keyboard_drag_and_toggle_follow_source_rules() {
+fn click_slop_drag_and_keyboard_keep_the_split_and_grip_independent() {
     let mut state = CompareState::new(&model(), fetcher(), Images::new(), SHOWN);
+    let bounds = Size::new(600.0, 400.0);
+    let motion = |x, y| Action::Move {
+        at: Point::new(x, y),
+        bounds,
+    };
+    assert!(!state.dispatch(Action::Press(Point::new(303.0, 197.0))));
+    assert!(!state.dispatch(motion(305.0, 198.0)));
+    assert_eq!(state.position.get(), Point::new(0.5, 0.5));
+    assert!(state.dispatch(motion(303.0, 297.0)));
+    assert_eq!(state.position.get(), Point::new(0.5, 0.75));
+    assert!(state.dispatch(motion(-10.0, 500.0)));
+    assert_eq!(state.position.get(), Point::new(0.0, 1.0));
+    assert!(state.dispatch(Action::Release));
+    assert!(!state.dispatch(motion(300.0, 200.0)));
     assert!(state.dispatch(Action::Key {
         key: Key::Named(NamedKey::Right),
         shift: false
     }));
-    assert!((state.split - 0.55).abs() < 0.0001);
     assert!(state.dispatch(Action::Key {
-        key: Key::Named(NamedKey::Left),
+        key: Key::Named(NamedKey::Up),
         shift: true
     }));
-    assert!((state.split - 0.54).abs() < 0.0001);
-    assert!(state.dispatch(Action::Press {
-        x: 250.0,
-        width: 100.0,
-        clicks: 1
-    }));
-    assert_eq!((state.split).to_bits(), 1.0_f32.to_bits());
-    assert!(!state.dispatch(Action::Key {
-        key: Key::Named(NamedKey::End),
-        shift: false
-    }));
-    assert!(state.dispatch(Action::Release));
-    assert!(!state.dispatch(Action::Release));
-    assert!(state.dispatch(Action::Press {
-        x: 0.0,
-        width: 100.0,
-        clicks: 2
-    }));
-    assert_eq!((state.split).to_bits(), 0.5_f32.to_bits());
-    assert!(state.dispatch(Action::Mode(2)));
-    assert!(state.dispatch(Action::Key {
-        key: Key::Char(' '),
-        shift: false
-    }));
-    assert!(state.showing_after);
-    assert!(!state.dispatch(Action::Mode(2)));
+    assert_eq!(state.position.get(), Point::new(0.05, 0.99));
 }
 
 #[test]
@@ -98,6 +86,19 @@ fn data_images_use_asset_decoder_and_release_leases_on_scope_change() {
         },
     );
     assert_eq!(frame_size(&state.images, model.hint), (2.0, 48.0));
+    state.dispatch(Action::Press(Point::new(10.0, 10.0)));
+    assert!(state.opens(Action::Release));
+    state.dispatch(Action::Release);
+    let mut full = state.expanded(&model);
+    full.dispatch(Action::Press(Point::new(300.0, 150.0)));
+    assert!(full.dispatch(Action::Move {
+        at: Point::new(450.0, 75.0),
+        bounds: Size::new(600.0, 300.0)
+    }));
+    assert!(!full.opens(Action::Release));
+    full.dispatch(Action::Release);
+    drop(full);
+    assert_eq!(state.position.get(), Point::new(0.75, 0.25));
     assert!(!state.reconcile(&model, fetcher.clone(), false));
     assert!(state.reconcile(&model, fetcher.clone(), true));
     drop(state);
@@ -199,17 +200,13 @@ fn a_failed_side_offers_retry_that_refetches_only_that_side() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario operating the comparison frame as slider and as switch"
-)]
-fn the_comparison_frame_is_a_named_slider_or_switch_that_assistive_tech_operates() {
+fn legacy_comparisons_expose_a_single_keyboard_operable_slider() {
     use aqua_core::Role;
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::{AccessibilityRequest, ActionEvent, ActionKind};
     use std::cell::RefCell;
     let model: ImageCompare = serde_json::from_str(
-        r#"{"before":{"src":"","label":"Old"},"after":{"src":"","label":"New"}}"#,
+        r#"{"before":{"src":"","label":"Old"},"after":{"src":"","label":"New"},"mode":"toggle"}"#,
     )
     .unwrap();
     let mut state = CompareState::new(&model, fetcher(), Images::new(), SHOWN);
@@ -288,28 +285,14 @@ fn the_comparison_frame_is_a_named_slider_or_switch_that_assistive_tech_operates
         slider.numeric_range.map(|range| range.value.round()),
         Some(35.0)
     );
-    assert!(state.dispatch(Action::Mode(3)));
-    let app = render(&state);
-    frame(&app, Role::Slider, "Blend from Old to New");
-    assert!(state.dispatch(Action::Mode(2)));
-    let app = render(&state);
-    let switch = frame(&app, Role::Switch, "Show New instead of Old");
-    assert_eq!(switch.checked, Some(false));
-    fire(&app, switch.node, ActionKind::AccessibilityActivate, None);
-    let emitted = actions.borrow_mut().split_off(0);
+    fire(&app, slider.node, ActionKind::AccessibilityActivate, None);
     assert_eq!(
-        emitted,
+        *actions.borrow(),
         vec![Action::Key {
             key: Key::Named(NamedKey::Enter),
             shift: false
         }]
     );
-    for action in emitted {
-        assert!(state.dispatch(action));
-    }
-    let app = render(&state);
-    let switch = frame(&app, Role::Switch, "Show New instead of Old");
-    assert_eq!(switch.checked, Some(true));
 }
 
 #[test]

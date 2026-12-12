@@ -228,9 +228,11 @@ fn open_request_retains_the_opener_and_rejects_invalid_gallery_index() {
     };
     let request = OpenPreview {
         fetcher: fetcher.clone(),
-        sources: sources.clone(),
-        index: 1,
-        image: preview.picture.image().unwrap().clone(),
+        subject: Subject::Gallery {
+            sources: sources.clone(),
+            index: 1,
+            image: preview.picture.image().unwrap().clone(),
+        },
         opener_key: "row-42-image-1".into(),
     };
     let opened = Preview::from_request(
@@ -245,7 +247,11 @@ fn open_request_retains_the_opener_and_rejects_invalid_gallery_index() {
     assert_eq!(opened.opener_key(), Some("row-42-image-1"));
     assert_eq!(opened.gallery_index(), 1);
     let invalid = OpenPreview {
-        index: 2,
+        subject: Subject::Gallery {
+            sources: sources.clone(),
+            index: 2,
+            image: preview.picture.image().unwrap().clone(),
+        },
         ..request
     };
     assert!(
@@ -484,19 +490,12 @@ fn the_viewer_shows_the_inline_copy_then_swaps_in_the_original_it_alone_holds() 
     let (_directory, core, config) = connected();
     let instance = core.host(&config.id).expect("host").instance();
     let assets = aqua::images::ImageAssets::default();
-    let png = |width: u32| -> Arc<[u8]> {
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(width, 1)
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .expect("the PNG encodes");
-        bytes.into_inner().into()
-    };
     let requests = Arc::new(Mutex::new(Vec::<MediaRequest>::new()));
     let seen = Arc::clone(&requests);
     let fetcher = MediaFetcher::new("preview", move |request| {
         let bytes = match request.size {
-            ImageSize::Original => png(3),
-            ImageSize::Fit(_) => png(1),
+            ImageSize::Original => preview_png(3),
+            ImageSize::Fit(_) => preview_png(1),
         };
         seen.lock().expect("requests").push(request);
         Box::pin(async move { Ok(bytes) })
@@ -551,9 +550,10 @@ fn the_viewer_shows_the_inline_copy_then_swaps_in_the_original_it_alone_holds() 
         || {
             loader.drain(&assets);
             preview.refresh(&core);
-            match &preview.picture {
-                Picture::Settled(original) => Some(original.clone()),
-                Picture::Loading | Picture::Upgrading(_) | Picture::Failed(_) => None,
+            if let Picture::Settled(original) = &preview.picture {
+                Some(original.clone())
+            } else {
+                None
             }
         },
     );
@@ -561,13 +561,14 @@ fn the_viewer_shows_the_inline_copy_then_swaps_in_the_original_it_alone_holds() 
         original.status(),
         aqua::images::ImageStatus::Ready { width: 3, .. }
     ));
-    let sizes: Vec<ImageSize> = requests
-        .lock()
-        .expect("requests")
-        .iter()
-        .map(|request| request.size)
-        .collect();
-    assert_eq!(sizes, vec![inline_size, ImageSize::Original]);
+    assert!(
+        requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .map(|request| request.size)
+            .eq([inline_size, ImageSize::Original])
+    );
     let kept = original.downgrade();
     drop(original);
     drop(preview);
@@ -579,4 +580,12 @@ fn the_viewer_shows_the_inline_copy_then_swaps_in_the_original_it_alone_holds() 
         inline.status(),
         aqua::images::ImageStatus::Ready { width: 1, .. }
     ));
+}
+
+fn preview_png(width: u32) -> std::sync::Arc<[u8]> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(width, 1)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("the PNG encodes");
+    bytes.into_inner().into()
 }

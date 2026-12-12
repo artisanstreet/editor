@@ -153,9 +153,11 @@ impl MarkdownPresenter {
                     effect(crate::ui::media::preview::Effect::Open(
                         crate::ui::media::preview::OpenPreview {
                             fetcher,
-                            sources,
-                            index,
-                            image,
+                            subject: crate::ui::media::preview::Subject::Gallery {
+                                sources,
+                                index,
+                                image,
+                            },
                             opener_key: format!("{event_id}-image-{index}"),
                         },
                     ));
@@ -294,11 +296,28 @@ impl MarkdownPresenter {
         drop(compare_state);
         let state_for_events = Rc::downgrade(&state);
         let refresh = Rc::clone(invalidate);
+        let effect = Rc::clone(&services.effect);
+        let fetcher = services.fetcher.clone();
+        let opener_key = format!("{block_id}-frame");
+        let comparison = Rc::new(model.clone());
         let emit = Rc::new(move |action| {
-            if let Some(state) = state_for_events.upgrade()
-                && state.borrow_mut().dispatch(action)
-            {
-                refresh();
+            use crate::ui::media::preview::{Effect, OpenPreview, Subject};
+            if let Some(state) = state_for_events.upgrade() {
+                let open = state.borrow().opens(action);
+                let changed = state.borrow_mut().dispatch(action);
+                if open {
+                    effect(Effect::Open(OpenPreview {
+                        fetcher: fetcher.clone(),
+                        subject: Subject::Comparison {
+                            model: Rc::clone(&comparison),
+                            state,
+                            invalidate: Rc::clone(&refresh),
+                        },
+                        opener_key: opener_key.clone(),
+                    }));
+                } else if changed {
+                    refresh();
+                }
             }
         });
         let content = state

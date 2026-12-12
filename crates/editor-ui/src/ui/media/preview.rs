@@ -4,8 +4,13 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
+
 use web_time::Instant;
 
+use crate::ui::rich::media::image_compare::{
+    ImageCompare,
+    view::{Action as CompareAction, CompareState},
+};
 use aqua::images::ImageHandle;
 use aqua_core::{InputEvent, Key, NamedKey, PointerButton, Size};
 use aqua_ui::{
@@ -37,10 +42,44 @@ static NEXT_WAITER: AtomicU64 = AtomicU64::new(1 << 62);
 #[derive(Debug, Clone)]
 pub struct OpenPreview {
     pub fetcher: MediaFetcher,
-    pub sources: Vec<MediaSource>,
-    pub index: usize,
-    pub image: ImageHandle,
+    pub(crate) subject: Subject,
     pub opener_key: String,
+}
+
+#[derive(Clone)]
+pub(crate) enum Subject {
+    Gallery {
+        sources: Vec<MediaSource>,
+        index: usize,
+        image: ImageHandle,
+    },
+    Comparison {
+        model: Rc<ImageCompare>,
+        state: Rc<std::cell::RefCell<CompareState>>,
+        invalidate: Rc<dyn Fn()>,
+    },
+}
+
+impl std::fmt::Debug for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gallery { .. } => f.write_str("Gallery"),
+            Self::Comparison { .. } => f.write_str("Comparison"),
+        }
+    }
+}
+
+struct FullComparison {
+    model: Rc<ImageCompare>,
+    state: CompareState,
+    invalidate: Rc<dyn Fn()>,
+}
+
+impl Drop for FullComparison {
+    fn drop(&mut self) {
+        self.state.release_originals();
+        (self.invalidate)();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +91,7 @@ pub enum Effect {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    Compare(CompareAction),
     Close,
     Navigate(bool),
     Press {
@@ -105,6 +145,7 @@ enum Content {
 }
 
 enum Picture {
+    Comparison(Box<FullComparison>),
     Loading,
     Upgrading(ImageHandle),
     Settled(ImageHandle),
@@ -115,14 +156,14 @@ impl Picture {
     const fn image(&self) -> Option<&ImageHandle> {
         match self {
             Self::Upgrading(image) | Self::Settled(image) => Some(image),
-            Self::Loading | Self::Failed(_) => None,
+            Self::Comparison(_) | Self::Loading | Self::Failed(_) => None,
         }
     }
 
     const fn failure(&self) -> Option<&ImageError> {
         match self {
             Self::Failed(error) => Some(error),
-            Self::Loading | Self::Upgrading(_) | Self::Settled(_) => None,
+            Self::Comparison(_) | Self::Loading | Self::Upgrading(_) | Self::Settled(_) => None,
         }
     }
 }
@@ -312,17 +353,43 @@ impl Preview {
         request: OpenPreview,
         now: Instant,
     ) -> Option<Self> {
-        let mut preview = Self::new(
-            generation,
-            host,
-            instance,
-            request.fetcher,
-            loader,
-            request.sources,
-            request.index,
-            request.image,
-            now,
-        )?;
+        let mut preview = match request.subject {
+            Subject::Gallery {
+                sources,
+                index,
+                image,
+            } => Self::new(
+                generation,
+                host,
+                instance,
+                request.fetcher,
+                loader,
+                sources,
+                index,
+                image,
+                now,
+            )?,
+            Subject::Comparison {
+                model,
+                state,
+                invalidate,
+            } => {
+                let state = state.borrow().expanded(&model);
+                Self::opened(
+                    generation,
+                    None,
+                    host,
+                    instance,
+                    Content::Local,
+                    Picture::Comparison(Box::new(FullComparison {
+                        model,
+                        state,
+                        invalidate,
+                    })),
+                    now,
+                )
+            }
+        };
         preview.opener_key = Some(request.opener_key);
         Some(preview)
     }
@@ -332,7 +399,11 @@ impl Preview {
     }
 
     pub fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
-        &self.wake
+        if let Picture::Comparison(full) = &self.picture {
+            full.state.wake_mailbox()
+        } else {
+            &self.wake
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -350,6 +421,9 @@ impl Preview {
             || matches!(self.picture, Picture::Settled(_) | Picture::Failed(_))
         {
             return false;
+        }
+        if let Picture::Comparison(full) = &mut self.picture {
+            return full.state.refresh();
         }
         let shown = self.picture.image().cloned();
         let next = match &self.content {
@@ -407,6 +481,13 @@ impl Preview {
             return false;
         }
         match action {
+            Action::Compare(event) => match &mut self.picture {
+                Picture::Comparison(full) => full.state.dispatch(event),
+                Picture::Loading
+                | Picture::Settled(_)
+                | Picture::Upgrading(_)
+                | Picture::Failed(_) => false,
+            },
             Action::Close => {
                 self.closing = Some(now);
                 true
@@ -460,6 +541,7 @@ impl Preview {
                 }
                 None => false,
             },
+            Action::Zoom { .. } if matches!(self.picture, Picture::Comparison(_)) => false,
             Action::Zoom {
                 at,
                 delta,
@@ -584,6 +666,13 @@ impl Preview {
         reason = "image dimensions are bounded by the decoder"
     )]
     fn picture_size(&self, viewport: Size) -> (f32, f32) {
+        if let Picture::Comparison(full) = &self.picture {
+            let aspect = full.state.aspect(&full.model);
+            let width = (viewport.w - 32.0)
+                .min((viewport.h - 88.0) * aspect)
+                .max(1.0);
+            return (width, width / aspect);
+        }
         let Some(image) = self.picture.image() else {
             return ((viewport.w - 112.0).clamp(1.0, 320.0), 180.0);
         };
@@ -648,7 +737,17 @@ impl Preview {
                 .absolute_at(Some(left), Some(top), None, None)
                 .transform(transform),
         );
-        stage = stage.child(if let Some(image) = self.picture.image() {
+        let comparing = matches!(self.picture, Picture::Comparison(_));
+        stage = stage.child(if let Picture::Comparison(full) = &self.picture {
+            let comparison = Rc::clone(&emit);
+            full.state.slider(
+                &full.model,
+                theme,
+                "image-preview-compare",
+                width,
+                Rc::new(move |event| comparison(Action::Compare(event))),
+            )
+        } else if let Some(image) = self.picture.image() {
             sliding_image(
                 image,
                 width,
@@ -747,7 +846,11 @@ impl Preview {
         let close_button = Container::new()
             .style(Style::new().absolute_at(
                 None,
-                Some(top.max(0.0) + CORNER_INSET),
+                Some(if comparing {
+                    (top - 38.0).max(0.0)
+                } else {
+                    top.max(0.0) + CORNER_INSET
+                }),
                 Some((viewport.w - (left + width)).max(0.0) + CORNER_INSET),
                 None,
             ))
@@ -890,6 +993,17 @@ impl Preview {
             if let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input {
                 let action = match key.key {
                     Key::Named(NamedKey::Escape) => Some(Action::Close),
+                    Key::Named(
+                        NamedKey::Left
+                        | NamedKey::Right
+                        | NamedKey::Up
+                        | NamedKey::Down
+                        | NamedKey::Home
+                        | NamedKey::End,
+                    ) if comparing => Some(Action::Compare(CompareAction::Key {
+                        key: key.key,
+                        shift: key.modifiers.contains(aqua_core::Modifiers::SHIFT),
+                    })),
                     Key::Named(NamedKey::Left) => Some(Action::Navigate(false)),
                     Key::Named(NamedKey::Right) => Some(Action::Navigate(true)),
                     Key::Named(NamedKey::Tab) => Some(Action::CycleFocus(
