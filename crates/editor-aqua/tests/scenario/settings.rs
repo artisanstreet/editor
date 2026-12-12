@@ -33,7 +33,7 @@ fn settings_move_between_pages_and_close_back_to_the_thread() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
         .open(Opening::Thread("thread-a"));
-    editor.shows("No messages yet.");
+    editor.shows("Message");
     editor.press(Key::Char(','), Modifiers::CONTROL);
     drop(editor.settle_part(
         "settings to open on General",

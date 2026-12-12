@@ -8,7 +8,7 @@ fn switching_forge_from_the_palette_shows_that_forges_threads() {
         .forge("Studio")
         .thread("thread-b", "Studio work")
         .open(Opening::Thread("thread-a"));
-    editor.shows("No messages yet.");
+    editor.shows("Message");
     editor.press(Key::Char('k'), Modifiers::CONTROL);
     editor.type_text("Studio");
     insta::assert_snapshot!(

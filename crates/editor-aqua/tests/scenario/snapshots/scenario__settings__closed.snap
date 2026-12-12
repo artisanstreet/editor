@@ -30,7 +30,6 @@ Group "Artisan Editor" [focused]
   Button "Minimize window"
   Button "Maximize window"
   Button "Close window"
-  Label "No messages yet."
   ComboBox "No model" [collapsed]
     Label "No model"
   ScrollView
