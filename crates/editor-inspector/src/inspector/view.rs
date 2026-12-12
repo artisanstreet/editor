@@ -235,10 +235,7 @@ pub fn render_agent_card(card: &AgentCard, theme: &ArtisanTheme) -> Element {
                 Container::new()
                     .spaced(Space::S8)
                     .style(Style::new().align(AlignItems::CENTER))
-                    .child(
-                        IconSize::Md
-                            .glyph(*icon, theme.colors.text_muted_glass.to_reference_paint()),
-                    )
+                    .child(IconSize::Md.glyph(*icon, theme.colors.text_muted.to_reference_paint()))
                     .child(TextRole::Caption.text(theme, value.clone()).build())
                     .build(),
             );
@@ -251,7 +248,7 @@ pub fn render_agent_card(card: &AgentCard, theme: &ArtisanTheme) -> Element {
                 theme,
                 TextRole::Caption,
                 card.purpose.clone(),
-                theme.colors.text_muted_glass,
+                theme.colors.text_muted,
             )
             .wrap(true)
             .build(),

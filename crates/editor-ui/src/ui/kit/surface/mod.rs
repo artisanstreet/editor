@@ -1,6 +1,5 @@
 pub mod band;
 pub mod drawer;
-pub mod glass;
 
 use crate::ui::chrome::card::{Surfaces, outlined};
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
@@ -8,7 +7,6 @@ use crate::ui::theme::{ArtisanTheme, Opacity};
 use aqua::style::BackgroundPaint;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use glass::Shade;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Tooltip {
@@ -38,8 +36,25 @@ pub enum Tone {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Material {
-    Glass(Shade),
+pub enum Underlay {
+    Frame,
+    Card,
+    Inset,
+}
+
+impl Underlay {
+    #[must_use]
+    pub const fn floating_fill(self, surfaces: &Surfaces) -> crate::ui::theme::Oklch {
+        match self {
+            Self::Frame | Self::Inset => surfaces.bg,
+            Self::Card => surfaces.inner,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Material {
+    Floating(Underlay),
     Filled,
     Recessed,
     Sunken,
@@ -108,10 +123,12 @@ impl Surface {
     #[must_use]
     const fn material(self) -> Material {
         match self {
-            Self::Menu | Self::Tooltip(_) | Self::Dialog | Self::Pill(_) | Self::Composer => {
-                Material::Glass(Shade::Clear)
+            Self::Menu | Self::Pill(_) | Self::Tooltip(Tooltip::Brief) => {
+                Material::Floating(Underlay::Inset)
             }
-            Self::Picker(_) => Material::Glass(Shade::Dark),
+            Self::Picker(_) | Self::Tooltip(Tooltip::Card) | Self::Dialog | Self::Composer => {
+                Material::Floating(Underlay::Card)
+            }
             Self::Card => Material::Filled,
             Self::Inset => Material::Recessed,
             Self::Code => Material::Sunken,
@@ -135,6 +152,11 @@ impl Surface {
             Self::Field => Elevation::Key,
             Self::Code | Self::Media(Media::Thumb) | Self::Callout(_) => Elevation::Flat,
         }
+    }
+
+    #[must_use]
+    pub fn shadows(self, theme: &ArtisanTheme) -> Vec<aqua::ShadowLayer> {
+        self.elevation().shadows(theme)
     }
 
     #[must_use]
@@ -172,7 +194,7 @@ impl Surface {
     #[must_use]
     pub fn build(self, theme: &ArtisanTheme, children: Vec<Element>) -> Element {
         let radius = self.radius_px();
-        let shadows = self.elevation().shadows(theme);
+        let shadows = self.shadows(theme);
         let surfaces = Surfaces::of(theme);
         let padding = Style::new().padding(Length::Px(self.padding_px()));
         let sized = match self {
@@ -190,15 +212,18 @@ impl Surface {
             | Self::Callout(_)
             | Self::Bubble => padding,
         };
-        let shell = || {
+        let shell = |shadows| {
             Container::column()
                 .radius(radius)
-                .style(Style::new().shadows(shadows.clone()))
+                .style(Style::new().shadows(shadows))
         };
         match self.material() {
-            Material::Glass(shade) => shell()
-                .child(glass::paint(theme, shade, radius))
+            Material::Floating(underlay) => shell(shadows)
+                .style(Style::new().background_paint(BackgroundPaint::Solid(
+                    underlay.floating_fill(&surfaces).to_reference_paint(),
+                )))
                 .children(children)
+                .child(crate::ui::carved::face::Outline::of(theme).layer(radius))
                 .build()
                 .style(sized),
             Material::Recessed => {
@@ -210,15 +235,19 @@ impl Surface {
             Material::Filled | Material::Key => {
                 outlined(theme, surfaces.bg, radius, shadows, children).style(sized)
             }
-            Material::Raised => shell()
+            Material::Raised => shell(shadows)
                 .style(Style::new().background_paint(BackgroundPaint::Solid(
                     theme.colors.raised.to_reference_paint(),
                 )))
                 .children(children)
                 .build()
                 .style(sized),
-            Material::Clip => shell().clip(true).children(children).build().style(sized),
-            Material::Tint(tone) => shell()
+            Material::Clip => shell(shadows)
+                .clip(true)
+                .children(children)
+                .build()
+                .style(sized),
+            Material::Tint(tone) => shell(shadows)
                 .style(Style::new().background_paint(BackgroundPaint::Solid(
                     tint(theme, tone).at(Opacity::ToneTint).to_reference_paint(),
                 )))

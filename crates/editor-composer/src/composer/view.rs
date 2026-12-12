@@ -200,9 +200,16 @@ pub(crate) fn primary(
 }
 
 fn frame(theme: &ArtisanTheme, nested: bool, content: Element) -> Element {
-    editor_ui::glass::ComposerFrame::new(*theme, content)
-        .nested(nested)
-        .build()
+    if nested {
+        Container::column()
+            .width(Length::Pct(100.0))
+            .child(content)
+            .build()
+    } else {
+        editor_ui::kit::Surface::Composer
+            .build(theme, vec![content])
+            .style(Style::new().width(Length::Pct(100.0)))
+    }
 }
 
 pub(crate) fn model_trigger(

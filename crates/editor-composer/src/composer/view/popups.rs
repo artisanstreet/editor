@@ -50,7 +50,7 @@ fn picker_tooltip_surface(
             vec![
                 TextRole::Caption
                     .text(theme, "")
-                    .hsl_color(theme.colors.text_muted_glass.to_reference_text_color())
+                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
                     .spans(spans)
                     .wrap(true)
                     .build(),

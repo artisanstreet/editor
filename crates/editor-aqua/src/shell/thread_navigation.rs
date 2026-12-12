@@ -19,7 +19,7 @@ use crate::{
     frame::strip,
     ui::{
         chrome::glide::{CubicBezier, Glide, Transition},
-        kit::{Finish, IconButton, IconButtonSize, Surface},
+        kit::{Finish, IconButton, IconButtonSize, Surface, Underlay},
         theme::ArtisanTheme,
     },
 };
@@ -160,7 +160,7 @@ pub(crate) fn jump_to_latest(theme: &ArtisanTheme, presence: f32, dispatch: Disp
         editor_assets::AssetId::TABLER_CHEVRON_DOWN,
         "Jump to latest",
         size,
-        Finish::Glass,
+        Finish::Floating(Underlay::Card),
     )
     .nested(Surface::Pill(size.edge()).radius_px(), 0.0)
     .on_activate(move |_| dispatch(crate::conversation::adapter::Action::JumpLatest))

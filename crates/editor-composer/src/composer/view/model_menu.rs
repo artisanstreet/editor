@@ -5,10 +5,7 @@
 )]
 
 use super::{ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, ModelMenuFrame};
-use aqua::ShadowLayer;
-use aqua_core::{
-    BackgroundPaint, CornerRadii, CursorIcon, DisplayItem, Insets, Oklch, Point, Role,
-};
+use aqua_core::{CursorIcon, DisplayItem, Insets, Oklch, Point, Role};
 use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -19,7 +16,7 @@ use editor_assets::{AssetId, Presentation};
 use editor_ui::{
     carved::{Carve, lamp::Lamp, tabs::selection},
     chrome::glide::{CubicBezier, Glide, Transition},
-    kit::{Divider, Hover, IconSize, Link, LinkTone, Spaced, live},
+    kit::{Divider, Hover, IconSize, Link, LinkTone, Picker, Spaced, Surface, Underlay, live},
     theme::{ArtisanTheme, Opacity},
 };
 use std::rc::Rc;
@@ -32,7 +29,6 @@ const SHELL_MIN_WIDTH: f32 = 320.0;
 const SHELL_PADDING: f32 = 6.0;
 const SHELL_GAP: f32 = 6.0;
 const SHELL_RADIUS: f32 = 14.0;
-const SHELL_BLUR: f32 = 22.0;
 
 const ENG_BAR_MARGIN_TOP: f32 = 8.0;
 const ENG_BAR_MARGIN_X: f32 = 8.0;
@@ -75,7 +71,6 @@ const THUMB_TRANSITION: Transition = Transition {
 };
 
 const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
-const BLACK: Oklch = Oklch::new(0.0, 0.0, 0.0);
 
 #[derive(Debug, Default)]
 pub(crate) struct PickerMotion {
@@ -170,81 +165,25 @@ impl PickerMotion {
 
 #[derive(Clone, Copy)]
 struct PickerPalette {
-    dark: bool,
     shell: Oklch,
     pane: Oklch,
     well: Oklch,
     ink: Oklch,
     ink_dim: Oklch,
     ink_faint: Oklch,
-    shadow_tint: Oklch,
 }
 
 impl PickerPalette {
     fn of(theme: &ArtisanTheme) -> Self {
-        if theme.colors.mode.is_dark() {
-            Self {
-                dark: true,
-                shell: Oklch::new(0.15, 0.0, 0.0).with_alpha(0.94),
-                pane: Oklch::new(0.178, 0.0, 0.0).with_alpha(0.96),
-                well: Oklch::new(0.13, 0.0, 0.0).with_alpha(0.88),
-                ink: WHITE,
-                ink_dim: Oklch::new(0.709, 0.0, 0.0),
-                ink_faint: Oklch::new(0.56, 0.0, 0.0),
-                shadow_tint: Oklch::new(0.1, 0.03, 265.0),
-            }
-        } else {
-            Self {
-                dark: false,
-                shell: Oklch::new(0.955, 0.004, 262.0).with_alpha(0.96),
-                pane: Oklch::new(0.988, 0.003, 262.0).with_alpha(0.98),
-                well: Oklch::new(0.928, 0.005, 262.0).with_alpha(0.94),
-                ink: Oklch::new(0.14, 0.01, 260.0),
-                ink_dim: Oklch::new(0.45, 0.025, 260.0),
-                ink_faint: Oklch::new(0.55, 0.022, 260.0),
-                shadow_tint: Oklch::new(0.21, 0.034, 264.665),
-            }
+        let surfaces = editor_ui::chrome::card::Surfaces::of(theme);
+        Self {
+            shell: Underlay::Card.floating_fill(&surfaces).to_paint(),
+            pane: Underlay::Inset.floating_fill(&surfaces).to_paint(),
+            well: theme.colors.frame.to_paint(),
+            ink: surfaces.ink.to_paint(),
+            ink_dim: surfaces.ink_dim.to_paint(),
+            ink_faint: theme.colors.text_faint.to_paint(),
         }
-    }
-
-    fn overlay_shadows(self) -> Vec<ShadowLayer> {
-        if self.dark {
-            vec![
-                shadow(0.0, 4.0, 12.0, -2.0, false, BLACK.with_alpha(0.28)),
-                shadow(0.0, 18.0, 42.0, -8.0, false, BLACK.with_alpha(0.50)),
-            ]
-        } else {
-            vec![
-                shadow(0.0, 4.0, 12.0, -2.0, false, BLACK.with_alpha(0.06)),
-                shadow(0.0, 18.0, 40.0, -8.0, false, BLACK.with_alpha(0.12)),
-            ]
-        }
-    }
-
-    fn pane_shadows(self) -> Vec<ShadowLayer> {
-        if self.dark {
-            vec![
-                shadow(0.0, 2.0, 8.0, -1.0, false, BLACK.with_alpha(0.28)),
-                shadow(0.0, 8.0, 20.0, -4.0, false, BLACK.with_alpha(0.36)),
-            ]
-        } else {
-            vec![
-                shadow(0.0, 2.0, 8.0, -1.0, false, BLACK.with_alpha(0.06)),
-                shadow(0.0, 8.0, 20.0, -4.0, false, BLACK.with_alpha(0.10)),
-            ]
-        }
-    }
-
-    fn inset_shadows(self) -> Vec<ShadowLayer> {
-        let (a1, a2) = if self.dark {
-            (0.26, 0.16)
-        } else {
-            (0.09, 0.06)
-        };
-        vec![
-            shadow(0.0, 1.0, 1.0, -0.5, true, self.shadow_tint.with_alpha(a1)),
-            shadow(0.0, 3.0, 3.0, -1.5, true, self.shadow_tint.with_alpha(a2)),
-        ]
     }
 }
 
@@ -287,41 +226,6 @@ fn to_text_color(color: Oklch) -> aqua::style::HslTextColor {
         lightness: hsla.l,
         alpha: hsla.a,
     }
-}
-
-fn shadow(dx: f32, dy: f32, blur: f32, spread: f32, inset: bool, color: Oklch) -> ShadowLayer {
-    ShadowLayer {
-        dx,
-        dy,
-        blur,
-        spread,
-        inset,
-        color,
-    }
-}
-
-fn shell_backdrop(palette: PickerPalette, radius: f32) -> Element {
-    let fill = BackgroundPaint::Solid(to_hsla(palette.shell));
-    Canvas::new()
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .scroll_stable()
-        .on_paint(move |bounds| {
-            let corners = CornerRadii::uniform(radius);
-            vec![
-                DisplayItem::BackdropBlurRounded {
-                    bounds,
-                    radius: SHELL_BLUR,
-                    corners,
-                },
-                DisplayItem::BackgroundPaint {
-                    bounds,
-                    corners,
-                    background: fill,
-                },
-            ]
-        })
-        .build()
-        .exclude_from_hit_testing()
 }
 
 fn glyph(id: AssetId, edge: f32, tint: Oklch) -> Element {
@@ -426,7 +330,7 @@ fn model_engine_bar(
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
             .background(palette.pane)
-            .shadows(palette.pane_shadows())
+            .shadows(editor_ui::chrome::card::rest_shadows(theme))
             .align(AlignItems::CENTER),
     );
     if let Some(x) = pill_x {
@@ -499,6 +403,7 @@ pub(super) fn engine_tab(
                 .justify(JustifyContent::CENTER)
                 .opacity(opacity),
         )
+        .children((!active).then(|| live::layer(Hover::Neutral, theme, ENG_BTN_RADIUS, false)))
         .child(glyph(engine_icon(theme, engine), 16.0, palette.ink))
         .on_activate(move || action(ComposerAction::JumpEngine(engine)))
         .build()
@@ -509,6 +414,7 @@ pub(super) fn engine_tab(
         .cursor(CursorIcon::Pointer)
         .on_hover_change(move |hovered| explain(hovered))
         .on_focus_change(move |focused| focus_explain(focused));
+    let button = if active { button } else { live::track(button) };
     match reason {
         Some(reason) => button.aria_description(reason),
         None => button,
@@ -790,13 +696,13 @@ fn model_list_pane(
         .child(picker.model_edges.inset_band(
             MODEL_EDGE_TOP,
             editor_ui::scroll_edge::Edge::Top,
-            editor_ui::scroll_edge::glass_shadow(theme),
+            editor_ui::scroll_edge::inset_shadow_color(theme),
             0.0,
         ))
         .child(picker.model_edges.inset_band(
             MODEL_EDGE_BOTTOM,
             editor_ui::scroll_edge::Edge::Bottom,
-            editor_ui::scroll_edge::glass_shadow(theme),
+            editor_ui::scroll_edge::inset_shadow_color(theme),
             SHELL_RADIUS - SHELL_PADDING,
         ))
         .build()
@@ -825,7 +731,7 @@ fn vertical_track(
             .padding(Length::Px(TRACK_PADDING))
             .radius(Length::Px(TRACK_RADIUS))
             .background(palette.well)
-            .shadows(palette.inset_shadows()),
+            .shadows(Carve::of(theme).inset()),
     );
     let divider = divider_index(options);
     if let Some(position) = thumb_index {
@@ -876,6 +782,9 @@ fn vertical_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::START),
             )
+            .children(
+                (!option.selected).then(|| live::layer(Hover::Neutral, theme, THUMB_RADIUS, false)),
+            )
             .child(
                 picker_text(theme, option.label.clone(), 12.5, 16.0, false, color)
                     .wrap(false)
@@ -889,6 +798,11 @@ fn vertical_track(
             .aria_label(option.label.clone())
             .aria_checked(option.selected)
             .cursor(CursorIcon::Pointer);
+        let button = if option.selected {
+            button
+        } else {
+            live::track(button)
+        };
         track = track.child(button);
     }
     track
@@ -959,7 +873,7 @@ fn horizontal_track(
             .padding(Length::Px(TRACK_PADDING))
             .radius(Length::Px(TRACK_RADIUS))
             .background(palette.well)
-            .shadows(palette.inset_shadows())
+            .shadows(Carve::of(theme).inset())
             .align(AlignItems::CENTER),
     );
     if let Some(position) = thumb_index {
@@ -1009,6 +923,9 @@ fn horizontal_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::CENTER),
             )
+            .children(
+                (!option.selected).then(|| live::layer(Hover::Neutral, theme, THUMB_RADIUS, false)),
+            )
             .child(match speed {
                 Some(level) => speed_icon(level, color),
                 None => picker_text(theme, option.label.clone(), 12.0, 16.0, mono, color)
@@ -1023,6 +940,11 @@ fn horizontal_track(
             .aria_label(option.label.clone())
             .aria_checked(option.selected)
             .cursor(CursorIcon::Pointer);
+        let button = if option.selected {
+            button
+        } else {
+            live::track(button)
+        };
         track = track.child(if compact {
             actions.explain(button, anchor, option.label.clone())
         } else {
@@ -1214,7 +1136,7 @@ fn right_pane(
                     .padding(Length::Px(RIGHT_PADDING))
                     .radius(Length::Px(RIGHT_RADIUS))
                     .background(palette.pane)
-                    .shadows(palette.pane_shadows()),
+                    .shadows(editor_ui::chrome::card::rest_shadows(theme)),
             )
             .child(body)
             .child(editor_ui::carved::face::Outline::of(theme).layer(RIGHT_RADIUS))
@@ -1289,9 +1211,9 @@ pub(crate) fn model_menu(
         .style(
             Style::new()
                 .width(Length::Pct(100.0))
-                .radius(Length::Px(SHELL_RADIUS)),
+                .radius(Length::Px(SHELL_RADIUS))
+                .background(palette.shell),
         )
-        .child(shell_backdrop(palette, SHELL_RADIUS))
         .child(
             Scroll::new()
                 .layout("column")
@@ -1310,7 +1232,7 @@ pub(crate) fn model_menu(
             Style::new()
                 .width(Length::Px(width))
                 .radius(Length::Px(SHELL_RADIUS))
-                .shadows(palette.overlay_shadows()),
+                .shadows(Surface::Picker(Picker::Sheet).shadows(theme)),
         )
         .child(shell_inner)
         .build()

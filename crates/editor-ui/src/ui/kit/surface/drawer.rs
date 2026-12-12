@@ -1,5 +1,4 @@
 use super::Surface;
-use super::glass::{self, Shade};
 use crate::ui::kit::tokens::Radius;
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{Insets, Transform2D};
@@ -27,10 +26,15 @@ pub fn build(theme: &ArtisanTheme, width: f32, progress: f32, children: Vec<Elem
                     bottom: pad,
                 })
                 .shadows(SHEET.elevation().shadows(theme))
+                .background_paint(aqua_core::BackgroundPaint::Solid(
+                    super::Underlay::Card
+                        .floating_fill(&crate::ui::chrome::card::Surfaces::of(theme))
+                        .to_reference_paint(),
+                ))
                 .transform(Transform2D::translate(-width * hidden, 0.0)),
         )
-        .child(glass::paint(theme, Shade::Clear, radius))
         .children(children)
+        .child(crate::ui::carved::face::Outline::of(theme).layer(radius))
         .build();
     Container::column()
         .radius(card)
