@@ -1,7 +1,8 @@
 # Rich blocks
 
-Use one JSON object per fence. All five blocks accept an optional `title`,
-`subtitle` and `caption`. If you include a title, state the finding.
+Use one JSON object per fence. If a `title` helps, state the finding.
+For stats, heatmaps and treemaps, put units in the data. Omit subtitles,
+captions and prose that repeats what the numbers already show.
 
 ## Markdown media
 
@@ -75,20 +76,22 @@ of numbers) and `hint`.
 }
 ```
 
-### compare
+### heatmap
 
-List `options` and give each row a `criterion` and one value per option in
-the same order. If you include `recommended`, use an exact option name.
+Use a rectangular matrix with column labels in `x` and row labels in `y`.
+Use `null` for missing data and `"scale":"diverging"` for changes around zero.
 
-```artisan-compare
-{
-  "options": ["PNG", "JPEG"],
-  "recommended": "PNG",
-  "rows": [
-    { "criterion": "Compression", "values": ["Lossless", "Lossy"] },
-    { "criterion": "Transparency", "values": ["Supported", "Unsupported"] }
-  ]
-}
+```artisan-heatmap
+{"title":"Wait time","unit":"ms","x":["Mon","Tue","Wed"],"y":["Open","Save"],"values":[[8,12,9],[3,null,6]]}
+```
+
+### hierarchy
+
+Use a treemap for parts of a whole. Give each leaf a nonnegative `value`.
+Branch totals come from their `children`. Use a Markdown table to compare options.
+
+```artisan-hierarchy
+{"title":"Source files","name":"Repository","unit":"files","children":[{"name":"Editor","children":[{"name":"UI","value":42},{"name":"Core","value":28}]},{"name":"Server","value":30}]}
 ```
 
 ### callout

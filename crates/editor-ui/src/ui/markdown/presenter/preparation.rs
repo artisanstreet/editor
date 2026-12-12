@@ -255,9 +255,6 @@ impl MarkdownPresenter {
         remove(&self.file_tree_ids, "file-tree", &|key| {
             self.remove_file_tree(key);
         });
-        remove(&self.comparison_ids, "compare", &|key| {
-            self.comparisons.remove(key);
-        });
         remove(&self.stats_ids, "stats", &|key| self.stats.remove(key));
         remove(&self.callout_ids, "callout", &|key| {
             self.callouts.remove(key);
@@ -265,18 +262,11 @@ impl MarkdownPresenter {
         remove(&self.heatmap_ids, "heatmap", &|key| {
             self.heatmaps.remove(key);
         });
-        remove(&self.funnel_ids, "funnel", &|key| self.funnels.remove(key));
         remove(&self.spans_ids, "spans", &|key| self.spans.remove(key));
         remove(&self.hierarchy_ids, "hierarchy", &|key| {
             self.hierarchies.remove(key);
         });
         remove(&self.sankey_ids, "sankey", &|key| self.sankeys.remove(key));
         remove(&self.chart_ids, "chart", &|key| self.charts.remove(key));
-        remove(&self.distribution_ids, "distribution", &|key| {
-            self.distributions.remove(key);
-        });
-        remove(&self.concentration_ids, "concentration", &|key| {
-            self.concentrations.remove(key);
-        });
     }
 }

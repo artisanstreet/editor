@@ -4,6 +4,7 @@ use super::{
     plot::{self, EndLabel, Geometry, PlotLabel, Snapshot, Tick},
 };
 use crate::ui::kit::Space;
+use crate::ui::rich::charts::finish;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{Domain, f64_of, percent, reading};
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
@@ -293,10 +294,19 @@ pub(crate) fn view(
         axis_title(spec.y.label.as_deref(), spec.y.unit.as_deref()),
         axis_title(spec.x.label.as_deref(), spec.x.unit.as_deref()),
     );
-    let mut root = ui::Container::column()
-        .style(Style::new().width(Length::Pct(100.0)).gap(Space::S8.px()))
-        .child(chart_header(&theme, model, &entry, scope, services))
-        .child(framed);
+    let mut root =
+        ui::Container::column().style(Style::new().width(Length::Pct(100.0)).gap(Space::S8.px()));
+    if spec.show_legend || entry.zoom.is_some() {
+        root = root.child(chart_header(
+            &theme,
+            model,
+            &entry,
+            scope,
+            services,
+            spec.show_legend,
+        ));
+    }
+    root = root.child(framed);
     for (index, threshold) in entry.sliders.into_iter().enumerate() {
         root = root.child(threshold_slider(
             &theme, spec, model, &visible, scope, index, threshold,
@@ -406,7 +416,7 @@ fn hover_readout(
                 text = format!("{text} · {}", percent((value.abs() / scale) / total));
             }
             (
-                Some(theme.colors.palette[index % 8].to_reference_paint()),
+                Some(finish::series(theme, *index).to_reference_paint()),
                 model.series[*index].name.clone(),
                 text,
             )
@@ -572,6 +582,7 @@ fn chart_header(
     entry: &EntrySnapshot,
     scope: ChartScope<'_>,
     services: &Services,
+    show_legend: bool,
 ) -> Element {
     let toggling = scope.states.clone();
     let toggle_id = scope.id.to_owned();
@@ -594,7 +605,7 @@ fn chart_header(
         .map(|(i, series)| {
             (
                 series.name.clone(),
-                theme.colors.palette[i % 8].to_reference_paint(),
+                finish::series(theme, i).to_reference_paint(),
                 entry.hidden.get(i).copied().unwrap_or(false),
             )
         })
@@ -606,7 +617,7 @@ fn chart_header(
                 .align(aqua_ui::AlignItems::CENTER)
                 .gap(Space::S12.px()),
         )
-        .child((services.legend)(legend, toggle))
+        .children(show_legend.then(|| (services.legend)(legend, toggle)))
         .child(
             ui::Container::new()
                 .style(Style::new().flex_grow(1.0))

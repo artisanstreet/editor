@@ -66,7 +66,7 @@ pub(crate) fn outlined(
         .build()
 }
 
-fn vertical(top: Oklch, bottom: Oklch) -> BackgroundPaint {
+pub(crate) fn vertical(top: Oklch, bottom: Oklch) -> BackgroundPaint {
     BackgroundPaint::LinearGradient {
         angle: 180.0,
         color_space: GradientColorSpace::Srgb,
@@ -178,6 +178,21 @@ pub fn polar_face(bounds: Rect, lift: f32, radius: f32) -> DisplayItem {
 #[must_use]
 pub fn solar_face(bounds: Rect, lift: f32, radius: f32) -> DisplayItem {
     gloss_face(bounds, lift, radius, &SOLAR)
+}
+
+pub(crate) fn tinted_polar_face(
+    bounds: Rect,
+    radius: f32,
+    tint: impl Fn(Oklch) -> Oklch,
+) -> DisplayItem {
+    let gloss = Gloss {
+        haze: tint(POLAR.haze),
+        light: tint(POLAR.light),
+        mid: tint(POLAR.mid),
+        deep: tint(POLAR.deep),
+        highlight: tint(POLAR.highlight),
+    };
+    gloss_face(bounds, 0.0, radius, &gloss)
 }
 
 fn gloss_face(bounds: Rect, lift: f32, radius: f32, gloss: &Gloss) -> DisplayItem {

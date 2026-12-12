@@ -1001,18 +1001,6 @@ impl MarkdownOwners {
                     changed = true;
                 }
             }
-            for (block, key, row) in body.presenter.funnel_reveals(&body.id) {
-                if app.reveal_collection_item(key.as_str(), row) {
-                    body.presenter.funnel_revealed(&block, &key, row);
-                    changed = true;
-                }
-            }
-            for (block, key, row) in body.presenter.distribution_reveals(&body.id) {
-                if app.reveal_collection_item(key.as_str(), row) {
-                    body.presenter.distribution_revealed(&block, &key, row);
-                    changed = true;
-                }
-            }
             for (block, key, row) in body.presenter.spans_reveals(&body.id) {
                 if app.reveal_collection_item(key.as_str(), row) {
                     body.presenter.spans_revealed(&block, &key, row);

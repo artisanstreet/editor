@@ -1,15 +1,15 @@
 mod view;
-pub(crate) use view::{HierarchyState, PartLabel, Services, levels, view};
+pub(crate) use view::{HierarchyState, PartLabel, Services, view};
 
 use super::scale::f32_of;
 use serde::Deserialize;
 
 const MAX_LEVELS: usize = 12;
 
-const GROUP_PAD: f32 = 2.0;
-pub(crate) const GROUP_HEADER: f32 = 18.0;
+const GROUP_PAD: f32 = 5.0;
+pub(crate) const GROUP_HEADER: f32 = 32.0;
 
-const MIN_GROUP_SIDE: f32 = 40.0;
+const MIN_GROUP_SIDE: f32 = 68.0;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NodeSpec {
@@ -21,21 +21,10 @@ struct NodeSpec {
     children: Vec<Self>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Layout {
-    #[default]
-    Treemap,
-    Icicle,
-    Flame,
-}
-
 #[derive(Clone, Debug, Deserialize)]
 struct HierarchySpec {
     #[serde(flatten)]
     root: NodeSpec,
-    #[serde(default)]
-    layout: Layout,
     #[serde(default)]
     unit: Option<String>,
     #[serde(default)]
@@ -44,9 +33,8 @@ struct HierarchySpec {
 
 #[derive(Debug)]
 pub(crate) struct Prepared {
-    pub(crate) layout: Layout,
     pub(crate) unit: Option<String>,
-    pub(crate) depth: Option<usize>,
+    pub(crate) levels: usize,
     pub(crate) tree: std::sync::Arc<Tree>,
 }
 impl Prepared {
@@ -75,9 +63,12 @@ pub(crate) fn prepare(value: &serde_json::Value) -> Result<Prepared, String> {
         return Err("needs a finite positive total `value` on the root or its children".to_owned());
     }
     Ok(Prepared {
-        layout: spec.layout,
         unit: spec.unit,
-        depth: spec.depth,
+        levels: spec
+            .depth
+            .filter(|depth| *depth > 0)
+            .unwrap_or(2)
+            .min(MAX_LEVELS),
         tree: std::sync::Arc::new(tree),
     })
 }
@@ -215,7 +206,7 @@ pub(crate) fn treemap(
             group: false,
         });
     } else {
-        place(tree, focus, plot, levels.clamp(1, MAX_LEVELS), &mut cells);
+        place(tree, focus, plot, levels, &mut cells);
     }
     cells
 }
@@ -260,11 +251,17 @@ fn place(tree: &Tree, parent: usize, rect: Rect, levels: usize, cells: &mut Vec<
     reason = "the squarified aspect ratio: max(w²·max/s², s²/(w²·min))"
 )]
 fn squarify<T: Copy>(items: &[(T, f64)], rect: Rect) -> Vec<(T, Rect)> {
+    const LABEL_ASPECT: f32 = 1.55;
     let mut out = Vec::with_capacity(items.len());
     let mut rect = rect;
     let mut start = 0;
     while start < items.len() {
-        let short = f64::from(rect.w.min(rect.h));
+        let vertical = rect.w >= rect.h * LABEL_ASPECT;
+        let short = if vertical {
+            f64::from(rect.h) * f64::from(LABEL_ASPECT).sqrt()
+        } else {
+            f64::from(rect.w) / f64::from(LABEL_ASPECT).sqrt()
+        };
         if short <= 0.0 {
             break;
         }
@@ -291,7 +288,7 @@ fn squarify<T: Copy>(items: &[(T, f64)], rect: Rect) -> Vec<(T, Rect)> {
         }
         let row = &items[start..end];
 
-        if rect.w >= rect.h {
+        if vertical {
             let width = f32_of(sum / f64::from(rect.h)).min(rect.w);
             let mut y = rect.y;
             for (item, area) in row {
@@ -329,47 +326,4 @@ fn squarify<T: Copy>(items: &[(T, f64)], rect: Rect) -> Vec<(T, Rect)> {
         start = end;
     }
     out
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Bar {
-    node: usize,
-    x0: f32,
-    x1: f32,
-    level: usize,
-}
-
-pub(crate) fn partition(tree: &Tree, focus: usize, levels: usize) -> Vec<Bar> {
-    let mut bars = vec![Bar {
-        node: focus,
-        x0: 0.0,
-        x1: 1.0,
-        level: 0,
-    }];
-    let mut next = 0;
-    while next < bars.len() {
-        let Bar {
-            node,
-            x0,
-            x1,
-            level,
-        } = bars[next].clone();
-        next += 1;
-        if level >= levels {
-            continue;
-        }
-        let parent = tree.node(node);
-        let mut x = x0;
-        for child in &parent.children {
-            let width = f32_of(tree.node(*child).size / parent.size) * (x1 - x0);
-            bars.push(Bar {
-                node: *child,
-                x0: x,
-                x1: x + width,
-                level: level + 1,
-            });
-            x += width;
-        }
-    }
-    bars
 }

@@ -1,9 +1,10 @@
-use super::{Heatmap, HeatmapData, Scale};
+use super::{Heatmap, HeatmapData, Ramp};
+use crate::ui::carved::face::Outline;
+use crate::ui::chrome::card;
 use crate::ui::kit::Space;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of, f32_of_count, f64_of, reading};
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
-use crate::ui::rich::kit::{diverging_color, sequential_color};
 use crate::ui::theme::{ArtisanTheme, Oklch, RadiusStep, RadiusTokens};
 use aqua_core::{BackgroundPaint, InputEvent, Insets, NamedKey};
 use aqua_text::FontWeight;
@@ -19,6 +20,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TextRole {
     RowLabel,
+    Value,
     Tick,
     Ramp,
 }
@@ -194,9 +196,9 @@ impl Heatmap {
         invalidate: &Rc<dyn Fn()>,
     ) -> Element {
         let (rows, columns) = (self.rows(), self.columns());
-        if rows == 0 || columns == 0 || !self.has_data {
+        let Some(ramp) = self.ramp else {
             return empty("No data to map");
-        }
+        };
         let (selected, plot, reset) = states.sync(id, self);
         let theme = *theme;
         let model = self.clone();
@@ -204,7 +206,9 @@ impl Heatmap {
         let row_id = id.to_owned();
         let row_text = Rc::clone(text);
         let row_invalidate = Rc::clone(invalidate);
-        let height = theme.density.control_sm;
+        let height = theme.density.control_sm.max(theme.typography.size(36.0));
+        let width = plot.get().map_or(480.0, |rect| rect.w);
+        let cell_width = width / f32_of_count(columns);
         let list = List::new()
             .items(0..rows)
             .key(|row| *row)
@@ -225,7 +229,21 @@ impl Heatmap {
                 let leaving = row_states.clone();
                 let leave_key = row_id.clone();
                 let leave_invalidate = Rc::clone(&row_invalidate);
-                let content = row_canvas(&model, &theme, row, selected, probe);
+                let selection = selected.filter(|(y, _)| *y == row).map(|(_, x)| x);
+                let content = if columns <= 24 && cell_width >= theme.typography.size(28.0) {
+                    ui::Canvas::new()
+                        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+                        .on_paint(move |bounds| {
+                            probe.set(Some(bounds));
+                            Vec::new()
+                        })
+                        .child(
+                            ramp.labeled_row(&model, &theme, &row_text, row, selection, cell_width),
+                        )
+                        .build()
+                } else {
+                    row_canvas(&model, &theme, ramp, row, selection, probe)
+                };
                 let plot = ui::Container::new()
                     .style(
                         Style::new()
@@ -286,41 +304,46 @@ impl Heatmap {
             })
             .build()
             .with_key(format!("{id}-rows-{reset}"));
-        let width = plot.get().map_or(480.0, |rect| rect.w);
-        let budget =
-            super::super::scale::index_of(f64::from((width / 64.0).floor().clamp(2.0, 24.0)));
-        let stride = columns.div_ceil(budget.max(1)).max(1);
-        let mut ticks = ui::Canvas::new().style(
+        let budget = super::super::scale::index_of(f64::from(
+            (width / theme.typography.size(46.0)).clamp(1.0, 24.0),
+        ));
+        let stride = columns.div_ceil(budget) | 1;
+        let mut ticks = ui::Container::row().style(
             Style::new()
-                .height(Length::Px(16.0))
-                .width(Length::Pct(100.0)),
+                .width(Length::Pct(100.0))
+                .height(Length::Px(theme.typography.size(26.0))),
         );
-        for column in (0..columns).step_by(stride) {
-            let at = f32_of((f64_of(column) + 0.5) / f64_of(columns));
-            let left = width * at - 44.0;
+        for start in (0..columns).step_by(stride) {
+            let span = stride.min(columns - start);
+            let centered = span - usize::from(span.is_multiple_of(2));
+            let column = start + (span - 1) / 2;
             ticks = ticks.child(
                 ui::Container::new()
                     .style(
                         Style::new()
-                            .absolute_at(Some(left), Some(0.0), None, None)
-                            .width(Length::Px(88.0))
+                            .width(Length::Pct(
+                                100.0 * f32_of_count(centered) / f32_of_count(columns),
+                            ))
+                            .min_width(Length::Px(0.0))
+                            .clip(true)
+                            .align(aqua_ui::AlignItems::CENTER)
                             .justify(aqua_ui::JustifyContent::CENTER),
                     )
                     .child(text(
                         TextRole::Tick,
                         &self.x_label(column),
-                        11.0,
-                        16.0,
-                        FontWeight::NORMAL,
+                        theme.typography.size(12.0),
+                        theme.typography.size(18.0),
+                        FontWeight::MEDIUM,
                         theme.colors.text_muted,
                     ))
                     .build(),
             );
         }
         let plot_probe = plot;
+        let resize = Rc::clone(invalidate);
         let mut content = ui::Container::column()
             .width(Length::Pct(100.0))
-            .child(list)
             .child(
                 ui::Container::new()
                     .style(Style::new().padding_insets(Insets {
@@ -330,6 +353,7 @@ impl Heatmap {
                     .child(ticks.build())
                     .build(),
             )
+            .child(list)
             .child(
                 ui::Canvas::new()
                     .style(
@@ -338,7 +362,7 @@ impl Heatmap {
                             .height(Length::Px(1.0)),
                     )
                     .on_paint(move |bounds| {
-                        plot_probe.set(Some(bounds));
+                        scene::record_plot(&plot_probe, bounds, width, resize.as_ref());
                         Vec::new()
                     })
                     .build(),
@@ -379,28 +403,41 @@ impl Heatmap {
             },
         );
         let navigation = navigation_frame(navigation, theme.colors.ring.to_reference_paint());
-        let (count, low, high) = match self.scale {
-            Scale::Sequential => (7, "fewer".to_owned(), "more".to_owned()),
-            Scale::Diverging => (
-                9,
-                reading(-self.reach, self.unit.as_deref()),
-                reading(self.reach, self.unit.as_deref()),
-            ),
+        let (lo, hi) = match ramp {
+            Ramp::Sequential { lo, hi } => (lo, hi),
+            Ramp::Diverging { reach } => (-reach, reach),
         };
+        let constant = hi <= lo;
+        let low = if constant {
+            reading(hi, self.unit.as_deref())
+        } else {
+            reading(lo, None)
+        };
+        let high = if constant {
+            String::new()
+        } else {
+            reading(hi, self.unit.as_deref())
+        };
+        let count = if constant { 1 } else { 9 };
         let mut stops = ui::Container::row().style(Style::new().gap(Space::S2.px()));
         for step in 0..count {
-            let t = f32_of(f64_of(step) / f64_of(count - 1));
-            let color = match self.scale {
-                Scale::Sequential => sequential_color(&theme, t),
-                Scale::Diverging => diverging_color(&theme, t * 2.0 - 1.0),
+            let t = f32_of_count(step) / 8.0;
+            let position = if constant {
+                ramp.position(hi)
+            } else {
+                match ramp {
+                    Ramp::Sequential { .. } => t,
+                    Ramp::Diverging { .. } => t.mul_add(2.0, -1.0),
+                }
             };
+            let (color, _) = ramp.colors(&theme, position);
             stops = stops.child(
                 ui::Container::new()
                     .style(
                         Style::new()
-                            .width(Length::Px(10.0))
-                            .height(Length::Px(10.0))
-                            .background_paint(BackgroundPaint::Solid(color.to_reference_paint())),
+                            .width(Length::Px(16.0))
+                            .height(Length::Px(8.0))
+                            .background_paint(color),
                     )
                     .radius(RadiusTokens::value(RadiusStep::X2s))
                     .build(),
@@ -445,8 +482,9 @@ impl Heatmap {
 fn row_canvas(
     model: &Heatmap,
     theme: &ArtisanTheme,
+    ramp: Ramp,
     row: usize,
-    selected: Option<(usize, usize)>,
+    selected: Option<usize>,
     probe: Probe,
 ) -> Element {
     let columns = f64_of(model.columns());
@@ -459,21 +497,18 @@ fn row_canvas(
             let x0 = f32_of(f64_of(column) / columns);
             let x1 = f32_of(f64_of(column + 1) / columns);
             let inset = (x1 - x0) * 0.05;
-            let t = model.position(value);
-            let color = match model.scale {
-                Scale::Sequential => sequential_color(theme, t),
-                Scale::Diverging => diverging_color(theme, t),
-            };
-            shapes.push(Shape::Rect {
+            let (color, _) = ramp.colors(theme, ramp.position(value));
+            shapes.push(Shape::Tile {
                 x0: x0 + inset,
                 x1: x1 - inset,
                 y0: 0.05,
                 y1: 0.95,
-                color: color.to_reference_paint(),
+                fill: color,
+                rim: None,
             });
         }
     }
-    if let Some((_, column)) = selected.filter(|(selected_row, _)| *selected_row == row) {
+    if let Some(column) = selected {
         let x0 = f32_of(f64_of(column) / columns);
         let x1 = f32_of(f64_of(column + 1) / columns);
         shapes.push(Shape::Line {
@@ -496,4 +531,107 @@ fn row_canvas(
             scene.paint(bounds)
         })
         .build()
+}
+
+impl Ramp {
+    fn labeled_row(
+        self,
+        model: &Heatmap,
+        theme: &ArtisanTheme,
+        text: &TextFactory,
+        row: usize,
+        selection: Option<usize>,
+        cell_width: f32,
+    ) -> Element {
+        let columns = model.columns();
+        let mut cells = ui::Container::row().style(
+            Style::new()
+                .width(Length::Pct(100.0))
+                .height(Length::Pct(100.0)),
+        );
+        for column in 0..columns {
+            let value = model.cell(row, column);
+            let (fill, ink) = value.map_or_else(
+                || {
+                    (
+                        BackgroundPaint::Solid(theme.colors.raised.to_reference_paint()),
+                        theme.colors.text_muted,
+                    )
+                },
+                |v| self.colors(theme, self.position(v)),
+            );
+            let label = value.map_or_else(|| "–".to_owned(), |v| reading(v, None));
+            let mut tile = ui::Container::new()
+                .style(
+                    Style::new()
+                        .width(Length::Pct(100.0))
+                        .height(Length::Pct(100.0))
+                        .align(aqua_ui::AlignItems::CENTER)
+                        .justify(aqua_ui::JustifyContent::CENTER)
+                        .clip(true)
+                        .background_paint(fill),
+                )
+                .radius(5.0)
+                .child(Outline::of(theme).layer(5.0));
+            if cell_width
+                >= theme
+                    .typography
+                    .size(8.0_f32.mul_add(f32_of_count(label.chars().count()), 10.0))
+            {
+                tile = tile.child(text(
+                    TextRole::Value,
+                    &label,
+                    theme.typography.size(13.0),
+                    theme.typography.size(18.0),
+                    FontWeight::MEDIUM,
+                    if value == Some(0.0) {
+                        ink.with_alpha(0.64)
+                    } else {
+                        ink
+                    },
+                ));
+            }
+            let mut frame = Style::new()
+                .flex_grow(1.0)
+                .width(Length::Px(0.0))
+                .min_width(Length::Px(0.0))
+                .height(Length::Pct(100.0))
+                .padding(Length::Px(2.0));
+            if selection == Some(column) {
+                frame = frame.background_paint(BackgroundPaint::Solid(
+                    theme.colors.text.to_reference_paint(),
+                ));
+            }
+            cells = cells.child(
+                ui::Container::new()
+                    .style(frame)
+                    .radius(7.0)
+                    .child(tile.build())
+                    .build(),
+            );
+        }
+        cells.build()
+    }
+
+    fn colors(self, theme: &ArtisanTheme, position: f32) -> (BackgroundPaint, Oklch) {
+        let t = position.abs();
+        let lightness = if theme.colors.mode.is_dark() {
+            t.mul_add(0.535, 0.293)
+        } else {
+            t.mul_add(-0.50, 0.92)
+        };
+        let (chroma, hue) = match self {
+            Self::Sequential { .. } => (t.mul_add(0.096, 0.074), t.mul_add(154.0, 261.0)),
+            Self::Diverging { .. } => (t * 0.145, if position < 0.0 { 345.0 } else { 247.0 }),
+        };
+        let ink = if lightness > 0.56 {
+            Oklch::new(0.14, 0.018, 245.0)
+        } else {
+            Oklch::new(0.99, 0.005, 245.0)
+        };
+        let depth = (lightness - 0.56).abs().mul_add(0.22, 0.049);
+        let top = Oklch::new(lightness - depth, chroma, hue + 5.0);
+        let bottom = Oklch::new(lightness + depth, chroma * 0.78, hue - 8.0);
+        (card::vertical(top, bottom), ink)
+    }
 }
