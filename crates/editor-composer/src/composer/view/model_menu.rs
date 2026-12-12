@@ -5,8 +5,7 @@
 )]
 
 use super::{ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, ModelMenuFrame};
-use aqua_core::Transform2D;
-use aqua_core::{CursorIcon, DisplayItem, Insets, Oklch, Point, Role};
+use aqua_core::{CursorIcon, DisplayItem, Insets, Oklch, Point, Role, Transform2D};
 use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -17,8 +16,11 @@ use editor_assets::{AssetId, Presentation};
 use editor_ui::{
     carved::{Carve, lamp::Lamp, tabs::selection},
     chrome::glide::{CubicBezier, Glide, Transition},
-    kit::{Divider, Hover, IconSize, Link, LinkTone, Picker, Spaced, Surface, Underlay, live},
-    theme::{ArtisanTheme, Opacity},
+    kit::{
+        Divider, Hover, IconSize, Link, LinkTone, Picker, Spaced, Surface, Underlay, live,
+        surface::Depth,
+    },
+    theme::{self, ArtisanTheme, Opacity},
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -255,9 +257,9 @@ impl PickerMotion {
 
 #[derive(Clone, Copy)]
 struct PickerPalette {
-    shell: Oklch,
-    pane: Oklch,
-    well: Oklch,
+    shell: theme::Oklch,
+    pane: theme::Oklch,
+    well: theme::Oklch,
     ink: Oklch,
     ink_dim: Oklch,
     ink_faint: Oklch,
@@ -267,9 +269,9 @@ impl PickerPalette {
     fn of(theme: &ArtisanTheme) -> Self {
         let surfaces = editor_ui::chrome::card::Surfaces::of(theme);
         Self {
-            shell: Underlay::Card.floating_fill(&surfaces).to_paint(),
-            pane: Underlay::Inset.floating_fill(&surfaces).to_paint(),
-            well: theme.colors.frame.to_paint(),
+            shell: Underlay::Card.floating_fill(&surfaces),
+            pane: Underlay::Inset.floating_fill(&surfaces),
+            well: theme.colors.frame,
             ink: surfaces.ink.to_paint(),
             ink_dim: surfaces.ink_dim.to_paint(),
             ink_faint: theme.colors.text_faint.to_paint(),
@@ -409,7 +411,8 @@ fn model_engine_bar(
 ) -> Element {
     let outline = editor_ui::carved::face::Outline::of(theme);
     let mut bar = Container::row().height(ENG_BAR_HEIGHT).style(
-        Style::new()
+        Depth::Raised
+            .style(theme, palette.pane)
             .flex_shrink(0.0)
             .margin_insets(Insets {
                 top: ENG_BAR_MARGIN_TOP,
@@ -419,7 +422,6 @@ fn model_engine_bar(
             })
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
-            .background(palette.pane)
             .shadows(editor_ui::chrome::card::rest_shadows(theme))
             .align(AlignItems::CENTER),
     );
@@ -817,11 +819,11 @@ fn vertical_track(
 ) -> Element {
     let outline = editor_ui::carved::face::Outline::of(theme);
     let mut track = Container::column().style(
-        Style::new()
+        Depth::Recessed
+            .style(theme, palette.well)
             .width(Length::Pct(100.0))
             .padding(Length::Px(TRACK_PADDING))
             .radius(Length::Px(TRACK_RADIUS))
-            .background(palette.well)
             .shadows(Carve::of(theme).inset()),
     );
     let divider = divider_index(options);
@@ -957,11 +959,11 @@ fn horizontal_track(
     let mono = axis == super::super::picker::Axis::Context;
     let outline = editor_ui::carved::face::Outline::of(theme);
     let mut track = Container::row().style(
-        Style::new()
+        Depth::Recessed
+            .style(theme, palette.well)
             .width(Length::Pct(100.0))
             .padding(Length::Px(TRACK_PADDING))
             .radius(Length::Px(TRACK_RADIUS))
-            .background(palette.well)
             .shadows(Carve::of(theme).inset())
             .align(AlignItems::CENTER),
     );
@@ -1216,11 +1218,11 @@ fn right_pane(
             .width(RIGHT_WIDTH)
             .clip(true)
             .style(
-                Style::new()
+                Depth::Raised
+                    .style(theme, palette.pane)
                     .flex_shrink(0.0)
                     .padding(Length::Px(RIGHT_PADDING))
                     .radius(Length::Px(RIGHT_RADIUS))
-                    .background(palette.pane)
                     .shadows(editor_ui::chrome::card::rest_shadows(theme)),
             )
             .child(body)
@@ -1294,10 +1296,10 @@ pub(crate) fn model_menu(
     let shell_inner = Container::column()
         .clip(true)
         .style(
-            Style::new()
+            Depth::Raised
+                .style(theme, palette.shell)
                 .width(Length::Pct(100.0))
-                .radius(Length::Px(SHELL_RADIUS))
-                .background(palette.shell),
+                .radius(Length::Px(SHELL_RADIUS)),
         )
         .child(
             Scroll::new()

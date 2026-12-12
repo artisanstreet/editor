@@ -5,14 +5,15 @@ use editor_ui::theme::{ArtisanTheme, Contrast, FontSet, Motion, ThemeMode};
 fn preferences(system: SystemAccess) -> Preferences {
     Preferences {
         theme: ThemeMode::Light,
+        surface_shading: editor_core::SurfaceShading::default(),
         fonts: FontSet::Spline,
         reduced_motion: None,
         high_contrast: None,
         zoom: Zoom::ACTUAL,
         streaming: StreamingMode::Smooth,
+        artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
-        artwork: editor_core::DisplayedArtwork::None,
         system,
     }
 }
@@ -42,6 +43,30 @@ fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
         (overridden.typography.scale - 1.5).abs() < f32::EPSILON,
         "scaling zooms the window, so the text keeps the system's text size"
     );
+}
+
+#[test]
+fn higher_contrast_suspends_shading_and_restores_the_chosen_variant() {
+    use editor_core::SurfaceShading;
+    use editor_ui::kit::surface::Depth;
+    let mut chosen = preferences(SystemAccess::default());
+    chosen.surface_shading = SurfaceShading::Relief;
+    let paint = |prefs: Preferences| {
+        let theme = prefs.theme();
+        Depth::Raised.paint(&theme, theme.colors.frame)
+    };
+    let original = |prefs: Preferences| {
+        paint(Preferences {
+            surface_shading: SurfaceShading::Original,
+            ..prefs
+        })
+    };
+    let shaded = paint(chosen);
+    assert_ne!(shaded, original(chosen));
+    chosen.system.high_contrast = true;
+    assert_eq!(paint(chosen), original(chosen));
+    chosen.high_contrast = Some(false);
+    assert_eq!(paint(chosen), shaded);
 }
 
 #[test]

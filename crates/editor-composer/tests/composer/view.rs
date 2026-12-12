@@ -367,14 +367,15 @@ fn a_gated_engine_explains_itself_on_keyboard_focus_and_to_assistive_tech() {
 fn largest_text() -> ArtisanTheme {
     editor_ui::preferences::Preferences {
         theme: editor_ui::theme::ThemeMode::Dark,
+        surface_shading: editor_core::SurfaceShading::default(),
         fonts: editor_ui::theme::FontSet::Spline,
         reduced_motion: None,
         high_contrast: None,
         zoom: editor_ui::preferences::Zoom::ACTUAL,
         streaming: editor_ui::preferences::StreamingMode::Smooth,
+        artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
-        artwork: editor_core::DisplayedArtwork::None,
         system: editor_ui::preferences::SystemAccess {
             text_scale: 2.25,
             ..editor_ui::preferences::SystemAccess::default()

@@ -179,6 +179,7 @@ pub struct ShellApplication<V> {
     pub initial: Option<ShellUpdates>,
     pub mounted: bool,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub shading_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_thumbnails: Option<crate::frame::imprint::Thumbnails>,
@@ -322,6 +323,7 @@ impl<V: SectionViews> ShellApplication<V> {
     fn advance_hover_animations(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         for popup in [
             &mut self.font_popup,
+            &mut self.shading_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
@@ -450,6 +452,7 @@ impl<V: SectionViews> ShellApplication<V> {
             initial: Some(initial),
             mounted: false,
             font_popup: None,
+            shading_popup: None,
             streaming_popup: None,
             artwork_popup: None,
             artwork_thumbnails: None,
@@ -839,6 +842,7 @@ impl<V: SectionViews> ShellApplication<V> {
     fn sync_settings_popups(&mut self, now: f64) {
         let Some(workspace) = self.shell.entry.workspace() else {
             close_popup(self.ui.ui_mut(), &mut self.font_popup);
+            close_popup(self.ui.ui_mut(), &mut self.shading_popup);
             close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
             close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
             close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
@@ -851,6 +855,7 @@ impl<V: SectionViews> ShellApplication<V> {
         };
         let settings_open = matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
         let font_open = settings_open && workspace.settings.font_select.borrow().is_open();
+        let shading_open = settings_open && workspace.settings.shading_select.borrow().is_open();
         let streaming_open =
             settings_open && workspace.settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
@@ -860,6 +865,15 @@ impl<V: SectionViews> ShellApplication<V> {
         let theme = self.shell.preferences.theme();
         let font = font_open.then(|| {
             crate::settings::view::font_menu(
+                &workspace.settings,
+                &self.shell.core,
+                &theme,
+                workspace.settings_emit(),
+            )
+            .into_parts()
+        });
+        let shading = shading_open.then(|| {
+            crate::settings::view::shading_menu(
                 &workspace.settings,
                 &self.shell.core,
                 &theme,
@@ -903,6 +917,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let ui = self.ui.ui_mut();
         for (popup, key, content) in [
             (&mut self.font_popup, "settings-font-set", font),
+            (&mut self.shading_popup, "settings-surface-shading", shading),
             (
                 &mut self.streaming_popup,
                 "settings-streaming-mode",
@@ -1533,6 +1548,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.drain_browser_input(ctx, id);
         for popup in [
             &mut self.font_popup,
+            &mut self.shading_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,

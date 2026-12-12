@@ -119,6 +119,7 @@ impl SystemAccess {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
     pub theme: ThemeMode,
+    pub surface_shading: editor_core::SurfaceShading,
     pub fonts: FontSet,
     pub reduced_motion: Option<bool>,
     pub high_contrast: Option<bool>,
@@ -142,6 +143,7 @@ impl Preferences {
                 ) => ThemeMode::Light,
                 _ => ThemeMode::Dark,
             },
+            surface_shading: chosen.surface_shading,
             fonts: FontSet::chosen(chosen.fonts),
             reduced_motion: chosen.reduced_motion,
             high_contrast: chosen.high_contrast,
@@ -177,6 +179,7 @@ impl Preferences {
 
     pub fn theme(&self) -> ArtisanTheme {
         let mut theme = *ArtisanTheme::for_mode_and_contrast(self.theme, self.contrast());
+        theme.surface_shading = self.surface_shading;
         theme.typography = TypographyTokens::new(self.fonts).scaled(self.system.text_scale);
         theme.interaction.motion = self.motion();
         theme

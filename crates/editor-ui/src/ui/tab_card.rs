@@ -2,12 +2,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aqua_core::{
-    BackgroundPaint, CornerRadii, Point, Rect, Size, Transform2D,
+    CornerRadii, Point, Rect, Size, Transform2D,
     vector::{FillRule, PathCommand, PathPaint, VectorPath},
 };
 
 use super::carved::face::Outline;
-use super::kit::{Inset, Radius};
+use super::kit::{Inset, Radius, surface::Depth};
 use super::theme::{ArtisanTheme, Elevation, Oklch, ShadowLayer};
 
 #[derive(Debug)]
@@ -441,7 +441,7 @@ impl PreparedTabCard {
                 style: PathPaint::Fill {
                     rule: FillRule::NonZero,
                 },
-                background: BackgroundPaint::Solid(fill.to_reference_paint()),
+                background: Depth::Raised.paint(theme, fill),
             }),
         });
         let outline = Outline::of(theme);

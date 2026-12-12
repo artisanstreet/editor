@@ -60,14 +60,15 @@ fn hierarchy_labels_grow_with_the_text_size() {
     let theme = |text_scale| {
         Preferences {
             theme: ThemeMode::Dark,
+            surface_shading: editor_core::SurfaceShading::default(),
             fonts: FontSet::Spline,
             reduced_motion: None,
             high_contrast: None,
             zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,
             streaming: editor_aqua::ui::preferences::StreamingMode::Smooth,
+            artwork: editor_core::DisplayedArtwork::None,
             lower_frame_rate: false,
             vsync: true,
-            artwork: editor_core::DisplayedArtwork::None,
             system: SystemAccess {
                 text_scale,
                 ..SystemAccess::default()
