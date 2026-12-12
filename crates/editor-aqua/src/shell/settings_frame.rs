@@ -60,7 +60,7 @@ pub fn settings_panel(
 
 pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: Element) -> Element {
     let carve = Carve::of(theme);
-    let title = Type::heading(22.0, 26.4, 500)
+    let title = Type::sans(22.0, 26.4, 500)
         .text(theme, carve.ink, "Settings")
         .wrap(false)
         .build()
@@ -279,7 +279,7 @@ pub(crate) fn settings_title(
             crate::ui::carved::avatar::Avatar {
                 edge: 18.0,
                 radius: 9.0,
-                initial: Type::sans(10.0, 15.0, 600).untracked(),
+                initial: Type::sans(10.0, 15.0, 600),
                 ring: true,
             },
         );

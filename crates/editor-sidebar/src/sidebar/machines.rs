@@ -35,7 +35,8 @@ pub fn greyed(theme: &ArtisanTheme) -> ArtisanTheme {
         .animate_to(theme.colors.frame, GREYED);
     theme.colors.text = grey;
     theme.colors.text_muted = grey;
-    theme.colors.thread_title_active = grey;
+    theme.colors.link = grey;
+    theme.colors.link_gradient = [grey; 2];
     theme
 }
 

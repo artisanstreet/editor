@@ -9,6 +9,29 @@ pub enum Face {
     Mono,
 }
 
+impl Face {
+    pub(crate) fn style(
+        self,
+        theme: &ArtisanTheme,
+        size_px: f32,
+        line_height_px: f32,
+        weight: FontWeight,
+    ) -> TextStyle {
+        let (family, tracking) = match self {
+            Self::Sans => (theme.typography.sans.family, theme.typography.tracking_em),
+            Self::Mono => (theme.typography.mono.family, 0.0),
+        };
+        TextStyle {
+            families: vec![FontFamily::Named(family.to_owned())],
+            size_px,
+            line_height_px,
+            weight,
+            letter_spacing_em: Some(tracking),
+            ..TextStyle::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextSpec {
     size: f32,
@@ -68,26 +91,12 @@ impl TextRole {
     #[must_use]
     pub fn style(self, theme: &ArtisanTheme) -> TextStyle {
         let spec = self.spec();
-        let family = match spec.face {
-            Face::Sans => theme.typography.sans.family,
-            Face::Mono => theme.typography.mono.family,
-        };
-        TextStyle {
-            families: vec![FontFamily::Named(family.to_owned())],
-            size_px: theme.typography.size(spec.size),
-            line_height_px: self.line_px(theme),
-            weight: spec.weight,
-            letter_spacing_em: match self {
-                Self::Prose => Some(theme.typography.tracking_em),
-                Self::Caption
-                | Self::Label
-                | Self::LabelStrong
-                | Self::Title
-                | Self::Code
-                | Self::Heading => None,
-            },
-            ..TextStyle::default()
-        }
+        spec.face.style(
+            theme,
+            theme.typography.size(spec.size),
+            self.line_px(theme),
+            spec.weight,
+        )
     }
 
     #[must_use]
@@ -95,15 +104,6 @@ impl TextRole {
         Text::new(words)
             .text_style(self.style(theme))
             .hsl_color(theme.colors.text.to_reference_text_color())
-    }
-
-    #[must_use]
-    pub fn tracked(self, theme: &ArtisanTheme, words: impl TextSource) -> Text {
-        let mut style = self.style(theme);
-        if self != Self::Code {
-            style.letter_spacing_em = Some(theme.typography.tracking_em);
-        }
-        self.text(theme, words).text_style(style)
     }
 
     #[must_use]

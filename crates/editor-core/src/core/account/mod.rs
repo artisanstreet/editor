@@ -1,4 +1,6 @@
 mod enrollment;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod vault;
 
 use crate::core::{
     access::{self, EntryGate, OnboardingRecord},
@@ -172,8 +174,12 @@ const fn relay_on_by_default() -> bool {
 struct AccountFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(default, skip_serializing)]
     session_token: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(default)]
+    in_keychain: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<AccountProfile>,
     #[serde(default = "relay_on_by_default")]
@@ -194,12 +200,24 @@ impl Default for AccountFile {
     fn default() -> Self {
         Self {
             base_url: None,
+            #[cfg(not(target_arch = "wasm32"))]
             session_token: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            in_keychain: false,
             profile: None,
             relay_enabled: true,
             machine_keys: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RestoreError {
+    #[error("read the Editor account")]
+    Account(#[from] config_file::ReadConfigError),
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("restore the Editor session")]
+    Session(#[from] vault::SessionError),
 }
 
 enum SignInStatus {
@@ -332,13 +350,13 @@ impl Account {
         let (stored, unreadable) =
             match config_file::read::<AccountFile>(&files.dir.join("account.json")) {
                 Ok(stored) => (stored, None),
-                Err(error) => (AccountFile::default(), Some(error)),
+                Err(error) => (AccountFile::default(), Some(RestoreError::Account(error))),
             };
         #[cfg(not(target_arch = "wasm32"))]
         let configured = services
             .core_url
             .clone()
-            .or(stored.base_url)
+            .or_else(|| stored.base_url.clone())
             .or_else(core_url_override);
         #[cfg(target_arch = "wasm32")]
         let configured = services
@@ -353,7 +371,13 @@ impl Account {
             "invariant: a rustls client with fixed settings and bundled roots always builds",
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let session = stored.session_token.map(SessionToken::new);
+        let (stored, session, unreadable) = {
+            let mut stored = stored;
+            match services.vault.restore(&files.dir, &base_url, &mut stored) {
+                Ok(session) => (stored, session, unreadable),
+                Err(error) => (stored, None, Some(RestoreError::Session(error))),
+            }
+        };
         #[cfg(target_arch = "wasm32")]
         let session = Some(SessionToken::browser_cookie());
         let phase = match (unreadable, &session, stored.profile) {
@@ -529,9 +553,9 @@ impl Account {
             &AccountFile {
                 base_url: Some(self.base_url.clone()),
                 #[cfg(not(target_arch = "wasm32"))]
-                session_token: self.session.as_ref().map(|token| token.as_str().to_owned()),
-                #[cfg(target_arch = "wasm32")]
                 session_token: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                in_keychain: self.session.is_some(),
                 profile: self.profile().cloned(),
                 relay_enabled: self.relay_enabled,
                 machine_keys: self.machine_keys.clone(),
@@ -561,6 +585,12 @@ impl Account {
         self.changed();
     }
     fn clear_session(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.session.is_some()
+            && let Err(error) = self.services.vault.delete(&self.files.dir, &self.base_url)
+        {
+            self.report("Couldn't remove the saved sign-in on this device.", &error);
+        }
         self.session = None;
         self.phase = AccountPhase::SignedOut;
         self.onboarding = None;
@@ -1093,6 +1123,18 @@ impl Account {
     fn finalized(&mut self, result: Result<SessionToken, NetworkError>) {
         match result {
             Ok(token) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Err(error) =
+                    self.services
+                        .vault
+                        .save(&self.files.dir, &self.base_url, &token)
+                {
+                    self.phase = AccountPhase::Error {
+                        message: "Couldn't save your sign-in on this device.".to_owned(),
+                    };
+                    self.report("Couldn't save your sign-in on this device.", &error);
+                    return;
+                }
                 self.session = Some(token);
                 self.phase = AccountPhase::Restoring;
                 if let Err(error) = self.persist() {

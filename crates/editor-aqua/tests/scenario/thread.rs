@@ -185,11 +185,20 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
     editor.click(Role::Button, "Always allow");
     insta::assert_snapshot!(
         "answered",
-        editor.settle("the approved turn to finish", |view| {
-            view.shows("It printed hello.")
-                && view.find(Role::Button, "Approve").is_none()
-                && view.find(Role::Button, "Stop").is_none()
-        })
+        editor.settle_on(
+            "the approved turn to finish",
+            |view| {
+                view.find(Role::Button, "Approve").is_none()
+                    && view.find(Role::Button, "Stop").is_none()
+                    && view
+                        .find(Role::Button, "Send message")
+                        .is_some_and(|send| send.disabled)
+                    && view
+                        .find_showing(Role::List, "It printed hello.")
+                        .is_some_and(|list| list.focused)
+            },
+            |view| view.part_showing(Role::List, "It printed hello.")
+        )
     );
 }
 

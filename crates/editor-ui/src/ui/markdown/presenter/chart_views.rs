@@ -1,4 +1,5 @@
 use super::{MarkdownPresenter, PresenterError, RichCall, enveloped};
+use crate::ui::kit::Face;
 use crate::ui::kit::{
     Button, ButtonSize, ButtonTone, Hover, Label, Radius, Space, Spaced, TextRole, live,
 };
@@ -83,21 +84,19 @@ impl MarkdownPresenter {
                   line,
                   weight,
                   color: crate::ui::theme::Oklch| {
-                let style = aqua_text::TextStyle {
-                    families: vec![aqua_text::FontFamily::Named(
-                        current_theme.typography.sans.family.to_owned(),
-                    )],
-                    size_px: size,
-                    line_height_px: line,
-                    weight,
-                    ..aqua_text::TextStyle::default()
-                };
+                let style = Face::Sans.style(&current_theme, size, line, weight);
                 let mut text = ui::Text::new(value.to_owned())
                     .text_style(style)
                     .hsl_color(color.to_reference_text_color())
                     .wrap(false);
-                if matches!(role, HeatmapTextRole::RowLabel | HeatmapTextRole::Tick) {
-                    text = text.overflow(aqua_text::overflow::OverflowMode::EndEllipsis);
+                if matches!(role, HeatmapTextRole::RowLabel) {
+                    text = text
+                        .style(
+                            Style::new()
+                                .width(Length::Pct(100.0))
+                                .min_width(Length::Px(0.0)),
+                        )
+                        .overflow(aqua_text::overflow::OverflowMode::EndEllipsis);
                 } else {
                     text = text.clip(true);
                 }
@@ -151,14 +150,12 @@ impl MarkdownPresenter {
         let current_theme = *theme;
         let services = charts::spans::Services {
             text: Rc::new(move |value, size, color| {
-                let style = aqua_text::TextStyle {
-                    families: vec![aqua_text::FontFamily::Named(
-                        current_theme.typography.sans.family.to_owned(),
-                    )],
-                    size_px: size,
-                    line_height_px: current_theme.density.control_sm,
-                    ..aqua_text::TextStyle::default()
-                };
+                let style = Face::Sans.style(
+                    &current_theme,
+                    size,
+                    current_theme.density.control_sm,
+                    aqua_text::FontWeight::NORMAL,
+                );
                 ui::Text::new(value.to_owned())
                     .text_style(style)
                     .hsl_color(color.to_reference_text_color())
@@ -172,15 +169,12 @@ impl MarkdownPresenter {
                     .build()
             }),
             bar_label: Rc::new(move |label: charts::spans::BarLabel| {
-                let style = aqua_text::TextStyle {
-                    families: vec![aqua_text::FontFamily::Named(
-                        current_theme.typography.sans.family.to_owned(),
-                    )],
-                    size_px: current_theme.typography.control_text,
-                    line_height_px: label.row_pitch - 4.0,
-                    weight: aqua_text::FontWeight::MEDIUM,
-                    ..aqua_text::TextStyle::default()
-                };
+                let style = Face::Sans.style(
+                    &current_theme,
+                    current_theme.typography.control_text,
+                    label.row_pitch - 4.0,
+                    aqua_text::FontWeight::MEDIUM,
+                );
                 let text = ui::Text::new(label.text)
                     .text_style(style)
                     .hsl_color(current_theme.colors.text.to_reference_text_color())
@@ -292,14 +286,13 @@ impl MarkdownPresenter {
         let trail_id = block_id.clone();
         let services = charts::hierarchy::Services {
             label: Rc::new(move |part: charts::hierarchy::PartLabel| {
-                let text_style = |size, weight| aqua_text::TextStyle {
-                    families: vec![aqua_text::FontFamily::Named(
-                        current_theme.typography.sans.family.to_owned(),
-                    )],
-                    size_px: current_theme.typography.size(size),
-                    line_height_px: current_theme.typography.size(17.0),
-                    weight,
-                    ..aqua_text::TextStyle::default()
+                let text_style = |size, weight| {
+                    Face::Sans.style(
+                        &current_theme,
+                        current_theme.typography.size(size),
+                        current_theme.typography.size(17.0),
+                        weight,
+                    )
                 };
                 let name = ui::Text::new(part.name)
                     .text_style(text_style(13.0, aqua_text::FontWeight(600)))
@@ -307,6 +300,7 @@ impl MarkdownPresenter {
                     .wrap(false)
                     .style(
                         Style::new()
+                            .flex_grow(if part.stacked { 0.0 } else { 1.0 })
                             .min_width(Length::Px(0.0))
                             .max_width(Length::Pct(100.0)),
                     )
@@ -346,12 +340,8 @@ impl MarkdownPresenter {
                                     .to_reference_text_color(),
                             )
                             .wrap(false)
-                            .style(
-                                Style::new()
-                                    .min_width(Length::Px(0.0))
-                                    .max_width(Length::Pct(100.0)),
-                            )
-                            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                            .style(Style::new().flex_shrink(0.0).max_width(Length::Pct(100.0)))
+                            .clip(true)
                             .build(),
                     );
                 }
@@ -515,14 +505,12 @@ impl MarkdownPresenter {
         let current_theme = *theme;
         let label: charts::sankey::LabelFactory =
             Rc::new(move |label: charts::sankey::NodeLabel| {
-                let style = aqua_text::TextStyle {
-                    families: vec![aqua_text::FontFamily::Named(
-                        current_theme.typography.sans.family.to_owned(),
-                    )],
-                    size_px: current_theme.typography.control_text,
-                    line_height_px: label.line_height,
-                    ..aqua_text::TextStyle::default()
-                };
+                let style = Face::Sans.style(
+                    &current_theme,
+                    current_theme.typography.control_text,
+                    label.line_height,
+                    aqua_text::FontWeight::NORMAL,
+                );
                 let name = ui::Text::new(label.name)
                     .text_style(style.clone())
                     .hsl_color(current_theme.colors.text.to_reference_text_color())

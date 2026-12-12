@@ -9,7 +9,7 @@ fn encode(image: &RgbaImage) -> Vec<u8> {
 }
 
 #[test]
-fn a_white_mark_is_centered_and_tinted_without_filling_its_cutouts() {
+fn a_white_mark_is_centered_and_shaded_without_filling_its_cutouts() {
     let mut mark = RgbaImage::new(12, 8);
     for y in 0..8 {
         for x in [1, 2, 4] {
@@ -22,7 +22,7 @@ fn a_white_mark_is_centered_and_tinted_without_filling_its_cutouts() {
     let dark = gradient::paint(&bytes, ThemeMode::Dark).unwrap();
     for image in [&light, &dark] {
         let [r, g, b, a] = image.pixel_at(5, 0).unwrap();
-        assert!(r < g && g < b && a == 255, "the white artwork turns blue");
+        assert_eq!([r, g, b, a], [g, g, g, 255]);
         assert!(
             image.pixel_at(5, 7).unwrap()[1] > g,
             "the light comes from below"
@@ -71,7 +71,7 @@ fn a_flat_background_does_not_erase_an_opaque_logos_detail() {
     let mut mark = RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255]));
     for y in 0..8 {
         for x in 0..4 {
-            mark.put_pixel(x, y, Rgba([20, 15, 10, 255]));
+            mark.put_pixel(x, y, Rgba([15, 38, 180, 255]));
         }
     }
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
@@ -83,14 +83,19 @@ fn a_flat_background_does_not_erase_an_opaque_logos_detail() {
             "the silhouette survives on its opaque background"
         );
         assert!(
-            ink[2] > ink[0] && paper[2] > paper[0],
-            "the full image is blue"
+            image
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&[r, g, b, _]| r == g && g == b),
+            "colored artwork becomes grayscale throughout"
         );
     }
 }
 
 #[test]
-fn repository_fallbacks_render_as_blue_shapes_with_transparent_surroundings() {
+fn repository_fallbacks_render_as_grayscale_shapes_with_transparent_surroundings() {
     for asset in [
         AssetId::SVGL_GIT,
         AssetId::SVGL_GITHUB,
@@ -101,18 +106,21 @@ fn repository_fallbacks_render_as_blue_shapes_with_transparent_surroundings() {
         AssetId::SIMPLE_ICONS_CODEBERG,
         AssetId::SIMPLE_ICONS_SOURCEHUT,
     ] {
-        let svg = gradient::repository(asset, ThemeMode::Light);
-        let image = aqua_media::decode::decode_svg(svg.as_bytes(), 1024 * 1024).unwrap();
-        let pixels = image.pixels().as_chunks::<4>().0;
-        assert!(
-            pixels
-                .iter()
-                .any(|&[r, g, b, a]| a == 255 && r < g && g < b),
-            "{asset} is visible"
-        );
-        assert!(
-            pixels.iter().any(|p| p[3] == 0),
-            "{asset} keeps its silhouette"
-        );
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let svg = gradient::repository(asset, mode);
+            let image = aqua_media::decode::decode_svg(svg.as_bytes(), 1024 * 1024).unwrap();
+            let pixels = image.pixels().as_chunks::<4>().0;
+            assert!(pixels.iter().any(|p| p[3] == 255), "{asset} is visible");
+            assert!(
+                pixels
+                    .iter()
+                    .all(|&[r, g, b, a]| a == 0 || (r == g && g == b)),
+                "{asset} has a color cast in {mode:?}"
+            );
+            assert!(
+                pixels.iter().any(|p| p[3] == 0),
+                "{asset} keeps its silhouette"
+            );
+        }
     }
 }

@@ -108,22 +108,11 @@ fn label(theme: &ArtisanTheme, text: &str) -> Text {
 
 #[must_use]
 pub fn gradient_label(theme: &ArtisanTheme, text: &str) -> Element {
-    let colors = if theme.colors.mode.is_dark() {
-        [
-            Oklch::new(0.68, 0.155, 262.0),
-            Oklch::new(0.91, 0.065, 244.0),
-        ]
-    } else {
-        [
-            Oklch::new(0.37, 0.16, 262.0),
-            Oklch::new(0.55, 0.145, 250.0),
-        ]
-    };
     label(theme, text)
         .text_gradient(TextGradient::Linear {
             start: [0.5, 0.25],
             end: [0.5, 0.79],
-            colors: colors.map(Oklch::to_paint),
+            colors: theme.colors.link_gradient.map(Oklch::to_paint),
         })
         .build()
 }
