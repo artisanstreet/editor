@@ -24,7 +24,11 @@ pub fn build(theme: &ArtisanTheme, width: f32, progress: f32, children: Vec<Elem
                     right: pad,
                     bottom: pad,
                 })
-                .background(theme.colors.background.to_paint())
+                .background_paint(aqua_core::BackgroundPaint::Solid(
+                    crate::ui::chrome::card::Surfaces::of(theme)
+                        .inner
+                        .to_reference_paint(),
+                ))
                 .transform(Transform2D::translate(-width * hidden, 0.0)),
         )
         .children(children)

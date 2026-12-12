@@ -28,6 +28,7 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
     let geometry = Rc::new(Cell::new(None));
     let measured = Rc::clone(&geometry);
     let targeting = Rc::clone(&motion);
+    let key = drawer_key();
     aqua::ui::Canvas::new()
         .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))])
         .on_prepaint(move |tree, canvas| {
@@ -72,10 +73,17 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                 )
             });
             targeting.borrow_mut().target(local, tab, clock.now(), true);
-            measured.set(Some(sheet));
+            let reveal = tab
+                .filter(|(_, tab)| tab.w > 0.0)
+                .and_then(|(_, tab)| {
+                    let drawer = tree.visual_rect(tree.sole_node_with_key(key)?)?;
+                    Some(((drawer.right() - sheet.x) / tab.w).clamp(0.0, 1.0))
+                })
+                .unwrap_or(0.0);
+            measured.set(Some((sheet, reveal)));
         })
         .on_paint(move |bounds| {
-            let Some(sheet) = geometry.get() else {
+            let Some((sheet, reveal)) = geometry.get() else {
                 return Vec::new();
             };
             let local = sheet.translate(-bounds.x, -bounds.y);
@@ -89,6 +97,7 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
             ];
             parameters.push(f32::from(u8::from(theme.colors.mode.is_dark())));
             parameters.push(f32::from(u8::from(theme.colors.contrast == Contrast::High)));
+            parameters.push(reveal);
             vec![DisplayItem::Shape {
                 bounds,
                 damage: Rect::from_edges(
@@ -119,11 +128,15 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
         .exclude_from_hit_testing()
 }
 
+fn drawer_key() -> u64 {
+    aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+        crate::ui::kit::surface::drawer::TURN_SHEET,
+    ))
+}
+
 pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motion>>) -> Element {
     let outline = Outline::of(theme);
-    let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
-        crate::ui::kit::surface::drawer::TURN_SHEET,
-    ));
+    let key = drawer_key();
     let geometry = Rc::new(Cell::new(None));
     let measured = Rc::clone(&geometry);
     aqua::ui::Canvas::new()
@@ -155,6 +168,7 @@ pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motio
 
 const DARK: usize = 8;
 const HIGH_CONTRAST: usize = 9;
+const DRAWER_REVEAL: usize = 10;
 
 #[expect(
     clippy::disallowed_types,
@@ -217,10 +231,34 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
         },
         background,
     });
+    items.push(DisplayItem::VectorPath {
+        transformed_window_logical_bounds: bounds,
+        path: fill,
+    });
+    let reveal = parameters[DRAWER_REVEAL];
+    if let Some(tab) = tab.filter(|_| reveal > 0.0) {
+        let radius = crate::frame::strip::RADIUS
+            .px()
+            .min(tab.w * 0.5)
+            .min(tab.h * 0.5);
+        let mut color = crate::ui::chrome::card::Surfaces::of(theme)
+            .inner
+            .to_reference_paint();
+        color.a *= reveal;
+        items.push(DisplayItem::BackgroundPaint {
+            bounds: tab.translate(bounds.x, bounds.y),
+            corners: aqua_core::CornerRadii {
+                top_left: radius,
+                top_right: radius,
+                ..aqua_core::CornerRadii::default()
+            },
+            background: BackgroundPaint::Solid(color),
+        });
+    }
     let outline = Outline::of(theme);
     items.extend(
-        std::iter::once(fill)
-            .chain(outline.paths(bounds, |inset| Some(outline::trace(local, tab, inset))))
+        outline
+            .paths(bounds, |inset| Some(outline::trace(local, tab, inset)))
             .map(|path| DisplayItem::VectorPath {
                 transformed_window_logical_bounds: bounds,
                 path,
