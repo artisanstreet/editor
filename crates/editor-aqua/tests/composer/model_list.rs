@@ -47,7 +47,7 @@ fn the_engine_bar_switches_when_the_scaled_section_heading_reaches_the_top() {
         theme: ThemeMode::Dark,
         fonts: FontSet::Spline,
         reduced_motion: None,
-        high_contrast: None,
+        high_contrast: false,
         zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,
