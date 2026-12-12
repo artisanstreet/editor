@@ -85,7 +85,7 @@ impl RowFactory {
             fingerprints: RefCell::default(),
             live_texts: RefCell::default(),
             inline_texts: RefCell::default(),
-            unsettled: Cell::new(false),
+            preparation: Cell::default(),
             content_keyed: Cell::new(false),
         }
     }

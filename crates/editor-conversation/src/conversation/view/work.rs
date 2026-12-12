@@ -1,7 +1,7 @@
 use super::Dispatch;
 use crate::conversation::activity;
 use crate::conversation::adapter::Action;
-use crate::conversation::fold::RunSummary;
+use crate::conversation::fold::{ActivityChain, RunSummary};
 use crate::conversation::phase;
 use aqua_core::Role;
 use aqua_ui::AlignItems;
@@ -128,15 +128,15 @@ pub(crate) fn header(
 }
 
 pub(crate) fn chain(
-    ids: &[ItemId],
+    ids: &ActivityChain,
     items: &HashMap<ItemId, std::sync::Arc<Item>>,
     open: bool,
     theme: &ArtisanTheme,
     phrase: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
     chevron: impl FnOnce(bool, aqua::style::Hsla) -> Element,
     dispatch: Dispatch,
-) -> Option<Element> {
-    let first = ids.first()?.clone();
+) -> Element {
+    let key = ids.key().clone();
     let categories = activity::chain_categories(
         ids.iter()
             .filter_map(|id| items.get(id).map(std::sync::Arc::as_ref)),
@@ -160,18 +160,12 @@ pub(crate) fn chain(
         .child(phrase(text.clone(), color.to_reference_text_color()))
         .child(chevron(open, color.to_reference_paint()))
         .build();
-    Some(activator(
-        theme,
-        format!("work-chain-{first}"),
-        text,
-        child,
-        move || {
-            dispatch(Action::ToggleChain {
-                id: first.clone(),
-                open: !open,
-            });
-        },
-    ))
+    activator(theme, format!("work-chain-{key}"), text, child, move || {
+        dispatch(Action::ToggleChain {
+            id: key.clone(),
+            open: !open,
+        });
+    })
 }
 
 pub(crate) fn agent(

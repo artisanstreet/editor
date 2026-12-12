@@ -252,6 +252,14 @@ pub type MediaLookup =
 
 type LiveText = (Arc<ropey::Rope>, Rc<str>);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Preparation {
+    #[default]
+    Ready,
+    Paint,
+    Layout,
+}
+
 pub struct RowFactory {
     rows: RowSource,
     scope: PresentationScope,
@@ -291,7 +299,7 @@ pub struct RowFactory {
     fingerprints: RefCell<HashMap<usize, (RowKey, Option<u64>)>>,
     live_texts: RefCell<HashMap<usize, LiveText>>,
     inline_texts: RefCell<HashMap<(artisan_api::ItemId, artisan_api::Seq), Rc<str>>>,
-    unsettled: Cell<bool>,
+    preparation: Cell<Preparation>,
     content_keyed: Cell<bool>,
 }
 

@@ -26,7 +26,7 @@ pub enum Row {
         run: Option<RunId>,
     },
     Chain {
-        ids: NonEmpty<ItemId>,
+        ids: ActivityChain,
         run: Option<RunId>,
     },
     Text {
@@ -45,44 +45,50 @@ pub enum Row {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct NonEmpty<T>(Vec<T>);
+pub struct ActivityChain {
+    items: Vec<ItemId>,
+    key: usize,
+}
 
-impl<T> NonEmpty<T> {
-    #[must_use]
-    fn from_vec(items: Vec<T>) -> Option<Self> {
-        (!items.is_empty()).then_some(Self(items))
+impl ActivityChain {
+    fn new(view: &ThreadView, entries: &[ItemId]) -> Self {
+        let key = entries
+            .iter()
+            .rposition(|id| view.ui.get(id).is_some_and(|ui| ui.chain_open.is_some()))
+            .unwrap_or(0);
+        Self {
+            items: entries.to_vec(),
+            key,
+        }
     }
 
-    #[must_use]
-    pub(crate) fn first(&self) -> &T {
-        self.0
-            .first()
-            .expect("invariant: a non-empty list has a first member")
+    pub(crate) fn key(&self) -> &ItemId {
+        &self.items[self.key]
     }
 
-    #[must_use]
-    fn last(&self) -> &T {
-        self.0
-            .last()
-            .expect("invariant: a non-empty list has a last member")
+    fn first(&self) -> &ItemId {
+        &self.items[0]
     }
 
-    #[must_use]
-    pub(crate) fn as_slice(&self) -> &[T] {
-        &self.0
+    fn last(&self) -> &ItemId {
+        &self.items[self.items.len() - 1]
     }
 
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
-        self.0.iter()
+    pub(crate) fn as_slice(&self) -> &[ItemId] {
+        &self.items
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, ItemId> {
+        self.items.iter()
     }
 }
 
-impl<'a, T> IntoIterator for &'a NonEmpty<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
+impl<'a> IntoIterator for &'a ActivityChain {
+    type Item = &'a ItemId;
+    type IntoIter = std::slice::Iter<'a, ItemId>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.iter()
     }
 }
 
@@ -567,7 +573,7 @@ impl Row {
             Self::Text {
                 id, slot, block, ..
             } => RowKey::Text(id.clone(), *slot, *block),
-            Self::Chain { ids, .. } => RowKey::Chain(ids.first().clone()),
+            Self::Chain { ids, .. } => RowKey::Chain(ids.key().clone()),
             Self::Work {
                 run: Some(run),
                 segment,
@@ -1252,7 +1258,9 @@ fn head_every_run(
             }));
         }
     }
-    if let Some(run) = latest.filter(|run| still_running(view, run)) {
+    if view.viewport.gap.is_none()
+        && let Some(run) = latest.filter(|run| still_running(view, run))
+    {
         let id = turns.of(&run.id);
         if !first_work.contains_key(&id) && !inserted.contains(&id) {
             let status = headed_rows
@@ -1363,7 +1371,16 @@ pub(crate) fn expand(
                         .as_ref()
                         .and_then(|id| runs.get(id))
                         .is_none_or(|summary| summary.open);
-                if segment == 0 {
+                let clipped = index == 0
+                    && !view.viewport.exhausted
+                    && view.viewport.oldest.is_some()
+                    && open
+                    && run.as_ref().is_some_and(|id| {
+                        !view.work_open.contains_key(id)
+                            && view.runs.get(id).is_some_and(Run::expands_transcript_work)
+                    })
+                    && !members.entries().is_empty();
+                if segment == 0 && !clipped {
                     emit(Row::Work {
                         run: run.clone(),
                         segment,
@@ -1476,19 +1493,19 @@ fn expand_entries(
             })
             .count();
         if count > 0 {
-            let ids = entries[index..index + count].to_vec();
+            let entries_in_chain = &entries[index..index + count];
+            let ids = ActivityChain::new(view, entries_in_chain);
             let chain_open = view
                 .ui
-                .get(&ids[0])
+                .get(ids.key())
                 .and_then(|ui| ui.chain_open)
                 .unwrap_or(false);
             emit(Row::Chain {
-                ids: NonEmpty::from_vec(ids.clone())
-                    .expect("invariant: a chain starts at a counted activity entry"),
+                ids,
                 run: run.cloned(),
             });
             if chain_open {
-                for id in ids {
+                for id in entries_in_chain.iter().cloned() {
                     emit(Row::WorkEntry {
                         id: id.clone(),
                         run: run.cloned(),
@@ -1794,7 +1811,11 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
     let row = &rows[index].0;
     {
         let Some((previous, _)) = index.checked_sub(1).and_then(|index| rows.get(index)) else {
-            return PAD_TOP;
+            return if view.viewport.exhausted || view.viewport.oldest.is_none() {
+                PAD_TOP
+            } else {
+                BLOCK_GAP
+            };
         };
         if row.visual().is_some_and(|visual| visual > 0) {
             return 0.0;

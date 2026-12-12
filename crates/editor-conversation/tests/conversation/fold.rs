@@ -375,6 +375,117 @@ fn expanded_rows(view: &ThreadView, latest: Option<&Run>) -> Vec<Row> {
 }
 
 #[test]
+fn sparse_forge_pages_stop_at_the_nearest_missing_section_of_open_work() {
+    use crate::conversation::thread::contiguous_page;
+    use crate::conversation::viewport::Fetch;
+
+    let mut items = Vec::new();
+    let mut work = Vec::new();
+    for index in 0..22 {
+        let position = 1 + index * 100;
+        items.push(Item {
+            kind: ItemKind::Compaction {
+                summary: None,
+                tokens_before: None,
+                tokens_after: None,
+                switch: None,
+            },
+            ..reply_in("live", position)
+        });
+        work.push(WorkSpan {
+            run_id: Some(RunId::from("live")),
+            first: position + 1,
+            last: position + 99,
+            count: 99,
+            worked: true,
+        });
+    }
+    items.push(tool_in("live", 2201, Status::Done));
+    let page = artisan_api::ItemsPage {
+        items,
+        runs: vec![run("live", RunStatus::Running, 1000, false)],
+        work,
+        more: false,
+    };
+    let tail = contiguous_page(Fetch::Tail, page.clone());
+    assert!(tail.more);
+    assert_eq!(tail.items, page.items[22..]);
+    assert_eq!(tail.work, page.work[21..]);
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    view.apply_page(Fetch::Tail, tail);
+    let folded = fold(&view, None, None);
+    let expanded = super::expand(&view, folded.rows, &folded.runs);
+    assert_eq!(expanded.work.len(), 1);
+    assert!(expanded.work[0].demand == super::WorkDemand::Scroll);
+    assert!(
+        expanded
+            .rows
+            .iter()
+            .any(|(row, _)| matches!(row, Row::Chain { .. }))
+    );
+    let forward = contiguous_page(Fetch::Newer { after: 0 }, page.clone());
+    assert!(forward.more);
+    assert_eq!(forward.items, page.items[..1]);
+    assert_eq!(forward.work, page.work[..1]);
+    let done = artisan_api::ItemsPage {
+        runs: vec![run("live", RunStatus::Done, 1000, false)],
+        ..page
+    };
+    let closed = contiguous_page(Fetch::Tail, done.clone());
+    assert_eq!(closed.items, done.items);
+    assert_eq!(closed.work, done.work);
+    assert!(!closed.more);
+}
+
+#[test]
+fn extending_a_chain_backwards_keeps_its_scroll_key_and_disclosure() {
+    use crate::conversation::viewport::{Fetch, Input};
+    for open in [false, true] {
+        let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+        let live = run("live", RunStatus::Running, 1_000, false);
+        let page = |range: std::ops::RangeInclusive<u64>| artisan_api::ItemsPage {
+            items: range
+                .map(|position| tool_in("live", position, Status::Done))
+                .collect(),
+            runs: vec![live.clone()],
+            more: true,
+            work: Vec::new(),
+        };
+        view.apply_page(Fetch::Tail, page(41..=60));
+        let key = super::RowKey::Chain(ItemId::from("tool-41"));
+        if open {
+            view.ui
+                .make_mut()
+                .entry(ItemId::from("tool-41"))
+                .or_default()
+                .chain_open = Some(true);
+        }
+        for before in [41, 21] {
+            view.handle(&Input::TopReached);
+            view.apply_page(Fetch::Older { before }, page(before - 20..=before - 1));
+            let rows = expanded_rows(&view, Some(&live));
+            let chains: Vec<_> = rows
+                .iter()
+                .filter(|row| matches!(row, Row::Chain { .. }))
+                .collect();
+            assert_eq!(chains.len(), 1);
+            assert_eq!(chains[0].key(), key);
+            assert_eq!(
+                chains[0].anchor(),
+                Some(&ItemId::from(format!("tool-{}", before - 20)))
+            );
+            assert_eq!(chains[0].last_anchor(), Some(&ItemId::from("tool-60")));
+            assert_eq!(
+                rows.iter().any(
+                    |row| matches!(row, Row::WorkEntry { id, .. } if id.as_str() == "tool-49")
+                ),
+                open
+            );
+        }
+    }
+}
+
+#[test]
 #[expect(clippy::too_many_lines, reason = "multi-run fold scenario")]
 fn non_user_followup_runs_share_one_header_from_the_opening_message() {
     let (mut view, _) = ThreadView::open(ThreadId("thread".into()));

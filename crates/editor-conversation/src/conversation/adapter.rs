@@ -242,6 +242,10 @@ pub struct RowLayout<'a> {
     pub composer_height: Option<f32>,
 }
 
+pub fn transcript_end(composer_height: Option<f32>) -> f32 {
+    composer_height.map_or(192.0, |height| 192.0_f32.max(height + 16.0 + 24.0))
+}
+
 impl RowLayout<'_> {
     pub(crate) fn gap(&self, index: usize) -> f32 {
         fold::gap(self.view, self.turns, self.rows, index)
@@ -252,8 +256,7 @@ impl RowLayout<'_> {
             if self.agent {
                 24.0
             } else {
-                self.composer_height
-                    .map_or(24.0, |height| 192.0_f32.max(height + 16.0 + 24.0))
+                transcript_end(self.composer_height)
             }
         } else {
             0.0
