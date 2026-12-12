@@ -162,11 +162,6 @@ impl MountedBody {
         self.press_with(key, Modifiers::ALT);
     }
 
-    pub fn press_on(&mut self, control: &str, key: NamedKey) {
-        assert!(self.app.focus_key(control), "{control:?} takes focus");
-        self.send(key, Modifiers::NONE);
-    }
-
     fn press_with(&mut self, key: NamedKey, modifiers: Modifiers) {
         let navigation = self.navigation();
         self.app.tree_mut().set_focused(Some(navigation));

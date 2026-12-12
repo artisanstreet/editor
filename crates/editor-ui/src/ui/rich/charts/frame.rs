@@ -133,7 +133,7 @@ pub(crate) fn readout(theme: &ArtisanTheme, x: f32, heading: &str, value: &str) 
     readout_row(theme, x, heading, "Value", value, None)
 }
 
-pub(crate) fn readout_row(
+fn readout_row(
     theme: &ArtisanTheme,
     x: f32,
     heading: &str,
