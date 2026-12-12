@@ -1,4 +1,5 @@
 mod decoder;
+mod speaker;
 mod view;
 mod volume;
 use volume::Volume;
@@ -87,6 +88,7 @@ struct Session {
     wake: aqua::mailbox::Wake,
     audio: editor_audio::Player,
     volume_drag: Option<Volume>,
+    volume_anchor: Option<String>,
     playback: Playback,
 }
 
@@ -221,6 +223,7 @@ impl Session {
                     }
                 }
                 Update::Ended => {
+                    self.volume_anchor = None;
                     let Playback::Ready(frame) = &mut self.playback else {
                         unreachable!("only an active video can finish")
                     };
@@ -332,6 +335,7 @@ impl Videos {
                 wake: Arc::clone(&media.wake),
                 audio: editor_audio::Player::new(),
                 volume_drag: None,
+                volume_anchor: None,
                 playback: Playback::Consent,
             };
             if !session.fetcher.waits_for_consent(&session.source) {

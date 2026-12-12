@@ -1,5 +1,5 @@
 use super::{
-    ArtisanTheme, Duration, Element, Frame, MediaServices, Playback, Rc, Transport, Video, Volume,
+    ArtisanTheme, Duration, Element, Frame, MediaServices, Playback, Rc, Transport, Video,
 };
 use crate::ui::{
     kit::{
@@ -15,7 +15,7 @@ use aqua_core::{
 };
 use aqua_ui::{
     element::{Canvas, Container, Media, ui},
-    input::{CaptureRequest, EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput},
+    input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -41,7 +41,7 @@ fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
+pub(super) fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
     BackgroundPaint::LinearGradient {
         angle,
         color_space: GradientColorSpace::Oklab,
@@ -148,118 +148,6 @@ impl Video {
         let mut full = self.clone();
         full.key = format!("{}-preview", self.key);
         full.view(theme, width, height, true, collapse)
-    }
-
-    fn set_volume(&self, volume: Volume) {
-        volume.apply();
-        let active = self.active.borrow().upgrade();
-        if let Some(session) = active {
-            session.borrow().audio.set_volume(volume.percent());
-        }
-        (self.invalidate)();
-    }
-
-    fn volume(&self, theme: &ArtisanTheme, width: f32) -> Element {
-        let palette = *theme;
-        let level = Volume::current().percent();
-        let keyboard = self.clone();
-        let mut slider = Canvas::new()
-            .style(
-                Style::new()
-                    .width(Length::Px(width))
-                    .height(Length::Px(Space::S24.px())),
-            )
-            .on_paint(move |bounds| progress(&palette, bounds, f32::from(level) / 100.0))
-            .build()
-            .with_key(format!("{}-volume", self.key))
-            .cursor(CursorIcon::Pointer)
-            .role(Role::Slider)
-            .aria_label("Video volume")
-            .aria_range(NumericRangeSemantics {
-                min: 0.0,
-                max: 100.0,
-                value: f64::from(level),
-                step: 5.0,
-            })
-            .focusable(true)
-            .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
-                    return InputResponse::default();
-                };
-                let volume = Volume::current();
-                let percent = match key.key {
-                    Key::Named(NamedKey::Left | NamedKey::Down) => {
-                        volume.percent().saturating_sub(5)
-                    }
-                    Key::Named(NamedKey::Right | NamedKey::Up) => volume.percent() + 5,
-                    Key::Named(NamedKey::Home) => 0,
-                    Key::Named(NamedKey::End) => 100,
-                    Key::Char(_) | Key::Named(_) => return InputResponse::default(),
-                };
-                let next = volume.at(percent);
-                keyboard.set_volume(next);
-                next.save();
-                InputResponse {
-                    stop_propagation: true,
-                    ..InputResponse::handled()
-                }
-            });
-        for kind in [
-            InputKind::PointerDown,
-            InputKind::PointerMove,
-            InputKind::PointerUp,
-            InputKind::PointerCancel,
-        ] {
-            let video = self.clone();
-            slider = slider.on_input(kind, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(input) = &event.input else {
-                    return InputResponse::default();
-                };
-                let origin = video.session.borrow().volume_drag;
-                let (x, capture) =
-                    if let InputEvent::PointerDown(pointer, PointerButton::Primary) = input {
-                        (pointer.position.x, CaptureRequest::Capture)
-                    } else if let InputEvent::PointerMove(pointer) = input
-                        && origin.is_some()
-                    {
-                        (pointer.position.x, CaptureRequest::None)
-                    } else if let InputEvent::PointerUp(pointer, PointerButton::Primary) = input
-                        && origin.is_some()
-                    {
-                        (pointer.position.x, CaptureRequest::Release)
-                    } else if let InputEvent::PointerCancel { .. } = input
-                        && let Some(level) = origin
-                    {
-                        video.session.borrow_mut().volume_drag = None;
-                        video.set_volume(level);
-                        return InputResponse::handled();
-                    } else {
-                        return InputResponse::default();
-                    };
-                let initial = origin.unwrap_or_else(Volume::current);
-                video.session.borrow_mut().volume_drag =
-                    (capture != CaptureRequest::Release).then_some(initial);
-                let share = ((x - event.bounds.x) / event.bounds.w.max(1.0)).clamp(0.0, 1.0);
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "rounded percentage is in 0..=100"
-                )]
-                let percent = (share * 100.0).round() as u8;
-                let next = initial.at(percent);
-                video.set_volume(next);
-                if capture == CaptureRequest::Release {
-                    next.save();
-                }
-                InputResponse {
-                    pointer_capture: capture,
-                    focus: FocusRequest::Focus,
-                    stop_propagation: true,
-                    ..InputResponse::handled()
-                }
-            });
-        }
-        slider
     }
 
     fn button(
@@ -397,6 +285,7 @@ impl Video {
                 );
                 let overlay = ArtisanTheme {
                     typography: theme.typography,
+                    interaction: theme.interaction,
                     ..*ArtisanTheme::for_mode_and_contrast(ThemeMode::Dark, theme.colors.contrast)
                 };
                 let theme = &overlay;
@@ -406,7 +295,7 @@ impl Video {
                 } else {
                     stage
                         .child(shade(theme, height))
-                        .child(self.controls(theme, width, frame, expand))
+                        .child(self.controls(theme, width, height, frame, expand))
                         .build()
                 }
             }
@@ -467,6 +356,7 @@ impl Video {
         &self,
         theme: &ArtisanTheme,
         width: f32,
+        height: f32,
         frame: &Frame,
         expand: Element,
     ) -> Element {
@@ -487,37 +377,19 @@ impl Video {
             Finish::Plain,
             toggle,
         );
-        let muted = Volume::current().percent() == 0;
-        let video = self.clone();
-        let mute = self.button(
-            theme,
-            "mute",
-            if muted { "Unmute" } else { "Mute" },
-            if muted {
-                AssetId::ARTISAN_VIDEO_MUTE
-            } else {
-                AssetId::ARTISAN_VIDEO_SOUND
-            },
-            Finish::Plain,
-            Rc::new(move || {
-                let next = Volume::current().toggle();
-                video.set_volume(next);
-                next.save();
-            }),
-        );
         let mut row = Container::row()
             .width(Length::Pct(100.0))
             .spaced(Space::S8)
             .style(centered())
             .child(play);
-        if width >= 260.0 {
+        if width >= 184.0 {
             row = row.child(
                 TextRole::LabelStrong
                     .text(theme, clock(frame.position.as_secs()))
                     .wrap(false)
                     .build(),
             );
-            if width >= 352.0
+            if width >= 240.0
                 && let Some(duration) = frame.clip.duration
             {
                 row = row.child(
@@ -529,13 +401,11 @@ impl Video {
                 );
             }
         }
-        let mut buttons = row
+        let buttons = row
             .child(Container::new().style(Style::new().flex_grow(1.0)).build())
-            .child(mute);
-        if width >= 204.0 {
-            buttons = buttons.child(self.volume(theme, (width * 0.18).clamp(44.0, 96.0)));
-        }
-        let buttons = buttons.child(expand).build();
+            .child(self.speaker(theme, height))
+            .child(expand)
+            .build();
         let inset = Space::S12.px();
         let mut controls = Container::column().style(Style::new().absolute_at(
             Some(inset),

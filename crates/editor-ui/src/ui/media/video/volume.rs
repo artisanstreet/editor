@@ -82,6 +82,17 @@ impl Volume {
         }
     }
 
+    pub(super) fn at_height(self, offset: f32, height: f32) -> Self {
+        let share = (1.0 - offset / height.max(1.0)).clamp(0.0, 1.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "rounded percentage is in 0..=100"
+        )]
+        let percent = (share * 100.0).round() as u8;
+        self.at(percent)
+    }
+
     pub(super) fn at(self, percent: u8) -> Self {
         match (NonZeroU8::new(percent.min(100)), self) {
             (Some(level), _) => Self::Audible(level),
