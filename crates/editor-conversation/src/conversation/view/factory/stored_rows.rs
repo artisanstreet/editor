@@ -359,14 +359,10 @@ impl RowFactory {
         let separator = if block == 0 { "\n\n" } else { "" };
         let selection = leaf.selection(id, order, separator);
         let visible = leaf.visible_text().to_owned();
-        let color = match section {
-            fold::PlainSection::ImageCaption => self.theme.colors.text_muted,
-            fold::PlainSection::Error => self.theme.colors.text,
-        };
         let element = super::super::wrapped(
             TextRole::Label
                 .text(&self.theme, visible.clone())
-                .hsl_color(color.to_reference_text_color())
+                .hsl_color(self.theme.colors.text.to_reference_text_color())
                 .selection_source_in(document, editor_sources::source_slice(id, 0..visible.len())),
         );
         let view = editor_sources::ContentView {

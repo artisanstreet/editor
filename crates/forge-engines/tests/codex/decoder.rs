@@ -44,3 +44,22 @@ fn a_long_run_keeps_only_a_bounded_record_of_settled_items() {
         "a replayed completion of a settled command must not reopen it: {replayed:?}"
     );
 }
+
+#[test]
+fn generated_images_keep_the_saved_path_without_publishing_the_generation_prompt() {
+    let mut decoder = root();
+    let events = decoder
+        .feed(
+            &json!({"method": "item/completed", "params": {"threadId": "root", "item": {
+                "type": "imageGeneration", "id": "art", "savedPath": "art.png",
+                "revisedPrompt": "Create a wide banner with crisp lettering."
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [EngineEvent::Image { key, path, caption: None, .. }]
+            if key == "art" && path == std::path::Path::new("art.png")
+    ));
+}

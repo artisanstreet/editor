@@ -255,7 +255,6 @@ impl std::fmt::Display for Slot {
         f.write_str(match self {
             Self::Prose => "prose",
             Self::Plain(PlainSection::Error) => "error",
-            Self::Plain(PlainSection::ImageCaption) => "caption",
             Self::Text(TextSection::Proposal) => "plan-proposal",
             Self::Text(TextSection::AgentResult) => "result-view",
             Self::Text(TextSection::Report) => "report",
@@ -274,7 +273,6 @@ impl std::fmt::Display for Slot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PlainSection {
     Error,
-    ImageCaption,
 }
 impl PlainSection {
     pub(crate) fn inline_text(self, item: &Item) -> Option<&str> {
@@ -284,13 +282,11 @@ impl PlainSection {
     pub(crate) const fn order(self) -> u64 {
         match self {
             Self::Error => 3,
-            Self::ImageCaption => 4,
         }
     }
     pub(crate) const fn text(self, item: &Item) -> Option<&artisan_api::TextContent> {
         match (self, &item.kind) {
             (Self::Error, ItemKind::Error { message, .. }) => Some(message),
-            (Self::ImageCaption, ItemKind::Image { caption, .. }) => caption.as_ref(),
             _ => None,
         }
     }
@@ -1409,16 +1405,8 @@ pub fn expanded(
                 });
                 emit(Row::Prompt(id));
             }
-            Row::Image(id) => {
-                let caption = view
-                    .item(&id)
-                    .is_some_and(|item| PlainSection::ImageCaption.text(item).is_some());
-                emit(Row::Image(id.clone()));
-                if caption {
-                    emit(Row::text(id, Slot::Plain(PlainSection::ImageCaption)));
-                }
-            }
-            other @ (Row::Projected { .. }
+            other @ (Row::Image(_)
+            | Row::Projected { .. }
             | Row::WorkHeader(_)
             | Row::EarlierWork { .. }
             | Row::WorkEntry { .. }

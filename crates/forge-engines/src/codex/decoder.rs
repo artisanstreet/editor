@@ -886,11 +886,7 @@ impl Decoder {
                 let kind = self.tool_kind(&id, ToolKind::ViewImage { path }, None, None);
                 (id, settled, kind)
             }
-            Item::ImageGeneration {
-                id,
-                saved_path,
-                revised_prompt,
-            } => {
+            Item::ImageGeneration { id, saved_path } => {
                 if !completed {
                     return;
                 }
@@ -899,7 +895,7 @@ impl Decoder {
                         key: id,
                         parent: scope,
                         path: path.into(),
-                        caption: revised_prompt,
+                        caption: None,
                     });
                 } else {
                     tracing::warn!(

@@ -1,7 +1,7 @@
 use super::stored_rows::StoredBlock;
 use super::{
     HeldByRow, Part, RealizeRowError, RealizedRow, RowFactory, RowSource, Staleness, authored,
-    image_caption, message_author, plain_block, row_settles_statically, truncate, user_bubble,
+    message_author, plain_block, row_settles_statically, truncate, user_bubble,
 };
 use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::{self, NonEmpty, PlainSection, Row, RowKey, Slot};
@@ -733,7 +733,6 @@ impl RowFactory {
                 return Err(RealizeRowError::Changed(Part::PlainText));
             };
             Some(match section {
-                PlainSection::ImageCaption => image_caption(text, &self.theme),
                 PlainSection::Error => super::super::wrapped(
                     editor_ui::kit::TextRole::Label
                         .text(&self.theme, text.to_owned())

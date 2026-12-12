@@ -277,7 +277,6 @@ pub(super) enum Item {
     ImageGeneration {
         id: String,
         saved_path: Option<String>,
-        revised_prompt: Option<String>,
     },
     ContextCompaction {
         id: String,

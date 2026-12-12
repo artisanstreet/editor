@@ -3,23 +3,6 @@ use artisan_api::ItemKind;
 use editor_ui::kit::{Button, ButtonTone, Space, Spaced, TextRole};
 use std::rc::Rc;
 
-pub(crate) fn image_caption(
-    text: &str,
-    theme: &editor_ui::theme::ArtisanTheme,
-) -> aqua_ui::element::Element {
-    use aqua_ui::style::Length;
-    aqua_ui::element::Container::column()
-        .width(Length::Pct(100.0))
-        .child(
-            TextRole::Label
-                .text(theme, text.to_owned())
-                .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                .wrap(true)
-                .build(),
-        )
-        .build()
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Placement {
     Transcript { width: f32 },
