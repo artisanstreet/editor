@@ -125,12 +125,14 @@ async fn a_run_launched_in_auto_cannot_start_a_full_access_agent_after_its_threa
 
 #[tokio::test(flavor = "multi_thread")]
 async fn simultaneous_spawns_share_the_last_slot_until_the_agent_stops() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let fixture = fixture(Arc::new(|_, io| {
+        Box::pin(async move {
+            io.cancel.cancelled().await;
+            Outcome::cancelled()
+        })
+    }))
+    .await;
     let hub = &fixture.hub;
-    let _slots = Arc::clone(&hub.inner.harness_slots)
-        .acquire_many_owned(u32::try_from(RUN_CAPACITY).unwrap())
-        .await
-        .unwrap();
     let parent = &fixture.thread_id;
     let spawn = || {
         hub.spawn_agent(
