@@ -492,7 +492,7 @@ impl RootViews {
         viewport: layout::Size,
         reduced: bool,
         now: web_time::Instant,
-    ) -> Option<(Element, f32)> {
+    ) -> Option<Element> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {
             let settings_layout = layout::settings_layout(viewport);
@@ -519,10 +519,7 @@ impl RootViews {
             let page = workspace.settings_view(core, theme, build, account);
             let dismissed = Rc::clone(dismissed);
             let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
-            let panel = settings_frame::settings_panel_with_title(
-                theme, viewport, nav, page, title, &dismiss,
-            );
-            (panel, settings_layout.size.width)
+            settings_frame::settings_panel_with_title(theme, viewport, nav, page, title, &dismiss)
         })
     }
 
@@ -554,7 +551,7 @@ impl RootViews {
                 }
                 return;
             }
-            let Some((panel, width)) = self.dialogs.settings_panel.take() else {
+            let Some(panel) = self.dialogs.settings_panel.take() else {
                 return;
             };
             if let Some(dialog) = &self.dialogs.settings {
@@ -568,20 +565,15 @@ impl RootViews {
                 self.dialogs.settings = None;
             }
             let Some(owner) = ui.find_debug_selector("workspace-root") else {
-                self.dialogs.settings_panel = Some((panel, width));
+                self.dialogs.settings_panel = Some(panel);
                 return;
             };
             let dismissed = Rc::clone(&self.dialogs.settings_dismissed);
-            let dialog = crate::ui::dialog::Dialog::new(
-                "settings-dialog",
-                shell.preferences.theme(),
-                "Settings",
+            let dialog = settings_frame::panel_dialog(
+                &shell.preferences.theme(),
                 panel,
-            )
-            .bare()
-            .soft_backdrop(layout::caption_controls(&shell.preferences.theme()))
-            .max_width(width)
-            .on_dismiss(move |_| dismissed.set(true));
+                Rc::new(move || dismissed.set(true)),
+            );
             match crate::ui::dialog::DialogHost::open(ui, owner, dialog) {
                 Ok(dialog) => self.dialogs.settings = Some(dialog),
                 Err(error) => {

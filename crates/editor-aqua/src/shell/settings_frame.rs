@@ -25,12 +25,19 @@ pub fn settings_dialog(
     page: Element,
     dismiss: std::rc::Rc<dyn Fn()>,
 ) -> crate::ui::dialog::Dialog {
-    let dimensions = layout::settings_layout(viewport);
     let panel = settings_panel(theme, viewport, sidebar, page, &dismiss);
+    panel_dialog(theme, panel, dismiss)
+}
+
+pub(crate) fn panel_dialog(
+    theme: &ArtisanTheme,
+    panel: Element,
+    dismiss: std::rc::Rc<dyn Fn()>,
+) -> crate::ui::dialog::Dialog {
     crate::ui::dialog::Dialog::new("settings-dialog", *theme, "Settings", panel)
         .bare()
         .soft_backdrop(layout::caption_controls(theme))
-        .max_width(dimensions.size.width)
+        .viewport_max_width(2.0 * layout::SETTINGS_MARGIN, layout::SETTINGS_MAX_WIDTH)
         .on_dismiss(move |_| dismiss())
 }
 
