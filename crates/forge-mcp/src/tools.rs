@@ -48,7 +48,7 @@ pub enum CallToolError {
 }
 
 impl CallToolError {
-    pub(crate) fn failure(&self) -> Failure<'_> {
+    pub(crate) fn failure(&self) -> Failure {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::Machines(error) => Failure::Refused(diagnostics::chain(error)),
@@ -242,7 +242,7 @@ fn thread_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "create_thread",
-            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for message_thread and read_thread. For work you need back, use spawn_agent instead.",
+            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for read_thread. For work you need back, use spawn_agent instead.",
             properties: || {
                 json!({
                     "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
@@ -260,20 +260,6 @@ fn thread_tools() -> Vec<Tool> {
                 })
             },
             required: &["host", "title"],
-            output_schema: None,
-            read_only: false,
-            destructive: false,
-        },
-        Tool {
-            name: "message_thread",
-            description: "Sends a message to another thread: it starts a turn, or steers the running one. It shows as sent by this thread's agent.",
-            properties: || {
-                json!({
-                    "thread": { "type": "string", "description": "A thread id, or an artisan://thread/<machine>/<thread> link for a thread on another machine." },
-                    "text": { "type": "string" },
-                })
-            },
-            required: &["thread", "text"],
             output_schema: None,
             read_only: false,
             destructive: false,
@@ -369,7 +355,7 @@ fn agent_tools() -> Vec<Tool> {
         },
         Tool {
             name: "message_agent",
-            description: "Send a discovered peer or child worker a follow-up using its thread or agent ID. Starts a new turn or steers its live turn. Use send_coordination_message when an acknowledgment or agreement must be tracked.",
+            description: "Send a follow-up to a child agent you spawned, using its agent ID.",
             properties: || {
                 json!({
                     "agent": { "type": "string" },
@@ -1069,38 +1055,6 @@ pub(crate) async fn call(
             let mut out = format!("Started {}", format::thread(hub, &thread));
             format::warnings(&mut out, &warnings);
             Ok(out)
-        }
-        "message_thread" => {
-            #[derive(Deserialize)]
-            struct Send {
-                thread: String,
-                text: String,
-            }
-            let send: Send = args(arguments)?;
-            let thread = thread_id(&send.thread);
-            if &thread == caller {
-                return Err(Refused("That's this thread; just keep going.".to_owned()).into());
-            }
-            let target = store
-                .thread(&thread)
-                .await
-                .map_err(forge("load the thread"))?
-                .ok_or_else(|| Refused(format!("There is no thread {thread}.")))?;
-            let item = hub
-                .send_as_agent(caller, &thread, send.text)
-                .await
-                .map_err(forge("send the message"))?;
-            let title = format::thread(hub, &target);
-            Ok(
-                if matches!(
-                    item.kind,
-                    artisan_api::ItemKind::UserMessage { steer: true, .. }
-                ) {
-                    format!("Steered the running turn of {title}")
-                } else {
-                    format!("Sent to {title}")
-                },
-            )
         }
         "cancel_thread" => {
             #[derive(Deserialize)]

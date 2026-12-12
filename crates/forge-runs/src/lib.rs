@@ -2,7 +2,6 @@ mod agents;
 mod approvals;
 mod beneath;
 mod claude_memories;
-mod coordination;
 mod disk;
 pub mod error;
 mod extensions;
@@ -33,7 +32,6 @@ pub use agents::{
 };
 pub use approvals::ApprovalError;
 pub use claude_memories::{ImportClaudeMemoriesError, Imported};
-pub use coordination::DeliverMessageError;
 pub use error::{ErrorClass, Refused};
 pub use extensions::{
     AdoptSkillError, CustomisationError, DiscardSkillError, EnabledSkillsError, Extensions,
@@ -328,7 +326,6 @@ impl Hub {
         hub.hear_residents(news);
         hub.forward_engine_status();
         hub.start_dispatcher();
-        hub.start_coordination();
         hub
     }
 
