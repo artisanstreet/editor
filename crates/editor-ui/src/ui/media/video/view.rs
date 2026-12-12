@@ -195,6 +195,7 @@ impl Video {
                         .border((1.0, WHITE.with_alpha(0.15).to_paint()))
                         .child(
                             Media::new(frame.image.clone())
+                                .style(Style::new().radius(Length::Px(11.0)))
                                 .width((width - 2.0).max(1.0))
                                 .height((height - 2.0).max(1.0))
                                 .build(),
