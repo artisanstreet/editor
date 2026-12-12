@@ -281,6 +281,7 @@ impl SectionViews for RootViews {
             .map(|_| {
                 crate::frame::inbox::view(
                     &workspace.sidebar,
+                    &workspace.titles,
                     &shell.core,
                     theme,
                     height,
@@ -321,6 +322,7 @@ impl SectionViews for RootViews {
             .unwrap_or_else(|| (crate::measure::narrow(window.inner_size.height) - 260.0).max(0.0));
         let element = crate::frame::inbox::view(
             &workspace.sidebar,
+            &workspace.titles,
             &shell.core,
             shell.preferences.theme(),
             height,
