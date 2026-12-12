@@ -164,7 +164,8 @@ fn going_back_before_the_page_arrives_cancels_the_switch_and_lands_at_the_latest
 
     assert!(conversation.pending.is_none());
     assert_eq!(conversation.scroll_actions(), [ScrollAction::Tail]);
-    assert!(conversation.landed_at.is_some());
+    assert!(conversation.is_landing());
+    assert!(conversation.landed_at.is_none());
     runtime()
         .block_on(
             conversation
@@ -179,7 +180,7 @@ fn going_back_before_the_page_arrives_cancels_the_switch_and_lands_at_the_latest
 }
 
 #[test]
-fn returning_to_a_parked_thread_fades_it_in_at_once_and_refreshes_it() {
+fn returning_to_a_parked_thread_measures_its_cached_rows_while_refreshing() {
     let (_directory, _listener, mut core, mut conversation) = fixture();
     land(&mut conversation, &mut core, "first");
     conversation.open_thread(&mut core, HostId(HOST.into()), ThreadId("second".into()));
@@ -196,14 +197,14 @@ fn returning_to_a_parked_thread_fades_it_in_at_once_and_refreshes_it() {
 
     assert_eq!(shown(&conversation), "first");
     assert!(holds(&conversation, "first"));
-    assert!(!conversation.is_landing());
     assert!(!conversation.rows.is_empty());
     assert_eq!(
         conversation.view.as_ref().unwrap().viewport.requested,
         Some(Fetch::Refresh)
     );
     assert_eq!(conversation.scroll_actions(), [ScrollAction::Tail]);
-    assert!(conversation.landed_at.is_some());
+    assert!(conversation.is_landing());
+    assert!(conversation.landed_at.is_none());
 }
 
 #[test]
@@ -333,7 +334,8 @@ fn coming_back_from_another_screen_lands_the_open_thread_at_the_latest_message()
             .state()
             .is_following()
     );
-    assert!(conversation.landed_at.is_some());
+    assert!(conversation.is_landing());
+    assert!(conversation.landed_at.is_none());
 }
 
 #[test]
@@ -341,14 +343,10 @@ fn a_thread_too_short_to_scroll_follows_new_messages() {
     let (_directory, _listener, mut core, mut conversation) = fixture();
     land(&mut conversation, &mut core, "first");
 
-    let inputs =
-        super::super::scroll::scrolled(&conversation, 0, 600.0, 0.0, 0.0, false, false, |_| false);
-
-    assert!(
-        inputs
-            .iter()
-            .any(|input| matches!(input, Input::BottomReached))
-    );
+    assert!(matches!(
+        super::super::scroll::scrolled(&conversation, 0..1, true),
+        Some(Input::BottomReached)
+    ));
 }
 
 #[test]

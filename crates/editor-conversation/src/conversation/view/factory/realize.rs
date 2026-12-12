@@ -1,7 +1,7 @@
 use super::stored_rows::StoredBlock;
 use super::{
     HeldByRow, Part, RealizeRowError, RealizedRow, RowFactory, RowSource, Staleness, authored,
-    image_caption, message_author, plain_block, row_settles_statically, truncate, user_bubble,
+    message_author, plain_block, row_settles_statically, truncate, user_bubble,
 };
 use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::{self, NonEmpty, PlainSection, Row, RowKey, Slot};
@@ -90,7 +90,7 @@ impl RowFactory {
             .on_refit(Rc::clone(&self.invalidate));
 
         let reveal = self.acquire_reveal(row, &row_owner);
-        let queue_held = self.queue_holds(row, key);
+        let queue_held = self.queue_holds(row, key, row_owner.admitted.get());
         let deferred = row.disclosure.clip.is_none()
             && row.disclosure.fraction.is_none()
             && row.disclosure.hidden;
@@ -123,6 +123,7 @@ impl RowFactory {
         let mut out = RowOutput::default();
         let content = self.row_content(&cx, &mut out)?;
         let (content, work_settling) = self.entered(&cx, content);
+        row_owner.admitted.set(content.is_some());
         self.settle(&cx, index, work_settling);
         let element = self.observed_frame(&cx, content, out.stored_proof);
         Ok(self.commit_row(key, row_owner, element, out.batches))
@@ -152,7 +153,7 @@ impl RowFactory {
         }
     }
 
-    fn queue_holds(&self, row: &RealizedRow, key: &RowKey) -> bool {
+    fn queue_holds(&self, row: &RealizedRow, key: &RowKey, admitted: bool) -> bool {
         self.admission.as_ref().is_some_and(|queue| {
             let semantic = row.model.row.semantic();
             let position = row
@@ -171,20 +172,19 @@ impl RowFactory {
                 Row::Projected { .. }
                 | Row::Work { .. }
                 | Row::WorkHeader(_)
-                | Row::EarlierWork { .. }
                 | Row::WorkEntry { .. }
                 | Row::Text { .. }
                 | Row::Prompt(_)
                 | Row::Compaction(_)
                 | Row::Image(_)
-                | Row::Gap
                 | Row::Unread
                 | Row::Status(_)
                 | Row::AgentResult(_)
                 | Row::AgentStatus(..) => (1, 0),
             };
             let mut queue = queue.borrow_mut();
-            let enabled = !crate::conversation::admission::immediate(semantic)
+            let enabled = !admitted
+                && !crate::conversation::admission::immediate(semantic)
                 && !queue.rushed(position)
                 && !self.reduced_motion;
             queue.begin(key.clone(), (position, part, ordinal), enabled, self.now)
@@ -198,11 +198,6 @@ impl RowFactory {
     ) -> Result<Option<Element>, RealizeRowError> {
         let row = cx.row;
         match &row.model.row {
-            Row::Gap | Row::EarlierWork { .. } => Ok(super::super::load_row(
-                &row.model.row,
-                &self.theme,
-                Rc::clone(&self.dispatch),
-            )),
             Row::Work {
                 run,
                 segment,
@@ -733,7 +728,6 @@ impl RowFactory {
                 return Err(RealizeRowError::Changed(Part::PlainText));
             };
             Some(match section {
-                PlainSection::ImageCaption => image_caption(text, &self.theme),
                 PlainSection::Error => super::super::wrapped(
                     editor_ui::kit::TextRole::Label
                         .text(&self.theme, text.to_owned())
@@ -806,10 +800,8 @@ impl RowFactory {
                     Row::Projected { .. }
                     | Row::Work { .. }
                     | Row::WorkHeader(_)
-                    | Row::EarlierWork { .. }
                     | Row::Text { .. }
                     | Row::Compaction(_)
-                    | Row::Gap
                     | Row::Unread
                     | Row::Status(_)
                     | Row::AgentStatus(..) => (None, false),
@@ -888,11 +880,9 @@ impl RowFactory {
             Row::Work { .. } | Row::WorkHeader(_) => "rz_kind_work",
             Row::Status(_) => "rz_kind_status",
             Row::Projected { .. }
-            | Row::EarlierWork { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Image(_)
-            | Row::Gap
             | Row::Unread
             | Row::AgentResult(_)
             | Row::AgentStatus(..) => "rz_kind_other",
@@ -958,6 +948,7 @@ impl RowFactory {
                     }),
                 active: Rc::clone(&self.active),
                 revealed: !row.held && !row.disclosure.hidden,
+                preparing: self.unsettled.get(),
                 reveal_ready: reveal.map(|(_, _, ready)| Rc::clone(ready)),
                 live: snapshot_live,
                 stored: stored_proof.map(|proof| (Rc::downgrade(&self.stored.owner), proof)),

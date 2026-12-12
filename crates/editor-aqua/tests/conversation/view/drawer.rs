@@ -69,15 +69,17 @@ fn sheet(tree: &UiTree) -> Rect {
 }
 
 #[test]
-fn the_open_drawer_runs_the_full_height_of_the_card_over_the_composer() {
+fn the_open_drawer_leaves_a_gutter_and_still_covers_the_composer() {
     let app = frame(1.0);
     let tree = app.tree();
     let clip = tree.rect(keyed(tree, "drawer")).unwrap();
-    assert_eq!((clip.x, clip.y, clip.bottom()), (0.0, 0.0, HEIGHT));
+    assert_eq!((clip.y, clip.bottom()), (0.0, HEIGHT));
     let sheet = sheet(tree);
-    assert!(sheet.x < 0.0, "the sheet tucks under the card's left edge");
-    test_support::assert_near!(sheet.right(), PANEL);
-    assert_eq!((sheet.y, sheet.bottom()), (0.0, HEIGHT));
+    assert!(sheet.x > 0.0);
+    test_support::assert_near!(sheet.x, clip.x);
+    test_support::assert_near!(clip.right() - sheet.right(), sheet.x);
+    test_support::assert_near!(clip.bottom() - sheet.bottom(), sheet.x);
+    test_support::assert_near!(sheet.y, clip.y);
     let composer = tree.rect(keyed(tree, "composer")).unwrap();
     let probe = Point::new(PANEL / 2.0, composer.y + composer.h / 2.0);
     assert!(composer.contains(probe));
@@ -89,4 +91,17 @@ fn the_open_drawer_runs_the_full_height_of_the_card_over_the_composer() {
 fn the_closed_drawer_hides_behind_the_card_edge() {
     let app = frame(0.0);
     assert!(sheet(app.tree()).right() <= 0.0);
+}
+
+#[test]
+fn the_sliding_drawer_keeps_the_left_gutter_clear() {
+    let app = frame(0.5);
+    let tree = app.tree();
+    let clip = tree.rect(keyed(tree, "drawer")).unwrap();
+    let visible = clip.intersect(sheet(tree));
+    assert!(visible.x > 0.0);
+    assert!(visible.w > 0.0 && visible.w < clip.w);
+    let gutter = Point::new(visible.x * 0.5, HEIGHT * 0.5);
+    let panel = keyed(tree, "drawer");
+    assert!(hit_test(tree, gutter).is_none_or(|hit| !within(tree, hit, panel)));
 }

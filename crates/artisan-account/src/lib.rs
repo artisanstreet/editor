@@ -1,4 +1,6 @@
 pub mod browser;
+pub mod connector;
+pub mod endpoint;
 mod enrollment;
 mod frames;
 mod ids;
@@ -7,8 +9,12 @@ mod machine_proof;
 pub mod network;
 mod noise;
 mod pop;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod punch;
 pub mod relay_client;
 mod signin;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod stun;
 
 pub use enrollment::{
     MachineKeyError, MachineKeypair, PairStatus, enrollment_confirm_body, enrollment_request_body,

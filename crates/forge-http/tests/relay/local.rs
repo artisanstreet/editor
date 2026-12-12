@@ -2,7 +2,7 @@ use super::super::relay_tests::{
     ADMITTED_CLIENT, FORGE_SECRET, PeerCheck, b64u, public_key, stub_core,
 };
 use super::super::tests::{ACCOUNT, MACHINE, test_app};
-use artisan_account::relay_client::{RelayClient, TicketIssuer};
+use artisan_account::relay_client::{Carrier, RelayClient, TicketIssuer};
 use artisan_account::{CoreSessionClient, MachineAccount, MachineKeypair, RelayHop, SessionToken};
 
 const OTHER_MACHINE: &str = "mch_22222222222222222222222222";
@@ -41,7 +41,9 @@ async fn enrolled_forge() -> LocalForge {
 
 async fn connect(forge: &LocalForge, machine: &str) -> Result<RelayClient, String> {
     Box::pin(RelayClient::connect(
-        &format!("ws://{}", forge.address),
+        Carrier::Relay {
+            base_url: format!("ws://{}", forge.address),
+        },
         ACCOUNT,
         machine,
         "rtk_unchecked_locally",
@@ -64,7 +66,7 @@ async fn an_editor_on_the_same_machine_reaches_forge_without_the_hosted_relay() 
         .expect("the local route admits a client Core vouches for");
     assert_eq!(
         client.hop(),
-        RelayHop::Local,
+        Some(RelayHop::Local),
         "the Editor labels this connection direct, not ADR"
     );
     let engines = client

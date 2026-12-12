@@ -17,6 +17,7 @@ use std::rc::Rc;
 )]
 pub(crate) fn view(
     sidebar: &Sidebar,
+    titles: &super::projects::Titles,
     core: &Core,
     mut theme: ArtisanTheme,
     height: f32,
@@ -66,7 +67,14 @@ pub(crate) fn view(
             .host_data(core)
             .map(|host| sidebar.lists.for_face(host, side))
             .unwrap_or_default();
-        let entries = crate::sidebar::geometry::face_entries(&lists);
+        let mut entries = crate::sidebar::geometry::face_entries(&lists);
+        for entry in &mut entries {
+            if let crate::sidebar::geometry::Entry::Thread(row, _) = entry
+                && row.matched.is_empty()
+            {
+                titles.reveal(&row.id, &mut row.title, now, reduced);
+            }
+        }
         let no_results = no_search_results(sidebar, core, entries.is_empty());
         let notices = face_states(sidebar, core, &theme, side, entries.is_empty(), emit);
         let pane = match side {

@@ -81,6 +81,15 @@ operation_error!(ReadSecretError(StorageError), "read secret {key}", key: String
 operation_error!(SetSecretError(StorageError), "save secret {key}", key: String);
 
 impl Store {
+    pub async fn subagent_limit(&self) -> Result<artisan_api::SubagentLimit, ReadSettingError> {
+        self.read(read::subagent_limit)
+            .await
+            .map_err(|cause| ReadSettingError {
+                key: artisan_api::SUBAGENT_LIMIT_KEY.to_owned(),
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn setting(&self, key: &str) -> Result<Option<serde_json::Value>, ReadSettingError> {
         let read_key = key.to_owned();
         let key = key.to_owned();

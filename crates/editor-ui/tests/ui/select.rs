@@ -258,3 +258,21 @@ fn at_the_largest_text_size_arrowing_keeps_the_highlighted_option_in_view() {
         "Option 12 at {option:?} is inside the menu at {list:?}"
     );
 }
+
+#[test]
+fn opening_a_select_preserves_its_inset_fill() {
+    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
+    let fill = || {
+        let app = mounted(trigger(&state));
+        let id = app
+            .tree()
+            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+                TRIGGER,
+            )))
+            .unwrap();
+        app.tree().paint(id).unwrap().fill.unwrap()
+    };
+    let closed = fill();
+    state.borrow_mut().set_open(true);
+    assert_eq!(fill(), closed);
+}

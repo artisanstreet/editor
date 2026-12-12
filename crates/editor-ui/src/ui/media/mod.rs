@@ -6,6 +6,8 @@ pub mod model;
 pub mod preview;
 pub mod resource_cache;
 pub mod source;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod video;
 mod wake;
 
 pub(crate) use wake::wake_on;

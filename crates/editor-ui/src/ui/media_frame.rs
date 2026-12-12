@@ -5,6 +5,7 @@ use aqua_ui::{
     style::{Length, Style},
     tree::ActionEvent,
 };
+use editor_core::host::ImageSurface;
 use std::rc::Rc;
 
 use super::{
@@ -41,13 +42,14 @@ fn turned(degrees: f32, edge: f32) -> Transform2D {
         })
         .then(Transform2D::translate(center, center))
 }
-const MESSAGE_HEIGHTS: (f32, f32) = (140.0, 320.0);
+const PHOTO_RADIUS: f32 = 8.0;
 
 type Activate = dyn Fn(ActionEvent);
 pub struct MediaFrame {
     theme: ArtisanTheme,
     size: FrameSize,
     content: Element,
+    surface: ImageSurface,
     id: Option<Key>,
     selector: Option<String>,
     activation: Option<(String, Box<Activate>)>,
@@ -79,6 +81,7 @@ impl MediaFrame {
                 width: measured_width,
             },
             content,
+            surface: ImageSurface::Unframed,
             id: None,
             selector: None,
             activation: None,
@@ -161,7 +164,11 @@ impl MediaFrame {
     ) -> Self {
         Self {
             size: FrameSize::Transcript {
-                aspect: aspect.max(16.0 / 9.0),
+                aspect: if aspect.is_finite() && aspect > 0.0 {
+                    aspect
+                } else {
+                    16.0 / 9.0
+                },
                 width: measured_width,
             },
             ..Self::new(theme, 1.0, measured_width, content)
@@ -185,33 +192,50 @@ impl MediaFrame {
         }
     }
 
+    #[must_use]
+    pub const fn surface(mut self, surface: ImageSurface) -> Self {
+        self.surface = surface;
+        self
+    }
+
     pub fn image_content(image: ImageHandle) -> Element {
-        let background = Container::new()
-            .style(
-                Style::new()
-                    .absolute_at(Some(-48.0), Some(-48.0), Some(-48.0), Some(-48.0))
-                    .content_blur(24.0),
-            )
-            .child(
-                Media::new(image.clone())
-                    .width(Length::Pct(100.0))
-                    .height(Length::Pct(100.0))
-                    .fit(ImageFit::Cover)
-                    .build(),
-            )
-            .build();
-        let foreground = Media::new(image)
+        Media::new(image)
             .width(Length::Pct(100.0))
             .height(Length::Pct(100.0))
             .fit(ImageFit::Contain)
-            .build();
-        Container::new()
-            .width(Length::Pct(100.0))
-            .height(Length::Pct(100.0))
-            .clip(true)
-            .child(background)
-            .child(foreground)
             .build()
+    }
+
+    pub(crate) fn picture(
+        theme: &ArtisanTheme,
+        surface: ImageSurface,
+        width: f32,
+        height: f32,
+        content: Element,
+    ) -> Element {
+        let frame = Container::new().width(width).height(height).child(content);
+        match surface {
+            ImageSurface::Unframed => frame.build(),
+            ImageSurface::Opaque => frame
+                .radius(PHOTO_RADIUS)
+                .clip(true)
+                .child(
+                    Container::new()
+                        .style(
+                            Style::new()
+                                .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                                .radius(Length::Px(PHOTO_RADIUS))
+                                .hsla_border(
+                                    Insets::uniform(EDGE),
+                                    theme.colors.line.to_reference_paint(),
+                                    false,
+                                ),
+                        )
+                        .build()
+                        .exclude_from_hit_testing(),
+                )
+                .build(),
+        }
     }
 
     #[must_use]
@@ -296,15 +320,13 @@ impl MediaFrame {
             FrameSize::Attachment => (72.0, 72.0, THUMB, true),
             FrameSize::SentAttachment { width } => (width, width, THUMB, true),
             FrameSize::Transcript { aspect, width } => {
-                let width = width.min(576.0);
-                (width, (width / aspect).min(480.0), FRAME, false)
+                let width = width.min(576.0).min(480.0 * aspect);
+                (width, width / aspect, FRAME, false)
             }
-            FrameSize::Message { aspect } => (
-                MESSAGE_WIDTH,
-                (MESSAGE_WIDTH / aspect).clamp(MESSAGE_HEIGHTS.0, MESSAGE_HEIGHTS.1),
-                FRAME,
-                false,
-            ),
+            FrameSize::Message { aspect } => {
+                let width = MESSAGE_WIDTH.min(320.0 * aspect);
+                (width, width / aspect, FRAME, false)
+            }
         }
     }
 
@@ -314,15 +336,15 @@ impl MediaFrame {
             .width(Length::Px(width))
             .height(Length::Px(height));
         style = match self.size {
-            FrameSize::Message { .. } => style
+            FrameSize::Message { .. } if self.surface == ImageSurface::Opaque => style
                 .flex_shrink(0.0)
                 .clip_path(super::chat_bubble::message_clip(width, height)),
-            FrameSize::Aspect { .. }
-            | FrameSize::Attachment
-            | FrameSize::SentAttachment { .. }
-            | FrameSize::Transcript { .. } => style
-                .radius(Length::Px(surface.radius_px()))
-                .shadows(surface.elevation().shadows(&self.theme)),
+            FrameSize::Aspect { .. } | FrameSize::Attachment | FrameSize::SentAttachment { .. } => {
+                style
+                    .radius(Length::Px(surface.radius_px()))
+                    .shadows(surface.elevation().shadows(&self.theme))
+            }
+            FrameSize::Transcript { .. } | FrameSize::Message { .. } => style.flex_shrink(0.0),
         };
         if outlined {
             style = style
@@ -332,8 +354,12 @@ impl MediaFrame {
                     self.theme.colors.surface.to_reference_paint(),
                 ));
         }
-        let mut children = vec![self.content];
-        if matches!(self.size, FrameSize::Message { .. }) {
+        let mut children = vec![if matches!(self.size, FrameSize::Transcript { .. }) {
+            Self::picture(&self.theme, self.surface, width, height, self.content)
+        } else {
+            self.content
+        }];
+        if matches!(self.size, FrameSize::Message { .. }) && self.surface == ImageSurface::Opaque {
             children.push(super::chat_bubble::message_rim(&self.theme));
         } else if matches!(self.size, FrameSize::SentAttachment { .. }) {
             let rim = if self.error {

@@ -54,6 +54,7 @@ pub(crate) fn body(
     artwork: Option<&std::sync::Arc<aqua::images::ImageHandle>>,
     reduced: bool,
 ) -> Element {
+    let edge = crate::frame::seam::drawer_edge(theme, Rc::clone(&seam.motion));
     let sheet = Container::column()
         .style(grow())
         .children(artwork.map(crate::frame::imprint::layer))
@@ -74,6 +75,7 @@ pub(crate) fn body(
                         .child(placed(sheet, 0.0, 0.0, SHEET_PADDING, SHEET_PADDING))
                         .build(),
                 )
+                .child(edge)
                 .build(),
         )
         .child(overlay)
@@ -87,7 +89,7 @@ pub(crate) fn search_anchor() -> crate::frame::search::Anchor {
     crate::frame::search::Anchor {
         left,
         top: TITLEBAR_HEIGHT + WORDMARK_INK_RISE + WORDMARK_HEIGHT + TREE_GAP,
-        width: OPEN_WIDTH - left - SHEET_PADDING,
+        width: OPEN_WIDTH + rail,
         bottom: TRIGGER_HEIGHT + SHEET_PADDING,
     }
 }
@@ -151,11 +153,15 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
             Container::new()
                 .height(footer_height)
                 .style(Style::new().flex_shrink(0.0))
-                .children(
-                    sidebar.footer.map(|footer| {
-                        placed(footer, FOOTER_LEFT, 0.0, SHEET_PADDING, SHEET_PADDING)
-                    }),
-                )
+                .children(sidebar.footer.map(|footer| {
+                    let inset = (COLLAPSED_WIDTH - TRIGGER_HEIGHT) / 2.0;
+                    let (left, right) = if sidebar.open {
+                        (FOOTER_LEFT, SHEET_PADDING)
+                    } else {
+                        (inset, inset)
+                    };
+                    placed(footer, left, 0.0, right, SHEET_PADDING)
+                }))
                 .build(),
         )
         .build()

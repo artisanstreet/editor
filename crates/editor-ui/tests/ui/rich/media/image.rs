@@ -78,13 +78,13 @@ fn a_new_item_revision_fetches_fresh_image_pixels() {
     wait_until("the first revision's pixels", LIVENESS, || {
         loader.drain(&assets);
         first.refresh();
-        matches!(&first.loaded[0], Loaded::Ready(image, _) if matches!(image.status(), ImageStatus::Ready { width: 2, .. }))
+        matches!(&first.loaded[0], Loaded::Ready(image, _) if matches!(image.handle.status(), ImageStatus::Ready { width: 2, .. }))
     });
     let mut second = ImageState::new(&block, fetcher.owned_by(&[42], 2), loader.clone(), INLINE);
     wait_until("the second revision's pixels", LIVENESS, || {
         loader.drain(&assets);
         second.refresh();
-        matches!(&second.loaded[0], Loaded::Ready(image, _) if matches!(image.status(), ImageStatus::Ready { width: 3, .. }))
+        matches!(&second.loaded[0], Loaded::Ready(image, _) if matches!(image.handle.status(), ImageStatus::Ready { width: 3, .. }))
     });
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
@@ -266,4 +266,90 @@ fn evicted_gallery_images_stay_ready_without_refetching() {
             .all(|slot| matches!(slot, Loaded::Ready(..)))
     );
     assert_eq!(calls.load(Ordering::SeqCst), fetched_before_refresh);
+}
+
+#[test]
+fn mixed_gallery_preserves_aspects_and_source_order_across_width_changes() {
+    let aspects = [0.75, 1.5, 2.5, 1.5, 1.25];
+    for width in [130.0, 360.0, 680.0, 970.0] {
+        let rows = layout::rows(&aspects, width, 8.0);
+        let mut fitted = Vec::new();
+        for row in rows {
+            let mut extent = 0.0;
+            for (index, tile) in row.widths.into_iter().enumerate() {
+                if index > 0 {
+                    extent += 8.0;
+                }
+                extent += tile;
+                fitted.push(tile / row.height);
+            }
+            assert!(extent <= width + 0.01);
+        }
+        assert_eq!(fitted.len(), aspects.len());
+        for (original, displayed) in aspects.iter().zip(fitted) {
+            assert!((original - displayed).abs() < 0.001);
+        }
+    }
+    let portrait = layout::rows(&[0.5], 720.0, 8.0);
+    assert!(portrait[0].height < 720.0);
+    assert!((portrait[0].widths[0].mul_add(2.0, -portrait[0].height)).abs() < 0.01);
+}
+
+#[test]
+fn png_and_webp_transparency_survives_the_gallery_cache() {
+    let mut images = Vec::new();
+    for format in [image::ImageFormat::Png, image::ImageFormat::WebP] {
+        for picture in [
+            image::DynamicImage::new_rgb8(4, 3),
+            image::DynamicImage::new_rgba8(4, 3),
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                4,
+                3,
+                image::Rgba([3, 30, 90, 255]),
+            )),
+        ] {
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            picture.write_to(&mut encoded, format).unwrap();
+            images.push(Arc::<[u8]>::from(encoded.into_inner()));
+        }
+    }
+    let fetcher = MediaFetcher::new("test", move |request| {
+        let bytes = Arc::clone(&images[request.path.parse::<usize>().unwrap()]);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let block: ImageBlock =
+        serde_json::from_str(r#"{"images":["0","1","2","3","4","5"]}"#).unwrap();
+    let loader = Images::new();
+    let assets = aqua::images::ImageAssets::default();
+    for _ in 0..2 {
+        let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
+        wait_until("the gallery to decode", LIVENESS, || {
+            loader.drain(&assets);
+            state.refresh();
+            state
+                .loaded
+                .iter()
+                .all(|image| matches!(image, Loaded::Ready(..)))
+        });
+        let surfaces = state
+            .loaded
+            .iter()
+            .map(|image| match image {
+                Loaded::Ready(image, _) => image.surface,
+                Loaded::Loading | Loaded::Failed(_) => unreachable!("the gallery has settled"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            surfaces,
+            [
+                ImageSurface::Opaque,
+                ImageSurface::Unframed,
+                ImageSurface::Opaque,
+                ImageSurface::Opaque,
+                ImageSurface::Unframed,
+                ImageSurface::Opaque,
+            ]
+        );
+    }
 }

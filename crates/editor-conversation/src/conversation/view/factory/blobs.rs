@@ -3,23 +3,6 @@ use artisan_api::ItemKind;
 use editor_ui::kit::{Button, ButtonTone, Space, Spaced, TextRole};
 use std::rc::Rc;
 
-pub(crate) fn image_caption(
-    text: &str,
-    theme: &editor_ui::theme::ArtisanTheme,
-) -> aqua_ui::element::Element {
-    use aqua_ui::style::Length;
-    aqua_ui::element::Container::column()
-        .width(Length::Pct(100.0))
-        .child(
-            TextRole::Label
-                .text(theme, text.to_owned())
-                .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                .wrap(true)
-                .build(),
-        )
-        .build()
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Placement {
     Transcript { width: f32 },
@@ -122,7 +105,7 @@ impl RowFactory {
                 Media::new(image.clone())
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0))
-                    .fit(ImageFit::Cover)
+                    .fit(ImageFit::Contain)
                     .build()
             }
             (_, Some(image)) if attachment.is_some() => Media::new(image.clone())
@@ -215,9 +198,10 @@ impl RowFactory {
                 | aqua::images::ImageStatus::Cancelled => None,
             })
             .unwrap_or(16.0 / 9.0);
+        let surface = resources.images.surface(hash, edge);
         let mut frame = match placement {
             Placement::Transcript { width } => {
-                MediaFrame::transcript_image(self.theme, aspect, width, content)
+                MediaFrame::transcript_image(self.theme, aspect, width, content).surface(surface)
             }
             Placement::Attached { edge, .. } => {
                 MediaFrame::sent_attachment(self.theme, content).sent_attachment_width(edge)
@@ -226,7 +210,8 @@ impl RowFactory {
                 self.theme,
                 image.as_ref().map_or(1.0, |_| aspect),
                 content,
-            ),
+            )
+            .surface(surface),
         };
         let emit = Rc::clone(&resources.emit);
         let active = Rc::clone(&self.active);

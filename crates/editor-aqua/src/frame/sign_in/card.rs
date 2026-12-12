@@ -401,7 +401,7 @@ fn field(
 }
 
 #[must_use]
-pub(crate) fn keyed_field(theme: &ArtisanTheme, content: Element, key: Element) -> Element {
+fn keyed_field(theme: &ArtisanTheme, content: Element, key: Element) -> Element {
     let content = Container::column()
         .style(
             Style::new()
@@ -500,12 +500,12 @@ fn continue_key(
 }
 
 #[must_use]
-pub(crate) const fn key_lip(size: KeySize) -> f32 {
+const fn key_lip(size: KeySize) -> f32 {
     size.edge() * 8.0 / 45.0
 }
 
 #[must_use]
-pub(crate) fn field_key(
+fn field_key(
     theme: &ArtisanTheme,
     key: &'static str,
     label: &'static str,
@@ -516,7 +516,7 @@ pub(crate) fn field_key(
 ) -> Element {
     let surface: Arc<str> = continue_surface().into();
     let edge = size.edge();
-    let surface_width = edge * 53.0 / 45.0;
+    let surface_width = edge + key_lip(size);
     let surface_height = edge * 49.0 / 45.0;
     let face = Canvas::new()
         .style(

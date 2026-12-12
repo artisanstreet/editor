@@ -6,7 +6,7 @@ mod images;
 mod overlay;
 mod pages;
 pub use browsers::{BrowserPairing, BrowserRemoval, ForgeLocation};
-pub use images::{BlobImage, BlobImages};
+pub use images::{BlobImage, BlobImages, ImageSurface};
 mod preferences;
 mod project_icons;
 mod sending;

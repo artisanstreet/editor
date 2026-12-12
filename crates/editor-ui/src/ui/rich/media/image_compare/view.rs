@@ -5,11 +5,11 @@ use std::{
 };
 
 use aqua::images::{ImageHandle, ImageStatus};
-use aqua_core::{InputEvent, Key, NamedKey, PointerButton};
+use aqua_core::{InputEvent, Key, NamedKey, Point, PointerButton, Size};
 use aqua_ui::input::{CaptureRequest, FocusRequest, InputKind, InputResponse, RoutedInput};
 use artisan_api::ImageSize;
 
-use super::{ImageCompare, Mode};
+use super::ImageCompare;
 use crate::ui::kit::{
     Button, ButtonSize, ButtonTone, IconSize, Media, Space, Spaced, Surface, TextRole,
 };
@@ -21,7 +21,7 @@ use crate::ui::media::{
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Side {
+pub enum Side {
     Before,
     After,
 }
@@ -71,10 +71,9 @@ enum ImageState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Action {
-    Mode(usize),
-    Press { x: f32, width: f32, clicks: usize },
-    Move { x: f32, width: f32 },
+pub enum Action {
+    Press(Point),
+    Move { at: Point, bounds: Size },
     Release,
     Key { key: Key, shift: bool },
     Split(f32),
@@ -83,20 +82,26 @@ pub(crate) enum Action {
 
 #[derive(Clone)]
 struct Interaction {
-    mode: Mode,
     split: f32,
-    showing_after: bool,
     consent: bool,
     before: String,
     after: String,
     emit: Rc<dyn Fn(Action)>,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Gesture {
+    #[default]
+    Idle,
+    Pressed(Point),
+    Dragging {
+        offset: Point,
+    },
+}
+
 pub(crate) struct CompareState {
-    mode: Mode,
-    split: f32,
-    showing_after: bool,
-    dragging: bool,
+    position: Rc<std::cell::Cell<Point>>,
+    gesture: Gesture,
     before: MediaSource,
     after: MediaSource,
     fetcher: MediaFetcher,
@@ -116,10 +121,8 @@ impl CompareState {
         size: ImageSize,
     ) -> Self {
         let mut state = Self {
-            mode: model.mode,
-            split: 0.5,
-            showing_after: false,
-            dragging: false,
+            position: Rc::new(std::cell::Cell::new(Point::new(0.5, 0.5))),
+            gesture: Gesture::Idle,
             before: model.before.src.clone(),
             after: model.after.src.clone(),
             fetcher,
@@ -278,6 +281,8 @@ impl CompareState {
         {
             return false;
         }
+        self.position = Rc::new(std::cell::Cell::new(Point::new(0.5, 0.5)));
+        self.gesture = Gesture::Idle;
         self.before = model.before.src.clone();
         self.after = model.after.src.clone();
         self.fetcher = fetcher;
@@ -287,15 +292,84 @@ impl CompareState {
         true
     }
 
-    fn set_split(&mut self, split: f32) -> bool {
-        let split = split.clamp(0.0, 1.0);
-        let moved = (split - self.split).abs() > f32::EPSILON;
-        self.split = split;
-        moved
+    fn set_position(&self, x: f32, y: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let next = Point::new(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        self.position.replace(next) != next
     }
 
-    fn follow(&mut self, x: f32, width: f32) -> bool {
-        width.is_finite() && width > 0.0 && x.is_finite() && self.set_split(x / width)
+    fn drag(&mut self, at: Point, bounds: Size) -> bool {
+        if !(bounds.w > 0.0 && bounds.h > 0.0 && at.x.is_finite() && at.y.is_finite()) {
+            return false;
+        }
+        let position = self.position.get();
+        let offset = match self.gesture {
+            Gesture::Idle => return false,
+            Gesture::Pressed(start) => {
+                if (at.x - start.x).hypot(at.y - start.y) < 4.0 {
+                    return false;
+                }
+                let dx = position.x.mul_add(-bounds.w, start.x);
+                let dy = start.y - grip_y(position.y, bounds.h);
+                let offset = if dx.abs() <= 20.0 && dy.abs() <= 20.0 {
+                    Point::new(dx, dy)
+                } else {
+                    Point::new(0.0, position.y.mul_add(-bounds.h, start.y))
+                };
+                self.gesture = Gesture::Dragging { offset };
+                offset
+            }
+            Gesture::Dragging { offset } => offset,
+        };
+        self.set_position((at.x - offset.x) / bounds.w, (at.y - offset.y) / bounds.h)
+    }
+
+    pub(crate) fn opens(&self, action: Action) -> bool {
+        let activation = match action {
+            Action::Release => matches!(self.gesture, Gesture::Pressed(_)),
+            Action::Key {
+                key: Key::Char(' ') | Key::Named(NamedKey::Enter),
+                ..
+            } => true,
+            Action::Key { .. }
+            | Action::Move { .. }
+            | Action::Press(_)
+            | Action::Retry(_)
+            | Action::Split(_) => false,
+        };
+        activation
+            && self.images.iter().all(|side| {
+                matches!(side,
+            ImageState::Decoding(image, _) if matches!(image.status(), ImageStatus::Ready { .. }))
+            })
+    }
+
+    pub(crate) fn expanded(&self, model: &ImageCompare) -> Self {
+        let mut full = Self::new(model, self.fetcher.clone(), self.loader.clone(), self.size);
+        full.position = Rc::clone(&self.position);
+        for (to, from) in full.images.iter_mut().zip(&self.images) {
+            if let ImageState::Decoding(image, size) = from {
+                *to = ImageState::Decoding(image.clone(), *size);
+            }
+        }
+        full.resize(ImageSize::Original);
+        full
+    }
+
+    pub(crate) fn release_originals(&self) {
+        for side in [Side::Before, Side::After] {
+            let source = self.source(side);
+            if crate::ui::media::image::sized_by_forge(source) {
+                let key = cache_key(&self.fetcher, source, Self::part(side), ImageSize::Original);
+                self.fetcher.resources().forget::<ImageLoader>(&key);
+            }
+        }
+    }
+
+    pub(crate) fn aspect(&self, model: &ImageCompare) -> f32 {
+        frame_size(&self.images, model.hint).0
     }
 
     fn waits_for_consent(&self) -> bool {
@@ -308,7 +382,7 @@ impl CompareState {
         if self.waits_for_consent()
             && matches!(
                 action,
-                Action::Press { .. }
+                Action::Press(_)
                     | Action::Key {
                         key: Key::Char(' ') | Key::Named(NamedKey::Enter),
                         ..
@@ -321,68 +395,31 @@ impl CompareState {
         }
         match action {
             Action::Retry(side) => self.retry(side),
-            Action::Mode(index) => {
-                let Some(mode) = Mode::ALL.get(index).copied() else {
-                    return false;
-                };
-                if self.mode == mode {
-                    return false;
-                }
-                self.mode = mode;
-                self.dragging = false;
-                true
+            Action::Press(at) => {
+                self.gesture = Gesture::Pressed(at);
+                false
             }
-            Action::Press { x, width, clicks } => match self.mode {
-                Mode::SideBySide => false,
-                Mode::Toggle => {
-                    self.showing_after = !self.showing_after;
-                    true
-                }
-                Mode::Slider | Mode::Blend if clicks >= 2 => self.set_split(0.5),
-                Mode::Slider | Mode::Blend => {
-                    self.dragging = true;
-                    self.follow(x, width);
-                    true
-                }
-            },
-            Action::Move { x, width } => self.dragging && self.follow(x, width),
-            Action::Release => std::mem::take(&mut self.dragging),
-            Action::Split(split) => {
-                split.is_finite()
-                    && matches!(self.mode, Mode::Slider | Mode::Blend)
-                    && self.set_split(split)
+            Action::Move { at, bounds } => self.drag(at, bounds),
+            Action::Release => {
+                matches!(std::mem::take(&mut self.gesture), Gesture::Dragging { .. })
             }
+            Action::Split(split) => self.set_position(split, self.position.get().y),
             Action::Key { key, shift } => {
                 let step = if shift { 0.01 } else { 0.05 };
-                match (self.mode, key) {
-                    (
-                        Mode::Toggle,
-                        Key::Char(' ')
-                        | Key::Named(NamedKey::Enter | NamedKey::Left | NamedKey::Right),
-                    ) => {
-                        self.showing_after = !self.showing_after;
-                        true
-                    }
-                    (Mode::Slider | Mode::Blend, Key::Named(NamedKey::Left)) => {
-                        self.set_split(self.split - step)
-                    }
-                    (Mode::Slider | Mode::Blend, Key::Named(NamedKey::Right)) => {
-                        self.set_split(self.split + step)
-                    }
-                    (Mode::Slider | Mode::Blend, Key::Named(NamedKey::Home)) => self.set_split(0.0),
-                    (Mode::Slider | Mode::Blend, Key::Named(NamedKey::End)) => self.set_split(1.0),
-                    _ => false,
+                let Point { x, y } = self.position.get();
+                match key {
+                    Key::Named(NamedKey::Left) => self.set_position(x - step, y),
+                    Key::Named(NamedKey::Right) => self.set_position(x + step, y),
+                    Key::Named(NamedKey::Up) => self.set_position(x, y - step),
+                    Key::Named(NamedKey::Down) => self.set_position(x, y + step),
+                    Key::Named(NamedKey::Home) => self.set_position(0.0, y),
+                    Key::Named(NamedKey::End) => self.set_position(1.0, y),
+                    Key::Char(_) | Key::Named(_) => false,
                 }
             }
         }
     }
-}
 
-impl CompareState {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one comparison view: both sides, the divider, mode switch and failures"
-    )]
     pub(crate) fn view(
         &self,
         model: &ImageCompare,
@@ -391,7 +428,6 @@ impl CompareState {
         available_width: f32,
         emit: Rc<dyn Fn(Action)>,
     ) -> Result<aqua_ui::element::Element, &'static str> {
-        use crate::ui::segmented_control::{Segment, SegmentedControl};
         use aqua_ui::{
             AlignItems,
             element::Container,
@@ -400,150 +436,67 @@ impl CompareState {
         if !available_width.is_finite() || available_width <= 0.0 {
             return Err("Image comparison needs its measured content width.");
         }
-        let (aspect, max_width) = frame_size(&self.images, model.hint);
-        let before_label = model.before.label_or("Before");
-        let after_label = model.after.label_or("After");
-        let view = if self.mode == Mode::SideBySide {
-            let consent = self.waits_for_consent().then(|| Interaction {
-                mode: self.mode,
-                split: self.split,
-                showing_after: self.showing_after,
-                consent: true,
-                before: before_label.clone(),
-                after: after_label.clone(),
-                emit: Rc::clone(&emit),
-            });
-            let width = available_width.min(max_width.mul_add(2.0, 8.0));
-            let half = ((width - 8.0) / 2.0).max(0.0);
-            Container::new()
-                .width(width)
-                .spaced(Space::S8)
-                .child(frame(
-                    theme,
-                    half,
-                    aspect,
-                    self.layer(Side::Before, theme, id, half, half / aspect, &emit),
-                    vec![corner(theme, before_label, true, false, half)],
-                    consent.clone(),
-                ))
-                .child(frame(
-                    theme,
-                    half,
-                    aspect,
-                    self.layer(Side::After, theme, id, half, half / aspect, &emit),
-                    vec![corner(theme, after_label, true, false, half)],
-                    consent,
-                ))
-                .build()
-        } else {
-            let width = available_width.min(max_width);
-            let height = width / aspect;
-            let interaction = Interaction {
-                mode: self.mode,
-                split: self.split,
-                showing_after: self.showing_after,
-                consent: self.waits_for_consent(),
-                before: before_label.clone(),
-                after: after_label.clone(),
-                emit: Rc::clone(&emit),
-            };
-            let mut layers = Vec::new();
-            match self.mode {
-                Mode::Slider => {
-                    layers.push(self.layer(Side::After, theme, id, width, height, &emit));
-                    layers.push(
-                        Container::new()
-                            .width(width * self.split)
-                            .height(height)
-                            .clip(true)
-                            .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
-                            .child(self.layer(Side::Before, theme, id, width, height, &emit))
-                            .build(),
-                    );
-                    layers.push(corner(theme, before_label, true, self.dragging, width));
-                    layers.push(corner(theme, after_label, false, self.dragging, width));
-                    layers.extend(divider(theme, self.split, width, height));
-                }
-                Mode::Toggle => {
-                    let (side, label, left) = if self.showing_after {
-                        (Side::After, after_label, false)
-                    } else {
-                        (Side::Before, before_label, true)
-                    };
-                    layers.push(self.layer(side, theme, id, width, height, &emit));
-                    layers.push(corner(theme, label, left, false, width));
-                }
-                Mode::Blend => {
-                    layers.push(self.layer(Side::Before, theme, id, width, height, &emit));
-                    layers.push(
-                        Container::new()
-                            .width(width)
-                            .height(height)
-                            .opacity(self.split)
-                            .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
-                            .child(self.layer(Side::After, theme, id, width, height, &emit))
-                            .build(),
-                    );
-                    let text = format!(
-                        "{} {:.0}% · {} {:.0}%",
-                        before_label,
-                        (1.0 - self.split) * 100.0,
-                        after_label,
-                        self.split * 100.0
-                    );
-                    layers.push(
-                        Container::new()
-                            .width(width)
-                            .style(
-                                Style::new()
-                                    .justify(aqua_ui::JustifyContent::CENTER)
-                                    .absolute_at(Some(0.0), None, None, Some(8.0)),
-                            )
-                            .child(pill(theme, text))
-                            .build(),
-                    );
-                }
-                Mode::SideBySide => {
-                    unreachable!("invariant: side-by-side mode is drawn by its own branch")
-                }
-            }
-            let frame = frame(
-                theme,
-                width,
-                aspect,
-                Container::new().build(),
-                layers,
-                Some(interaction),
-            );
-            frame.with_key(format!("{id}-frame"))
-        };
-        let mode_index = Mode::ALL
-            .iter()
-            .position(|mode| *mode == self.mode)
-            .unwrap_or(0);
-        let switch_emit = emit;
-        let control = SegmentedControl::new(
-            format!("{id}-modes"),
-            *theme,
-            "Comparison mode",
-            mode_index,
-            Segment::new(0, Mode::ALL[0].label()),
-        )
-        .options(
-            Mode::ALL[1..]
-                .iter()
-                .enumerate()
-                .map(|(index, mode)| Segment::new(index + 1, mode.label())),
-        )
-        .on_change(move |index| switch_emit(Action::Mode(index)))
-        .build();
+        let (_, max_width) = frame_size(&self.images, model.hint);
+        let view = self.slider(model, theme, id, available_width.min(max_width), emit);
         Ok(Container::column()
             .width(Length::Pct(100.0))
-            .spaced(Space::S8)
             .style(Style::new().align(AlignItems::CENTER))
             .child(view)
-            .child(control)
             .build())
+    }
+
+    pub(crate) fn slider(
+        &self,
+        model: &ImageCompare,
+        theme: &crate::ui::theme::ArtisanTheme,
+        id: &str,
+        width: f32,
+        emit: Rc<dyn Fn(Action)>,
+    ) -> aqua_ui::element::Element {
+        use aqua_ui::{element::Container, style::Style};
+        let aspect = self.aspect(model);
+        let height = width / aspect;
+        let position = self.position.get();
+        let interaction = Interaction {
+            split: position.x,
+            consent: self.waits_for_consent(),
+            before: model.before.label_or("Before"),
+            after: model.after.label_or("After"),
+            emit,
+        };
+        let dragging = matches!(self.gesture, Gesture::Dragging { .. });
+        let mut layers = vec![
+            Container::new()
+                .width(width * (1.0 - position.x))
+                .height(height)
+                .clip(true)
+                .style(Style::new().absolute_at(Some(width * position.x), Some(0.0), None, None))
+                .child(
+                    Container::new()
+                        .width(width)
+                        .height(height)
+                        .style(Style::new().absolute_at(
+                            Some(-width * position.x),
+                            Some(0.0),
+                            None,
+                            None,
+                        ))
+                        .child(self.layer(Side::After, theme, id, width, height, &interaction.emit))
+                        .build(),
+                )
+                .build(),
+            Container::new()
+                .width(width * position.x)
+                .height(height)
+                .clip(true)
+                .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
+                .child(self.layer(Side::Before, theme, id, width, height, &interaction.emit))
+                .build(),
+            corner(theme, interaction.before.clone(), true, dragging, width),
+            corner(theme, interaction.after.clone(), false, dragging, width),
+        ];
+        layers.extend(divider(theme, position, width, height));
+        frame(theme, width, aspect, layers, interaction).with_key(format!("{id}-frame"))
     }
 }
 
@@ -743,15 +696,20 @@ fn corner(
         .build()
 }
 
+fn grip_y(fraction: f32, height: f32) -> f32 {
+    let inset = (height * 0.5).min(12.0);
+    (height * fraction).clamp(inset, height - inset)
+}
+
 fn divider(
     theme: &crate::ui::theme::ArtisanTheme,
-    split: f32,
+    position: Point,
     width: f32,
     height: f32,
 ) -> Vec<aqua_ui::element::Element> {
     use crate::ui::theme::Opacity;
     use aqua_ui::{AlignItems, JustifyContent, element::Container, style::Style};
-    let x = split * width;
+    let x = position.x * width;
     let line = Container::new()
         .width(1.0)
         .height(height)
@@ -759,46 +717,39 @@ fn divider(
             Style::new()
                 .absolute_at(Some(x - 0.5), Some(0.0), None, None)
                 .background_paint(aqua::style::BackgroundPaint::Solid(
-                    theme
-                        .colors
-                        .background
-                        .at(Opacity::Backdrop)
-                        .to_reference_paint(),
+                    theme.colors.text.at(Opacity::Shade).to_reference_paint(),
                 )),
         )
         .build();
-    let edge = 2.0 * (IconSize::Sm.px() + Surface::Pill(0.0).padding_px());
-    let handle = Surface::Pill(edge)
-        .build(
-            theme,
-            vec![
-                Container::row()
-                    .style(
-                        Style::new()
-                            .align(AlignItems::CENTER)
-                            .justify(JustifyContent::CENTER),
-                    )
-                    .child(IconSize::Sm.glyph(
-                        editor_assets::AssetId::TABLER_CHEVRON_LEFT,
-                        theme.colors.text.to_reference_paint(),
-                    ))
-                    .child(IconSize::Sm.glyph(
-                        editor_assets::AssetId::TABLER_CHEVRON_RIGHT,
-                        theme.colors.text.to_reference_paint(),
-                    ))
-                    .build(),
-            ],
-        )
+    let edge = 24.0;
+    let handle = Container::row()
+        .width(edge)
+        .height(20.0)
+        .radius(10.0)
+        .opacity(0.78)
         .style(
             Style::new()
-                .width(aqua_ui::style::Length::Px(edge))
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER)
+                .background_paint(aqua::style::BackgroundPaint::Solid(
+                    theme.colors.surface.to_reference_paint(),
+                ))
                 .absolute_at(
                     Some(x - edge / 2.0),
-                    Some(height / 2.0 - edge / 2.0),
+                    Some(grip_y(position.y, height) - 10.0),
                     None,
                     None,
                 ),
-        );
+        )
+        .child(IconSize::Sm.glyph(
+            editor_assets::AssetId::TABLER_CHEVRON_LEFT,
+            theme.colors.text.to_reference_paint(),
+        ))
+        .child(IconSize::Sm.glyph(
+            editor_assets::AssetId::TABLER_CHEVRON_RIGHT,
+            theme.colors.text.to_reference_paint(),
+        ))
+        .build();
     vec![line, handle]
 }
 
@@ -810,140 +761,132 @@ fn frame(
     theme: &crate::ui::theme::ArtisanTheme,
     width: f32,
     aspect: f32,
-    base: aqua_ui::element::Element,
     layers: Vec<aqua_ui::element::Element>,
-    interactive: Option<Interaction>,
+    interaction: Interaction,
 ) -> aqua_ui::element::Element {
     use aqua_ui::{input::EventPhase, style::Style};
-    let mut children = vec![base];
-    children.extend(layers);
-    let root = Surface::Media(Media::Frame).build(theme, children).style(
+    let root = Surface::Media(Media::Frame).build(theme, layers).style(
         Style::new()
             .width(aqua_ui::style::Length::Px(width))
             .height(aqua_ui::style::Length::Px(width / aspect)),
     );
-    let Some(interaction) = interactive else {
-        return root;
-    };
-    let Interaction {
-        mode,
-        split,
-        consent,
-        ref emit,
-        ..
-    } = interaction;
-    let emit = Rc::clone(emit);
+    let consent = interaction.consent;
+    let root = described(root, &interaction);
+    let emit = interaction.emit;
     let press = Rc::clone(&emit);
     let drag = Rc::clone(&emit);
     let release = Rc::clone(&emit);
+    let finish = Rc::clone(&emit);
     let request = Rc::clone(&emit);
     let activate = Rc::clone(&emit);
-    described(root, &interaction)
-        .on_accessibility_request(move |access| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "the split is a fraction in 0..=1"
-            )]
-            let action = match access {
-                aqua_ui::tree::AccessibilityRequest::SetValue(percent) => {
-                    Action::Split((percent / 100.0) as f32)
-                }
-                aqua_ui::tree::AccessibilityRequest::Increment => Action::Key {
-                    key: Key::Named(NamedKey::Right),
-                    shift: false,
-                },
-                aqua_ui::tree::AccessibilityRequest::Decrement => Action::Key {
-                    key: Key::Named(NamedKey::Left),
-                    shift: false,
-                },
-                aqua_ui::tree::AccessibilityRequest::ShowContextMenu => return,
-            };
-            request(action);
-        })
-        .on_accessibility_activate(move || {
-            if consent || mode == Mode::Toggle {
-                activate(Action::Key {
-                    key: Key::Named(NamedKey::Enter),
-                    shift: false,
-                });
+    root.on_accessibility_request(move |access| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the split is a fraction in 0..=1"
+        )]
+        let action = match access {
+            aqua_ui::tree::AccessibilityRequest::SetValue(percent) => {
+                Action::Split((percent / 100.0) as f32)
             }
-        })
-        .focusable(true)
-        .cursor(if consent || mode == Mode::Toggle {
-            aqua_core::CursorIcon::Pointer
-        } else {
-            aqua_core::CursorIcon::ColResize
-        })
-        .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
-            if !matches!(
-                &event.input,
-                RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
-            ) {
-                return InputResponse::default();
-            }
-            let Some(position) = event.local_position else {
-                return InputResponse::default();
-            };
-            press(Action::Press {
-                x: position.x,
-                width: event.bounds.w,
-                clicks: event.click_count.unwrap_or(1),
+            aqua_ui::tree::AccessibilityRequest::Increment => Action::Key {
+                key: Key::Named(NamedKey::Right),
+                shift: false,
+            },
+            aqua_ui::tree::AccessibilityRequest::Decrement => Action::Key {
+                key: Key::Named(NamedKey::Left),
+                shift: false,
+            },
+            aqua_ui::tree::AccessibilityRequest::ShowContextMenu => return,
+        };
+        request(action);
+    })
+    .on_accessibility_activate(move || {
+        activate(Action::Key {
+            key: Key::Named(NamedKey::Enter),
+            shift: false,
+        });
+    })
+    .focusable(true)
+    .cursor(if consent {
+        aqua_core::CursorIcon::Pointer
+    } else {
+        aqua_core::CursorIcon::ColResize
+    })
+    .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+        if !matches!(
+            &event.input,
+            RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
+        ) {
+            return InputResponse::default();
+        }
+        let Some(position) = event.local_position else {
+            return InputResponse::default();
+        };
+        press(Action::Press(position));
+        InputResponse {
+            focus: FocusRequest::Focus,
+            pointer_capture: CaptureRequest::Capture,
+            stop_propagation: true,
+            ..InputResponse::handled()
+        }
+    })
+    .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
+        if let Some(position) = event.local_position {
+            drag(Action::Move {
+                at: position,
+                bounds: Size::new(event.bounds.w, event.bounds.h),
             });
-            InputResponse {
-                focus: FocusRequest::Focus,
-                pointer_capture: CaptureRequest::Capture,
-                stop_propagation: true,
-                ..InputResponse::handled()
-            }
-        })
-        .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
-            if let Some(position) = event.local_position {
-                drag(Action::Move {
-                    x: position.x,
-                    width: event.bounds.w,
-                });
-            }
-            InputResponse::default()
-        })
-        .on_input(InputKind::PointerUp, EventPhase::Bubble, move |_| {
-            release(Action::Release);
-            InputResponse {
-                pointer_capture: CaptureRequest::Release,
-                ..InputResponse::default()
-            }
-        })
-        .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-            let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
-                return InputResponse::default();
-            };
-            let allows = consent && matches!(key.key, Key::Char(' ') | Key::Named(NamedKey::Enter));
-            let changed = allows
-                || match (mode, key.key) {
-                    (
-                        Mode::Toggle,
-                        Key::Char(' ')
-                        | Key::Named(NamedKey::Enter | NamedKey::Left | NamedKey::Right),
-                    ) => true,
-                    (Mode::Slider | Mode::Blend, Key::Named(NamedKey::Left | NamedKey::Home)) => {
-                        split > 0.0
-                    }
-                    (Mode::Slider | Mode::Blend, Key::Named(NamedKey::Right | NamedKey::End)) => {
-                        split < 1.0
-                    }
-                    _ => false,
-                };
-            if !changed {
-                return InputResponse::default();
-            }
-            emit(Action::Key {
-                key: key.key,
-                shift: key.modifiers.contains(aqua_core::Modifiers::SHIFT),
+        }
+        InputResponse::default()
+    })
+    .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
+        if !matches!(
+            event.input,
+            RoutedInput::Native(InputEvent::PointerUp(_, PointerButton::Primary))
+        ) {
+            return InputResponse::default();
+        }
+        if let Some(at) = event.local_position {
+            finish(Action::Move {
+                at,
+                bounds: Size::new(event.bounds.w, event.bounds.h),
             });
-            InputResponse {
-                stop_propagation: true,
-                ..InputResponse::handled()
-            }
-        })
+        }
+        release(Action::Release);
+        InputResponse {
+            stop_propagation: true,
+            pointer_capture: CaptureRequest::Release,
+            ..InputResponse::default()
+        }
+    })
+    .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+        let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
+            return InputResponse::default();
+        };
+        if !matches!(
+            key.key,
+            Key::Char(' ')
+                | Key::Named(
+                    NamedKey::Enter
+                        | NamedKey::Left
+                        | NamedKey::Right
+                        | NamedKey::Up
+                        | NamedKey::Down
+                        | NamedKey::Home
+                        | NamedKey::End
+                )
+        ) {
+            return InputResponse::default();
+        }
+        emit(Action::Key {
+            key: key.key,
+            shift: key.modifiers.contains(aqua_core::Modifiers::SHIFT),
+        });
+        InputResponse {
+            stop_propagation: true,
+            ..InputResponse::handled()
+        }
+    })
 }
 
 fn described(
@@ -951,9 +894,7 @@ fn described(
     interaction: &Interaction,
 ) -> aqua_ui::element::Element {
     let Interaction {
-        mode,
         split,
-        showing_after,
         consent,
         before,
         after,
@@ -966,25 +907,15 @@ fn described(
         value: percent,
         step: 5.0,
     };
-    match (consent, mode) {
-        (true, _) => root
+    match consent {
+        true => root
             .role(aqua_core::Role::Button)
             .aria_label(format!("Compare {before} and {after}. Load remote images")),
-        (false, Mode::Slider) => root
+        false => root
             .role(aqua_core::Role::Slider)
             .aria_label(format!("Split between {before} and {after}"))
             .aria_range(range)
             .aria_value(format!("{percent:.0}% {before}")),
-        (false, Mode::Blend) => root
-            .role(aqua_core::Role::Slider)
-            .aria_label(format!("Blend from {before} to {after}"))
-            .aria_range(range)
-            .aria_value(format!("{percent:.0}% {after}")),
-        (false, Mode::Toggle) => root
-            .role(aqua_core::Role::Switch)
-            .aria_label(format!("Show {after} instead of {before}"))
-            .aria_checked(*showing_after),
-        (false, Mode::SideBySide) => root,
     }
 }
 

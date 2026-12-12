@@ -268,12 +268,7 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
     let mut mounted = Mounted::new(|dispatch| {
         model_gate_row(&theme, empty.engine, gate(&empty).unwrap(), &dispatch)
     });
-    assert!(
-        mounted
-            .said()
-            .iter()
-            .any(|text| text == "Open Codex settings")
-    );
+    assert!(mounted.said().iter().any(|text| text == "Open settings"));
     assert_eq!(
         mounted.press("composer-engine-gate-codex"),
         [ComposerAction::OpenEngineSettings(
@@ -284,21 +279,28 @@ fn an_engine_without_models_offers_its_settings_and_a_signed_out_one_asks_to_sig
         r#"{"state":"signed_out"}"#,
         r#"{"state":"fresh","observed_at":0}"#,
     );
-    let mounted = Mounted::new(|dispatch| {
-        model_gate_row(
-            &theme,
-            signed_out.engine,
-            gate(&signed_out).unwrap(),
-            &dispatch,
-        )
-    });
-    let said = mounted.said();
-    assert!(said.iter().any(|text| text == "Sign in to Codex"));
-    assert!(!said.iter().any(|text| text.contains("no models")));
+    let failed = engine(
+        r#"{"state":"failed","message":"private provider details"}"#,
+        r#"{"state":"fresh","observed_at":0}"#,
+    );
+    let prompt = super::model_menu::engine_reason(&signed_out).unwrap();
+    let failure = super::model_menu::engine_reason(&failed).unwrap();
+    assert_ne!(prompt, failure);
+    assert!(!failure.contains("private provider details"));
+    for (status, message) in [(signed_out, prompt), (failed, failure)] {
+        let mut mounted = Mounted::new(|dispatch| {
+            model_gate_row(&theme, status.engine, gate(&status).unwrap(), &dispatch)
+        });
+        assert!(mounted.said().contains(&message));
+        assert_eq!(
+            mounted.press("composer-engine-gate-codex"),
+            [ComposerAction::OpenEngineSettings(status.engine)]
+        );
+    }
 }
 
 #[test]
-fn an_engine_whose_model_discovery_failed_says_it_is_retrying_and_offers_its_settings() {
+fn failed_discovery_explains_recovery_without_exposing_provider_output() {
     let theme = ArtisanTheme::resolved();
     for discovery in [
         r#"{"state":"unavailable","error":"codex exited with status 1"}"#,
@@ -309,15 +311,10 @@ fn an_engine_whose_model_discovery_failed_says_it_is_retrying_and_offers_its_set
             model_gate_row(&theme, failed.engine, gate(&failed).unwrap(), &dispatch)
         });
         let said = mounted.said();
-        assert!(
-            said.iter().any(|text| text
-                == "Codex is not ready: model discovery failed, retrying automatically."),
-            "{discovery}: {said:?}"
-        );
-        assert!(
-            said.iter().any(|text| text == "Open Codex settings"),
-            "{discovery}: {said:?}"
-        );
+        let message = super::model_menu::engine_reason(&failed).unwrap();
+        assert!(said.contains(&message), "{discovery}: {said:?}");
+        assert!(!message.contains("exited with status"));
+        assert!(message.contains("try again"));
         assert_eq!(
             mounted.press("composer-engine-gate-codex"),
             [ComposerAction::OpenEngineSettings(
@@ -371,7 +368,6 @@ fn largest_text() -> ArtisanTheme {
     editor_ui::preferences::Preferences {
         theme: editor_ui::theme::ThemeMode::Dark,
         fonts: editor_ui::theme::FontSet::Spline,
-        outline_text: true,
         reduced_motion: None,
         high_contrast: None,
         zoom: editor_ui::preferences::Zoom::ACTUAL,
@@ -531,6 +527,78 @@ fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
 }
 
 #[test]
+fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
+    use crate::composer::picker::{Axis, PickerState};
+    use artisan_api::{EngineConfig, EngineId, Model, Speed};
+
+    let model = Model {
+        id: "gpt-6.2-sol".into(),
+        speeds: ["ultrafast", "standard", "priority"]
+            .map(|id| Speed {
+                id: id.into(),
+                label: id.into(),
+                description: None,
+                default: id == "standard",
+            })
+            .into(),
+        ..Model::default()
+    };
+    let mut picker = PickerState::default();
+    let config = EngineConfig {
+        model: Some(model.id.clone()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    let options = picker.axis_options(Axis::Speed, &config, Some(&model));
+    assert!(options[0].selected);
+    let mut fixture = ProjectsHost::with_projects(0);
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    let mut status = engine(
+        r#"{"state":"signed_in","account":null}"#,
+        r#"{"state":"fresh","observed_at":0}"#,
+    );
+    status.models = vec![model.clone()].into();
+    host.engines.insert(status.engine, status);
+    picker.menu = Some(crate::composer::picker::Menu::Model);
+    picker.refresh(host, Some(&config));
+    let mut mounted = Mounted::new(|dispatch| {
+        super::model_menu::model_menu(
+            &ArtisanTheme::resolved(),
+            host,
+            &picker,
+            Some(&config),
+            aqua_core::Size::new(600.0, 600.0),
+            &super::ModelMenuFrame {
+                scroll: 0.0,
+                spied: Some(EngineId::Codex),
+                engine_pill_x: Some(0.0),
+                axis_thumbs: Vec::new(),
+            },
+            (host.instance(), 0),
+            &dispatch,
+        )
+    });
+    let actions = mounted.press("composer-tuning-Speed-2");
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        ComposerAction::TooltipHover { content: Some(content), hovered: true, .. }
+            if content.text == "Superfast"
+    )));
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        ComposerAction::ChooseAxis {
+            axis: Axis::Speed,
+            index: 2,
+        }
+    )));
+    let selected = &options[2].apply;
+    assert_eq!(selected.speed.as_deref(), Some("ultrafast"));
+    assert_eq!(super::model_details(selected, Some(&model)), ["Superfast"]);
+    let reopened = picker.axis_options(Axis::Speed, selected, Some(&model));
+    assert!(reopened[2].selected);
+    assert!(!reopened[0].selected);
+}
+
+#[test]
 fn model_trigger_shows_context_and_default_or_fixed_effort() {
     let model = artisan_api::Model {
         id: "gpt-oss-120b-medium".into(),
@@ -640,18 +708,61 @@ fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
     assert_tuning_controls_and_engine_pill(host, &picker, &argon);
 }
 
-fn assert_tuning_controls_and_engine_pill(
+#[test]
+fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
+    use crate::composer::picker::{Menu, PickerState};
+
+    let mut fixture = ProjectsHost::with_projects(0);
+    let mut status = antigravity_with_two_models();
+    let model = &mut std::sync::Arc::make_mut(&mut status.models)[1];
+    let current = artisan_api::EngineConfig {
+        model: Some(model.id.clone()),
+        ..artisan_api::EngineConfig::new(status.engine)
+    };
+    model
+        .efforts
+        .extend(["xhigh", "max", "persistent"].map(String::from));
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    host.engines.insert(status.engine, status);
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Model);
+    picker.refresh(host, Some(&current));
+    let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
+    let tree = mounted.app.tree();
+    let rect = |key: &str| {
+        let node = tree
+            .find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
+            .unwrap();
+        tree.rect(node).unwrap()
+    };
+    let last = "composer-tuning-Variant-0";
+    assert!(rect(last).bottom() <= rect("composer-model-tuning").bottom());
+    assert!(rect(last).bottom() <= rect(editor_ui::scroll::MODEL_MENU).bottom());
+    assert!(matches!(
+        mounted.press(last).as_slice(),
+        [ComposerAction::ChooseAxis { .. }]
+    ));
+
+    let small = mount_model_picker(host, &picker, &current, 300.0);
+    let page = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-model-page"));
+    let small_tree = small.app.tree();
+    let node = small_tree.find_by_key(page).unwrap();
+    assert!(small_tree.scroll_limit(node).y > 0.0);
+}
+
+fn mount_model_picker(
     host: &editor_core::HostData,
     picker: &crate::composer::picker::PickerState,
     current: &artisan_api::EngineConfig,
-) {
-    let mounted = Mounted::new(|dispatch| {
+    height: f32,
+) -> Mounted {
+    Mounted::new(|dispatch| {
         super::model_menu::model_menu(
             &ArtisanTheme::resolved(),
             host,
             picker,
             Some(current),
-            aqua_core::Size::new(600.0, 600.0),
+            aqua_core::Size::new(600.0, height),
             &super::ModelMenuFrame {
                 scroll: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
@@ -661,7 +772,15 @@ fn assert_tuning_controls_and_engine_pill(
             (host.instance(), 0),
             &dispatch,
         )
-    });
+    })
+}
+
+fn assert_tuning_controls_and_engine_pill(
+    host: &editor_core::HostData,
+    picker: &crate::composer::picker::PickerState,
+    current: &artisan_api::EngineConfig,
+) {
+    let mounted = mount_model_picker(host, picker, current, 600.0);
     let tree = mounted.app.tree();
     let find = |key: &str| {
         tree.find_by_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
@@ -680,8 +799,15 @@ fn assert_tuning_controls_and_engine_pill(
     find("composer-engine-pill");
     let context_track = tree.rect(find("composer-tuning-Context")).unwrap();
     let context_opt = tree.rect(find("composer-tuning-Context-0")).unwrap();
+    let inset = context_opt.y - context_track.y;
     assert!(
-        (context_opt.w - (context_track.w - 4.0)).abs() < 1.0,
+        [
+            context_opt.x - context_track.x,
+            context_track.right() - context_opt.right(),
+            context_track.bottom() - context_opt.bottom(),
+        ]
+        .into_iter()
+        .all(|gap| (gap - inset).abs() < 1.0),
         "single-option context fills the horizontal track: {context_opt:?} in {context_track:?}"
     );
     find("composer-tuning-Thinking");
@@ -744,7 +870,7 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
 }
 
 #[test]
-fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
+fn project_picker_scroll_edges_shade_the_list_without_hiding_it() {
     use crate::composer::{
         controller::ComposerTarget,
         persistence::DraftSessions,
@@ -803,15 +929,15 @@ fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
             );
             shadow.color
         };
-        let assert_glass_shade = |color: aqua::style::Hsla, edge: Edge, when: &str| {
+        let assert_scroll_shade = |color: aqua::style::Hsla, edge: Edge, when: &str| {
             assert!(
                 color.a > 0.0 && color.a < 0.5 && color.l < 0.1,
-                "{mode:?}: {when}, the {edge:?} scroll edge must darken the glass translucently, not paint an opaque band over it, got {color:?}"
+                "{mode:?}: {when}, the {edge:?} scroll edge must darken the list translucently, not paint an opaque band over it, got {color:?}"
             );
         };
-        assert_glass_shade(shade(&mounted.app, Edge::Bottom), Edge::Bottom, "on open");
+        assert_scroll_shade(shade(&mounted.app, Edge::Bottom), Edge::Bottom, "on open");
         owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        assert_glass_shade(
+        assert_scroll_shade(
             shade(&mounted.app, Edge::Bottom),
             Edge::Bottom,
             "once settled",
@@ -824,7 +950,7 @@ fn project_picker_scroll_edges_shade_the_glass_instead_of_painting_it_over() {
         });
         mounted.app.build_frame().unwrap();
         owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        assert_glass_shade(
+        assert_scroll_shade(
             shade(&mounted.app, Edge::Top),
             Edge::Top,
             "after scrolling down",

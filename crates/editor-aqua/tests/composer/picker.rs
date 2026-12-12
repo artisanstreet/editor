@@ -147,17 +147,13 @@ fn picker_host(
     (directory, core, host)
 }
 
-#[test]
-fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() {
-    use artisan_api::{DiscoveryState, EngineStatus, InstallState, SignInState};
-    use editor_aqua::composer::controller::ComposerTarget;
-    use editor_aqua::composer::picker::Menu;
-    use editor_aqua::composer::view::ComposerOwner;
-    use editor_aqua::ui::theme::ArtisanTheme;
-
-    let (_directory, mut core, host) = picker_host("picker-gates");
-    let status = |engine, install, sign_in| EngineStatus {
-        discovery: DiscoveryState::Unknown,
+fn picker_status(
+    engine: EngineId,
+    install: artisan_api::InstallState,
+    sign_in: artisan_api::SignInState,
+) -> artisan_api::EngineStatus {
+    artisan_api::EngineStatus {
+        discovery: artisan_api::DiscoveryState::Unknown,
         engine,
         install,
         sign_in,
@@ -171,20 +167,44 @@ fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() 
         partial_commands: false,
         accounts: Vec::new(),
         primary_pooling: artisan_api::Pooling::Included,
-    };
+    }
+}
+
+#[test]
+fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
+    use artisan_api::{InstallState, SignInState};
+    use editor_aqua::composer::controller::ComposerTarget;
+    use editor_aqua::composer::picker::Menu;
+    use editor_aqua::composer::view::ComposerOwner;
+    use editor_aqua::ui::theme::ArtisanTheme;
+
+    let (_directory, mut core, host) = picker_host("picker-gates");
     let installed = || InstallState::Installed {
         version: "1.0.0".into(),
         update: None,
     };
-    let engines = &mut core.host_mut(&host).unwrap().engines;
+    let data = core.host_mut(&host).unwrap();
+    data.settings.replace(
+        serde_json::Map::from_iter([(
+            EngineId::Antigravity.enabled_setting().to_owned(),
+            serde_json::json!(false),
+        )]),
+        1,
+    );
+    let engines = &mut data.engines;
     for engine in [
-        status(
+        picker_status(
+            EngineId::Antigravity,
+            InstallState::Absent,
+            SignInState::Unknown,
+        ),
+        picker_status(
             EngineId::Claude,
             InstallState::Absent,
             SignInState::SignedOut,
         ),
-        status(EngineId::Codex, installed(), SignInState::SignedOut),
-        status(
+        picker_status(EngineId::Codex, installed(), SignInState::SignedOut),
+        picker_status(
             EngineId::OpenCode,
             InstallState::Verifying {
                 version: "2.0.0".into(),
@@ -221,10 +241,18 @@ fn the_model_picker_offers_install_and_sign_in_for_engines_that_are_not_ready() 
         .unwrap();
     let app = test_support::editor::ui::mounted(900.0, 700.0, menu);
     let texts = test_support::editor::ui::painted_texts(&app);
+    assert!(!texts.iter().any(|text| text.contains("Antigravity")));
+    assert!(
+        !app.tree()
+            .emit_semantics()
+            .iter()
+            .any(|node| node.label.contains("Antigravity"))
+    );
     for wanted in [
-        "Install Claude Code",
-        "Sign in to Codex",
-        "OpenCode is not ready: installing.",
+        "Install this engine to see its models.",
+        "Open settings",
+        "Sign in to see your models.",
+        "Installing…",
     ] {
         assert!(
             texts.iter().any(|text| text == wanted),
@@ -239,7 +267,6 @@ fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
     Preferences {
         theme: ThemeMode::Dark,
         fonts: FontSet::Spline,
-        outline_text: true,
         reduced_motion: None,
         high_contrast: None,
         zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,

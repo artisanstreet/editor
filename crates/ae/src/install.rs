@@ -1321,6 +1321,9 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
 
     let editor_somewhere = plan.editor != EditorTarget::Nowhere;
     let forge_somewhere = plan.forge_here || !plan.distros.is_empty();
+    if forge_somewhere && !args.apply {
+        crate::firewall::run_after_install();
+    }
     ui::outro(if editor_somewhere && forge_somewhere {
         "Done. Pair the Editor with Forge from its Home screen."
     } else if forge_somewhere {

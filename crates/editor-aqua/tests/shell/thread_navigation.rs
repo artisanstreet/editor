@@ -293,3 +293,15 @@ fn clicking_beside_the_open_drawer_closes_it_and_clicking_inside_does_not() {
     assert!(navigation.dismiss(&app, Point::new(gutter, 300.0), now, true));
     assert!(!navigation.interaction.open());
 }
+
+#[test]
+fn the_open_drawer_tracks_the_lip_and_stays_inside_the_conversation() {
+    let app = mounted_drawer(1.0);
+    let mut navigation = opened(vec![10, 20], 0);
+    for width in [184.0, 471.2, 1040.0, 240.0] {
+        let lip = Some(Rect::from_edges(0.0, 4.0, width, 42.0));
+        assert!(navigation.fit(&app, lip));
+        test_support::assert_near!(navigation.interaction.width, width.min(900.0));
+        assert!(!navigation.fit(&app, lip));
+    }
+}

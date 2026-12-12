@@ -82,6 +82,9 @@ impl RootViews {
             self.follow_tail_early(&mut workspace.conversation, ui);
         }
         let advance = self.scroll.wheel.advance(ui, now);
+        if advance.transcript_moved {
+            self.transcript.observations.note_reader_move();
+        }
         if advance.threads_moved
             && let Some(workspace) = shell.entry.workspace_mut()
         {

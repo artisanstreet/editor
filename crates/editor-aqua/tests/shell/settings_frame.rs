@@ -70,3 +70,79 @@ fn the_settings_panel_never_reaches_into_the_window_controls_band() {
         );
     }
 }
+
+#[test]
+fn a_loading_thread_does_not_rebuild_settings_behind_an_open_dropdown() {
+    use aqua::Application;
+    use editor_aqua::core::{EditorFiles, SettingsSection};
+    use editor_aqua::shell::{
+        application::{NotificationStart, ShellApplication},
+        rebuild_stats::take_tally,
+        root::RootViews,
+    };
+    use std::time::Duration;
+    use test_support::clock::ManualClock;
+    use test_support::editor::shell::{Motion, ThreadShell, headless, window_id};
+    use test_support::editor::ui::click;
+
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let mut opened = ThreadShell::open_at(
+        "settings-host",
+        "pending-thread",
+        Motion::Full,
+        clock.clock(),
+    );
+    let window = opened.window("Settings");
+    let mut runtime = headless(window.clone());
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("settings"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.notifications_start = NotificationStart::Disabled;
+    app.shell = opened.shell;
+    app.shell
+        .core
+        .navigate(Screen::Settings(SettingsPage::Section(
+            SettingsSection::Appearance,
+        )));
+    let id = window_id();
+    runtime.dispatch_start(&mut app, id);
+    for _ in 0..10 {
+        runtime.dispatch_wake(&mut app, id);
+        runtime.dispatch_window_requests(&mut app);
+        runtime.draw_ready(&mut app, runtime.clock());
+        app.build_scene(&window, runtime.clock());
+        if app.ui.ui().find_debug_selector("settings-zoom").is_some() {
+            break;
+        }
+    }
+    runtime.dispatch_frame_completed(&mut app, id, 1);
+    app.ui.ui_mut().build_frame().unwrap();
+    assert!(
+        app.ui
+            .ui()
+            .find_debug_selector("conversation-loading")
+            .is_some()
+    );
+    click(app.ui.ui_mut(), "settings-zoom");
+    runtime.dispatch_wake(&mut app, id);
+    app.ui.ui_mut().build_frame().unwrap();
+    assert!(
+        app.zoom_popup
+            .as_ref()
+            .is_some_and(|popup| popup.is_open(app.ui.ui()))
+    );
+    clock.advance(Duration::from_secs(2));
+    runtime.dispatch_frame_completed(&mut app, id, 2);
+    take_tally();
+    runtime.dispatch_frame_completed(&mut app, id, 3);
+    let tally = take_tally();
+    assert_eq!(
+        tally.rebuilds, 0,
+        "Settings rebuilt for {:?}",
+        tally.reasons
+    );
+}

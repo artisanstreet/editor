@@ -13,7 +13,6 @@ pub mod dialog;
 pub mod dialogs;
 pub mod engine;
 pub mod fonts;
-pub mod glass;
 pub mod hint_card;
 mod hover;
 pub mod hover_tooltip;

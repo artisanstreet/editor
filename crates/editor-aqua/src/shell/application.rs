@@ -183,7 +183,7 @@ pub struct ShellApplication<V> {
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_thumbnails: Option<crate::frame::imprint::Thumbnails>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub contrast_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub gear_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -276,13 +276,56 @@ impl<V: SectionViews> ShellApplication<V> {
         updated
     }
 
+    fn refresh_model_selection(&mut self, theme: &crate::ui::theme::ArtisanTheme, now: f64) {
+        let images = self.shell.images().clone();
+        let Some(owner) = self
+            .shell
+            .entry
+            .workspace_mut()
+            .and_then(|workspace| workspace.composer.as_mut())
+        else {
+            return;
+        };
+        let controller = owner.controller.borrow();
+        let Some(host) = controller.host_instance().and_then(|instance| {
+            self.shell
+                .core
+                .host_if_instance(controller.target.host(), instance)
+        }) else {
+            return;
+        };
+        drop(controller);
+        let ui = self.ui.ui_mut();
+        let kept = crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU);
+        match owner.model_menu(
+            theme,
+            host,
+            ui.viewport(),
+            kept.y,
+            &images,
+            self.shell.core.clock().now(),
+        ) {
+            Ok(content) => {
+                if let Err(error) = owner.refresh_popup_content(
+                    crate::composer::view::PopupKind::Model,
+                    ui,
+                    content,
+                    now,
+                ) {
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "could not build composer model popup"),
+        }
+    }
+
     fn advance_hover_animations(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         for popup in [
             &mut self.font_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
-            &mut self.contrast_popup,
+            &mut self.subagent_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
             &mut self.gear_popup,
@@ -411,7 +454,7 @@ impl<V: SectionViews> ShellApplication<V> {
             artwork_popup: None,
             artwork_thumbnails: None,
             zoom_popup: None,
-            contrast_popup: None,
+            subagent_popup: None,
             retention_popup: None,
             version_popup: None,
             gear_popup: None,
@@ -799,7 +842,7 @@ impl<V: SectionViews> ShellApplication<V> {
             close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
             close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
             close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
-            close_popup(self.ui.ui_mut(), &mut self.contrast_popup);
+            close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
             close_popup(self.ui.ui_mut(), &mut self.retention_popup);
             close_popup(self.ui.ui_mut(), &mut self.version_popup);
             close_popup(self.ui.ui_mut(), &mut self.gear_popup);
@@ -811,7 +854,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let streaming_open =
             settings_open && workspace.settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
-        let contrast_open = settings_open && workspace.settings.contrast_select.borrow().is_open();
+        let subagent_open = settings_open && workspace.settings.subagent_select.borrow().is_open();
         let retention_open =
             settings_open && workspace.settings.retention_select.borrow().is_open();
         let theme = self.shell.preferences.theme();
@@ -842,28 +885,21 @@ impl<V: SectionViews> ShellApplication<V> {
             )
             .into_parts()
         });
-        let contrast = contrast_open.then(|| {
-            crate::settings::view::text_rendering_menu(
-                &workspace.settings,
-                &self.shell.core,
+        let host = self.shell.core.active_host();
+        let settings = &workspace.settings;
+        let subagent = host.filter(|_| subagent_open).map(|host| {
+            crate::settings::view::subagent_menu(settings, host, &theme, workspace.settings_emit())
+                .into_parts()
+        });
+        let retention = host.filter(|_| retention_open).map(|host| {
+            crate::settings::archive_view::retention_menu(
+                settings,
+                host,
                 &theme,
                 workspace.settings_emit(),
             )
             .into_parts()
         });
-        let retention = if retention_open {
-            self.shell.core.active_host().map(|host| {
-                crate::settings::archive_view::retention_menu(
-                    &workspace.settings,
-                    host,
-                    &theme,
-                    workspace.settings_emit(),
-                )
-                .into_parts()
-            })
-        } else {
-            None
-        };
         let ui = self.ui.ui_mut();
         for (popup, key, content) in [
             (&mut self.font_popup, "settings-font-set", font),
@@ -873,11 +909,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 streaming,
             ),
             (&mut self.zoom_popup, "settings-zoom", zoom),
-            (
-                &mut self.contrast_popup,
-                "settings-text-rendering",
-                contrast,
-            ),
+            (&mut self.subagent_popup, "settings-subagents", subagent),
             (
                 &mut self.retention_popup,
                 "settings-thread-retention",
@@ -1306,60 +1338,24 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         if self.views.glide_active() {
             ctx.request_frame(id, FrameReason::ANIMATION);
         }
-        let viewport = ctx.window_state(id).map(|window| {
-            aqua_core::Size::new(
-                crate::measure::narrow(window.inner_size.width),
-                crate::measure::narrow(window.inner_size.height),
-            )
-        });
         let theme = self.shell.preferences.theme();
-        let images = self.shell.images().clone();
+        let mut strip_moving = false;
         if let Some(owner) = self
-            .shell
-            .entry
-            .workspace_mut()
-            .and_then(|workspace| workspace.composer.as_mut())
-        {
-            let identity = {
-                let composer = owner.controller.borrow();
-                (composer.picker.menu == Some(crate::composer::picker::Menu::Model))
-                    .then(|| (composer.target.host().clone(), composer.host_instance()))
-            };
-            if let (Some(viewport), Some((host_id, Some(instance)))) = (viewport, identity)
-                && let Some(host) = self.shell.core.host_if_instance(&host_id, instance)
-            {
-                match owner.model_menu(
-                    &theme,
-                    host,
-                    viewport,
-                    crate::shell::wheel::kept_offset(self.ui.ui(), crate::ui::scroll::MODEL_MENU).y,
-                    &images,
-                    self.shell.core.clock().now(),
-                ) {
-                    Ok(content) => {
-                        if let Err(error) = owner.refresh_popup_content(
-                            crate::composer::view::PopupKind::Model,
-                            self.ui.ui_mut(),
-                            content,
-                            ctx.now().as_secs_f64(),
-                        ) {
-                            tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "could not build composer model popup");
-                    }
-                }
-            }
-        }
-        let popup_animating = self
             .shell
             .entry
             .workspace()
             .and_then(|workspace| workspace.composer.as_ref())
-            .is_some_and(|owner| owner.needs_animation(self.ui.ui()));
-        if popup_animating {
-            ctx.request_frame(id, FrameReason::ANIMATION);
+        {
+            use crate::composer::view::ModelUpdate;
+            strip_moving = owner.strip_moving();
+            match owner.advance_model_menu(self.ui.ui_mut(), self.shell.core.clock().now()) {
+                ModelUpdate::Unchanged => {}
+                ModelUpdate::Repaint => ctx.request_frame(id, FrameReason::ANIMATION),
+                ModelUpdate::EngineChanged => {
+                    self.refresh_model_selection(&theme, ctx.now().as_secs_f64());
+                    ctx.request_frame(id, FrameReason::ANIMATION);
+                }
+            }
         }
         self.advance_hover_animations(ctx, id);
         let usage_elapsed = self
@@ -1369,7 +1365,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let noted = self.views.take_invalidation();
         let mut refresh = causes.note(Cause::ViewsFrame, views_changed) | !noted.is_empty();
         causes.extend(noted);
-        refresh |= causes.note(Cause::PopupAnimating, popup_animating);
+        refresh |= causes.note(Cause::ComposerStrip, strip_moving);
         refresh |= causes.note(Cause::UsageClock, usage_elapsed);
         if usage_elapsed {
             self.usage_deadline =
@@ -1399,6 +1395,10 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             let reduced = self.ui.ui().host().motion().reduced_motion()
                 == aqua_ui::motion::ReducedMotion::Reduce;
             let now = self.shell.core.clock().now();
+            if workspace.titles.advance(now, reduced) {
+                ctx.request_frame(id, FrameReason::ANIMATION);
+                refresh |= causes.note(Cause::TitleReveal, true);
+            }
             let sidebar_moving = workspace.sidebar.advance_motion(now, reduced)
                 | workspace.settings_sidebar.advance_motion(now, reduced);
             if sidebar_moving {
@@ -1536,7 +1536,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
-            &mut self.contrast_popup,
+            &mut self.subagent_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
             &mut self.gear_popup,
@@ -1544,7 +1544,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         .into_iter()
         .flatten()
         {
-            match popup.request_dismissal(self.ui.ui_mut(), event) {
+            match popup.request_dismissal(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {
                 Ok(true) => {
                     ctx.request_frame(id, FrameReason::ANIMATION);
                     return;
@@ -1562,7 +1562,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 .workspace_mut()
                 .and_then(|workspace| workspace.composer.as_mut())
                 .is_some_and(|owner| {
-                    match owner.dismiss_popups_for_event(self.ui.ui_mut(), event) {
+                    match owner.dismiss_popups_for_event(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {
                         Ok(consumed) => consumed,
                         Err(error) => {
                             tracing::warn!(error = %diagnostics::chain(&error), "could not dismiss composer popup");

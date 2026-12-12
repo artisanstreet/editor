@@ -6,7 +6,6 @@ fn preferences(system: SystemAccess) -> Preferences {
     Preferences {
         theme: ThemeMode::Light,
         fonts: FontSet::Spline,
-        outline_text: true,
         reduced_motion: None,
         high_contrast: None,
         zoom: Zoom::ACTUAL,
@@ -139,9 +138,7 @@ fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
         theme,
         &Sheet {
             account: &account,
-            menu: &editor_ui::chrome::menu::Menu::default(),
             width: 160.0,
-            now: std::time::Instant::now(),
             emit: std::rc::Rc::new(|_| {}),
         },
     )

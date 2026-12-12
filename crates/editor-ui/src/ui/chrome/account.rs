@@ -14,7 +14,6 @@ use aqua_ui::element::{Element, Media};
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
 use std::{rc::Rc, sync::Arc};
-use web_time::Instant;
 
 pub const TRIGGER: &str = "artisan-account-trigger";
 pub const TRIGGER_HEIGHT: f32 = 40.0;
@@ -106,7 +105,6 @@ impl Palette {
 pub struct Trigger<'a> {
     pub account: &'a Account,
     pub menu: &'a Menu,
-    pub now: Instant,
     pub emit: Rc<dyn Fn(Event)>,
 }
 
@@ -119,7 +117,6 @@ impl std::fmt::Debug for Trigger<'_> {
 #[must_use]
 pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
     let palette = Palette::of(theme);
-    let hover = Rc::clone(&trigger.emit);
     let pick = Rc::clone(&trigger.emit);
     live::track(
         aqua::ui::Button::builder()
@@ -134,7 +131,12 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
                     right: ITEM_PAD_X,
                     ..Insets::default()
                 })])
-            .child(live::layer(Hover::Neutral, theme, RADIUS, false))
+            .child(live::layer(
+                Hover::Neutral,
+                theme,
+                RADIUS,
+                trigger.menu.open(),
+            ))
             .child(portrait(trigger.account, AVATAR, AVATAR / 2.0, 14.0))
             .child(
                 aqua::ui::Container::new()
@@ -153,16 +155,13 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
             .debug_selector(TRIGGER)
             .aria_label(trigger.account.identity.label().to_owned())
             .aria_expanded(trigger.menu.open())
-            .cursor(CursorIcon::Pointer)
-            .on_hover_change(move |inside| hover(Event::Hover(Spot::Trigger, inside))),
+            .cursor(CursorIcon::Pointer),
     )
 }
 
 pub struct Sheet<'a> {
     pub account: &'a Account,
-    pub menu: &'a Menu,
     pub width: f32,
-    pub now: Instant,
     pub emit: Rc<dyn Fn(Event)>,
 }
 
@@ -170,11 +169,6 @@ impl std::fmt::Debug for Sheet<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Sheet").finish_non_exhaustive()
     }
-}
-
-#[must_use]
-fn menu_surface(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
-    Surface::Menu.build(theme, children)
 }
 
 pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
@@ -194,14 +188,14 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
         .children(limits(theme, &palette, &sheet.account.limits))
         .child(entry(Spot::SignOut, "Sign out", AssetId::TABLER_LOGOUT))
         .build();
-    menu_surface(theme, vec![content])
+    Surface::Menu
+        .build(theme, vec![content])
         .style(Style::new().width(px(sheet.width)))
         .with_key("artisan-account-menu")
         .role(Role::Menu)
 }
 
 fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element {
-    let hover = Rc::clone(&sheet.emit);
     let pick = Rc::clone(&sheet.emit);
     live::track(
         aqua::ui::Button::builder()
@@ -232,8 +226,7 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element
             .with_key("artisan-account-identity")
             .role(Role::MenuItem)
             .aria_label(sheet.account.identity.label().to_owned())
-            .cursor(CursorIcon::Pointer)
-            .on_hover_change(move |inside| hover(Event::Hover(Spot::Identity, inside))),
+            .cursor(CursorIcon::Pointer),
     )
 }
 
@@ -255,7 +248,6 @@ fn item(
     icon: AssetId,
     emit: &Rc<dyn Fn(Event)>,
 ) -> Element {
-    let hover = Rc::clone(emit);
     let pick = Rc::clone(emit);
     live::track(
         aqua::ui::Button::builder()
@@ -287,8 +279,7 @@ fn item(
             .with_key(format!("artisan-account-{spot:?}"))
             .role(Role::MenuItem)
             .aria_label(title.to_owned())
-            .cursor(CursorIcon::Pointer)
-            .on_hover_change(move |inside| hover(Event::Hover(spot, inside))),
+            .cursor(CursorIcon::Pointer),
     )
 }
 

@@ -221,7 +221,7 @@ fn notices_and_a_refused_turn() {
 }
 
 #[test]
-fn the_chosen_speed_tier_is_the_service_tier_codex_runs() {
+fn thread_start_and_resume_apply_the_current_limits_and_speed_tier() {
     let mut config = artisan_api::EngineConfig::new(artisan_api::EngineId::Codex);
     config.model = Some("gpt-6.1-sol".into());
     config.speed = Some("priority".into());
@@ -240,11 +240,15 @@ fn the_chosen_speed_tier_is_the_service_tier_codex_runs() {
         launch: crate::Launch::default(),
         trace_dir: None,
     };
+    turn.launch.subagent_limit = std::num::NonZeroU32::new(3);
     let (_, params) = super::thread_params(&turn);
+    assert_eq!(params["config"]["agents.max_threads"], 3);
     assert_eq!(params["serviceTier"], "priority");
     assert_eq!(params["config"]["model_context_window"], 1_000_000);
     turn.session_id = Some("saved-session".into());
+    turn.launch.subagent_limit = None;
     let (method, resumed) = super::thread_params(&turn);
+    assert_eq!(resumed["config"]["agents.max_threads"], u32::MAX);
     assert_eq!(method, "thread/resume");
     assert_eq!(resumed["config"]["model_context_window"], 1_000_000);
     turn.config.options.remove("context_window");

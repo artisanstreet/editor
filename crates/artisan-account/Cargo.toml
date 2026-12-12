@@ -29,6 +29,8 @@ zstd.workspace = true
 x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+artisan-api = { workspace = true, features = ["tls"] }
+quinn.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rustls.workspace = true
 snow = "=0.10.3"

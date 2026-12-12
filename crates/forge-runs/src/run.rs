@@ -1104,8 +1104,12 @@ pub(crate) async fn prepare(
             thread: thread.id.clone(),
             source,
         })?;
+    let mut folder_thread = std::borrow::Cow::Borrowed(thread);
+    if thread.project_id.is_scratch() && thread.title.is_none() {
+        folder_thread.to_mut().title = input.text.lines().next().map(str::to_owned);
+    }
     let cwd = hub
-        .thread_folder(thread)
+        .thread_folder(&folder_thread)
         .await
         .map_err(|source| PrepareError::Folder {
             thread: thread.id.clone(),
@@ -1151,6 +1155,7 @@ pub(crate) async fn prepare(
     for (name, url) in gateway.servers() {
         forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
     }
+    launch.subagent_limit = hub.store().subagent_limit().await?;
     launch.readable.extend(image_folder(hub, &thread.id).await?);
     let mut config = thread.config.clone();
     config.options.remove("transport");

@@ -160,7 +160,12 @@ async fn replacement_preserves_the_listening_port_and_serves_requests_during_gat
     let _idle = std::net::TcpStream::connect(original.address).unwrap();
     let client = device(&running.data, original.address).await;
     let url = format!("https://localhost:{}/state", original.address.port());
-    assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
+    let read_state = || async {
+        let response = client.get(&url).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(!response.bytes().await.unwrap().is_empty());
+    };
+    read_state().await;
     let data = running.data.clone();
     let mut replace = tokio::spawn(async move {
         upgrade::replace(&data, &test_support::built_binary!("forge")).await
@@ -170,8 +175,7 @@ async fn replacement_preserves_the_listening_port_and_serves_requests_during_gat
         loop {
             tokio::select! {
                 replaced = &mut replace => break replaced,
-                served = client.get(&url).send() => {
-                    assert_eq!(served.unwrap().status(), 200);
+                () = read_state() => {
                     observed += 1;
                 }
             }
@@ -191,7 +195,7 @@ async fn replacement_preserves_the_listening_port_and_serves_requests_during_gat
     assert_eq!(replacement.address, original.address);
     assert!(observed > 0);
     for _ in 0..30 {
-        assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
+        read_state().await;
     }
     let mut original_gateway = running.child.take().unwrap();
     tokio::time::timeout(
@@ -207,7 +211,7 @@ async fn replacement_preserves_the_listening_port_and_serves_requests_during_gat
         .unwrap();
     assert_ne!(final_gateway.pid, replacement.pid);
     assert_eq!(final_gateway.address, original.address);
-    assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
+    read_state().await;
     upgrade::stop(&running.data).await.unwrap();
 }
 

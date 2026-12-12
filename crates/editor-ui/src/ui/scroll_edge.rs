@@ -22,11 +22,12 @@ pub enum Edge {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EdgePaint {
     Gradient,
+    ContouredTop,
     InsetShadow,
 }
 
 #[must_use]
-pub fn glass_shadow(theme: &super::theme::ArtisanTheme) -> Oklch {
+pub fn inset_shadow_color(theme: &super::theme::ArtisanTheme) -> Oklch {
     let shade = match theme.colors.mode {
         super::theme::ThemeMode::Light => super::theme::Opacity::ScrollEdgeShadeLight,
         super::theme::ThemeMode::Dark => super::theme::Opacity::ScrollEdgeShade,
@@ -149,7 +150,8 @@ fn inset_shadow(edge: Edge, color: Oklch, shown: f32) -> Style {
 
 fn edge_style(paint: EdgePaint, edge: Edge, color: Oklch, shown: f32) -> Style {
     match paint {
-        EdgePaint::Gradient => gradient(edge, color, shown),
+        EdgePaint::ContouredTop if edge == Edge::Top => Style::new().opacity(shown),
+        EdgePaint::Gradient | EdgePaint::ContouredTop => gradient(edge, color, shown),
         EdgePaint::InsetShadow => inset_shadow(edge, color, shown),
     }
 }
@@ -224,6 +226,17 @@ impl ScrollEdges {
             },
             moving,
         )
+    }
+
+    pub fn contoured_top(&self, key: impl Into<Key>, lift: f32, contour: Element) -> Element {
+        Container::new()
+            .height(SCROLL_EDGE_HEIGHT + lift)
+            .opacity(self.fade(Edge::Top).shown())
+            .clip(true)
+            .child(contour)
+            .build()
+            .with_key(key)
+            .exclude_from_hit_testing()
     }
 
     pub fn band(&self, key: impl Into<Key>, edge: Edge, color: Oklch) -> Element {

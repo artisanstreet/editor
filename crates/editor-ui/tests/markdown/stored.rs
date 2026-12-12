@@ -1032,7 +1032,8 @@ fn chips(leaf: &StoredLeaf) -> usize {
                 super::super::Span::Emphasis(inner) | super::super::Span::Strong(inner) => {
                     count(inner)
                 }
-                super::super::Span::Link { label, .. } => count(label),
+                super::super::Span::Link { label, .. }
+                | super::super::Span::Image { label, .. } => count(label),
                 super::super::Span::MentionTail { .. }
                 | super::super::Span::Text(_)
                 | super::super::Span::Html(_)

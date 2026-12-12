@@ -1,7 +1,7 @@
 use super::{Activation, activatable, focus_ring, pressable};
 use crate::ui::asset::source_asset_glyph;
 use crate::ui::kit::hover::{Hover, live};
-use crate::ui::kit::surface::Surface;
+use crate::ui::kit::surface::{Surface, Underlay};
 use crate::ui::kit::tokens::{IconSize, Radius, concentric};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::CursorIcon;
@@ -42,7 +42,7 @@ impl IconButtonSize {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Finish {
     Plain,
-    Glass,
+    Floating(Underlay),
 }
 
 pub struct IconButton {
@@ -109,7 +109,7 @@ impl IconButton {
             AssetId::TABLER_X,
             label,
             IconButtonSize::Sm,
-            Finish::Glass,
+            Finish::Floating(Underlay::Inset),
         )
         .muted()
         .nested(surface_radius, CORNER_INSET)
@@ -148,14 +148,6 @@ impl IconButton {
         self
     }
 
-    fn glass(theme: &ArtisanTheme, radius: f32) -> Element {
-        crate::ui::kit::surface::glass::paint(
-            theme,
-            crate::ui::kit::surface::glass::Shade::Clear,
-            radius,
-        )
-    }
-
     #[must_use]
     pub fn build(self) -> Element {
         self.build_inner(None)
@@ -186,8 +178,9 @@ impl IconButton {
                 .radius(Length::Px(self.radius))
                 .hsl_text_color(rest.to_reference_text_color()),
         );
-        if self.finish == Finish::Glass {
-            button = button.child(Self::glass(&theme, self.radius));
+        if let Finish::Floating(underlay) = self.finish {
+            let surfaces = crate::ui::chrome::card::Surfaces::of(&theme);
+            button = button.fill(underlay.floating_fill(&surfaces).to_paint());
         }
         if !self.disabled {
             button = button.child(live::layer(self.hover, &theme, self.radius, false));
@@ -195,6 +188,9 @@ impl IconButton {
         button = button.child(glyph.unwrap_or_else(|| {
             source_asset_glyph(self.icon, self.size.glyph().px(), rest.to_reference_paint())
         }));
+        if matches!(self.finish, Finish::Floating(_)) {
+            button = button.child(crate::ui::carved::face::Outline::of(&theme).layer(self.radius));
+        }
         let activation = Activation {
             key: self.key,
             label: self.label,

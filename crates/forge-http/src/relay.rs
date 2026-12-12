@@ -15,18 +15,14 @@ pub(crate) mod local;
 type WsError = tokio_tungstenite::tungstenite::Error;
 
 type WsSink = std::pin::Pin<Box<dyn futures::Sink<Ws, Error = WsError> + Send>>;
-
 type WsSource = std::pin::Pin<Box<dyn futures::Stream<Item = Result<Ws, WsError>> + Send>>;
-
-#[derive(Clone, Copy)]
-enum Peer {
-    Relay,
-    LocalClient,
-}
 
 const QUEUED_BYTES: usize = 64 * 1024 * 1024;
 const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(5);
 const RELAY_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
+const DIRECT_CONNECTIONS: usize = 64;
+const DIRECT_UPGRADE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const PUNCH_ACCEPT_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 const RELAY_PING: &str = "ping";
 const RELAY_PONG: &str = "pong";
 const CHANNEL_REQUESTS: usize = 16;
@@ -74,6 +70,8 @@ pub(crate) enum ServeChannelError {
     LocalVersion { version: u32 },
     #[error("the local client sent a control frame after its hello")]
     LocalControl,
+    #[error("a direct client sent a Relay control frame")]
+    DirectControl,
     #[error("decode a binary Relay frame")]
     Decode(#[source] artisan_account::FrameError),
     #[error("Relay refused the tunnel: {code:?} {message}")]
@@ -129,11 +127,30 @@ pub(crate) enum ChannelError {
 pub(crate) struct Tunnel {
     pub(crate) ws_url: String,
     pub(crate) ticket: String,
+    pub(crate) peer: Peer,
+}
+
+#[derive(Clone)]
+pub(crate) struct Peer {
     pub(crate) machine_secret: [u8; 32],
     pub(crate) account: String,
     pub(crate) machine: String,
     pub(crate) core: crate::core::CoreClient,
     pub(crate) app: crate::routes::App,
+    pub(crate) stun_server: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carrier {
+    Relay,
+    LocalClient,
+    Direct,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ServeDirectError {
+    #[error("accept a direct connection")]
+    Accept(#[source] std::io::Error),
 }
 
 enum Client {
@@ -272,6 +289,7 @@ struct Connection {
     machine: String,
     core: crate::core::CoreClient,
     app: crate::routes::App,
+    stun_server: String,
 }
 
 impl Connection {
@@ -304,32 +322,56 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
         },
     )
     .await?;
-    serve_frames(
-        Peer::Relay,
-        sink,
-        Box::pin(source),
-        Endpoint {
-            machine_secret: tunnel.machine_secret,
-            account: tunnel.account,
-            machine: tunnel.machine,
-            core: tunnel.core,
-            app: tunnel.app,
-        },
-    )
-    .await
+    serve_frames(sink, Box::pin(source), tunnel.peer, Carrier::Relay).await
 }
 
-struct Endpoint {
-    machine_secret: [u8; 32],
-    account: String,
-    machine: String,
-    core: crate::core::CoreClient,
-    app: crate::routes::App,
+pub(crate) async fn serve_direct(
+    listener: tokio::net::TcpListener,
+    peer: Peer,
+    shutdown: tokio_util::sync::CancellationToken,
+) -> Result<(), ServeDirectError> {
+    let slots = Arc::new(tokio::sync::Semaphore::new(DIRECT_CONNECTIONS));
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        let (stream, address) = tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+            accepted = listener.accept() => accepted.map_err(ServeDirectError::Accept)?,
+        };
+        let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+            tracing::warn!(%address, limit = DIRECT_CONNECTIONS, "refused a direct connection over the limit");
+            continue;
+        };
+        let peer = peer.clone();
+        connections.spawn(async move {
+            let _slot = slot;
+            let upgraded = tokio::time::timeout(
+                DIRECT_UPGRADE_DEADLINE,
+                tokio_tungstenite::accept_async(stream),
+            )
+            .await;
+            let stream = match upgraded {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(error)) => {
+                    tracing::debug!(%address, %error, "direct connection failed its WebSocket upgrade");
+                    return;
+                }
+                Err(_elapsed) => {
+                    tracing::debug!(%address, "direct connection did not upgrade in time");
+                    return;
+                }
+            };
+            let (sink, source) = stream.split();
+            if let Err(error) = serve_frames(Box::pin(sink), Box::pin(source), peer, Carrier::Direct).await {
+                tracing::debug!(%address, error = diagnostics::chain(&error), "direct connection ended");
+            }
+        });
+    }
 }
 
 async fn serve_local<Socket>(
     socket: tokio_tungstenite::WebSocketStream<Socket>,
-    endpoint: Endpoint,
+    peer: Peer,
 ) -> Result<(), ServeChannelError>
 where
     Socket: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -364,7 +406,7 @@ where
         },
     )
     .await?;
-    serve_frames(Peer::LocalClient, sink, Box::pin(source), endpoint).await
+    serve_frames(sink, Box::pin(source), peer, Carrier::LocalClient).await
 }
 
 async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
@@ -377,10 +419,10 @@ async fn next_ping(pings: &mut Option<tokio::time::Interval>) {
 }
 
 async fn serve_frames(
-    peer: Peer,
     mut sink: WsSink,
     mut source: WsSource,
-    endpoint: Endpoint,
+    peer: Peer,
+    carrier: Carrier,
 ) -> Result<(), ServeChannelError> {
     let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<(ChannelId, StreamMsg)>(256);
     let mut connection = Connection {
@@ -391,20 +433,21 @@ async fn serve_frames(
             tx: stream_tx,
             budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
         },
-        machine_secret: endpoint.machine_secret,
-        account: endpoint.account,
-        machine: endpoint.machine,
-        core: endpoint.core,
-        app: endpoint.app,
+        machine_secret: peer.machine_secret,
+        account: peer.account,
+        machine: peer.machine,
+        core: peer.core,
+        app: peer.app,
+        stun_server: peer.stun_server,
     };
-    let mut pings = match peer {
-        Peer::Relay => {
+    let mut pings = match carrier {
+        Carrier::Relay | Carrier::Direct => {
             let mut pings = tokio::time::interval(RELAY_PING_INTERVAL);
             pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             pings.tick().await;
             Some(pings)
         }
-        Peer::LocalClient => None,
+        Carrier::LocalClient => None,
     };
 
     loop {
@@ -412,16 +455,17 @@ async fn serve_frames(
             message = source.next() => {
                 let Some(message) = message else { break };
                 match message.map_err(|source| ServeChannelError::Read(Box::new(source)))? {
-                    Ws::Text(text) => match peer {
-                        Peer::Relay if text.as_str() == RELAY_PONG => {}
-                        Peer::Relay => handle_control(&text, &mut sink, &connection).await?,
-                        Peer::LocalClient if text.as_str() == RELAY_PING => {
+                    Ws::Text(text) => match carrier {
+                        Carrier::Relay if text.as_str() == RELAY_PONG => {}
+                        Carrier::Relay => handle_control(&text, &mut sink, &connection).await?,
+                        Carrier::LocalClient if text.as_str() == RELAY_PING => {
                             sink.send(Ws::Text(RELAY_PONG.into())).await.map_err(|source| ServeChannelError::Send {
                                 frame: "pong",
                                 source: Box::new(source),
                             })?;
                         }
-                        Peer::LocalClient => return Err(ServeChannelError::LocalControl),
+                        Carrier::LocalClient => return Err(ServeChannelError::LocalControl),
+                        Carrier::Direct => return Err(ServeChannelError::DirectControl),
                     },
                     Ws::Binary(bytes) => {
                         let frame = Frame::decode(&bytes).map_err(ServeChannelError::Decode)?;
@@ -438,7 +482,11 @@ async fn serve_frames(
                 }
             }
             () = next_ping(&mut pings) => {
-                sink.send(Ws::Text(RELAY_PING.into())).await.map_err(|source| ServeChannelError::Send {
+                let ping = match carrier {
+                    Carrier::Relay | Carrier::LocalClient => Ws::Text(RELAY_PING.into()),
+                    Carrier::Direct => Ws::Ping(Vec::new().into()),
+                };
+                sink.send(ping).await.map_err(|source| ServeChannelError::Send {
                     frame: "ping",
                     source: Box::new(source),
                 })?;
@@ -709,6 +757,7 @@ async fn dispatch_app_bytes(
     };
     match request.method.as_str() {
         artisan_api::METHOD_SUBSCRIBE => subscribe(id, &request, connection, sink).await,
+        artisan_account::punch::METHOD => punch(id, request, connection, sink).await,
         artisan_api::METHOD_UNSUBSCRIBE => {
             let existed = connection.channels.get_mut(&id).is_some_and(|channel| {
                 channel.stream_encoder = None;
@@ -759,6 +808,147 @@ async fn dispatch_app_bytes(
             send_response(id, &response, &mut connection.channels, sink).await
         }
     }
+}
+
+async fn punch(
+    id: ChannelId,
+    request: artisan_api::TunnelRequest,
+    connection: &mut Connection,
+    sink: &mut WsSink,
+) -> Result<(), ChannelError> {
+    let peer = Peer {
+        machine_secret: connection.machine_secret,
+        account: connection.account.clone(),
+        machine: connection.machine.clone(),
+        core: connection.core.clone(),
+        app: connection.app.clone(),
+        stun_server: connection.stun_server.clone(),
+    };
+    let channel = connection
+        .channels
+        .get_mut(&id)
+        .ok_or(ChannelError::Unknown { channel: id })?;
+    let Client::Verified { .. } = &channel.client else {
+        unreachable!("invariant: channel {id} dispatches calls only once Core confirmed its client")
+    };
+    let outbound = connection.outbound.clone();
+    let request_id = request.id.clone();
+    let offer = request
+        .body
+        .map(serde_json::from_value::<artisan_account::punch::PunchOffer>);
+    let started = start_request(channel, async move {
+        let response = match offer {
+            Some(Ok(offer)) => match crate::punch::open(offer, &peer.stun_server).await {
+                Ok(opened) => {
+                    let answer = serde_json::to_value(&opened.answer)
+                        .expect("invariant: a punch answer is plain JSON");
+                    tokio::spawn(serve_punched(opened, peer));
+                    artisan_api::TunnelResponse::ok(&request.id, answer)
+                }
+                Err(error) => {
+                    tracing::warn!(channel = %id, error = diagnostics::chain(&error), "couldn't punch a path");
+                    artisan_api::TunnelResponse::error(
+                        &request.id,
+                        502,
+                        &diagnostics::chain(&error),
+                    )
+                }
+            },
+            Some(Err(error)) => artisan_api::TunnelResponse::error(
+                &request.id,
+                400,
+                &format!("the body is not a punch offer: {error}"),
+            ),
+            None => artisan_api::TunnelResponse::error(&request.id, 400, "a punch needs an offer"),
+        };
+        let bytes =
+            serde_json::to_vec(&response).expect("invariant: a tunneled response is plain JSON");
+        if !outbound.send_unary(id, bytes).await {
+            tracing::debug!(channel = %id, request = %request.id, "the connection closed before the punch answer");
+        }
+    });
+    if started {
+        return Ok(());
+    }
+    let response = artisan_api::TunnelResponse::error(
+        &request_id,
+        429,
+        "too many requests in flight on this channel; wait for one to finish",
+    );
+    send_response(id, &response, &mut connection.channels, sink).await
+}
+
+fn serve_punched(
+    opened: crate::punch::Opened,
+    peer: Peer,
+) -> futures::future::BoxFuture<'static, ()> {
+    Box::pin(async move {
+        let crate::punch::Opened {
+            endpoint, _slot, ..
+        } = opened;
+        let incoming = match tokio::time::timeout(PUNCH_ACCEPT_WINDOW, endpoint.accept()).await {
+            Ok(Some(incoming)) => incoming,
+            Ok(None) => return,
+            Err(_elapsed) => {
+                tracing::debug!(machine = %peer.machine, "no Editor arrived on the punched path");
+                return;
+            }
+        };
+        let address = incoming.remote_address();
+        let connection = match incoming.await {
+            Ok(connection) => connection,
+            Err(error) => {
+                tracing::debug!(%address, %error, "the punched QUIC handshake failed");
+                return;
+            }
+        };
+        tracing::info!(machine = %peer.machine, %address, "an Editor connected over a punched path");
+        let mut streams = tokio::task::JoinSet::new();
+        loop {
+            let (send, recv) = tokio::select! {
+                Some(_) = streams.join_next(), if !streams.is_empty() => continue,
+                accepted = connection.accept_bi() => match accepted {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        tracing::debug!(%address, %error, "the punched path closed");
+                        break;
+                    }
+                },
+            };
+            if streams.len() >= DIRECT_CONNECTIONS {
+                tracing::warn!(%address, limit = DIRECT_CONNECTIONS, "refused a punched channel over the limit");
+                continue;
+            }
+            let peer = peer.clone();
+            streams.spawn(async move {
+                let (sink, source) = quic_frames(send, recv);
+                if let Err(error) = serve_frames(sink, source, peer, Carrier::Direct).await {
+                    tracing::debug!(%address, error = diagnostics::chain(&error), "punched channel ended");
+                }
+            });
+        }
+        endpoint.wait_idle().await;
+    })
+}
+
+fn quic_frames(send: quinn::SendStream, recv: quinn::RecvStream) -> (WsSink, WsSource) {
+    let sink = futures::sink::unfold(send, |mut send, message: Ws| async move {
+        if let Ws::Binary(bytes) = message {
+            artisan_account::punch::write_frame(&mut send, &bytes)
+                .await
+                .map_err(|error| WsError::Io(std::io::Error::other(error)))?;
+        }
+        Ok::<_, WsError>(send)
+    });
+    let source = futures::stream::unfold(Some(recv), |recv| async move {
+        let mut recv = recv?;
+        match artisan_account::punch::read_frame(&mut recv).await {
+            Ok(Some(bytes)) => Some((Ok(Ws::Binary(bytes.into())), Some(recv))),
+            Ok(None) => None,
+            Err(error) => Some((Err(WsError::Io(std::io::Error::other(error))), None)),
+        }
+    });
+    (Box::pin(sink), Box::pin(source))
 }
 
 fn start_request(

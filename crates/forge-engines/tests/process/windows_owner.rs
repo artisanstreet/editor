@@ -27,3 +27,32 @@ async fn native_job_drop_closes_pipes_held_by_its_own_descendants() {
     .expect("native JobObject drop must close descendant stdout")
     .unwrap();
 }
+
+#[tokio::test]
+async fn background_probe_has_no_visible_or_inherited_console() {
+    const CHILD: &str = "ARTISAN_TEST_PROBE_CONSOLE";
+    if std::env::var_os(CHILD).is_some() {
+        use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+        #[expect(
+            unsafe_code,
+            reason = "inspect the current process console using Win32 and a writable PID buffer"
+        )]
+        unsafe {
+            assert!(!IsWindowVisible(GetConsoleWindow()).as_bool());
+            assert!(GetConsoleProcessList(&mut [0; 2]) <= 1);
+        }
+        return;
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .arg("background_probe_has_no_visible_or_inherited_console")
+        .env(CHILD, "1");
+    let output = probe(command, std::time::Duration::from_secs(15), 4096)
+        .await
+        .unwrap();
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("1 passed"), "{report}");
+}

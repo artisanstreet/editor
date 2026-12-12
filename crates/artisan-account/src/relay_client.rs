@@ -93,6 +93,50 @@ pub enum OpenFailure {
     Noise(#[source] NoiseError),
     #[error("shake hands with the Forge")]
     Handshake(#[source] ExchangeError),
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("open a stream on the punched path to {forge}")]
+    Punched {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: quinn::ConnectionError,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, thiserror::Error)]
+pub enum PunchUpgradeError {
+    #[error("learn this computer's public UDP address")]
+    Reflect(#[source] crate::punch::ReflectError),
+    #[error("ask the Forge to punch a path")]
+    Ask(#[source] RelayCallError),
+    #[error("read the Forge's punch answer")]
+    Answer(#[source] serde_json::Error),
+    #[error("the Forge offered no address to punch toward")]
+    NoCandidate,
+    #[error(transparent)]
+    Punch(#[from] crate::punch::PunchError),
+    #[error(transparent)]
+    Quic(#[from] crate::punch::QuicConfigError),
+    #[error("start QUIC toward {forge}")]
+    Connect {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: quinn::ConnectError,
+    },
+    #[error("finish the QUIC handshake with {forge}")]
+    Handshake {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: quinn::ConnectionError,
+    },
+    #[error("the QUIC handshake with {forge} didn't finish in time")]
+    TimedOut { forge: std::net::SocketAddr },
+    #[error("open a channel over the punched path to {forge}")]
+    Open {
+        forge: std::net::SocketAddr,
+        #[source]
+        source: Box<OpenChannelError>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -223,6 +267,12 @@ pub enum SocketError {
     Read(#[source] SocketCause),
     #[error("the Relay closed the connection")]
     PeerClosed,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("send on the punched path")]
+    PunchedWrite(#[source] quinn::WriteError),
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error(transparent)]
+    PunchedRead(#[from] crate::punch::ReadFrameError),
 }
 
 #[derive(Clone, Debug)]
@@ -275,18 +325,90 @@ impl TicketIssuer {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Carrier {
+    Relay {
+        base_url: String,
+    },
+    Direct {
+        endpoint: crate::endpoint::Endpoint,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    Punched {
+        path: PunchedPath,
+    },
+}
+
+impl std::fmt::Display for Carrier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Relay { .. } => f.write_str("through the Relay"),
+            Self::Direct { endpoint } => write!(f, "directly at {}", endpoint.socket()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Punched { path } => {
+                write!(f, "directly through a punched path to {}", path.forge)
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const PUNCH_HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
+#[cfg(not(target_arch = "wasm32"))]
+const PUNCH_ANSWER_BYTES: usize = 16 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct PunchedPath {
+    connection: quinn::Connection,
+    _endpoint: quinn::Endpoint,
+    forge: std::net::SocketAddr,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PunchedPath {
+    #[must_use]
+    pub const fn forge(&self) -> std::net::SocketAddr {
+        self.forge
+    }
+
+    fn alive(&self) -> bool {
+        self.connection.close_reason().is_none()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PartialEq for PunchedPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.connection.stable_id() == other.connection.stable_id()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Eq for PunchedPath {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Debug for PunchedPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PunchedPath")
+            .field("forge", &self.forge)
+            .field("connection", &self.connection.stable_id())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RelayClient {
     route: Arc<Route>,
     unary: Arc<tokio::sync::Mutex<Option<Conn>>>,
-    hop: RelayHop,
+    hop: Option<RelayHop>,
     cancel: CancellationToken,
     exchange_deadline: Duration,
 }
 
 impl RelayClient {
     pub async fn connect(
-        relay_base_url: &str,
+        carrier: Carrier,
         account_id: &str,
         machine_id: &str,
         ticket: &str,
@@ -301,7 +423,9 @@ impl RelayClient {
             .try_into()
             .map_err(|key: Vec<u8>| ConnectRelayError::ForgeKeyLength { bytes: key.len() })?;
         let route = Arc::new(Route {
-            relay_base: relay_base_url.to_owned(),
+            #[cfg(not(target_arch = "wasm32"))]
+            punched: std::sync::Mutex::new(None),
+            carrier,
             account: account_id.to_owned(),
             machine: machine_id.to_owned(),
             forge_pub,
@@ -323,7 +447,7 @@ impl RelayClient {
     }
 
     #[must_use]
-    pub const fn hop(&self) -> RelayHop {
+    pub const fn hop(&self) -> Option<RelayHop> {
         self.hop
     }
 
@@ -343,7 +467,9 @@ impl RelayClient {
                 source,
             })?;
         Self::connect(
-            relay_base_url,
+            Carrier::Relay {
+                base_url: relay_base_url.to_owned(),
+            },
             account_id,
             machine_id,
             &ticket.ticket,
@@ -360,6 +486,65 @@ impl RelayClient {
 
     pub fn close_all(&self) {
         self.cancel.cancel();
+    }
+
+    #[must_use]
+    pub fn carrier(&self) -> Carrier {
+        self.route.current()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn punch(
+        &self,
+        stun_server: &str,
+    ) -> Result<std::net::SocketAddr, PunchUpgradeError> {
+        use crate::punch;
+        let socket = punch::bind().await.map_err(PunchUpgradeError::Reflect)?;
+        let mapped = punch::reflect(&socket, stun_server)
+            .await
+            .map_err(PunchUpgradeError::Reflect)?;
+        let offer = serde_json::to_value(punch::PunchOffer {
+            editor: vec![mapped],
+        })
+        .expect("invariant: a punch offer is plain JSON");
+        let answer = self
+            .raw_bytes(punch::METHOD, punch::PATH, Some(offer), PUNCH_ANSWER_BYTES)
+            .await
+            .map_err(PunchUpgradeError::Ask)?;
+        let answer: punch::PunchAnswer =
+            serde_json::from_slice(&answer).map_err(PunchUpgradeError::Answer)?;
+        let forge = *answer.forge.first().ok_or(PunchUpgradeError::NoCandidate)?;
+        punch::punch(&socket, &answer.forge).await?;
+        let endpoint = punch::endpoint(socket, None)?;
+        let connecting = endpoint
+            .connect_with(
+                punch::client_config(&answer.fingerprint)?,
+                forge,
+                punch::SERVER_NAME,
+            )
+            .map_err(|source| PunchUpgradeError::Connect { forge, source })?;
+        let connection = tokio::time::timeout(PUNCH_HANDSHAKE_DEADLINE, connecting)
+            .await
+            .map_err(|_elapsed| PunchUpgradeError::TimedOut { forge })?
+            .map_err(|source| PunchUpgradeError::Handshake { forge, source })?;
+        *self.route.punched_slot() = Some(PunchedPath {
+            connection,
+            _endpoint: endpoint,
+            forge,
+        });
+        match self.route.open("unary", &self.cancel).await {
+            Ok(conn) => {
+                *self.unary.lock().await = Some(conn);
+                Ok(forge)
+            }
+            Err(source) => {
+                *self.route.punched_slot() = None;
+                Err(PunchUpgradeError::Open {
+                    forge,
+                    source: Box::new(source),
+                })
+            }
+        }
     }
 
     pub async fn raw_bytes(
@@ -575,7 +760,9 @@ impl RelayEventStream {
 
 #[derive(Debug)]
 struct Route {
-    relay_base: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    punched: std::sync::Mutex<Option<PunchedPath>>,
+    carrier: Carrier,
     account: String,
     machine: String,
     forge_pub: [u8; 32],
@@ -583,6 +770,26 @@ struct Route {
 }
 
 impl Route {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn punched_slot(&self) -> std::sync::MutexGuard<'_, Option<PunchedPath>> {
+        self.punched
+            .lock()
+            .expect("invariant: nothing panics while holding the punched path")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn current(&self) -> Carrier {
+        match self.punched_slot().as_ref() {
+            Some(path) if path.alive() => Carrier::Punched { path: path.clone() },
+            Some(_) | None => self.carrier.clone(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn current(&self) -> Carrier {
+        self.carrier.clone()
+    }
+
     async fn open(
         &self,
         prefix: &'static str,
@@ -621,16 +828,28 @@ impl Route {
         parent: &CancellationToken,
     ) -> Result<Conn, OpenFailure> {
         let channel = fresh_channel()?;
-        let url = ws_url(&self.relay_base, &self.account, &self.machine)?;
-        let mut socket = connect_socket(&url, parent.child_token()).await?;
-        let hop = admit(
-            &mut socket,
-            &self.account,
-            &self.machine,
-            ticket,
-            cnf_secret,
-        )
-        .await?;
+        let (socket, hop) = match self.current() {
+            Carrier::Relay { base_url } => {
+                let url = ws_url(&base_url, &self.account, &self.machine)?;
+                let mut socket = connect_socket(&url, parent.child_token()).await?;
+                let hop = admit(
+                    &mut socket,
+                    &self.account,
+                    &self.machine,
+                    ticket,
+                    cnf_secret,
+                )
+                .await?;
+                (socket, Some(hop))
+            }
+            Carrier::Direct { endpoint } => (
+                connect_socket(&format!("ws://{}", endpoint.socket()), parent.child_token())
+                    .await?,
+                None,
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            Carrier::Punched { path } => (punched_socket(&path, parent.child_token()).await?, None),
+        };
         socket
             .send_frame(&Frame {
                 kind: FrameKind::Open,
@@ -696,7 +915,7 @@ async fn admit(
 #[derive(Debug)]
 struct Conn {
     socket: Socket,
-    hop: RelayHop,
+    hop: Option<RelayHop>,
     channel: ChannelId,
     noise: NoiseChannel,
     pending: VecDeque<Vec<u8>>,
@@ -920,6 +1139,78 @@ async fn connect_socket(url: &str, token: CancellationToken) -> Result<Socket, O
         token,
         _pump: AbortOnDropHandle::new(pump),
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn punched_socket(
+    path: &PunchedPath,
+    token: CancellationToken,
+) -> Result<Socket, OpenFailure> {
+    let (send, recv) = path
+        .connection
+        .open_bi()
+        .await
+        .map_err(|source| OpenFailure::Punched {
+            forge: path.forge,
+            source,
+        })?;
+    let (out, outgoing) = mpsc::unbounded_channel();
+    let (incoming, frames) = mpsc::unbounded_channel();
+    let pump_token = token.clone();
+    let pump = tokio::spawn(async move {
+        let outcome = pump_token
+            .run_until_cancelled(run_punched_pump(send, recv, outgoing, &incoming))
+            .await;
+        pump_token.cancel();
+        if let Some(Err(error)) = outcome
+            && let Err(mpsc::error::SendError(Err(error))) = incoming.send(Err(error))
+        {
+            tracing::debug!(%error, "the punched path failed after its reader left");
+        }
+    });
+    Ok(Socket {
+        out,
+        frames,
+        token,
+        _pump: AbortOnDropHandle::new(pump),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn run_punched_pump(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    mut outgoing: mpsc::UnboundedReceiver<Outbound>,
+    frames: &mpsc::UnboundedSender<Result<Inbound, SocketError>>,
+) -> Result<(), SocketError> {
+    let writing = async {
+        while let Some(item) = outgoing.recv().await {
+            let Outbound::Binary(bytes) = item else {
+                unreachable!(
+                    "invariant: only Relay admission sends text, and a punched path skips it"
+                )
+            };
+            crate::punch::write_frame(&mut send, &bytes)
+                .await
+                .map_err(SocketError::PunchedWrite)?;
+        }
+        Ok(())
+    };
+    let reading = async {
+        loop {
+            let Some(bytes) = crate::punch::read_frame(&mut recv).await? else {
+                return Err(SocketError::PeerClosed);
+            };
+            let frame = Frame::decode(&bytes).map_err(SocketError::Frame)?;
+            if frames.send(Ok(Inbound::Frame(frame))).is_err() {
+                return Ok(());
+            }
+        }
+    };
+    tokio::select! {
+        written = writing => written,
+        read = reading => read,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

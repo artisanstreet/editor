@@ -74,9 +74,9 @@ pub(crate) enum Menu {
     Font,
     Streaming,
     Artwork,
+    Subagents,
     Retention,
     Zoom,
-    Contrast,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,12 +96,12 @@ pub struct SettingsController {
     pub(crate) reported_prompt_dirty: bool,
     pub(crate) reported_menus: OpenMenus,
     pub mcp_editors: Vec<Rc<RefCell<Editor>>>,
+    pub subagent_select: Rc<RefCell<editor_ui::select::SelectState<artisan_api::SubagentLimit>>>,
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
-    pub contrast_select: Rc<RefCell<editor_ui::select::SelectState<Option<bool>>>>,
     pub version_select: Rc<RefCell<editor_ui::select::SelectState<String>>>,
     pub(crate) gear: Option<Gear>,
     pub sign_in: super::sign_in::SignInForm,
@@ -136,6 +136,9 @@ impl Default for SettingsController {
             mcp_editors: (0..6)
                 .map(|_| Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))))
                 .collect(),
+            subagent_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
+                web_time::Instant::now(),
+            ))),
             retention_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
@@ -149,9 +152,6 @@ impl Default for SettingsController {
                 web_time::Instant::now(),
             ))),
             zoom_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                web_time::Instant::now(),
-            ))),
-            contrast_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
             version_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(

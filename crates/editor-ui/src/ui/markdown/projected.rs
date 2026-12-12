@@ -64,7 +64,7 @@ struct Leaf {
     range: Range<usize>,
     signature: u64,
     context: LeafContext,
-    content: IndexedLeafContent,
+    content: Option<IndexedLeafContent>,
     mentions: Vec<artisan_mentions::MessageMention>,
     table_continues: bool,
     rich_without_source: bool,
@@ -83,15 +83,15 @@ struct LeafView<'a> {
 }
 
 impl Leaf {
-    fn view(&self) -> LeafView<'_> {
-        LeafView {
+    fn view(&self) -> Option<LeafView<'_>> {
+        Some(LeafView {
             context: &self.context,
-            content: &self.content,
+            content: self.content.as_ref()?,
             table_continues: self.table_continues,
             fence: self.fence.as_ref(),
             fallback_note: self.fallback_note.as_ref(),
             rich_index: self.rich_index,
-        }
+        })
     }
 }
 
@@ -207,6 +207,7 @@ fn leaf_signature(
 }
 
 pub(super) struct ProjectedDocument {
+    pub(super) streaming: bool,
     index: MarkdownIndex,
     leaves: Vec<Leaf>,
     cached_sources: RefCell<Option<Rc<CachedSources>>>,
@@ -217,10 +218,11 @@ impl ProjectedDocument {
         engine: &MarkdownEngine,
         source: &str,
         marks: Option<&MessageMarks>,
+        streaming: bool,
         memo: &mut dyn super::FenceTokenMemo,
     ) -> Result<Self, MarkdownIndexError> {
         let index = MarkdownIndex::build(source)?;
-        Self::projected(index, Vec::new(), engine, source, marks, memo)
+        Self::projected(index, Vec::new(), engine, source, marks, streaming, memo)
     }
 
     pub(super) fn append(
@@ -232,9 +234,14 @@ impl ProjectedDocument {
     ) -> Result<(Self, usize), MarkdownIndexError> {
         let (index, kept) = self.index.append(source)?;
         let mut leaves = self.leaves;
+        let kept = if self.streaming {
+            kept.min(leaves.len().saturating_sub(1))
+        } else {
+            kept
+        };
         leaves.truncate(kept);
         Ok((
-            Self::projected(index, leaves, engine, source, marks, memo)?,
+            Self::projected(index, leaves, engine, source, marks, self.streaming, memo)?,
             kept,
         ))
     }
@@ -245,13 +252,23 @@ impl ProjectedDocument {
         engine: &MarkdownEngine,
         source: &str,
         marks: Option<&MessageMarks>,
+        streaming: bool,
         memo: &mut dyn super::FenceTokenMemo,
     ) -> Result<Self, MarkdownIndexError> {
         leaves.reserve(index.leaves().len().saturating_sub(leaves.len()));
         for ordinal in leaves.len()..index.leaves().len() {
-            leaves.push(Self::leaf(&index, ordinal, engine, source, marks, memo)?);
+            leaves.push(Self::leaf(
+                &index,
+                ordinal,
+                engine,
+                source,
+                marks,
+                streaming && ordinal + 1 == index.leaves().len(),
+                memo,
+            )?);
         }
         Ok(Self {
+            streaming,
             index,
             leaves,
             cached_sources: RefCell::new(None),
@@ -264,6 +281,7 @@ impl ProjectedDocument {
         engine: &MarkdownEngine,
         source: &str,
         marks: Option<&MessageMarks>,
+        streaming: bool,
         memo: &mut dyn super::FenceTokenMemo,
     ) -> Result<Leaf, MarkdownIndexError> {
         let leaf_context = index
@@ -282,37 +300,37 @@ impl ProjectedDocument {
                     marks.vocabulary(),
                 )?;
                 marks.mark_command(ordinal, &mut leaf.content);
-                (leaf.content, leaf.mentions)
+                (Some(leaf.content), leaf.mentions)
             }
             None => (
-                index.normalize_leaf(ordinal, 0, source, engine, memo)?,
+                index.normalize_leaf(ordinal, streaming, source, engine, memo)?,
                 Vec::new(),
             ),
         };
         let rich = match &content {
-            IndexedLeafContent::Block(Block::Code(code)) => {
+            Some(IndexedLeafContent::Block(Block::Code(code))) => {
                 crate::ui::rich::prepare(code.language.as_deref(), &code.source, code.closed)
             }
-            IndexedLeafContent::Block(_) | IndexedLeafContent::TableRow { .. } => None,
+            Some(IndexedLeafContent::Block(_) | IndexedLeafContent::TableRow { .. }) | None => None,
         };
         let rich_without_source = matches!(
             &rich,
             Some(crate::ui::rich::RichFence::Ready(_) | crate::ui::rich::RichFence::Pending { .. })
         ) || matches!(
             &content,
-            IndexedLeafContent::Block(Block::Code(code)) if code.diagram.is_some()
+            Some(IndexedLeafContent::Block(Block::Code(code))) if code.diagram.is_some()
         );
         let fallback_note = match rich {
             Some(crate::ui::rich::RichFence::Invalid { note }) => Some(note),
             _ => None,
         };
         let fence = match &content {
-            IndexedLeafContent::Block(Block::Code(code))
+            Some(IndexedLeafContent::Block(Block::Code(code)))
                 if !rich_without_source && code.diagram.is_none() =>
             {
                 Some(super::fence::Fence::new(code))
             }
-            IndexedLeafContent::Block(_) | IndexedLeafContent::TableRow { .. } => None,
+            Some(IndexedLeafContent::Block(_) | IndexedLeafContent::TableRow { .. }) | None => None,
         };
         let signature = leaf_signature(
             source,
@@ -361,24 +379,41 @@ impl ProjectedDocument {
         Some(self.leaves.get(row)?.range.clone())
     }
 
+    pub(super) fn paragraph(&self, row: usize) -> Option<&[super::Span]> {
+        if let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) =
+            &self.leaves.get(row)?.content
+        {
+            Some(spans)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn code_fences(&self) -> impl Iterator<Item = &CodeFence> {
-        self.leaves.iter().filter_map(|leaf| match &leaf.content {
-            IndexedLeafContent::Block(Block::Code(fence)) => Some(fence),
-            IndexedLeafContent::Block(_) | IndexedLeafContent::TableRow { .. } => None,
-        })
+        self.leaves
+            .iter()
+            .filter_map(|leaf| match leaf.content.as_ref()? {
+                IndexedLeafContent::Block(Block::Code(fence)) => Some(fence),
+                IndexedLeafContent::Block(_) | IndexedLeafContent::TableRow { .. } => None,
+            })
     }
 
     pub(super) fn code_fences_before(&self, row: usize) -> usize {
         self.leaves[..row]
             .iter()
-            .filter(|leaf| matches!(&leaf.content, IndexedLeafContent::Block(Block::Code(_))))
+            .filter(|leaf| {
+                matches!(
+                    &leaf.content,
+                    Some(IndexedLeafContent::Block(Block::Code(_)))
+                )
+            })
             .count()
     }
 
     pub(super) fn bind_rich(&mut self, bound: impl Fn(usize) -> bool) {
         let mut fence = 0;
         for leaf in &mut self.leaves {
-            if let IndexedLeafContent::Block(Block::Code(_)) = &leaf.content {
+            if let Some(IndexedLeafContent::Block(Block::Code(_))) = &leaf.content {
                 leaf.rich_index = bound(fence).then_some(fence);
                 fence += 1;
             }
@@ -415,7 +450,11 @@ impl ProjectedDocument {
             let source_start = sources.len();
             let mut order = prefix.to_vec();
             order.push(ordinal as u64);
-            match &leaf.content {
+            let Some(content) = &leaf.content else {
+                rows.push(source_start..source_start);
+                continue;
+            };
+            match content {
                 IndexedLeafContent::Block(
                     Block::Paragraph { spans, .. } | Block::Heading { spans, .. },
                 ) => {
@@ -522,7 +561,23 @@ impl ProjectedDocument {
             start: cached.rows[row].start,
             last: row + 1 == self.leaves.len(),
         };
-        let (element, geometry) = render_leaf(&target.view(), row, slots, render)?;
+        let (element, geometry) = if let Some(view) = target.view() {
+            render_leaf(&view, row, slots, render)?
+        } else {
+            let frame_key = format!("markdown-reveal-frame-{:?}-{row}", render.batch_owner);
+            (
+                ui::Container::column()
+                    .height(0.0)
+                    .build()
+                    .with_key(frame_key.clone()),
+                ProjectedGeometry {
+                    frame_key,
+                    text: Vec::new(),
+                    tail: None,
+                    block_entrance: false,
+                },
+            )
+        };
         Ok((
             element,
             Arc::clone(&cached.sources),

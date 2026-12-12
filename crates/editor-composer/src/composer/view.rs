@@ -19,6 +19,7 @@ mod host;
 mod mentions;
 mod model_menu;
 mod motion;
+pub use motion::ModelUpdate;
 mod popups;
 mod project;
 mod questionnaire;
@@ -28,8 +29,8 @@ pub use self::host::host_menu;
 use self::host::host_tab;
 pub(crate) use self::model_menu::model_menu;
 use self::model_menu::{
-    MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, MODEL_LIST_HEIGHT, PickerMotion, TUNING_AXES, axis_options,
-    choose_axis_config, engine_icon,
+    MODEL_EDGE_BOTTOM, MODEL_EDGE_TOP, PickerMotion, TUNING_AXES, axis_options, choose_axis_config,
+    engine_icon,
 };
 pub use self::project::project_menu;
 pub(crate) use self::project::project_tab;
@@ -200,9 +201,16 @@ pub(crate) fn primary(
 }
 
 fn frame(theme: &ArtisanTheme, nested: bool, content: Element) -> Element {
-    editor_ui::glass::ComposerFrame::new(*theme, content)
-        .nested(nested)
-        .build()
+    if nested {
+        Container::column()
+            .width(Length::Pct(100.0))
+            .child(content)
+            .build()
+    } else {
+        editor_ui::kit::Surface::Composer
+            .build(theme, vec![content])
+            .style(Style::new().width(Length::Pct(100.0)))
+    }
 }
 
 pub(crate) fn model_trigger(
@@ -270,10 +278,7 @@ fn model_details(
             })
         })
         .filter(|_| config.engine != artisan_api::EngineId::OpenCode)
-        .map(|effort| {
-            artisan_api::ThinkingLevel::from_native(effort)
-                .map_or_else(|| effort.clone(), |level| level.label().into())
-        });
+        .map(|effort| config.engine.effort_label(effort));
     let variant = model
         .and_then(|model| {
             model
@@ -658,7 +663,7 @@ pub struct ComposerOwner {
     model_menu_serial: std::cell::Cell<u64>,
     prompt_edges: editor_ui::scroll_edge::ScrollEdges,
     model_scroll: std::cell::RefCell<super::model_list::ModelScroll>,
-    model_layout: std::cell::RefCell<Option<super::model_list::ListLayout>>,
+    model_layout: std::cell::RefCell<Option<(super::model_list::ListLayout, f32)>>,
     last_visible: std::cell::RefCell<ComposerVisible>,
     tooltip: std::cell::RefCell<super::picker::PickerTooltip>,
     switch_dialog: Option<(

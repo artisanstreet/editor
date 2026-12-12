@@ -104,38 +104,30 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
             0.0,
             "landing must initially hide loaded rows"
         );
-        let conversation = shell.entry.workspace_mut().unwrap().conversation_mut();
         if expire {
             clock.advance(settle);
-            assert!(
-                conversation.expire_landing(),
-                "the scheduled deadline must end landing"
-            );
-        } else {
-            use aqua_ui::collection_runtime::{CollectionViewport, FollowState};
-            use aqua_ui::virtualization::RowRange;
-            editor_aqua::conversation::view::transcript::observer(
-                conversation,
-                &shell.core,
-                CollectionViewport {
-                    visible: RowRange { start: 0, end: 1 },
-                    mounted: RowRange { start: 0, end: 1 },
-                    scroll_y: 0.0,
-                    viewport_height: 600.0,
-                    distance_from_start: 0.0,
-                    distance_from_end: 0.0,
-                    follow_state: FollowState::Tail { is_following: true },
+            let conversation = shell.entry.workspace_mut().unwrap().conversation_mut();
+            assert!(conversation.expire_landing());
+            assert!(conversation.is_landing());
+        }
+        let mut runtime = headless(window.clone());
+        for frame in 1..=3 {
+            runtime.dispatch_frame_completed(
+                &mut RootFrames {
+                    root: &mut root,
+                    shell: &mut shell,
+                    ui: &mut resources.ui,
                 },
-                true,
-                true,
-                false,
-                |_, _| true,
-                |_| false,
+                window_id(),
+                frame,
             );
-            assert!(
-                conversation.landing.is_none(),
-                "loaded viewport observation must end landing"
-            );
+            let conversation = shell.entry.workspace_mut().unwrap().conversation_mut();
+            assert_eq!(conversation.is_landing(), frame < 3);
+            if frame == 1 {
+                resources.ui.set_viewport(913.0, 667.0, 1.0);
+            }
+            resources.ui.build_frame().unwrap();
+            test_support::assert_near!(transcript_opacity(&mut resources.ui), 0.0);
         }
         assert!(
             !root.refresh_transcript(&mut shell, &mut resources.ui, &window),
@@ -159,7 +151,6 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
             1.0,
             "later subtree refreshes must preserve visible scene text"
         );
-        let mut runtime = headless(window.clone());
         runtime.dispatch_frame_completed(
             &mut RootFrames {
                 root: &mut root,
@@ -167,7 +158,7 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
                 ui: &mut resources.ui,
             },
             window_id(),
-            1,
+            4,
         );
         let mut resized = window.clone();
         assert!(!root.resize_needs_rebuild(&shell, &resized));
@@ -391,6 +382,89 @@ fn keyed(ui: &aqua::UiApp, key: &str) -> Option<aqua_core::Rect> {
         .tree()
         .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))?;
     ui.tree().visual_rect(node)
+}
+
+#[test]
+fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_messages() {
+    use aqua_core::{InputEvent, ScrollDelta};
+    use test_support::editor::forge::{StubForge, empty_state};
+    use test_support::wait::{LIVENESS, wait_until};
+
+    let forge = editor_aqua::core::runtime::runtime()
+        .block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let mut opened = ThreadShell::open_stubbed(&forge, "host", "thread", Motion::Reduced);
+    let window = opened.window("scroll at the top");
+    let ThreadShell {
+        mut shell,
+        mut resources,
+        ..
+    } = opened;
+    forge
+        .take("GET", "/threads/thread/transcript")
+        .respond(artisan_api::ItemsPage {
+            items: vec![item(
+                "tail",
+                "thread",
+                50,
+                test_support::items::read_tool("file"),
+            )],
+            runs: Vec::new(),
+            work: Vec::new(),
+            more: true,
+        });
+    let workspace = shell.entry.workspace_mut().unwrap();
+    wait_until("the short work page", LIVENESS, || {
+        workspace.conversation_mut().drain(&mut shell.core)
+    });
+    let mut root = RootViews::default();
+    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
+    resources.ui.mount(|_| element).unwrap();
+    let mut runtime = headless(window.clone());
+    let mut scene = RootFrames {
+        root: &mut root,
+        shell: &mut shell,
+        ui: &mut resources.ui,
+    };
+    for frame in 1..=2 {
+        scene.ui.build_frame().unwrap();
+        runtime.dispatch_frame_completed(&mut scene, window_id(), frame);
+    }
+    let conversation = scene
+        .shell
+        .entry
+        .workspace_mut()
+        .unwrap()
+        .conversation_mut();
+    assert!(!conversation.is_landing());
+    assert!(!conversation.view.as_ref().unwrap().viewport.in_flight);
+    rebuild(scene.root, scene.shell, scene.ui, &window);
+    let at = keyed(scene.ui, "conversation-transcript").unwrap().center();
+    for y in [48.0, -48.0] {
+        runtime.dispatch_input(
+            &mut Keys {
+                root: scene.root,
+                shell: scene.shell,
+                ui: scene.ui,
+            },
+            window_id(),
+            &InputEvent::Scroll {
+                at,
+                delta: ScrollDelta { x: 0.0, y },
+            },
+        );
+        let conversation = scene
+            .shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .conversation_mut();
+        assert_eq!(
+            conversation.view.as_ref().unwrap().viewport.in_flight,
+            y < 0.0
+        );
+    }
+    let older = forge.take("GET", "/threads/thread/transcript");
+    assert!(older.query().unwrap().contains("before=50"));
 }
 
 #[test]
@@ -988,4 +1062,55 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
             project: Some(project),
         }
     );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
+    let close_at = |percent: u16| {
+        let mut opened = ThreadShell::open("zoom-host", "zoom-thread", Motion::Reduced);
+        let zoom = f32::from(percent) / 100.0;
+        let mut window = opened.window("zoom");
+        window.inner_size.width = f64::from(1400.0 / zoom);
+        window.inner_size.height = f64::from(700.0 / zoom);
+        window.scale_factor = f64::from(zoom);
+        window.zoom = f64::from(zoom);
+        let ThreadShell {
+            mut shell,
+            mut resources,
+            ..
+        } = opened;
+        resources.ui.set_viewport(1400.0 / zoom, 700.0 / zoom, zoom);
+        let mut root = RootViews::default();
+        let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
+        resources.ui.mount(|_| element).unwrap();
+        resources.ui.layout().unwrap();
+        let close = keyed(&resources.ui, "artisan-desktop-titlebar-close").unwrap();
+        let center = aqua_core::Point::new(close.x + close.w / 2.0, close.y + close.h / 2.0);
+        let close_node = resources
+            .ui
+            .tree()
+            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+                "artisan-desktop-titlebar-close",
+            )));
+        let mut hit = aqua_ui::events::hit_test(resources.ui.tree(), center);
+        while hit.is_some() && hit != close_node {
+            hit = hit.and_then(|node| resources.ui.tree().get(node)?.parent);
+        }
+        assert!(
+            hit.is_some(),
+            "the close button takes a click at {percent}% where it is painted"
+        );
+        [close.w * zoom, close.h * zoom, close.right() * zoom]
+    };
+    let actual = close_at(100);
+    for percent in [67, 150, 200] {
+        let zoomed = close_at(percent);
+        for (axis, (left, right)) in actual.iter().zip(zoomed).enumerate() {
+            assert!(
+                (left - right).abs() < 0.5,
+                "close button axis {axis}: {left} px at 100%, {right} px at {percent}%"
+            );
+        }
+    }
 }

@@ -810,7 +810,7 @@ fn codex_listing(rows: &[Value], windows: &[(String, u64, u64)]) -> Listing {
             .filter_map(|option| {
                 let effort = option.get("reasoningEffort").and_then(Value::as_str)?;
                 let description = text(option.get("description"));
-                let special = effort == "ultra";
+                let special = EngineId::Codex.is_special_effort(effort);
                 (special || description.is_some()).then(|| EffortNote {
                     effort: effort.to_owned(),
                     description,

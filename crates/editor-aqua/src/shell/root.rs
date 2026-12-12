@@ -124,12 +124,9 @@ struct ImagePreview {
     focus_pending: bool,
 }
 
-const MOTION_REBUILD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
-
 #[derive(Default)]
 pub struct RootViews {
     noted: Invalidation,
-    motion_rebuilt: Cell<Option<web_time::Instant>>,
     #[cfg(feature = "qualification")]
     qualification_paint: crate::qualification::observation::PaintCollector,
     workspace_key: Option<u64>,
@@ -145,7 +142,6 @@ pub struct RootViews {
     context_reading: Option<crate::shell::context_meter::ContextReading>,
     lost: crate::shell::lost::LostScreen,
     thread_loading: crate::shell::connection::WordmarkLoader,
-    thread_landing: crate::shell::connection::WordmarkLoader,
     pending_stall: PendingStall,
     read_watch: Option<read_watch::ReadWatch>,
     composer_measurement: Rc<Cell<Option<f32>>>,
@@ -281,6 +277,7 @@ impl SectionViews for RootViews {
             .map(|_| {
                 crate::frame::inbox::view(
                     &workspace.sidebar,
+                    &workspace.titles,
                     &shell.core,
                     theme,
                     height,
@@ -321,6 +318,7 @@ impl SectionViews for RootViews {
             .unwrap_or_else(|| (crate::measure::narrow(window.inner_size.height) - 260.0).max(0.0));
         let element = crate::frame::inbox::view(
             &workspace.sidebar,
+            &workspace.titles,
             &shell.core,
             shell.preferences.theme(),
             height,
@@ -408,7 +406,7 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) -> bool {
-        self.step_animation(shell, ui, ctx, window)
+        self.step_animation(shell, ui, ctx, window) | self.confirm_landing(shell, ui, ctx, window)
     }
 
     fn reader_moved_transcript(&mut self) {

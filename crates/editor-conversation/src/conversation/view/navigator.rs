@@ -39,7 +39,7 @@ fn entry(theme: &ArtisanTheme, number: usize, label: &str, current: bool, width:
         .child(
             TextRole::Label
                 .text(theme, format!("{number}."))
-                .hsl_color(theme.colors.text_muted_glass.to_reference_text_color())
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .wrap(false)
                 .build(),
         )
@@ -68,6 +68,7 @@ pub fn panel(
     active: Option<Seq>,
     cursor: Option<usize>,
     theme: &ArtisanTheme,
+    panel_width: f32,
     progress: f32,
     dispatch: Dispatch,
 ) -> Element {
@@ -103,7 +104,7 @@ pub fn panel(
         )
         .build()
         .with_key("turn-navigator-list");
-    drawer::build(&theme, PANEL_WIDTH, progress, vec![list])
+    drawer::build(&theme, panel_width, progress, vec![list])
 }
 
 #[must_use]

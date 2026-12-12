@@ -88,7 +88,7 @@ fn fingerprint(
 fn a_row_revision_is_stable_for_equal_inputs_and_tracks_every_input() {
     let view = view_with(Status::Done);
     let turns = Turns::default();
-    let rows = [(Row::Gap, 1), entry(3)];
+    let rows = [(Row::Unread, 1), entry(3)];
     let layout = RowLayout {
         view: &view,
         turns: &turns,
@@ -112,7 +112,7 @@ fn a_row_revision_is_stable_for_equal_inputs_and_tracks_every_input() {
             0
         )
     );
-    let versioned = [(Row::Gap, 1), entry(4)];
+    let versioned = [(Row::Unread, 1), entry(4)];
     let first = [entry(3)];
     let mut opened = view_with(Status::Done);
     opened.ui.make_mut().insert(
@@ -192,7 +192,7 @@ fn only_quiescent_rows_settle() {
     );
     assert!(!row_settles_statically(&fresh, now));
 
-    let mut gap = model(Status::Done);
-    gap.row = Row::Gap;
-    assert!(!row_settles_statically(&gap, now));
+    let mut divider = model(Status::Done);
+    divider.row = Row::Unread;
+    assert!(!row_settles_statically(&divider, now));
 }

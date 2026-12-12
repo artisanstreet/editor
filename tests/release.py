@@ -1,8 +1,10 @@
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -303,6 +305,26 @@ class Release(unittest.TestCase):
         self.assertFalse(release.advances("2.0.0", "2.0.0"))
         self.assertTrue(release.advances("0.0.0-nightly.20261112220000+bbbbbbbbbbbb", "0.0.0-nightly.20261111220000+aaaaaaaaaaaa"))
         self.assertFalse(release.advances("0.0.0-nightly.20261110220000+bbbbbbbbbbbb", "0.0.0-nightly.20261111220000+aaaaaaaaaaaa"))
+
+    def test_a_web_release_ships_every_file_the_hosted_page_loads(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = Path(temporary) / "bundle"
+            bundle.mkdir()
+            (bundle / "editor_aqua.js").write_text("export default async () => {};")
+            (bundle / "editor_aqua_bg.wasm").write_bytes(b"\0asm")
+            output = Path(temporary) / "web"
+            release.web(root, bundle, output, "0.0.0-nightly.20261211000000+aaaaaaaaaaaa")
+            manifest = json.loads((output / "editor-web.json").read_text())
+            shipped = {entry["name"]: entry["sha256"] for entry in manifest["files"]}
+            page = (root / "crates/editor-aqua/src/web/index.html").read_text()
+            loaded = set(re.findall(r'"\./([^"/]+)"', page))
+            self.assertTrue(loaded)
+            self.assertLessEqual(loaded | {"index.html", "sw.js", "editor_aqua_bg.wasm"}, set(shipped))
+            for name, sha256 in shipped.items():
+                self.assertEqual(hashlib.sha256((output / f"editor-web-{name}").read_bytes()).hexdigest(), sha256)
+            with self.assertRaises(ValueError):
+                release.web(root, bundle, output, "1.2.3/../evil")
 
     def test_version_stamp_updates_workspace_packages_only(self):
         with tempfile.TemporaryDirectory() as temporary:

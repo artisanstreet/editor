@@ -54,13 +54,11 @@ impl RowFactory {
             Row::Projected { .. }
             | Row::Work { .. }
             | Row::WorkHeader(_)
-            | Row::EarlierWork { .. }
             | Row::WorkEntry { .. }
             | Row::Chain { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Image(_)
-            | Row::Gap
             | Row::Unread
             | Row::Status(_)
             | Row::AgentResult(_)

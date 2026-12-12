@@ -257,6 +257,9 @@ impl DialogHost {
         let root = rebuild(dialog.content, viewport);
         let reason = Rc::clone(&closing);
         let mut options = popup_options();
+        options.at = Some(aqua_core::Point::ZERO);
+        options.placement.centered = false;
+        options.placement.align = aqua_ui::overlay::Align::Start;
         options.dismiss = if dismissible {
             DismissPolicy::ESCAPE_ONLY
         } else {

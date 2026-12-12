@@ -1,3 +1,4 @@
+use crate::endpoints::{DIRECT_PORT, Stack};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -74,6 +75,7 @@ pub(crate) async fn run(
         shutdown.clone(),
         CONFIG_SYNC_INTERVAL,
     ));
+    spawn_direct(&identity, &app, &shutdown, &tasks).await;
     let Some(url) = relay_url() else {
         tracing::info!("AST_RELAY_URL is empty; the Relay connector stays off");
         return;
@@ -94,6 +96,98 @@ pub(crate) async fn run(
             "Relay connector off"
         );
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum DirectListenError {
+    #[error(transparent)]
+    Core(#[from] crate::core::BuildCoreClientError),
+    #[error("listen for direct connections on port {port}")]
+    Bind {
+        port: u16,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+fn bind_dual_stack(port: u16) -> std::io::Result<std::net::TcpListener> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    socket.set_only_v6(false)?;
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.bind(&std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())?;
+    socket.listen(1024)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
+async fn bind_direct(port: u16) -> Result<(tokio::net::TcpListener, Stack), DirectListenError> {
+    let dual = bind_dual_stack(port).and_then(tokio::net::TcpListener::from_std);
+    match dual {
+        Ok(listener) => Ok((listener, Stack::Dual)),
+        Err(dual) => {
+            tracing::debug!(error = %dual, port, "no dual-stack listener; listening on IPv4 only");
+            let address = std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port));
+            let listener = tokio::net::TcpListener::bind(address)
+                .await
+                .map_err(|source| DirectListenError::Bind { port, source })?;
+            Ok((listener, Stack::V4))
+        }
+    }
+}
+
+async fn spawn_direct(
+    identity: &crate::sync::MachineIdentity,
+    app: &crate::routes::App,
+    shutdown: &tokio_util::sync::CancellationToken,
+    tasks: &tokio_util::task::TaskTracker,
+) {
+    let bound = async {
+        let core = crate::core::CoreClient::new(&crate::core::core_base_url(None))?;
+        let (listener, stack) = bind_direct(DIRECT_PORT).await?;
+        Ok::<_, DirectListenError>((core, listener, stack))
+    };
+    let (core, listener, stack) = match bound.await {
+        Ok(bound) => bound,
+        Err(error) => {
+            tracing::warn!(
+                machine = %identity.machine_id,
+                error = diagnostics::chain(&error),
+                "direct connections off"
+            );
+            return;
+        }
+    };
+    tracing::info!(machine = %identity.machine_id, port = DIRECT_PORT, ?stack, "listening for direct connections");
+    tasks.spawn(
+        crate::endpoints::Publisher {
+            core: core.clone(),
+            machine: identity.machine_id.clone(),
+            secret: identity.secret,
+            stack,
+            port: DIRECT_PORT,
+        }
+        .run(shutdown.clone()),
+    );
+    let peer = crate::relay::Peer {
+        machine_secret: identity.secret,
+        account: identity.account_id.clone(),
+        machine: identity.machine_id.clone(),
+        core,
+        app: app.clone(),
+        stun_server: artisan_account::stun::CLOUDFLARE_STUN.to_owned(),
+    };
+    let machine = identity.machine_id.clone();
+    let shutdown = shutdown.clone();
+    tasks.spawn(async move {
+        if let Err(error) = crate::relay::serve_direct(listener, peer, shutdown).await {
+            tracing::warn!(%machine, error = diagnostics::chain(&error), "direct connections stopped");
+        }
+    });
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -186,11 +280,14 @@ async fn relay_turn(
     crate::relay::serve_channel(crate::relay::Tunnel {
         ws_url: ws_url.to_owned(),
         ticket: issued.ticket,
-        machine_secret: *secret,
-        account: account_id.to_owned(),
-        machine: machine_id.to_owned(),
-        core: client.clone(),
-        app: app.clone(),
+        peer: crate::relay::Peer {
+            machine_secret: *secret,
+            account: account_id.to_owned(),
+            machine: machine_id.to_owned(),
+            core: client.clone(),
+            app: app.clone(),
+            stun_server: artisan_account::stun::CLOUDFLARE_STUN.to_owned(),
+        },
     })
     .await?;
     Ok(())

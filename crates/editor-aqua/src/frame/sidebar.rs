@@ -50,6 +50,8 @@ pub enum Command {
         observed_seq: artisan_api::Seq,
     },
     New,
+    Marketplace,
+    Usage,
 }
 
 #[derive(Debug)]
@@ -204,16 +206,12 @@ impl Sidebar {
         self.wordmark.advance(now, reduced);
         self.width = self.width.settle(now);
         self.search = self.search.settle(now);
-        let turning = self.menu.tick(now);
-        moving || turning || self.animating()
+        moving || self.animating()
     }
 
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.width.running()
-            || self.search.running()
-            || self.wordmark.scrambling()
-            || self.menu.animating()
+        self.width.running() || self.search.running() || self.wordmark.scrambling()
     }
 
     pub(crate) fn resizing(&self) -> bool {
@@ -242,7 +240,7 @@ impl Sidebar {
             Event::Toggle => {}
             Event::Search(shown) => self.show_search(shown, now, reduced),
             Event::Account(event) => {
-                self.effects.extend(self.menu.apply(event, now, reduced));
+                self.effects.extend(self.menu.apply(event));
             }
             Event::Navigate(command) => {
                 self.show_search(false, now, reduced);

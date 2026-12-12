@@ -151,7 +151,7 @@ pub(crate) fn archived(
             Row {
                 id: thread.id.clone(),
                 title: thread.title.clone().unwrap_or_else(|| "New thread".into()),
-                icon: host.project_icon(&thread.project_id),
+                icon: editor_ui::project_mark::icon(host, &thread.project_id, theme.colors.mode),
                 detail,
                 restoring: controller.archive.restoring.contains(&thread.id),
                 first: index == 0,

@@ -665,25 +665,32 @@ impl EditorController {
                 .focus_ring(metrics.border_width, metrics.focus_border);
         }
         if inset && mode != Mode::Prompt && !bare {
-            let gradient = crate::ui::glass::glass_control_fill(theme);
+            let colors = &theme.colors;
+            let (start, end) = match colors.mode {
+                crate::ui::theme::ThemeMode::Dark => (colors.hover, colors.background),
+                crate::ui::theme::ThemeMode::Light => (colors.background, colors.raised),
+            };
             style = style
                 .background_paint(aqua::style::BackgroundPaint::LinearGradient {
-                    angle: gradient.angle_degrees,
+                    angle: 180.0,
                     color_space: aqua::style::GradientColorSpace::Oklab,
                     stops: [
                         aqua::style::BackgroundStop {
                             percentage: 0.0,
-                            color: gradient.start.to_reference_paint(),
+                            color: start.to_reference_paint(),
                         },
                         aqua::style::BackgroundStop {
-                            percentage: gradient.end_position,
-                            color: gradient.end.to_reference_paint(),
+                            percentage: 1.0,
+                            color: end.to_reference_paint(),
                         },
                     ],
                 })
                 .shadows(
-                    crate::ui::glass::card_shadows(theme)
-                        .into_iter()
+                    theme
+                        .elevation
+                        .drops(crate::ui::theme::Elevation::Raised)
+                        .iter()
+                        .copied()
                         .map(aqua::ShadowLayer::from)
                         .collect(),
                 );

@@ -31,6 +31,7 @@ fn mounted_panel(count: usize, jumps: Rc<RefCell<Vec<Seq>>>) -> aqua::UiApp {
         None,
         None,
         &ArtisanTheme::resolved(),
+        navigator::PANEL_WIDTH,
         1.0,
         dispatch,
     );

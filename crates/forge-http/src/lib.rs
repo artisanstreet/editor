@@ -1,5 +1,6 @@
 mod account_service;
 pub mod core;
+pub mod endpoints;
 mod events;
 mod extensions;
 #[cfg(unix)]
@@ -7,6 +8,7 @@ mod forwarded;
 mod gateway;
 mod generation;
 mod handshakes;
+mod punch;
 mod relay;
 mod repository;
 mod routes;

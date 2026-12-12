@@ -2,6 +2,7 @@ mod account;
 mod bundle;
 mod editor;
 mod engine;
+mod firewall;
 mod forge;
 mod install;
 mod legacy;
@@ -122,6 +123,10 @@ enum Command {
         #[command(subcommand)]
         command: EngineCommand,
     },
+    #[command(
+        about = "Let Editors on your private networks reach Forge directly instead of through ADR (Windows asks first)"
+    )]
+    Firewall,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -239,6 +244,8 @@ enum AeError {
     AccountPair(#[from] account::PairError),
     #[error(transparent)]
     Engine(#[from] engine::EngineError),
+    #[error(transparent)]
+    Firewall(#[from] firewall::FirewallError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -309,6 +316,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
         },
         Command::Account(args) => Ok(account::run(&args)?),
         Command::Engine { command } => Ok(engine::run(command)?),
+        Command::Firewall => Ok(firewall::run()?),
     };
     ran.map(|()| std::process::ExitCode::SUCCESS)
 }

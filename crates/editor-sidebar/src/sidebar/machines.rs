@@ -94,8 +94,11 @@ fn machine(
     let rows = glimpse(&super::list::lists(host, None, now), GLIMPSE)
         .into_iter()
         .map(|row| {
-            let icon = host.project_icon(&row.project);
-            let forge = editor_ui::project_mark::Forge::of(host.repository(&row.project));
+            let icon = editor_ui::project_mark::icon(host, &row.project, theme.colors.mode);
+            let forge = editor_ui::project_mark::Forge::of(
+                host.repository(&row.project),
+                theme.colors.mode,
+            );
             let layout = ThreadLayout::Standalone;
             let height = Entry::Thread(row.clone(), layout).height(&theme);
             Container::new()

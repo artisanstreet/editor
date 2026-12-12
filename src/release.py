@@ -269,6 +269,26 @@ def assemble(root, source, output, version, sha, anchor):
     (output / "install.sh").write_text(installer, encoding="utf-8")
 
 
+WEB_SHELL = {
+    "index.html": "crates/editor-aqua/src/web/index.html",
+    "sw.js": "crates/editor-aqua/src/web/sw.js",
+    "spline-sans-400.ttf": "crates/editor-assets/fonts/spline-sans-400.ttf",
+    "favicon.ico": "crates/editor-assets/app/artisan-editor.ico",
+}
+WEB_BUNDLE = ("editor_aqua.js", "editor_aqua_bg.wasm")
+
+
+def web(root, bundle, output, version):
+    tag_for(version)
+    sources = {name: root / path for name, path in WEB_SHELL.items()} | {name: bundle / name for name in WEB_BUNDLE}
+    output.mkdir(parents=True, exist_ok=True)
+    files = []
+    for name, source in sorted(sources.items()):
+        shutil.copyfile(source, output / f"editor-web-{name}")
+        files.append({"name": name, "sha256": digest(source)})
+    (output / "editor-web.json").write_text(json.dumps({"version": version, "files": files}, indent=2) + "\n", encoding="utf-8")
+
+
 def assets(output):
     manifest_data = json.loads((output / "release.json").read_text(encoding="utf-8"))
     labelled = [(entry["file"], label(entry["app"], entry["os"], entry["arch"])) for entry in manifest_data["artifacts"]]
@@ -363,6 +383,9 @@ def main():
     listing.add_argument("--output", required=True)
     tagging = commands.add_parser("tag")
     tagging.add_argument("--version", required=True)
+    browser = commands.add_parser("web")
+    for name in ("bundle", "output", "version"):
+        browser.add_argument(f"--{name}", required=True)
     promotion = commands.add_parser("advances")
     promotion.add_argument("--candidate", required=True)
     promotion.add_argument("--current")
@@ -386,6 +409,8 @@ def main():
         print("\n".join(assets(Path(args.output))))
     elif args.command == "tag":
         print(tag_for(args.version))
+    elif args.command == "web":
+        web(root, Path(args.bundle), Path(args.output), args.version)
     elif args.command == "advances":
         print(str(advances(args.candidate, args.current or None)).lower())
     elif args.command == "sign":

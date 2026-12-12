@@ -53,9 +53,9 @@ fn a_large_arrival_uses_one_fade_and_never_serializes_following_text() {
     reveal.set_tail(Some(1));
     let fades = reveal.fades(1, &text);
     assert_eq!(fades.len(), 1);
-    assert!(fades[0].opacity >= 0.35);
+    assert!(fades[0].opacity > 0.0);
     assert!(!reveal.is_settling());
-    reveal.begin_frame(now + Duration::from_millis(120), true, true, false, false);
+    reveal.begin_frame(now + Duration::from_millis(320), true, true, false, false);
     assert!(reveal.fades(1, &text).is_empty());
     assert!(!reveal.is_animating());
 }
@@ -72,7 +72,7 @@ fn streaming_tail_preserves_unicode_without_waiting_for_whitespace() {
     assert!(fades.iter().all(
         |fade| text.is_char_boundary(fade.range.start) && text.is_char_boundary(fade.range.end)
     ));
-    assert!(fades.iter().all(|fade| fade.opacity >= 0.35));
+    assert!(fades.iter().all(|fade| fade.opacity > 0.0));
     reveal.begin_frame(now + Duration::from_millis(150), false, true, false, false);
     reveal.fades(7, &text);
     assert_eq!(reveal.visible_end(7, &text), text.len());
@@ -136,9 +136,95 @@ fn swift_and_smooth_fades_are_ordered_utf8_opacity_ranges() {
                 && text.is_char_boundary(fade.range.end)
                 && (0.0..=1.0).contains(&fade.opacity)
         }));
-        assert!(fades.iter().all(|fade| fade.opacity >= 0.35));
-        reveal.begin_frame(now + Duration::from_millis(200), true, true, false, swift);
+        assert!(fades.iter().all(|fade| fade.opacity > 0.0));
+        reveal.begin_frame(now + Duration::from_millis(320), true, true, false, swift);
         let later = reveal.fades(1, &text);
         assert!(later.is_empty());
     }
+}
+
+#[test]
+fn a_burst_fades_in_reading_order_and_a_correction_keeps_the_unchanged_prefix() {
+    let reveal = PreparedReveal::default();
+    let now = Instant::now();
+    let first: Arc<str> = Arc::from("Résumé in progress");
+    reveal.begin_frame(now, true, true, false, false);
+    reveal.set_tail(Some(0));
+    reveal.fades(0, &first);
+    reveal.begin_frame(now + Duration::from_millis(16), true, true, false, false);
+    let initial = reveal.fades(0, &first);
+    assert!(initial.first().unwrap().opacity > initial.last().unwrap().opacity);
+    assert_eq!(initial, reveal.fades(0, &first));
+    let corrected: Arc<str> = Arc::from("Résumé in review");
+    reveal.begin_frame(now + Duration::from_millis(30), true, true, false, false);
+    let advanced = reveal.fades(0, &corrected);
+    assert!(advanced.first().unwrap().opacity > initial.first().unwrap().opacity);
+    let replacement = "Résumé in ".len();
+    assert!(advanced.iter().any(|fade| fade.range.start == replacement));
+    assert_eq!(advanced.last().unwrap().range.end, corrected.len());
+    reveal.begin_frame(now + Duration::from_millis(350), false, true, false, false);
+    assert!(reveal.fades(0, &corrected).is_empty());
+    assert!(!reveal.is_animating());
+}
+
+#[test]
+fn content_arriving_after_a_pending_row_animates_without_replaying_history() {
+    let now = Instant::now();
+    let existing = PreparedReveal::default();
+    existing.begin_frame(now, true, false, false, false);
+    assert!(existing.fades(0, &Arc::from("History.")).is_empty());
+    assert!(existing.block_entrance(1).is_none());
+
+    let pending = PreparedReveal::default();
+    pending.begin_frame(now, true, false, false, false);
+    pending.mark_presented();
+    pending.begin_frame(now + Duration::from_secs(1), true, false, false, false);
+    assert!(!pending.fades(0, &Arc::from("New words.")).is_empty());
+    assert!(pending.block_entrance(1).is_some());
+}
+
+#[test]
+fn a_word_fades_across_graphemes_and_a_second_burst_cannot_overtake_it() {
+    let reveal = PreparedReveal::default();
+    let now = Instant::now();
+    let text: Arc<str> = Arc::from("e\u{301}lan");
+    reveal.begin_frame(now, true, true, false, false);
+    reveal.set_tail(Some(0));
+    let first = reveal.fades(0, &text);
+    let more: Arc<str> = Arc::from("e\u{301}lan 👩‍💻 finished");
+    reveal.begin_frame(now + Duration::from_millis(8), true, true, false, false);
+    reveal.fades(0, &more);
+    reveal.begin_frame(now + Duration::from_millis(64), true, true, false, false);
+    let wave = reveal.fades(0, &more);
+    let model = aqua_text::TextModel::new(more.as_ref());
+    assert!(
+        wave.iter()
+            .all(|fade| model.is_grapheme_boundary(fade.range.start)
+                && model.is_grapheme_boundary(fade.range.end))
+    );
+    assert!(wave[0].opacity > first[0].opacity);
+    assert!(wave[0].opacity > wave[1].opacity);
+    assert!(
+        wave.windows(2)
+            .all(|pair| pair[0].opacity >= pair[1].opacity)
+    );
+    assert_eq!(reveal.visible_end(0, &more), more.len());
+}
+
+#[test]
+fn repeated_deltas_share_a_bounded_fade_and_never_hold_back_final_text() {
+    let reveal = PreparedReveal::default();
+    let now = Instant::now();
+    reveal.begin_frame(now, true, true, false, false);
+    reveal.set_tail(Some(0));
+    let mut stream = String::new();
+    for _ in 0..200 {
+        stream.push_str("word ");
+        let fades = reveal.fades(0, &Arc::from(stream.as_str()));
+        assert!(fades.len() < 20);
+        assert_eq!(reveal.visible_end(0, &stream), stream.len());
+    }
+    reveal.begin_frame(now + Duration::from_millis(320), false, true, false, false);
+    assert!(reveal.fades(0, &Arc::from(stream)).is_empty());
+    assert!(!reveal.is_animating());
 }

@@ -48,7 +48,7 @@ fn close_button(theme: &ArtisanTheme) -> aqua_ui::element::Element {
         AssetId::TABLER_X,
         "Close",
         IconButtonSize::Sm,
-        Finish::Glass,
+        Finish::Floating(editor_ui::kit::Underlay::Inset),
     )
     .on_activate(|_| {})
     .build()

@@ -4,35 +4,10 @@ use super::SizeHint;
 use crate::ui::media::source::MediaSource;
 use serde::Deserialize;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "kebab-case")]
-enum Mode {
-    #[default]
-    Slider,
-    SideBySide,
-    Toggle,
-    Blend,
-}
-
-impl Mode {
-    const ALL: [Self; 4] = [Self::Slider, Self::SideBySide, Self::Toggle, Self::Blend];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Slider => "Slider",
-            Self::SideBySide => "Side by side",
-            Self::Toggle => "Toggle",
-            Self::Blend => "Blend",
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(crate) struct ImageCompare {
     before: Side,
     after: Side,
-    #[serde(default)]
-    mode: Mode,
     #[serde(flatten)]
     hint: SizeHint,
 }

@@ -2,6 +2,7 @@ use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync:
 
 use aqua::images::{ImageAssets, ImageHandle, ImageStatus};
 use artisan_api::ImageSize;
+use editor_core::host::ImageSurface;
 use editor_core::runtime::AbortHandle;
 
 use super::{
@@ -47,9 +48,15 @@ impl ImageError {
 #[derive(Debug)]
 pub struct ImageLoader;
 
+#[derive(Clone, Debug)]
+pub struct PreviewImage {
+    pub(crate) handle: ImageHandle,
+    pub(crate) surface: ImageSurface,
+}
+
 impl ResourceLoader for ImageLoader {
     type Source = Owned<ImageKey>;
-    type Output = Result<ImageHandle, ImageError>;
+    type Output = Result<PreviewImage, ImageError>;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,7 +66,7 @@ pub struct ImageKey {
 }
 
 pub(crate) fn sized_by_forge(source: &MediaSource) -> bool {
-    matches!(source.parsed(), Parsed::File { .. })
+    matches!(source.parsed(), Parsed::File { path, .. } if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif")))
 }
 
 pub(crate) fn cache_key(
@@ -84,12 +91,93 @@ pub(crate) fn cache_key(
 
 struct Completion {
     id: u64,
-    result: Result<MediaBytes, MediaLoadError>,
+    result: Result<Downloaded, ImageError>,
+}
+
+enum Downloaded {
+    Encoded(MediaBytes),
+    Pixels {
+        image: aqua::images::DecodedImage,
+        surface: ImageSurface,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    },
+}
+
+impl Downloaded {
+    async fn prepare(bytes: MediaBytes) -> Result<Self, ImageError> {
+        use aqua_media::decode::{Detail, decode_still, still::dimensions};
+        if ImageSurface::from_encoded(&bytes.bytes) == ImageSurface::Opaque
+            || !ImageSurface::can_inspect_pixels(&bytes.bytes)
+        {
+            return Ok(Self::Encoded(bytes));
+        }
+        runtime::spawn_blocking(move || {
+            let (width, height) = dimensions(&bytes.bytes).map_err(|error| {
+                tracing::debug!(%error, "read preview dimensions");
+                ImageError::Decode
+            })?;
+            if width.max(height) > Detail::STANDARD.long_side() {
+                return Ok(Self::Encoded(bytes));
+            }
+            let decoded = decode_still(&bytes.bytes, Detail::STANDARD, 16 * 1024 * 1024).map_err(
+                |error| {
+                    tracing::debug!(%error, "decode a preview with an alpha channel");
+                    ImageError::Decode
+                },
+            )?;
+            let surface = if decoded
+                .image
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+            {
+                ImageSurface::Opaque
+            } else {
+                ImageSurface::Unframed
+            };
+            Ok(Self::Pixels {
+                image: decoded.image,
+                surface,
+                permit: bytes.permit,
+            })
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "image preview task stopped");
+            Err(ImageError::Decode)
+        })
+    }
+
+    fn register(self, assets: &ImageAssets) -> Result<PreviewImage, ImageError> {
+        let (handle, surface) = match self {
+            Self::Encoded(bytes) => {
+                let surface = ImageSurface::from_encoded(&bytes.bytes);
+                (bytes.decode(assets), surface)
+            }
+            Self::Pixels {
+                image,
+                surface,
+                permit,
+            } => {
+                let handle = assets.insert(image);
+                drop(permit);
+                (handle, surface)
+            }
+        };
+        handle
+            .map(|handle| PreviewImage { handle, surface })
+            .map_err(|error| {
+                tracing::debug!(%error, "register an image preview");
+                ImageError::Decode
+            })
+    }
 }
 
 enum Phase {
     Fetching,
-    Decoding(ImageHandle),
+    Decoding(PreviewImage),
 }
 
 struct Job {
@@ -162,6 +250,19 @@ impl Images {
         waiter: u64,
         wake: aqua::mailbox::Wake,
     ) -> Option<Result<ImageHandle, ImageError>> {
+        self.preview(fetcher, source, part, size, waiter, wake)
+            .map(|result| result.map(|image| image.handle))
+    }
+
+    pub(crate) fn preview(
+        &self,
+        fetcher: &MediaFetcher,
+        source: &MediaSource,
+        part: &str,
+        size: ImageSize,
+        waiter: u64,
+        wake: aqua::mailbox::Wake,
+    ) -> Option<Result<PreviewImage, ImageError>> {
         self.discard_stale();
         if fetcher.waits_for_consent(source) {
             return Some(Err(ImageError::NeedsConsent));
@@ -211,6 +312,10 @@ impl Images {
                         size,
                     )
                     .await;
+                    let result = match result {
+                        Ok(bytes) => Downloaded::prepare(bytes).await,
+                        Err(error) => Err(ImageError::Load(error)),
+                    };
                     sender.offer(Completion { id, result }).await;
                 });
                 let abort = task.abort_handle();
@@ -243,18 +348,16 @@ impl Images {
                 job.abort.abort();
                 continue;
             }
-            match completion.result {
-                Ok(bytes) => match bytes.decode(assets) {
-                    Ok(image) => {
-                        job.phase = Phase::Decoding(image);
-                        self.state.borrow_mut().jobs.insert(completion.id, job);
-                    }
-                    Err(_) => {
-                        job.ticket.publish(Err(ImageError::Decode), 0, drop);
-                    }
-                },
+            match completion
+                .result
+                .and_then(|download| download.register(assets))
+            {
+                Ok(image) => {
+                    job.phase = Phase::Decoding(image);
+                    self.state.borrow_mut().jobs.insert(completion.id, job);
+                }
                 Err(error) => {
-                    job.ticket.publish(Err(ImageError::Load(error)), 0, drop);
+                    job.ticket.publish(Err(error), 0, drop);
                 }
             }
             changed = true;
@@ -270,7 +373,9 @@ impl Images {
                 std::mem::take(&mut state.jobs)
                     .into_iter()
                     .partition(|(_, job)| match &job.phase {
-                        Phase::Decoding(image) => !matches!(image.status(), ImageStatus::Pending),
+                        Phase::Decoding(image) => {
+                            !matches!(image.handle.status(), ImageStatus::Pending)
+                        }
                         Phase::Fetching => false,
                     });
             state.jobs = waiting;
@@ -279,8 +384,9 @@ impl Images {
         let changed = !jobs.is_empty();
         for job in jobs {
             if let Phase::Decoding(image) = job.phase {
-                if matches!(image.status(), ImageStatus::Ready { .. }) {
+                if matches!(image.handle.status(), ImageStatus::Ready { .. }) {
                     let bytes = image
+                        .handle
                         .decoded_bytes()
                         .and_then(|bytes| usize::try_from(bytes).ok())
                         .unwrap_or(usize::MAX);

@@ -131,7 +131,6 @@ pub struct ColorCopyMenuHost {
     overlay: OverlayId,
     panel: Panel,
     popup: AnimatedPickerHost,
-    now: f64,
 }
 
 impl std::fmt::Debug for ColorCopyMenuHost {
@@ -186,7 +185,6 @@ impl ColorCopyMenuHost {
             overlay,
             panel,
             popup,
-            now,
         };
         host.advance(app, now)?;
         Ok(Some(host))
@@ -205,22 +203,16 @@ impl ColorCopyMenuHost {
         self.panel.alive.set(false);
     }
 
-    pub fn sync(&mut self, app: &mut aqua::UiApp) -> Result<(), PopoverError> {
-        if self.panel.pending_close.replace(false) && self.is_open(app) {
-            self.popup.begin_close(app, self.now)?;
-        }
-        Ok(())
-    }
-
     pub fn intercept(
         &mut self,
         app: &mut aqua::UiApp,
         event: &InputEvent,
+        now: f64,
     ) -> Result<bool, PopoverError> {
         if self.popup.is_closing() || app.host().service().topmost() != Some(self.overlay) {
             return Ok(false);
         }
-        if self.popup.request_dismissal(app, event)? {
+        if self.popup.request_dismissal(app, event, now)? {
             (self.panel.effect)(ColorCopyEffect::RequestFrame);
             return Ok(true);
         }
@@ -265,22 +257,23 @@ impl ColorCopyMenuHost {
         &mut self,
         app: &mut aqua::UiApp,
         event: &InputEvent,
+        now: f64,
     ) -> Result<bool, PopoverError> {
-        if self.intercept(app, event)? {
+        if self.intercept(app, event, now)? {
             return Ok(true);
         }
         if app.host().service().topmost() != Some(self.overlay) {
             return Ok(false);
         }
         let handled = app.handle_input(event);
-        self.sync(app)?;
+        self.advance(app, now)?;
         Ok(handled)
     }
 
     pub fn advance(&mut self, app: &mut aqua::UiApp, now: f64) -> Result<bool, PopoverError> {
-        self.now = now;
-        self.sync(app)?;
-        if self.popup.is_open(app) {
+        if self.panel.pending_close.replace(false) && self.is_open(app) {
+            self.popup.begin_close(app, now)?;
+        } else if self.popup.is_open(app) {
             self.popup.advance(app, now)?;
         }
         Ok(self.root(app).is_some() && self.popup.is_animating(app))

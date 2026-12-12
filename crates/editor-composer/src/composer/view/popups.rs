@@ -50,7 +50,7 @@ fn picker_tooltip_surface(
             vec![
                 TextRole::Caption
                     .text(theme, "")
-                    .hsl_color(theme.colors.text_muted_glass.to_reference_text_color())
+                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
                     .spans(spans)
                     .wrap(true)
                     .build(),
@@ -324,6 +324,7 @@ impl ComposerOwner {
         &mut self,
         app: &mut aqua::UiApp,
         event: &aqua_core::InputEvent,
+        now: f64,
     ) -> Result<bool, editor_ui::popover::PopoverError> {
         for (popup, close) in [
             (&mut self.model_popup, ComposerAction::ClosePicker),
@@ -334,7 +335,7 @@ impl ComposerOwner {
             if let Some(popup) = popup
                 && popup.is_open(app)
                 && !popup.is_closing()
-                && popup.request_dismissal(app, event)?
+                && popup.request_dismissal(app, event, now)?
             {
                 (self.dispatch)(close);
                 return Ok(true);

@@ -175,6 +175,36 @@ pub fn server_config(identity: &Identity) -> Result<rustls::ServerConfig, TlsCon
     Ok(config)
 }
 
+const QUIC_ALPN: &[u8] = b"artisan-frames/1";
+
+pub fn quic_client_config(forge_fingerprint: &str) -> Result<rustls::ClientConfig, TlsConfigError> {
+    let provider = provider();
+    let verifier = Arc::new(PinnedServer {
+        pinned: forge_fingerprint.to_ascii_lowercase(),
+        signatures: HandshakeSignatures(provider.signature_verification_algorithms),
+    });
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(TlsConfigError::Versions)?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+    Ok(config)
+}
+
+pub fn quic_server_config(identity: &Identity) -> Result<rustls::ServerConfig, TlsConfigError> {
+    let (certificates, key) = identity.ders()?;
+    let mut config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(TlsConfigError::Versions)?
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)
+        .map_err(TlsConfigError::LoadIdentity)?;
+    config.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+    Ok(config)
+}
+
 #[derive(Debug)]
 struct HandshakeSignatures(WebPkiSupportedAlgorithms);
 

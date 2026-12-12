@@ -600,9 +600,11 @@ impl Core {
             })
     }
 
-    pub fn machine_uses_hosted_relay(&self, machine_id: &str) -> bool {
-        self.host(&HostId(machine_id.to_owned()))
-            .is_some_and(|host| host.client.uses_hosted_relay())
+    pub fn machine_path(&self, machine_id: &str) -> Option<super::ForgePath> {
+        self.hosts
+            .get(&HostId(machine_id.to_owned()))
+            .filter(|host| host.is_live())
+            .map(|host| host.client.path())
     }
 
     fn is_paired(&self, id: &HostId) -> bool {

@@ -99,23 +99,24 @@ async fn open(
         return Err(Refusal::NotUpgradable);
     }
     let upgrading = hyper::upgrade::on(&mut request);
-    let endpoint = super::Endpoint {
+    let peer = super::Peer {
         machine_secret: identity.secret,
         account: identity.account_id,
         machine: identity.machine_id,
         core: local.core,
         app: local.app.clone(),
+        stun_server: artisan_account::stun::CLOUDFLARE_STUN.to_owned(),
     };
     let shutdown = local.app.shutdown.clone();
     local.app.tasks.spawn(async move {
         let upgraded = match upgrading.await {
             Ok(upgraded) => upgraded,
             Err(error) => {
-                tracing::debug!(machine = %endpoint.machine, %error, "the local Relay client left during the upgrade");
+                tracing::debug!(machine = %peer.machine, %error, "the local Relay client left during the upgrade");
                 return;
             }
         };
-        let machine = endpoint.machine.clone();
+        let machine = peer.machine.clone();
         let config = WebSocketConfig::default()
             .max_message_size(Some(MESSAGE_LIMIT))
             .max_frame_size(Some(MESSAGE_LIMIT));
@@ -127,7 +128,7 @@ async fn open(
         .await;
         tokio::select! {
             () = shutdown.cancelled() => {}
-            served = super::serve_local(socket, endpoint) => {
+            served = super::serve_local(socket, peer) => {
                 if let Err(error) = served {
                     tracing::debug!(%machine, error = diagnostics::chain(&error), "local Relay client failed");
                 }

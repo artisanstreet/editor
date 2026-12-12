@@ -236,13 +236,20 @@ pub(crate) fn agent(
     ))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Details {
+    Closed,
+    Closing,
+    Open,
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the activity row takes the item, its agents, and the truncate, failure and details builders"
 )]
 pub(crate) fn activity_row<E>(
     item: &Item,
-    expanded: bool,
+    state: Details,
     agents: &HashMap<ItemId, String>,
     theme: &ArtisanTheme,
     truncate: impl FnOnce(String, aqua::style::HslTextColor, bool) -> Element,
@@ -301,7 +308,7 @@ pub(crate) fn activity_row<E>(
             move || {
                 dispatch(Action::ToggleItem {
                     id: id.clone(),
-                    expanded: !expanded,
+                    expanded: !matches!(state, Details::Open),
                 });
             },
         )
@@ -312,31 +319,33 @@ pub(crate) fn activity_row<E>(
             .child(line)
             .build()
     };
-    Ok(match failure.filter(|_| expanded && has_details) {
-        Some(error) => Some(
-            Container::column()
-                .width(Length::Pct(100.0))
-                .child(sentence)
-                .child(details(
-                    Container::column()
-                        .width(Length::Pct(100.0))
-                        .child(match error {
-                            TextContent::Stored(_) => stored_failure()?,
-                            TextContent::Inline(error) => super::wrapped(
-                                TextRole::Label
-                                    .text(theme, error.trim().to_owned())
-                                    .hsl_color(
-                                        theme.colors.destructive_text.to_reference_text_color(),
-                                    ),
-                            ),
-                        })
-                        .child(spacer(FAILURE_TAIL))
-                        .build(),
-                ))
-                .build(),
-        ),
-        None => Some(sentence),
-    })
+    Ok(
+        match failure.filter(|_| !matches!(state, Details::Closed)) {
+            Some(error) => Some(
+                Container::column()
+                    .width(Length::Pct(100.0))
+                    .child(sentence)
+                    .child(details(
+                        Container::column()
+                            .width(Length::Pct(100.0))
+                            .child(match error {
+                                TextContent::Stored(_) => stored_failure()?,
+                                TextContent::Inline(error) => super::wrapped(
+                                    TextRole::Label
+                                        .text(theme, error.trim().to_owned())
+                                        .hsl_color(
+                                            theme.colors.destructive_text.to_reference_text_color(),
+                                        ),
+                                ),
+                            })
+                            .child(spacer(FAILURE_TAIL))
+                            .build(),
+                    ))
+                    .build(),
+            ),
+            None => Some(sentence),
+        },
+    )
 }
 
 pub(crate) fn plan_entry(item: &Item, theme: &ArtisanTheme) -> Option<Element> {

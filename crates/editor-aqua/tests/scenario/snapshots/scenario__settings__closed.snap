@@ -4,8 +4,13 @@ expression: "editor.settle(\"settings to close\", |view|\n{ view.find(Role::Dial
 ---
 Group "Artisan Editor" [focused]
   Button "Hide sidebar"
-  TextInput "Search threads"
+  TextInput "Search"
   Button "New thread"
+    Label "New thread"
+  Button "Marketplace"
+    Label "Marketplace"
+  Button "Usage"
+    Label "Usage"
   Group "Working threads"
     List
       ListItem

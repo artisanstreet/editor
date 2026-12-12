@@ -4,8 +4,13 @@ expression: "editor.settle(\"the chosen thread to open\", |view|\n{\n    view.fi
 ---
 Group "Artisan Editor" [focused]
   Button "Hide sidebar"
-  TextInput "Search threads"
+  TextInput "Search"
   Button "New thread"
+    Label "New thread"
+  Button "Marketplace"
+    Label "Marketplace"
+  Button "Usage"
+    Label "Usage"
   Group "Working threads"
     List
       ListItem

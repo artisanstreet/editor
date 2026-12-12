@@ -494,7 +494,6 @@ impl RootViews {
             above: above_composer,
         };
         let center = if workspace.conversation.rows.is_empty() {
-            self.thread_landing.reset();
             let loading = workspace.conversation.view.as_ref().is_some_and(|view| {
                 let window = view.window();
                 window.in_flight || window.oldest.is_none() && !window.exhausted
@@ -521,14 +520,17 @@ impl RootViews {
             };
             view::conversation_body(workspace, core, theme, width, body, Vec::new(), parts)?
         } else {
-            self.thread_loading.reset();
             let mut overlays = vec![
                 self.scroll
                     .transcript_edges
-                    .band(
+                    .contoured_top(
                         "conversation-edge-top",
-                        crate::ui::scroll_edge::Edge::Top,
-                        theme.colors.background,
+                        crate::frame::seam::outline::LIFT,
+                        crate::frame::seam::fade(
+                            Rc::clone(&self.sidebar_views.seam),
+                            theme.colors.background.to_reference_paint(),
+                            reduced_motion,
+                        ),
                     )
                     .style(view::conversation_edge_style(
                         crate::ui::scroll_edge::Edge::Top,
@@ -565,7 +567,7 @@ impl RootViews {
                             Some(0.0),
                             Some(0.0),
                         ))
-                        .child(view::centered_body(self.thread_landing.build(
+                        .child(view::centered_body(self.thread_loading.build(
                             theme,
                             core.clock(),
                             reduced_motion,
@@ -574,7 +576,7 @@ impl RootViews {
                         .build(),
                 );
             } else {
-                self.thread_landing.reset();
+                self.thread_loading.reset();
             }
             view::conversation_virtual(
                 workspace,
@@ -592,6 +594,7 @@ impl RootViews {
                     initial_height: Rc::new(move |_, key| {
                         heights.get(key).copied().unwrap_or(24.0)
                     }),
+                    contour: crate::frame::seam::contour(Rc::clone(&self.sidebar_views.seam)),
                     overlays,
                     drawer,
                 },

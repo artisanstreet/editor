@@ -18,7 +18,7 @@ use test_support::editor::rows::{
     fixed_source, listed, realized, row_factory, row_factory_with, row_list, row_model,
     service_parts, services, source_ids,
 };
-use test_support::editor::ui::{click, mount, mounted, node_with_key, painted_texts, ui_app};
+use test_support::editor::ui::{mount, mounted, node_with_key, painted_texts, ui_app};
 use test_support::items::{self, assistant_reply, read_tool, user_message};
 use test_support::wait::wait_until;
 
@@ -38,7 +38,7 @@ fn measured_heights_ignore_stale_rows_and_invalid_values() {
     use editor_aqua::conversation::view::transcript::{HeightObservation, apply_heights};
     let active = Rc::new(std::cell::Cell::new(true));
     let height = |version, height| HeightObservation {
-        key: RowKey::Gap,
+        key: RowKey::Unread,
         version,
         height,
         active: Rc::clone(&active),
@@ -46,7 +46,7 @@ fn measured_heights_ignore_stale_rows_and_invalid_values() {
     let dir = tempfile::tempdir().unwrap();
     let core = test_core(dir.path());
     let mut conversation = Conversation::new(&core);
-    conversation.rows = Shared::new(vec![(Row::Gap, 7)]);
+    conversation.rows = Shared::new(vec![(Row::Unread, 7)]);
     assert!(!apply_heights(
         &mut conversation,
         [height(6, 40.0), height(7, f32::NAN)]
@@ -56,7 +56,7 @@ fn measured_heights_ignore_stale_rows_and_invalid_values() {
     assert!(!apply_heights(&mut conversation, [height(7, 48.0)]));
     active.set(false);
     assert!(!apply_heights(&mut conversation, [height(7, 55.0)]));
-    assert_eq!(conversation.row_heights.get(&RowKey::Gap), Some(&48.0));
+    assert_eq!(conversation.row_heights.get(&RowKey::Unread), Some(&48.0));
 }
 
 #[test]
@@ -193,6 +193,73 @@ fn mounted_fresh_work_rows_enter_in_admission_order_across_factory_rebuilds() {
     assert!(next.realize(0, &keys[0]).is_err());
     first.dispose();
     assert!(first.realize(0, &keys[0]).is_err());
+}
+
+#[test]
+fn a_visible_status_keeps_the_tail_still_as_earlier_rows_animate() {
+    use editor_aqua::conversation::fold::{Row, RowKey};
+    use editor_aqua::conversation::scroll::enter_tail;
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    let opened = OpenThread::new("status-host", "status-thread");
+    let scope = opened.scope();
+    let queue = &opened.conversation.reveal;
+    let cache = Rc::default();
+    let motion = Rc::default();
+    let markdown = Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(804))));
+    let mut app = ui_app(800.0, 600.0);
+    markdown.borrow_mut().rebind(&mut app, Some(scope.clone()));
+    let start = Instant::now();
+    let earlier = RowKey::Item(ItemId("earlier".into()));
+    let mut offsets = Vec::new();
+    for (frame, settling) in [false, true, false, true, false].into_iter().enumerate() {
+        let now = start + Duration::from_millis(16 * u64::try_from(frame).unwrap());
+        queue
+            .borrow_mut()
+            .begin(earlier.clone(), (1, 1, 0), true, now);
+        queue.borrow_mut().finish(&earlier, settling);
+        let row = Row::Status(artisan_api::RunId("running".into()));
+        let key = row.key();
+        let mut model = row_model(row, []);
+        model.end = 192.0;
+        let factory = Rc::new(
+            row_factory_with(
+                services(&opened.core, &scope),
+                vec![realized(model)],
+                scope.clone(),
+                Rc::clone(&markdown),
+                false,
+                fixed_source(9000),
+                now,
+                Rc::new(|_| {}),
+                Rc::clone(&motion),
+            )
+            .with_admission(Rc::clone(queue))
+            .with_row_cache(Rc::clone(&cache)),
+        );
+        let list =
+            row_list(&factory, listed([key]), 24.0, 160.0).with_key("conversation-transcript");
+        if frame == 0 {
+            mount(&mut app, list);
+            assert!(enter_tail(&mut app));
+        } else {
+            assert!(
+                app.refresh_subtree("conversation-transcript", list)
+                    .unwrap()
+            );
+        }
+        app.build_frame().unwrap();
+        let node = node_with_key(&app, "conversation-transcript");
+        offsets.push(app.tree().scroll_offset(node).unwrap().y);
+    }
+    assert!(offsets[0] > 0.0);
+    assert!(
+        offsets
+            .windows(2)
+            .all(|pair| (pair[0] - pair[1]).abs() < 0.01),
+        "{offsets:?}"
+    );
 }
 
 #[test]
@@ -469,7 +536,7 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
     use artisan_api::{Item, ItemKind, TextContent};
     use editor_aqua::conversation::adapter::RowModel;
     use editor_aqua::conversation::fold::{Row, RowKey};
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
 
     let opened = OpenThread::new("factory-host", "thread");
     let scope = opened.scope();
@@ -547,31 +614,6 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
     assert!(!markdown.borrow().accepts_projected(&scope, &proof, text));
     factory.dispose();
     assert!(factory.realize(0, &keys[0]).is_err());
-
-    let activations = Rc::new(Cell::new(0));
-    let activated = Rc::clone(&activations);
-    let gap_factory = row_factory_with(
-        services(&core, &scope),
-        vec![realized(RowModel {
-            version: 3,
-            ..row_model(Row::Gap, [])
-        })],
-        scope.clone(),
-        Rc::clone(&markdown),
-        true,
-        fixed_source(999),
-        std::time::Instant::now(),
-        Rc::new(move |_| activated.set(activated.get() + 1)),
-        Rc::default(),
-    )
-    .with_observations(
-        editor_aqua::conversation::view::transcript::TranscriptObservations::default(),
-    );
-    let gap = gap_factory.realize(0, &RowKey::Gap).unwrap().element;
-    let mut gap_app = mounted(800.0, 600.0, gap);
-    gap_app.build_frame().unwrap();
-    click(&mut gap_app, "load-newer");
-    assert_eq!(activations.get(), 1);
 
     let user_id = ItemId("user-message".into());
     let user_text = "First user paragraph.\n\nSecond user paragraph.";

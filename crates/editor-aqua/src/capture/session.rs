@@ -269,6 +269,11 @@ impl Session {
     fn frame(&mut self) -> Result<(), SessionError> {
         self.apply_engines();
         self.aqua.dispatch_wake(&mut self.app, self.id);
+        self.aqua.dispatch_window_requests(&mut self.app);
+        if let Some(window) = self.aqua.observed(self.id) {
+            self.observed = window.clone();
+            self.surface.scale = crate::measure::narrow(window.scale_factor);
+        }
         let now = self
             .film
             .as_ref()

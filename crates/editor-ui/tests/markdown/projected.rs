@@ -26,7 +26,7 @@ fn pieces(spans: &[Span], into: &mut Vec<Piece>) {
             }
             Span::MentionTail { kind, text } => into.push(Piece::Continued(*kind, text.clone())),
             Span::Emphasis(inner) | Span::Strong(inner) => pieces(inner, into),
-            Span::Link { label, .. } => pieces(label, into),
+            Span::Link { label, .. } | Span::Image { label, .. } => pieces(label, into),
         }
     }
 }
@@ -47,14 +47,15 @@ fn vocabulary() -> Arc<MessageVocabulary> {
 fn leaves(source: &str, vocabulary: &Arc<MessageVocabulary>) -> (Vec<Vec<Piece>>, Vec<u64>) {
     let engine = MarkdownEngine::new();
     let marks = MessageMarks::new(source, vocabulary);
-    let projected = ProjectedDocument::new(&engine, source, Some(&marks), &mut NoFenceTokenMemo)
-        .expect("projected message");
+    let projected =
+        ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
+            .expect("projected message");
     let contents = projected
         .leaves
         .iter()
         .map(|leaf| {
             let mut found = Vec::new();
-            match &leaf.content {
+            match leaf.content.as_ref().expect("a complete message") {
                 IndexedLeafContent::Block(
                     Block::Paragraph { spans, .. } | Block::Heading { spans, .. },
                 ) => pieces(spans, &mut found),
@@ -263,9 +264,13 @@ fn a_bare_url_inside_a_title_stays_a_link() {
     let engine = MarkdownEngine::new();
     let source = "open @Read https://example.com now";
     let marks = MessageMarks::new(source, &vocabulary());
-    let projected = ProjectedDocument::new(&engine, source, Some(&marks), &mut NoFenceTokenMemo)
-        .expect("projected message");
-    let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) = &projected.leaves[0].content
+    let projected =
+        ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
+            .expect("projected message");
+    let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) = projected.leaves[0]
+        .content
+        .as_ref()
+        .expect("a complete message")
     else {
         panic!("a paragraph");
     };
@@ -389,9 +394,13 @@ fn an_underscore_host_still_links_and_keeps_a_mention_beside_it() {
     let engine = MarkdownEngine::new();
     let source = "open http://_internal/path then $review";
     let marks = MessageMarks::new(source, &vocabulary());
-    let projected = ProjectedDocument::new(&engine, source, Some(&marks), &mut NoFenceTokenMemo)
-        .expect("projected message");
-    let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) = &projected.leaves[0].content
+    let projected =
+        ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
+            .expect("projected message");
+    let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) = projected.leaves[0]
+        .content
+        .as_ref()
+        .expect("a complete message")
     else {
         panic!("a paragraph");
     };

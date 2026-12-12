@@ -17,6 +17,59 @@ fn arc(radius: f32, sweep: bool, x: f32, y: f32) -> PathCommand {
     }
 }
 
+fn shoulder(room: f32, height: f32, inset: f32) -> f32 {
+    (TAB.px() + inset).min(room * 0.5).min(height * 0.5)
+}
+
+pub fn header(tab: Rect) -> Option<Rect> {
+    let gap = crate::ui::kit::Inset::Edge.px();
+    (tab.w > 2.0 * gap && tab.h > gap)
+        .then(|| Rect::from_edges(tab.x + gap, tab.y + gap, tab.right() - gap, tab.bottom()))
+}
+
+pub fn drawer(drawer: Rect, tab: Option<Rect>, inset: f32) -> Option<Vec<PathCommand>> {
+    let gutter = crate::ui::kit::Inset::Edge.px();
+    let right = drawer.right() - inset;
+    let bottom = drawer.bottom() - inset;
+    let left = drawer.x + inset;
+    if right <= left.max(gutter) || bottom <= drawer.y {
+        return None;
+    }
+    let half = (right - left) * 0.5;
+    let radius = (Radius::Well.px() - inset)
+        .min(half)
+        .min((bottom - drawer.y) * 0.5);
+    let line = |x, y| PathCommand::Line(Point::new(x, y));
+    let Some(tab) = tab
+        .and_then(header)
+        .filter(|tab| (tab.right() - drawer.right()).abs() < 1.0 && (tab.x - drawer.x).abs() < 1.0)
+    else {
+        let bend = radius.min((right - gutter) * 0.5);
+        return Some(vec![
+            PathCommand::Move(Point::new(right, drawer.y)),
+            line(right, bottom - bend),
+            arc(bend, true, right - bend, bottom),
+            line((gutter + radius).min(right - bend), bottom),
+        ]);
+    };
+    let top = tab.y + inset;
+    let cap = (Radius::Field.px() - inset)
+        .min(half)
+        .min((bottom - top) * 0.5);
+    Some(vec![
+        PathCommand::Move(Point::new(left + cap, top)),
+        line(right - cap, top),
+        arc(cap, true, right, top + cap),
+        line(right, bottom - radius),
+        arc(radius, true, right - radius, bottom),
+        line(left + radius, bottom),
+        arc(radius, true, left, bottom - radius),
+        line(left, top + cap),
+        arc(cap, true, left + cap, top),
+        PathCommand::Close,
+    ])
+}
+
 pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
     let x0 = body.x + inset;
     let y0 = body.y + inset;
@@ -40,9 +93,7 @@ pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
         let left_fillet = (TAB.px() + inset)
             .min((left - x0) * 0.5)
             .min((y0 - top) * 0.5);
-        let right_fillet = (TAB.px() + inset)
-            .min((x1 - right) * 0.5)
-            .min((y0 - top) * 0.5);
+        let right_fillet = shoulder(x1 - right, y0 - top, inset);
         let left_corner = radius.min((left - x0 - left_fillet).max(0.0));
         let right_corner = radius.min((x1 - right - right_fillet).max(0.0));
         path.extend([
@@ -96,4 +147,70 @@ pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Re
     ]);
     top.extend_from_slice(&full[full.len() - 3..]);
     (top, Rect::from_edges(x0, cut - 1.0, x1, y1))
+}
+
+pub const LIFT: f32 = TAB.px();
+
+pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
+    const STEPS: u16 = 20;
+    let lift = LIFT.min(tab.h * 0.5);
+    let shoulder = bounds.x + tab.right() - crate::ui::kit::Space::S2.px();
+    let start = (shoulder - lift).clamp(bounds.x, bounds.right());
+    let end = (shoulder + lift).clamp(bounds.x, bounds.right());
+    let mut bands = Vec::new();
+    let mut push = |left: f32, right: f32, offset: f32| {
+        if right > left {
+            bands.push(Rect::from_edges(
+                left,
+                bounds.y + offset,
+                right,
+                bounds.bottom() - LIFT + offset,
+            ));
+        }
+    };
+    if lift <= 0.0 || tab.w <= 0.0 {
+        push(bounds.x, bounds.right(), LIFT);
+        return bands;
+    }
+    push(bounds.x, start, LIFT - lift);
+    let mut x = start;
+    for step in 1..=STEPS {
+        let next = if step == STEPS {
+            end
+        } else {
+            (end - start).mul_add(f32::from(step) / f32::from(STEPS), start)
+        };
+        let t = (x.midpoint(next) - shoulder + lift) / (2.0 * lift);
+        push(
+            x,
+            next,
+            (lift * t * t).mul_add(2.0f32.mul_add(-t, 3.0), LIFT - lift),
+        );
+        x = next;
+    }
+    push(end, bounds.right(), LIFT);
+    bands
+}
+
+pub fn transcript_path(bounds: Rect, tab: Rect) -> Vec<PathCommand> {
+    const MASK_INSET: f32 = 1.0;
+    let mut commands = Vec::new();
+    for band in fade_profile(bounds, tab) {
+        let start = Point::new(band.x - bounds.x, band.y - bounds.y + MASK_INSET);
+        commands.push(if commands.is_empty() {
+            PathCommand::Move(start)
+        } else {
+            PathCommand::Line(start)
+        });
+        commands.push(PathCommand::Line(Point::new(
+            band.right() - bounds.x,
+            start.y,
+        )));
+    }
+    commands.extend([
+        PathCommand::Line(Point::new(bounds.w, bounds.h)),
+        PathCommand::Line(Point::new(0.0, bounds.h)),
+        PathCommand::Close,
+    ]);
+    commands
 }

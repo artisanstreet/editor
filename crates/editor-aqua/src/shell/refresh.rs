@@ -40,6 +40,7 @@ pub enum Cause {
     WorkspaceActions,
     LiveText,
     ThreadItems,
+    TitleReveal,
     ListedThreads,
     OpenThread,
     HostState,
@@ -56,7 +57,7 @@ pub enum Cause {
     ComposerImage,
     Unmounted,
     ViewsFrame,
-    PopupAnimating,
+    ComposerStrip,
     UsageClock,
     CodeFrame,
     InspectorTick,
@@ -88,7 +89,6 @@ pub enum Cause {
     SidebarInput,
     WheelInput,
     Landed,
-    LandingAnimation,
     LoadingAnimation,
     Navigation,
     Projections,
@@ -114,6 +114,7 @@ impl Cause {
             Self::WorkspaceActions => "workspace_actions",
             Self::LiveText => "live_text",
             Self::ThreadItems => "thread_items",
+            Self::TitleReveal => "title_reveal",
             Self::ListedThreads => "listed_threads",
             Self::OpenThread => "open_thread",
             Self::HostState => "host_state",
@@ -130,7 +131,7 @@ impl Cause {
             Self::ComposerImage => "composer_image",
             Self::Unmounted => "unmounted",
             Self::ViewsFrame => "views_frame",
-            Self::PopupAnimating => "popup_animating",
+            Self::ComposerStrip => "composer_strip",
             Self::UsageClock => "usage_clock",
             Self::CodeFrame => "code_frame",
             Self::InspectorTick => "inspector_tick",
@@ -162,7 +163,6 @@ impl Cause {
             Self::SidebarInput => "in_sidebar",
             Self::WheelInput => "in_wheel",
             Self::Landed => "landed",
-            Self::LandingAnimation => "landing_anim",
             Self::LoadingAnimation => "loading_anim",
             Self::Navigation => "navigation",
             Self::Projections => "projections",
@@ -198,7 +198,7 @@ impl Cause {
             | Self::ReferenceState
             | Self::ComposerImage
             | Self::Unmounted
-            | Self::PopupAnimating
+            | Self::ComposerStrip
             | Self::UsageClock
             | Self::CacheExpiry
             | Self::CodeFrame
@@ -216,8 +216,8 @@ impl Cause {
             | Self::ConversationInput
             | Self::PaletteInput
             | Self::SidebarInput
+            | Self::TitleReveal
             | Self::WheelInput
-            | Self::LandingAnimation
             | Self::LoadingAnimation
             | Self::Navigation
             | Self::Projections

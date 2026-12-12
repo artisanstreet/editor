@@ -1,22 +1,15 @@
 use crate::ui::{
-    chrome::card::Surfaces,
+    carved::Carve,
     kit::{Radius, concentric},
     theme::{ArtisanTheme, Oklch},
 };
 use aqua::{pct, px};
-use aqua_core::{BackgroundPaint, DisplayItem, NumericRangeSemantics, Role};
+use aqua_core::{DisplayItem, NumericRangeSemantics, Role};
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::Style;
 
 pub const HEIGHT: f32 = 16.0;
 const INSET: f32 = 2.5;
-
-#[derive(Clone, Copy)]
-struct Track {
-    fill: Oklch,
-    radius: f32,
-    inset_shadows: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -52,32 +45,18 @@ pub fn bar(theme: &ArtisanTheme, percent: f64, height: f32) -> Element {
         color.animate_to(theme.colors.black, 0.34),
     ]
     .map(crate::ui::chrome::card::hex);
-    meter(
-        theme,
-        percent,
-        height,
-        Track {
-            fill: Surfaces::of(theme).bg,
-            radius: Radius::Field.px(),
-            inset_shadows: false,
-        },
-        [0, 30, 66, 100],
-        stops,
-    )
+    let carve = Carve::of(theme);
+    meter(&carve, carve.well, percent, height, [0, 30, 66, 100], stops)
 }
 
 #[must_use]
 pub(crate) fn quota(theme: &ArtisanTheme, engine: artisan_api::EngineId, percent: f64) -> Element {
     let (offsets, colors) = quota_colors(engine, theme.colors.mode.is_dark());
     meter(
-        theme,
+        &Carve::of(theme),
+        theme.colors.frame,
         percent,
         HEIGHT,
-        Track {
-            fill: theme.colors.frame,
-            radius: 2.0,
-            inset_shadows: true,
-        },
         offsets,
         colors,
     )
@@ -88,29 +67,27 @@ pub(crate) fn quota(theme: &ArtisanTheme, engine: artisan_api::EngineId, percent
     reason = "quota percentages are bounded before layout"
 )]
 fn meter(
-    theme: &ArtisanTheme,
+    carve: &Carve,
+    track: Oklch,
     used: f64,
     height: f32,
-    track: Track,
     offsets: [u8; 4],
     colors: [String; 4],
 ) -> Element {
     let used = used.clamp(0.0, 100.0);
-    let fill_radius = concentric(track.radius, INSET).max(1.0);
-    let mut style = Style::new()
+    let radius = Radius::Field.px().min(height * 0.5);
+    let fill_radius = concentric(radius, INSET);
+    let style = Style::new()
+        .radius(px(radius))
+        .background(track.to_paint())
+        .shadows(carve.inset())
         .height(px(height))
         .flex_grow(1.0)
         .min_width(px(0.0))
-        .radius(px(track.radius))
-        .padding(px(INSET))
-        .background_paint(BackgroundPaint::Solid(track.fill.to_reference_paint()));
-    if track.inset_shadows {
-        style = style.hsla_shadows(track_shadows(theme));
-    }
+        .padding(px(INSET));
     Container::new()
         .styles([style])
         .children((used > 0.0).then(|| meter_fill(used as f32, fill_radius, offsets, colors)))
-        .child(super::carved::face::Outline::of(theme).layer(track.radius))
         .build()
         .role(Role::ProgressIndicator)
         .aria_value(format!("{used:.0}%"))
@@ -120,32 +97,6 @@ fn meter(
             value: used,
             step: 1.0,
         })
-}
-
-fn track_shadows(theme: &ArtisanTheme) -> Vec<aqua_ui::style::HslaShadowLayer> {
-    let dark = theme.colors.mode.is_dark();
-    let tint = if dark {
-        Oklch::new(0.1, 0.03, 265.0)
-    } else {
-        theme.colors.text
-    };
-    [
-        (1.0, 1.0, -0.5, if dark { 0.18 } else { 0.08 }),
-        (3.0, 3.0, -1.5, if dark { 0.12 } else { 0.06 }),
-        (6.0, 6.0, -3.0, if dark { 0.08 } else { 0.04 }),
-    ]
-    .into_iter()
-    .map(
-        |(dy, blur, spread, alpha)| aqua_ui::style::HslaShadowLayer {
-            dx: 0.0,
-            dy,
-            blur,
-            spread,
-            inset: true,
-            color: tint.with_alpha(alpha).to_reference_paint(),
-        },
-    )
-    .collect()
 }
 
 fn quota_colors(engine: artisan_api::EngineId, dark: bool) -> ([u8; 4], [String; 4]) {

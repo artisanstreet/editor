@@ -148,9 +148,7 @@ impl RootViews {
                 &theme,
                 &crate::ui::chrome::account::Sheet {
                     account: &account,
-                    menu: &menu,
                     width,
-                    now: shell.core.clock().now(),
                     emit: Rc::new(move |event| emit(crate::frame::sidebar::Event::Account(event))),
                 },
             )

@@ -294,3 +294,58 @@ fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
     app.build_frame().unwrap();
     assert!(app.tree().scroll_offset(scroller).unwrap().y > 0.0);
 }
+
+#[test]
+fn settings_stay_centered_when_zoom_changes_with_the_dialog_open() {
+    use editor_aqua::shell::{layout, settings_frame};
+    let mut resources = ShellResources::new(1.5).unwrap();
+    let app = &mut resources.ui;
+    let theme = ArtisanTheme::resolved();
+    let start = layout::Size {
+        width: 960.0,
+        height: 600.0,
+    };
+    app.set_viewport(start.width, start.height, 1.5);
+    app.mount(|_| {
+        Container::new()
+            .width(start.width)
+            .height(start.height)
+            .build()
+    })
+    .unwrap();
+    app.build_frame().unwrap();
+    let owner = app.tree().root().unwrap();
+    let empty = || Container::new().build();
+    let dismiss: Rc<dyn Fn()> = Rc::new(|| {});
+    let dialog =
+        settings_frame::settings_dialog(&theme, start, empty(), empty(), Rc::clone(&dismiss));
+    let host = DialogHost::open(app, owner, dialog).unwrap();
+    app.build_frame().unwrap();
+    for scale in [1.0, 1.25, 2.0, 1.5] {
+        let viewport = layout::Size {
+            width: 1440.0 / scale,
+            height: 900.0 / scale,
+        };
+        app.set_viewport(viewport.width, viewport.height, scale);
+        assert!(app.tree_mut().set_layout_pixel_scale(Some(scale)));
+        let panel = settings_frame::settings_panel(&theme, viewport, empty(), empty(), &dismiss);
+        host.refresh_content(app, panel).unwrap();
+        app.build_frame().unwrap();
+        let dialog = keyed_node(app, "settings-dialog").unwrap();
+        let bounds = app.tree().visual_rect(dialog).unwrap();
+        assert!(
+            (bounds.x.mul_add(2.0, bounds.w) - viewport.width).abs() < 2.0,
+            "{scale} {bounds:?}"
+        );
+        assert!(
+            (bounds.y.mul_add(2.0, bounds.h) - viewport.height).abs() < 2.0,
+            "{scale} {bounds:?}"
+        );
+        let close = keyed_node(app, "settings-close").unwrap();
+        let button = app.tree().visual_rect(close).unwrap();
+        assert!(
+            button.right() <= bounds.right(),
+            "{scale} {button:?} {bounds:?}"
+        );
+    }
+}

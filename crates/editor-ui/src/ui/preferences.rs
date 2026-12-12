@@ -1,14 +1,12 @@
 use crate::ui::theme::{ArtisanTheme, Contrast, FontSet, Motion, ThemeMode, TypographyTokens};
 use aqua::AppCtx;
 use aqua::prelude::{AquaWindowId, WindowRequest};
-use aqua_core::scene::TextRasterMode;
 use editor_core::Core;
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowSetting {
     Appearance,
-    TextRaster,
     FrameRate,
     Vsync,
     Zoom,
@@ -122,7 +120,6 @@ impl SystemAccess {
 pub struct Preferences {
     pub theme: ThemeMode,
     pub fonts: FontSet,
-    pub outline_text: bool,
     pub reduced_motion: Option<bool>,
     pub high_contrast: Option<bool>,
     pub zoom: Zoom,
@@ -146,7 +143,6 @@ impl Preferences {
                 _ => ThemeMode::Dark,
             },
             fonts: FontSet::chosen(chosen.fonts),
-            outline_text: chosen.outline_text.on(),
             reduced_motion: chosen.reduced_motion,
             high_contrast: chosen.high_contrast,
             zoom: Zoom::from_percent(chosen.zoom_percent),
@@ -198,15 +194,6 @@ impl Preferences {
             appearance.preference(),
         ))
         .map_err(failed(WindowSetting::Appearance))?;
-        ctx.request_window(WindowRequest::SetTextRasterMode(
-            window,
-            if self.outline_text {
-                TextRasterMode::Outline
-            } else {
-                TextRasterMode::PlatformDefault
-            },
-        ))
-        .map_err(failed(WindowSetting::TextRaster))?;
         ctx.request_window(WindowRequest::SetMaxFrameRate(
             window,
             if self.lower_frame_rate {

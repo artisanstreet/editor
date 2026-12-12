@@ -1,10 +1,11 @@
 use crate::conversation::fold::RowKey;
 use crate::conversation::presentation::PresentationScope;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 
 pub struct RowOwner {
+    pub(crate) admitted: Cell<bool>,
     pub(crate) motion: RefCell<super::motion::RowMotion>,
     pub(crate) reveal: RefCell<Option<Rc<RefCell<super::reveal::MountedReveal>>>>,
     pub(crate) sources: RefCell<crate::conversation::content::SourceOwners>,
@@ -26,6 +27,7 @@ impl std::fmt::Debug for RowOwner {
 impl Default for RowOwner {
     fn default() -> Self {
         Self {
+            admitted: Cell::new(false),
             motion: RefCell::new(super::motion::RowMotion::default()),
             reveal: RefCell::new(None),
             sources: RefCell::new(crate::conversation::content::SourceOwners::default()),

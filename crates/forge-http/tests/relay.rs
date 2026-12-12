@@ -3,10 +3,8 @@ use super::*;
 use artisan_account::NoiseChannel;
 use base64::Engine as _;
 
-type StubSink =
-    futures::stream::SplitSink<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>, Ws>;
-type StubSource =
-    futures::stream::SplitStream<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>>;
+type StubSink = WsSink;
+type StubSource = WsSource;
 
 pub(super) const FORGE_SECRET: [u8; 32] = [0x44; 32];
 pub(super) const ADMITTED_CLIENT: [u8; 32] = [0x33; 32];
@@ -30,14 +28,30 @@ pub(super) enum PeerCheck {
 }
 
 pub(super) async fn stub_core(check: PeerCheck) -> test_support::http::StubServer {
-    let admitted = b64u(&public_key(&ADMITTED_CLIENT));
+    let admitted = Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([
+        b64u(&public_key(&ADMITTED_CLIENT)),
+    ])));
+    let ticketed = Arc::clone(&admitted);
+    let ticket = axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+        let ticketed = Arc::clone(&ticketed);
+        async move {
+            ticketed
+                .lock()
+                .unwrap()
+                .insert(body["cnfPubX"].as_str().unwrap().to_owned());
+            axum::Json(serde_json::json!({"ticket": "rtk_stub"}))
+        }
+    });
     let peer = axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-        let admitted = admitted.clone();
+        let admitted = Arc::clone(&admitted);
         async move {
             if matches!(check, PeerCheck::Hangs) {
                 std::future::pending::<()>().await;
             }
-            if body["cnfPubX"] == admitted.as_str() {
+            let known = body["cnfPubX"]
+                .as_str()
+                .is_some_and(|key| admitted.lock().unwrap().contains(key));
+            if known {
                 axum::response::IntoResponse::into_response(axum::Json(
                     serde_json::json!({"account_id": ACCOUNT}),
                 ))
@@ -51,8 +65,47 @@ pub(super) async fn stub_core(check: PeerCheck) -> test_support::http::StubServe
             }
         }
     });
-    test_support::http::StubServer::serve(axum::Router::new().route("/v1/relay/peer", peer)).await
+    test_support::http::StubServer::serve(
+        axum::Router::new()
+            .route("/v1/relay/peer", peer)
+            .route("/v1/relay/ticket", ticket),
+    )
+    .await
 }
+
+async fn stub_stun() -> std::net::SocketAddr {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut request = [0_u8; 64];
+        loop {
+            let (bytes, from) = socket.recv_from(&mut request).await.unwrap();
+            if bytes < 20 {
+                continue;
+            }
+            let std::net::SocketAddr::V4(from_v4) = from else {
+                continue;
+            };
+            let cookie = 0x2112_A442_u32.to_be_bytes();
+            let mut answer = vec![0x01, 0x01, 0x00, 0x0c];
+            answer.extend_from_slice(&request[4..20]);
+            answer.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01]);
+            answer.extend_from_slice(&(from.port() ^ 0x2112).to_be_bytes());
+            answer.extend(
+                from_v4
+                    .ip()
+                    .octets()
+                    .iter()
+                    .zip(cookie)
+                    .map(|(byte, key)| byte ^ key),
+            );
+            socket.send_to(&answer, from).await.unwrap();
+        }
+    });
+    address
+}
+
+const NO_STUN: &str = "127.0.0.1:9";
 
 #[tokio::test]
 async fn forge_rejects_an_untrusted_relay_certificate_without_panicking() {
@@ -94,12 +147,15 @@ async fn forge_rejects_an_untrusted_relay_certificate_without_panicking() {
     let forge = serve_channel(Tunnel {
         ws_url: format!("wss://localhost:{port}/v1/route/{ACCOUNT}/{MACHINE}"),
         ticket: "rtk_forge".into(),
-        machine_secret: FORGE_SECRET,
-        account: ACCOUNT.into(),
-        machine: MACHINE.into(),
-        core: crate::core::CoreClient::new("http://127.0.0.1:1")
-            .expect("configure unused Core endpoint"),
-        app: test_app(),
+        peer: Peer {
+            machine_secret: FORGE_SECRET,
+            account: ACCOUNT.into(),
+            machine: MACHINE.into(),
+            core: crate::core::CoreClient::new("http://127.0.0.1:1")
+                .expect("configure unused Core endpoint"),
+            app: test_app(),
+            stun_server: NO_STUN.to_owned(),
+        },
     });
     let exchange = Box::pin(tokio::time::timeout(WAIT, async {
         tokio::join!(forge, relay)
@@ -137,6 +193,35 @@ impl Drop for StubRelay {
 }
 
 impl StubRelay {
+    async fn direct(check: PeerCheck) -> Self {
+        let core = stub_core(check).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = Peer {
+            machine_secret: FORGE_SECRET,
+            account: ACCOUNT.into(),
+            machine: MACHINE.into(),
+            core: crate::core::CoreClient::new(core.url()).unwrap(),
+            app: test_app(),
+            stun_server: NO_STUN.to_owned(),
+        };
+        let serve = tokio::spawn(async move {
+            let served =
+                serve_direct(listener, peer, tokio_util::sync::CancellationToken::new()).await;
+            served.map_err(|error| panic!("direct listener failed: {error}"))
+        });
+        let (stream, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .expect("connect to Forge's direct listener");
+        let (sink, source) = stream.split();
+        Self {
+            sink: Box::pin(sink),
+            source: Box::pin(source),
+            serve,
+            _core: core,
+        }
+    }
+
     async fn admitted(check: PeerCheck) -> Self {
         let core = stub_core(check).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -144,19 +229,22 @@ impl StubRelay {
         let serve = tokio::spawn(serve_channel(Tunnel {
             ws_url: format!("ws://{address}/v1/route/{ACCOUNT}/{MACHINE}"),
             ticket: "rtk_forge".into(),
-            machine_secret: FORGE_SECRET,
-            account: ACCOUNT.into(),
-            machine: MACHINE.into(),
-            core: crate::core::CoreClient::new(core.url()).unwrap(),
-            app: test_app(),
+            peer: Peer {
+                machine_secret: FORGE_SECRET,
+                account: ACCOUNT.into(),
+                machine: MACHINE.into(),
+                core: crate::core::CoreClient::new(core.url()).unwrap(),
+                app: test_app(),
+                stun_server: NO_STUN.to_owned(),
+            },
         }));
         let stream = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
             .await
             .unwrap();
         let (sink, source) = stream.split();
         let mut relay = Self {
-            sink,
-            source,
+            sink: Box::pin(sink),
+            source: Box::pin(source),
             serve,
             _core: core,
         };
@@ -413,7 +501,8 @@ async fn admit_side(listener: &tokio::net::TcpListener, role: &str) -> (StubSink
     let stream = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
         .await
         .unwrap();
-    let (mut sink, mut source) = stream.split();
+    let (sink, source) = stream.split();
+    let (mut sink, mut source): (StubSink, StubSource) = (Box::pin(sink), Box::pin(source));
     let next_text = async |source: &mut StubSource| loop {
         let message = tokio::time::timeout(WAIT, source.next())
             .await
@@ -510,11 +599,14 @@ async fn two_machines(
     let serving = tokio::spawn(serve_channel(Tunnel {
         ws_url: format!("ws://{address}/v1/route/{ACCOUNT}/{MACHINE}"),
         ticket: "rtk_forge".into(),
-        machine_secret: FORGE_SECRET,
-        account: ACCOUNT.into(),
-        machine: MACHINE.into(),
-        core: crate::core::CoreClient::new(core.url()).unwrap(),
-        app: mini.clone(),
+        peer: Peer {
+            machine_secret: FORGE_SECRET,
+            account: ACCOUNT.into(),
+            machine: MACHINE.into(),
+            core: crate::core::CoreClient::new(core.url()).unwrap(),
+            app: mini.clone(),
+            stun_server: NO_STUN.to_owned(),
+        },
     }));
     let relay = tokio::spawn(bridge(listener));
 
@@ -850,4 +942,252 @@ async fn a_background_agent_on_another_machine_reports_back_to_the_thread_that_s
         },
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_client_gets_answers_without_the_relay() {
+    let mut direct = StubRelay::direct(PeerCheck::Answers).await;
+    let mut editor = direct.handshake(7, &ADMITTED_CLIENT).await;
+    let confirm = direct.noise(7).await;
+    editor
+        .receive_responder_confirm(&confirm, &public_key(&FORGE_SECRET))
+        .expect("Forge proves its machine key on a direct connection too");
+    let request = artisan_api::TunnelRequest {
+        id: "d1".into(),
+        method: "GET".into(),
+        path: "/engines".into(),
+        body: None,
+    };
+    let sealed = editor.seal(&serde_json::to_vec(&request).unwrap()).unwrap();
+    direct.frame(FrameKind::Noise, 7, sealed).await;
+    let answer = direct.noise(7).await;
+    let response: artisan_api::TunnelResponse =
+        serde_json::from_slice(&editor.receive_data(&answer).unwrap()).unwrap();
+    assert_eq!((response.id.as_str(), response.status), ("d1", 200));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_client_outside_the_account_is_shut_out() {
+    let mut direct = StubRelay::direct(PeerCheck::Answers).await;
+    let _editor = direct.handshake(9, &UNKNOWN_CLIENT).await;
+    let refused = direct.binary().await;
+    assert_eq!(
+        (refused.kind, refused.channel.get(), refused.payload.len()),
+        (FrameKind::Close, 9, 0),
+        "a direct connection gets no Forge confirm without Core's admission"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_client_cannot_speak_relay_control() {
+    let mut direct = StubRelay::direct(PeerCheck::Answers).await;
+    direct
+        .control(serde_json::json!({"v": 1, "t": "ready", "role": "forge", "forge_online": true, "quota_remaining_bytes": 1}))
+        .await;
+    let ended = tokio::time::timeout(WAIT, direct.source.next())
+        .await
+        .expect("Forge ends the direct connection promptly");
+    assert!(
+        matches!(ended, None | Some(Ok(Ws::Close(_)) | Err(_))),
+        "Forge drops a direct client that speaks Relay control, got {ended:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_client_calls_forge_over_a_direct_carrier() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let serving = tokio::spawn(serve_direct(
+        listener,
+        Peer {
+            machine_secret: FORGE_SECRET,
+            account: ACCOUNT.into(),
+            machine: MACHINE.into(),
+            core: crate::core::CoreClient::new(core.url()).unwrap(),
+            app: test_app(),
+            stun_server: NO_STUN.to_owned(),
+        },
+        shutdown.clone(),
+    ));
+    let client = tokio::time::timeout(
+        WAIT,
+        artisan_account::relay_client::RelayClient::connect(
+            artisan_account::relay_client::Carrier::Direct {
+                endpoint: artisan_account::endpoint::Endpoint {
+                    kind: artisan_account::endpoint::EndpointKind::Lan,
+                    address: address.ip(),
+                    port: address.port(),
+                },
+            },
+            ACCOUNT,
+            MACHINE,
+            "rtk_unused_on_direct",
+            &ADMITTED_CLIENT,
+            &b64u(&public_key(&FORGE_SECRET)),
+            artisan_account::relay_client::TicketIssuer::Person {
+                core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
+                session: artisan_account::SessionToken::new("session".into()),
+            },
+        ),
+    )
+    .await
+    .expect("the direct handshake finishes in time")
+    .expect("the client opens a channel straight to Forge");
+    let engines = client
+        .raw_bytes("GET", "/engines", None, 1 << 20)
+        .await
+        .expect("Forge answers over the direct carrier");
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&engines)
+            .unwrap()
+            .is_array()
+    );
+    client.close_all();
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
+}
+
+#[tokio::test]
+async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live = listener.local_addr().unwrap();
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let serving = tokio::spawn(serve_direct(
+        listener,
+        Peer {
+            machine_secret: FORGE_SECRET,
+            account: ACCOUNT.into(),
+            machine: MACHINE.into(),
+            core: crate::core::CoreClient::new(core.url()).unwrap(),
+            app: test_app(),
+            stun_server: NO_STUN.to_owned(),
+        },
+        shutdown.clone(),
+    ));
+    let endpoint = |kind, address: std::net::SocketAddr| artisan_account::endpoint::Endpoint {
+        kind,
+        address: address.ip(),
+        port: address.port(),
+    };
+    let attempts = artisan_account::connector::ladder(
+        &[
+            endpoint(artisan_account::endpoint::EndpointKind::Lan, dead),
+            endpoint(artisan_account::endpoint::EndpointKind::Overlay, live),
+        ],
+        Some("ws://127.0.0.1:9"),
+    );
+    let forge_key = b64u(&public_key(&FORGE_SECRET));
+    let (carrier, client) = tokio::time::timeout(
+        WAIT,
+        artisan_account::connector::race(attempts, |carrier| {
+            artisan_account::relay_client::RelayClient::connect(
+                carrier,
+                ACCOUNT,
+                MACHINE,
+                "rtk_unused_on_direct",
+                &ADMITTED_CLIENT,
+                &forge_key,
+                artisan_account::relay_client::TicketIssuer::Person {
+                    core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
+                    session: artisan_account::SessionToken::new("session".into()),
+                },
+            )
+        }),
+    )
+    .await
+    .expect("a path answers in time")
+    .expect("the live direct address answers");
+    assert_eq!(
+        carrier,
+        artisan_account::relay_client::Carrier::Direct {
+            endpoint: endpoint(artisan_account::endpoint::EndpointKind::Overlay, live)
+        }
+    );
+    client
+        .raw_bytes("GET", "/engines", None, 1 << 20)
+        .await
+        .expect("Forge answers over the direct carrier");
+    client.close_all();
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
+}
+
+#[tokio::test]
+async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
+    let core = stub_core(PeerCheck::Answers).await;
+    let stun = stub_stun().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let serving = tokio::spawn(serve_direct(
+        listener,
+        Peer {
+            machine_secret: FORGE_SECRET,
+            account: ACCOUNT.into(),
+            machine: MACHINE.into(),
+            core: crate::core::CoreClient::new(core.url()).unwrap(),
+            app: test_app(),
+            stun_server: stun.to_string(),
+        },
+        shutdown.clone(),
+    ));
+    let client = artisan_account::relay_client::RelayClient::connect(
+        artisan_account::relay_client::Carrier::Direct {
+            endpoint: artisan_account::endpoint::Endpoint {
+                kind: artisan_account::endpoint::EndpointKind::Public,
+                address: address.ip(),
+                port: address.port(),
+            },
+        },
+        ACCOUNT,
+        MACHINE,
+        "rtk_unused_on_direct",
+        &ADMITTED_CLIENT,
+        &b64u(&public_key(&FORGE_SECRET)),
+        artisan_account::relay_client::TicketIssuer::Person {
+            core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
+            session: artisan_account::SessionToken::new("session".into()),
+        },
+    )
+    .await
+    .expect("the client reaches Forge before punching");
+
+    let forge = tokio::time::timeout(WAIT, client.punch(&stun.to_string()))
+        .await
+        .expect("the punch finishes in time")
+        .expect("Forge and the Editor punch a QUIC path");
+
+    assert!(matches!(
+        client.carrier(),
+        artisan_account::relay_client::Carrier::Punched { path } if path.forge() == forge
+    ));
+    let engines = client
+        .raw_bytes("GET", "/engines", None, 1 << 20)
+        .await
+        .expect("Forge answers over the punched path");
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&engines)
+            .unwrap()
+            .is_array()
+    );
+    client.close_all();
+    shutdown.cancel();
+    serving
+        .await
+        .unwrap()
+        .expect("the direct listener stops cleanly");
 }

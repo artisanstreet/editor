@@ -180,13 +180,22 @@ fn layers(glyph: Glyph, progress: Option<f32>) -> Vec<Layer> {
 }
 
 fn icon(glyph: Glyph, progress: Option<f32>, color: Hsla) -> Element {
-    let mut root = Container::new().width(ICON_SIZE).height(ICON_SIZE);
+    sized_icon(glyph, progress, color, ICON_SIZE)
+}
+
+#[must_use]
+pub fn destination(glyph: Glyph, color: Hsla, edge: f32) -> Element {
+    sized_icon(glyph, None, color, edge)
+}
+
+fn sized_icon(glyph: Glyph, progress: Option<f32>, color: Hsla, edge: f32) -> Element {
+    let mut root = Container::new().width(edge).height(edge);
     for layer in layers(glyph, progress) {
         let source: std::sync::Arc<str> = editor_assets::get(layer.asset).source.into();
         root = root.child(
             aqua_ui::element::Canvas::new()
-                .width(ICON_SIZE)
-                .height(ICON_SIZE)
+                .width(edge)
+                .height(edge)
                 .style(Style::new().absolute(Absolute {
                     left: Some(0.0),
                     top: Some(0.0),
@@ -211,8 +220,8 @@ fn icon(glyph: Glyph, progress: Option<f32>, color: Hsla) -> Element {
     }
     root.style(
         Style::new()
-            .width(Length::Px(ICON_SIZE))
-            .height(Length::Px(ICON_SIZE)),
+            .width(Length::Px(edge))
+            .height(Length::Px(edge)),
     )
     .build()
 }

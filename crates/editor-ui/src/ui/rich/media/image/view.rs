@@ -1,6 +1,4 @@
-use crate::ui::kit::{
-    Button, ButtonSize, ButtonTone, IconSize, Media as Framing, Space, Spaced, Surface, TextRole,
-};
+use crate::ui::kit::{Button, ButtonSize, ButtonTone, IconSize, Space, Spaced, TextRole};
 use std::{
     cell::Cell,
     num::NonZeroUsize,
@@ -11,7 +9,7 @@ use std::{
 use aqua::images::{ImageHandle, ImageStatus};
 use aqua_core::{InputEvent, PointerButton};
 use aqua_ui::{
-    element::{Container, Media, Text},
+    element::{Container, Text},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
     style::{Length, Style},
     tree::AccessibilityRequest,
@@ -19,20 +17,22 @@ use aqua_ui::{
 use artisan_api::ImageSize;
 
 use super::super::{menu_anchor, opens_context_menu};
-use super::{ImageBlock, gallery_rows};
+use super::{ImageBlock, layout};
+use crate::ui::media_frame::MediaFrame;
 use crate::ui::{
     media::{
-        image::{ImageError, ImageLoader, Images, cache_key},
+        image::{ImageError, ImageLoader, Images, PreviewImage, cache_key},
         source::{MediaFetcher, MediaLoadError, MediaSource},
     },
     theme::ArtisanTheme,
 };
+use editor_core::host::ImageSurface;
 
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1 << 63);
 
 enum Loaded {
     Loading,
-    Ready(ImageHandle, ImageSize),
+    Ready(PreviewImage, ImageSize),
     Failed(ImageError),
 }
 
@@ -115,7 +115,7 @@ impl ImageState {
                 Loaded::Ready(..) | Loaded::Loading | Loaded::Failed(ImageError::NeedsConsent) => {}
             }
             let wake = crate::ui::media::wake_on(&self.wake);
-            let answer = self.loader.request(
+            let answer = self.loader.preview(
                 &self.fetcher,
                 source,
                 &format!("image-{index}"),
@@ -132,7 +132,7 @@ impl ImageState {
             };
             let same = match (&self.loaded[index], &next) {
                 (Loaded::Loading, Loaded::Loading) => true,
-                (Loaded::Ready(a, _), Loaded::Ready(b, _)) => a.id() == b.id(),
+                (Loaded::Ready(a, _), Loaded::Ready(b, _)) => a.handle.id() == b.handle.id(),
                 (Loaded::Failed(a), Loaded::Failed(b)) => a == b,
                 _ => false,
             };
@@ -176,33 +176,21 @@ impl ImageState {
         if !width.is_finite() || width <= 0.0 {
             return Err("Image gallery needs its measured content width.");
         }
-        let gallery = block.images.len() > 1;
+        let aspects: Vec<_> = self
+            .loaded
+            .iter()
+            .map(|image| image_aspect(image, block.hint))
+            .collect();
         let mut root = Container::column()
             .width(Length::Pct(100.0))
             .spaced(Space::S8);
         let mut index = 0;
-        for columns in gallery_rows(block.images.len()) {
-            let count = usize::from(columns);
-            let tile_width = Space::S8
-                .px()
-                .mul_add(-(f32::from(columns) - 1.0), width)
-                .max(0.0)
-                / f32::from(columns);
+        for line in layout::rows(&aspects, width, Space::S8.px()) {
             let mut row = Container::new().width(width).spaced(Space::S8);
-            for _ in 0..count {
+            for shown_width in line.widths {
+                let height = line.height;
                 let picture = &block.images[index];
                 let loaded = &self.loaded[index];
-                let aspect = if gallery {
-                    1.0
-                } else {
-                    image_aspect(loaded, block.hint).max(16.0 / 9.0)
-                };
-                let shown_width = if gallery {
-                    tile_width
-                } else {
-                    tile_width.min(480.0 * aspect)
-                };
-                let height = shown_width / aspect;
                 let alt = picture
                     .alt
                     .as_deref()
@@ -223,23 +211,24 @@ impl ImageState {
                         .on_activate(move |_| retry(Action::Retry(slot)))
                         .build()
                     });
-                let mut frame = Surface::Media(Framing::Frame)
-                    .build(
-                        theme,
-                        vec![content(loaded, theme, &path, shown_width, height, retry)],
-                    )
-                    .style(
-                        Style::new()
-                            .width(Length::Px(shown_width))
-                            .height(Length::Px(height)),
-                    )
-                    .with_key(format!("{id}-image-{index}"))
-                    .role(aqua_core::Role::Image)
-                    .aria_label(alt.to_owned());
+                let surface = match loaded {
+                    Loaded::Ready(image, _) => image.surface,
+                    Loaded::Loading | Loaded::Failed(_) => ImageSurface::Opaque,
+                };
+                let mut frame = MediaFrame::picture(
+                    theme,
+                    surface,
+                    shown_width,
+                    height,
+                    content(loaded, theme, &path, shown_width, height, retry),
+                )
+                .with_key(format!("{id}-image-{index}"))
+                .role(aqua_core::Role::Image)
+                .aria_label(alt.to_owned());
                 let activation = match loaded {
                     Loaded::Ready(image, _) => Some(Action::Open {
                         index: slot,
-                        image: image.clone(),
+                        image: image.handle.clone(),
                     }),
                     Loaded::Failed(ImageError::NeedsConsent) => Some(Action::AllowRemote),
                     Loaded::Loading | Loaded::Failed(_) => None,
@@ -341,7 +330,7 @@ impl ImageState {
                         });
                 match loaded {
                     Loaded::Ready(image, _) => {
-                        let image = image.clone();
+                        let image = image.handle.clone();
                         let cancelled = Rc::clone(&pressed);
                         let activate = Rc::clone(emit);
                         let access = Rc::clone(emit);
@@ -450,11 +439,11 @@ impl ImageState {
 )]
 fn image_aspect(image: &Loaded, hint: super::super::SizeHint) -> f32 {
     if let Loaded::Ready(image, _) = image
-        && let ImageStatus::Ready { width, height } = image.status()
+        && let ImageStatus::Ready { width, height } = image.handle.status()
         && width > 0
         && height > 0
     {
-        return (width as f32 / height as f32).clamp(0.05, 20.0);
+        return width as f32 / height as f32;
     }
     hint.aspect().unwrap_or(16.0 / 9.0)
 }
@@ -468,37 +457,7 @@ fn content(
     retry: Option<aqua_ui::element::Element>,
 ) -> aqua_ui::element::Element {
     match image {
-        Loaded::Ready(image, _) => Container::new()
-            .width(width)
-            .height(height)
-            .clip(true)
-            .child(
-                Container::new()
-                    .width(width + 96.0)
-                    .height(height + 96.0)
-                    .style(
-                        Style::new()
-                            .absolute_at(Some(-48.0), Some(-48.0), None, None)
-                            .content_blur(24.0),
-                    )
-                    .child(
-                        Media::new(image.clone())
-                            .width(width + 96.0)
-                            .height(height + 96.0)
-                            .fit(aqua_core::image::ImageFit::Cover)
-                            .build(),
-                    )
-                    .build(),
-            )
-            .child(
-                Media::new(image.clone())
-                    .width(width)
-                    .height(height)
-                    .fit(aqua_core::image::ImageFit::Contain)
-                    .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
-                    .build(),
-            )
-            .build(),
+        Loaded::Ready(image, _) => MediaFrame::image_content(image.handle.clone()),
         Loaded::Loading | Loaded::Failed(_) => {
             let mut panel = Container::column()
                 .width(width)

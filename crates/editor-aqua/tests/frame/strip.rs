@@ -10,6 +10,7 @@ use editor_aqua::ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
 struct Placed {
+    title_y: f32,
     labels: Vec<(String, f32, f32)>,
     chevron: Option<(f32, f32)>,
 }
@@ -67,7 +68,21 @@ fn layout(outline: Option<f32>) -> Placed {
         })
         .and_then(|id| tree.rect(id))
         .map(|rect| (rect.x, rect.right()));
-    Placed { labels, chevron }
+    let title_y = tree
+        .traverse()
+        .into_iter()
+        .find_map(|id| {
+            let NodeKind::Text(text) = &tree.get(id)?.kind else {
+                return None;
+            };
+            (text.text() == "Open PR list").then_some(tree.visual_rect(id)?.y)
+        })
+        .unwrap();
+    Placed {
+        labels,
+        chevron,
+        title_y,
+    }
 }
 
 #[test]
@@ -95,4 +110,14 @@ fn the_outline_chevron_follows_the_title_without_squeezing_the_labels() {
     let (chevron_left, _) = outlined.chevron.unwrap();
     assert!(chevron_left >= title_right);
     assert!(chevron_left - title_right < 16.0);
+}
+
+#[test]
+fn opening_the_drawer_eases_the_header_down_without_reflow() {
+    let closed = layout(Some(0.0));
+    let midway = layout(Some(0.5));
+    let open = layout(Some(1.0));
+    assert!(closed.title_y < midway.title_y && midway.title_y < open.title_y);
+    assert_eq!(closed.labels, open.labels);
+    assert_eq!(closed.chevron, open.chevron);
 }

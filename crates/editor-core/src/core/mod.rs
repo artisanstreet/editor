@@ -29,7 +29,7 @@ pub use account::{
     sign_in_destination,
 };
 pub use ae::{Ae, AeError, RunAe};
-pub use client::ForgeClient;
+pub use client::{ForgeClient, ForgePath};
 pub use clock::{Clock, TimeSource};
 pub use completion::{CompletionKey, CompletionScope, CompletionSlot};
 pub use connection::ConnectionStatus;

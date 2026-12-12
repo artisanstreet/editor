@@ -47,21 +47,21 @@ fn same_text(known: &str, text: &str) -> bool {
 
 #[derive(Clone, Copy, Debug)]
 pub enum BodyText<'a> {
-    Shared(&'a Rc<str>),
+    Streaming(&'a Rc<str>),
     Borrowed(&'a str),
 }
 
 impl BodyText<'_> {
     pub(crate) fn as_str(&self) -> &str {
         match self {
-            Self::Shared(text) => text,
+            Self::Streaming(text) => text,
             Self::Borrowed(text) => text,
         }
     }
 
     fn shared(&self) -> Rc<str> {
         match self {
-            Self::Shared(text) => Rc::clone(text),
+            Self::Streaming(text) => Rc::clone(text),
             Self::Borrowed(text) => Rc::from(*text),
         }
     }
@@ -636,7 +636,8 @@ impl MarkdownOwners {
                 .set_media_services(id, services)
                 .map_err(failed.clone())?;
         }
-        if !same_text(&body.source, source.as_str()) {
+        let streaming = matches!(source, BodyText::Streaming(_));
+        if !same_text(&body.source, source.as_str()) || body.presenter.streaming() != streaming {
             body.rendered = None;
             body.prepared_item_seq = None;
             body.preparation = None;
@@ -645,13 +646,17 @@ impl MarkdownOwners {
         }
         if body.preparation.is_none() {
             body.preparation = Some(
-                prepare_body(
-                    &mut body.presenter,
-                    engine,
-                    &body.source,
-                    slot,
-                    &self.applied,
-                )
+                if streaming {
+                    body.presenter.prepare_streaming(engine, &body.source)
+                } else {
+                    prepare_body(
+                        &mut body.presenter,
+                        engine,
+                        &body.source,
+                        slot,
+                        &self.applied,
+                    )
+                }
                 .map_err(failed)?,
             );
             let presenter = &body.presenter;

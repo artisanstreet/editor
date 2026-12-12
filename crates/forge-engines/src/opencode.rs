@@ -377,7 +377,11 @@ async fn set_title(turn: Turn, title: String) -> Result<(), SetTitleError> {
 
 async fn prepare(turn: &Turn) -> Result<(EngineProcess, String, AgentsDir), ServerError> {
     let password = password()?;
-    let agents = write_agents(&turn.home, &turn.launch.readable)?;
+    let agents = write_agents(
+        &turn.home,
+        &turn.launch.readable,
+        turn.launch.subagent_limit,
+    )?;
     let server = spawn(turn, &password, agents.path()).await?;
     Ok((server, password, agents))
 }
@@ -997,7 +1001,11 @@ fn remove_leftover(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn write_agents(home: &Path, readable: &[PathBuf]) -> Result<AgentsDir, ServerError> {
+fn write_agents(
+    home: &Path,
+    readable: &[PathBuf],
+    limit: artisan_api::SubagentLimit,
+) -> Result<AgentsDir, ServerError> {
     let parent = servers_folder(home);
     let dir = {
         let mut own = own_servers();
@@ -1017,12 +1025,17 @@ fn write_agents(home: &Path, readable: &[PathBuf]) -> Result<AgentsDir, ServerEr
     let agents: serde_json::Map<String, Value> = [Permissions::Auto, Permissions::Full]
         .into_iter()
         .map(|permissions| {
-            let agent = json!({
+            let mut agent = json!({
                 "mode": "primary",
                 "hidden": true,
                 "description": "Artisan's execution policy.",
                 "permission": permission(permissions, readable),
             });
+            if let Some(limit) = limit {
+                agent["permission"]["task"] = json!("deny");
+                agent["permission"]["subagent"] = json!("deny");
+                agent["prompt"] = json!(crate::harness::delegation_instructions(limit));
+            }
             (agent_name(permissions).to_owned(), agent)
         })
         .collect();

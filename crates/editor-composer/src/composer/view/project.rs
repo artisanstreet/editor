@@ -45,7 +45,8 @@ pub fn project_menu(
         rows = rows.child(item(
             format!("composer-project-{id}"),
             project.name.clone(),
-            editor_ui::project_mark::Mark::of(host, id).view(theme.colors.text_muted),
+            editor_ui::project_mark::Mark::of(host, id, theme.colors.mode)
+                .view(theme.colors.text_muted),
             selected == Some(id),
             ComposerAction::ChooseProject(id.clone()),
         ));
@@ -63,7 +64,7 @@ pub fn project_menu(
                     scroller: PROJECT_SCROLL,
                     top: PROJECT_EDGE_TOP,
                     bottom: PROJECT_EDGE_BOTTOM,
-                    color: editor_ui::scroll_edge::glass_shadow(theme),
+                    color: editor_ui::scroll_edge::inset_shadow_color(theme),
                     viewport_height: super::rows(count.min(PROJECT_ROWS_SHOWN)) * row.height(theme),
                     bleed: aqua_core::Insets {
                         left: pad,
@@ -140,7 +141,7 @@ pub(crate) fn project_tab(
                     project.name.clone(),
                 )
                 .leading(
-                    editor_ui::project_mark::Mark::of(host, &thread.project_id)
+                    editor_ui::project_mark::Mark::of(host, &thread.project_id, theme.colors.mode)
                         .view(theme.colors.text_muted),
                 )
                 .build(),
@@ -161,7 +162,8 @@ pub(crate) fn project_tab(
                 .as_ref()
                 .map_or(Lead::Glyph(AssetId::TABLER_FOLDER), |id| {
                     Lead::Avatar(
-                        editor_ui::project_mark::Mark::of(host, id).view(theme.colors.text_muted),
+                        editor_ui::project_mark::Mark::of(host, id, theme.colors.mode)
+                            .view(theme.colors.text_muted),
                     )
                 });
             let open = controller.picker.menu == Some(super::super::picker::Menu::Project);

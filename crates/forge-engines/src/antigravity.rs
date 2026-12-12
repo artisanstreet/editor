@@ -380,6 +380,7 @@ async fn run(turn: &Turn, io: &mut RunIo, decoder: &mut Decoder) -> Result<Outco
 }
 
 struct Turnstile {
+    subagent_limit: artisan_api::SubagentLimit,
     prompts: HashMap<u64, ItemId>,
     permissions: Permissions,
     outcome: Outcome,
@@ -414,6 +415,7 @@ async fn drive(
     decoder.configured(&session.options, &mut configured);
     emit_all(io, configured).await;
     let mut state = Turnstile {
+        subagent_limit: turn.launch.subagent_limit,
         prompts: HashMap::new(),
         permissions: turn.config.permissions,
         outcome: Outcome::Done,
@@ -536,8 +538,8 @@ async fn prompt(
     io: &RunIo,
     input: &UserInput,
 ) -> Result<(), RunError> {
-    let blocks = blocks(input).await?;
     let compacting = crate::commands::compact_argument(&input.text).is_some();
+    let blocks = blocks(input, state.subagent_limit.take().filter(|_| !compacting)).await?;
     let id = connection
         .request(
             "session/prompt",
@@ -553,7 +555,10 @@ async fn prompt(
     Ok(())
 }
 
-async fn blocks(input: &UserInput) -> Result<Vec<Value>, RunError> {
+async fn blocks(
+    input: &UserInput,
+    limit: artisan_api::SubagentLimit,
+) -> Result<Vec<Value>, RunError> {
     let mut blocks = Vec::with_capacity(input.images.len() + 1);
     for path in &input.images {
         let bytes = tokio::fs::read(path)
@@ -581,6 +586,9 @@ async fn blocks(input: &UserInput) -> Result<Vec<Value>, RunError> {
     }
     if !input.text.is_empty() || blocks.is_empty() {
         blocks.insert(0, json!({ "type": "text", "text": input.text }));
+    }
+    if let Some(limit) = limit {
+        blocks.insert(0, json!({ "type": "text", "text": crate::harness::delegation_instructions(limit) + "\n\n" }));
     }
     Ok(blocks)
 }
@@ -943,7 +951,10 @@ fn models(opened: &Opened) -> Lineup {
     let mut models: Vec<artisan_api::Model> = choices
         .into_iter()
         .filter_map(|choice| {
-            let shown = choice.name.clone().unwrap_or_else(|| choice.value.clone());
+            let shown = choice.name.unwrap_or_else(|| choice.value.clone());
+            if orchestrator_name(&shown) {
+                return None;
+            }
             let (name, efforts, default_effort) = match thinking(&choice.value, &levels) {
                 Thinking::Orchestrator => return None,
                 Thinking::Fixed(level) => (
@@ -971,29 +982,14 @@ fn models(opened: &Opened) -> Lineup {
             };
             let id = &choice.value;
             let observed_at = artisan_api::now();
-            let mut sources = vec![
-                artisan_api::FieldSource {
-                    field: "id".into(),
-                    source: "antigravity.session/new".into(),
-                    observed_at,
-                },
-                artisan_api::FieldSource {
-                    field: "name".into(),
-                    source: "antigravity.session/new".into(),
-                    observed_at,
-                },
-                artisan_api::FieldSource {
-                    field: "images".into(),
-                    source: "antigravity.session/new".into(),
-                    observed_at,
-                },
-            ];
+            let source = |field: &str| artisan_api::FieldSource {
+                field: field.to_owned(),
+                source: "antigravity.session/new".into(),
+                observed_at,
+            };
+            let mut sources = vec![source("id"), source("name"), source("images")];
             if !efforts.is_empty() {
-                sources.push(artisan_api::FieldSource {
-                    field: "efforts".into(),
-                    source: "antigravity.session/new".into(),
-                    observed_at,
-                });
+                sources.push(source("efforts"));
             }
             Some(artisan_api::Model {
                 evidence: artisan_api::ModelEvidence { sources },
@@ -1021,7 +1017,12 @@ fn models(opened: &Opened) -> Lineup {
     }
 }
 
-const ORCHESTRATOR_PREFIX: &str = "gemini-pro-orchestrator-";
+fn orchestrator_name(name: &str) -> bool {
+    name.split_once('(')
+        .map_or(name, |(base, _)| base)
+        .trim_matches(|c: char| c.is_whitespace() || c == '-')
+        .eq_ignore_ascii_case("Orchestrator")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Thinking<'a> {
@@ -1031,7 +1032,7 @@ enum Thinking<'a> {
 }
 
 fn thinking<'a>(id: &str, levels: &'a [String]) -> Thinking<'a> {
-    if id.starts_with(ORCHESTRATOR_PREFIX) {
+    if id.starts_with("gemini-") && id.split('-').any(|part| part == "orchestrator") {
         return Thinking::Orchestrator;
     }
     levels

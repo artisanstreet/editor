@@ -42,7 +42,6 @@ impl RootViews {
         {
             self.release_workspace_views(ui);
             self.thread_loading.reset();
-            self.thread_landing.reset();
             self.lost.reset();
             shell.failures.tear_down(ui);
             self.workspace_key = None;
@@ -210,7 +209,6 @@ impl RootViews {
             workspace.conversation_selection.rebind(ui, None);
             drop(self.media_views.media.take());
             self.thread_loading.reset();
-            self.thread_landing.reset();
             self.scroll.smooth_scroll.cancel();
             self.scroll.scroll_request = None;
         }
@@ -325,6 +323,8 @@ impl RootViews {
                     .and_then(|id| {
                         let thread = host.threads.get(id)?;
                         let project = host.projects.get(&thread.project_id)?;
+                        let mut title = crate::frame::projects::title_of(thread.title.as_deref());
+                        workspace.titles.reveal(id, &mut title, now, reduced);
                         Some(crate::frame::strip::Tab {
                             id: id.clone(),
                             project: project.id.clone(),
@@ -335,7 +335,7 @@ impl RootViews {
                                 .filter(|(shown, thread)| shown == &host.id && thread == id)
                                 .map(|_| workspace.conversation.agent_trail())
                                 .unwrap_or_default(),
-                            title: crate::frame::projects::title_of(thread.title.as_deref()),
+                            title,
                             location: (!project.id.is_scratch()).then(|| {
                                 host.repository(&project.id)
                                     .and_then(|repository| repository.web_url.as_deref())
@@ -347,7 +347,11 @@ impl RootViews {
                             url: host
                                 .repository(&project.id)
                                 .and_then(|repository| repository.web_url.clone()),
-                            mark: crate::ui::project_mark::Mark::of(host, &project.id),
+                            mark: crate::ui::project_mark::Mark::of(
+                                host,
+                                &project.id,
+                                theme.colors.mode,
+                            ),
                             state: crate::sidebar::list::row_state(host, thread),
                             active: true,
                             outline,
@@ -360,6 +364,7 @@ impl RootViews {
                         .unwrap_or_else(|| (viewport.height - 260.0).max(0.0));
                 let tree = crate::frame::inbox::view(
                     &workspace.sidebar,
+                    &workspace.titles,
                     &shell.core,
                     theme,
                     height,
@@ -392,6 +397,7 @@ impl RootViews {
                 &workspace.inspector_emit(),
                 &crate::frame::overview::OverviewPanel::in_window(
                     viewport.height,
+                    window.zoom,
                     &self.scroll.overview_edges,
                 ),
             ),
@@ -401,7 +407,7 @@ impl RootViews {
                         &shell.core,
                         ui,
                         &theme,
-                        crate::frame::overview::panel_height(viewport.height),
+                        crate::frame::overview::panel_height(viewport.height, window.zoom),
                         reduced,
                         self.ui_now,
                     )
@@ -491,7 +497,7 @@ impl RootViews {
         viewport: layout::Size,
         reduced: bool,
         now: web_time::Instant,
-    ) -> Option<(Element, f32)> {
+    ) -> Option<Element> {
         let settings_open = matches!(core.screen(), Screen::Settings(_));
         settings_open.then(|| {
             let settings_layout = layout::settings_layout(viewport);
@@ -518,10 +524,7 @@ impl RootViews {
             let page = workspace.settings_view(core, theme, build, account);
             let dismissed = Rc::clone(dismissed);
             let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
-            let panel = settings_frame::settings_panel_with_title(
-                theme, viewport, nav, page, title, &dismiss,
-            );
-            (panel, settings_layout.size.width)
+            settings_frame::settings_panel_with_title(theme, viewport, nav, page, title, &dismiss)
         })
     }
 
@@ -553,7 +556,7 @@ impl RootViews {
                 }
                 return;
             }
-            let Some((panel, width)) = self.dialogs.settings_panel.take() else {
+            let Some(panel) = self.dialogs.settings_panel.take() else {
                 return;
             };
             if let Some(dialog) = &self.dialogs.settings {
@@ -567,20 +570,15 @@ impl RootViews {
                 self.dialogs.settings = None;
             }
             let Some(owner) = ui.find_debug_selector("workspace-root") else {
-                self.dialogs.settings_panel = Some((panel, width));
+                self.dialogs.settings_panel = Some(panel);
                 return;
             };
             let dismissed = Rc::clone(&self.dialogs.settings_dismissed);
-            let dialog = crate::ui::dialog::Dialog::new(
-                "settings-dialog",
-                shell.preferences.theme(),
-                "Settings",
+            let dialog = settings_frame::panel_dialog(
+                &shell.preferences.theme(),
                 panel,
-            )
-            .bare()
-            .soft_backdrop(layout::caption_controls(&shell.preferences.theme()))
-            .max_width(width)
-            .on_dismiss(move |_| dismissed.set(true));
+                Rc::new(move || dismissed.set(true)),
+            );
             match crate::ui::dialog::DialogHost::open(ui, owner, dialog) {
                 Ok(dialog) => self.dialogs.settings = Some(dialog),
                 Err(error) => {

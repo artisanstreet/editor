@@ -1328,10 +1328,7 @@ fn general_settings_choose_the_scaling_and_high_contrast_or_follow_the_system() 
         for action in actions.take() {
             assert!(matches!(
                 action,
-                ViewAction::SetZoom(_)
-                    | ViewAction::SetHighContrast(_)
-                    | ViewAction::ZoomMenu(_)
-                    | ViewAction::ContrastMenu(_)
+                ViewAction::SetZoom(_) | ViewAction::SetHighContrast(_) | ViewAction::ZoomMenu(_)
             ));
             dispatch(&mut settings, &mut core, action);
         }
@@ -1755,4 +1752,38 @@ fn a_forge_backed_page_says_what_to_do_about_a_forge_that_refuses_this_editor() 
             .any(|text| text.contains("comes back as soon as it reconnects")),
         "{away:?}"
     );
+}
+
+#[test]
+fn subagent_selection_tracks_the_latest_choice_while_the_first_save_is_pending() {
+    use editor_aqua::settings::controller::SettingsController;
+    use editor_aqua::settings::view::{ViewAction, dispatch};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let forge = stub_forge();
+    let config = test_support::editor::core::stub_host("subagents", "Test Forge", &forge);
+    let mut core = test_support::editor::core::test_core(dir.path());
+    connect_live(&mut core, &config);
+    let instance = core.host(&config.id).unwrap().instance();
+    let mut settings = SettingsController::default();
+    for choice in [
+        std::num::NonZeroU32::new(1),
+        std::num::NonZeroU32::new(50),
+        None,
+    ] {
+        dispatch(
+            &mut settings,
+            &mut core,
+            ViewAction::SubagentLimit(config.id.clone(), instance, choice),
+        );
+        assert_eq!(
+            core.host(&config.id)
+                .unwrap()
+                .setting(artisan_api::SUBAGENT_LIMIT_KEY),
+            Some(&json!(choice)),
+            "after {choice:?}"
+        );
+    }
+    let _held = forge.take("PUT", "/settings/subagent_limit");
 }

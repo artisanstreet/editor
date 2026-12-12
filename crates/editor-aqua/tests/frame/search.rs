@@ -122,3 +122,40 @@ fn closing_search_returns_focus_to_the_workspace() {
     app.build_frame().unwrap();
     assert_eq!(app.tree().focused(), background);
 }
+
+#[test]
+fn expanding_search_keeps_input_and_makes_room_for_more_results() {
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    let panel = |progress| {
+        let mut overlay = open();
+        overlay.progress = progress;
+        overlay.results = Some(
+            Container::new()
+                .height(aqua_ui::style::Length::Pct(100.0))
+                .build()
+                .with_key("results"),
+        );
+        workspace(overlay)
+    };
+    app.mount(|_| panel(0.3)).unwrap();
+    app.set_viewport(800.0, 600.0, 1.0);
+    app.build_frame().unwrap();
+    assert!(app.focus_key(search::QUERY));
+    let editor = app.tree().focused().unwrap();
+    app.handle_input(&InputEvent::TextInput {
+        text: "draft".into(),
+    });
+    for progress in [0.8, 0.5, 1.0] {
+        app.refresh(vec![panel(progress)]).unwrap();
+        app.build_frame().unwrap();
+        assert_eq!(app.tree().focused(), Some(editor));
+        assert_eq!(app.tree().editor_snapshot(editor).unwrap().text, "draft");
+    }
+    let results = app
+        .tree()
+        .sole_node_with_key(hash_key(Key::from("results")))
+        .unwrap();
+    let bounds = app.tree().visual_rect(results).unwrap();
+    assert!(bounds.h >= 10.0 * 36.0, "{bounds:?}");
+    assert!(bounds.bottom() <= 600.0 - anchor().bottom, "{bounds:?}");
+}

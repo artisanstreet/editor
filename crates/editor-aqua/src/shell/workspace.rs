@@ -72,7 +72,9 @@ impl SettingsPlatformEffect {
             | ViewAction::ForgeConfirm
             | ViewAction::ForgeRefresh
             | ViewAction::ForgeClaim
+            | ViewAction::SubagentMenu(_)
             | ViewAction::RetentionMenu(_)
+            | ViewAction::SubagentLimit(..)
             | ViewAction::SetRetention(..)
             | ViewAction::ArchiveLatest
             | ViewAction::ArchiveOlder
@@ -102,12 +104,10 @@ impl SettingsPlatformEffect {
             | ViewAction::SetDarkMode(_)
             | ViewAction::SetTheme(_)
             | ViewAction::SetCuratedModels(_)
-            | ViewAction::SetOutlineText(_)
             | ViewAction::SetShowAllModels(_)
             | ViewAction::SetHideBadModelOptions(_)
             | ViewAction::SetHighContrast(_)
             | ViewAction::ZoomMenu(_)
-            | ViewAction::ContrastMenu(_)
             | ViewAction::SetZoom(_)
             | ViewAction::StreamingMenu(_)
             | ViewAction::SetStreaming(_)
@@ -181,6 +181,7 @@ pub struct Workspace {
     terminal_dialog: Option<crate::ui::dialog::DialogHost>,
     terminal_content: Option<aqua_ui::element::Element>,
     terminal_dismissed: Rc<Cell<bool>>,
+    pub(crate) titles: crate::frame::projects::Titles,
     pub(crate) sidebar: crate::sidebar::controller::Sidebar,
     pub(crate) settings_sidebar: crate::sidebar::controller::Sidebar,
     pub(crate) usage: crate::sidebar::usage::controller::UsagePage,
@@ -293,6 +294,7 @@ impl Workspace {
             terminal_dialog: None,
             terminal_content: None,
             terminal_dismissed: Rc::new(Cell::new(false)),
+            titles: crate::frame::projects::Titles::default(),
             sidebar: crate::sidebar::controller::Sidebar::new(true),
             settings_sidebar: crate::sidebar::controller::Sidebar::new(false),
             usage: crate::sidebar::usage::controller::UsagePage::default(),
@@ -584,6 +586,12 @@ impl Workspace {
             self.inspector
                 .on_core_event(core, &self.conversation, ui, event);
             return;
+        }
+        if let Some(host) = core.active_host() {
+            let now = core.clock().now();
+            for thread in host.threads.values() {
+                self.titles.observe(&thread.id, thread.title.as_deref(), now);
+            }
         }
         self.sidebar.sync(core, self.clock.timestamp());
         self.settings_sidebar.sync(core, self.clock.timestamp());
@@ -2101,7 +2109,7 @@ fn model_popup(
     theme: &crate::ui::theme::ArtisanTheme,
     host: &editor_core::HostData,
     assets: &aqua::images::ImageAssets,
-    now: std::time::Instant,
+    now: web_time::Instant,
 ) -> Option<aqua_ui::element::Element> {
     match owner.model_menu(
         theme,

@@ -28,6 +28,58 @@ fn zoom_key(key: aqua_core::Key, shifted: bool) -> Option<crate::ui::preferences
 }
 
 impl RootViews {
+    fn scroll_transcript(
+        &mut self,
+        shell: &mut Shell,
+        ui: &mut UiApp,
+        at: aqua_core::Point,
+        delta_y: f32,
+    ) {
+        let Some(clip) = crate::shell::wheel::keyed_node(ui, "conversation-transcript")
+            .and_then(|node| ui.tree().visual_rect(node))
+            .filter(|clip| clip.contains(at))
+        else {
+            return;
+        };
+        let Some(workspace) = shell.entry.workspace_mut() else {
+            return;
+        };
+        let conversation = &mut workspace.conversation;
+        if conversation.is_landing() {
+            return;
+        }
+        let toward_end = delta_y > 0.0;
+        let edge = self.scroll.transcript_viewport.filter(|viewport| {
+            if toward_end {
+                viewport.distance_from_end <= 0.5
+            } else {
+                viewport.distance_from_start <= 0.5
+            }
+        });
+        if edge.is_some() && !crate::shell::wheel::targets_transcript(ui, at, delta_y) {
+            return;
+        }
+        self.scroll.smooth_scroll.cancel();
+        if !toward_end {
+            crate::conversation::scroll::pause_tail(ui);
+        }
+        self.transcript
+            .observations
+            .note_reader_direction(toward_end);
+        if let (Some(viewport), Some(rows)) = (edge, &self.transcript.rows)
+            && let Err(error) = self.transcript.observations.observe_viewport(
+                conversation,
+                &shell.core,
+                ui,
+                rows.scope(),
+                viewport,
+                clip,
+            )
+        {
+            tracing::warn!(%error, "could not observe scroll at the edge of the transcript");
+        }
+    }
+
     pub(super) fn intercept_input(
         &mut self,
         shell: &mut Shell,
@@ -65,7 +117,11 @@ impl RootViews {
             self.menus.selection_menu = Some((pointer.position, text));
             return Some(true);
         }
-        match self.sidebar_views.account_popup.dismiss(ui, input) {
+        match self
+            .sidebar_views
+            .account_popup
+            .dismiss(ui, input, now.as_secs_f64())
+        {
             Ok(true) => {
                 (self.sidebar_views.sidebar.emit())(crate::frame::sidebar::Event::Account(
                     crate::ui::chrome::menu::Event::Dismissed,
@@ -81,7 +137,7 @@ impl RootViews {
             let _tm = crate::shell::application::Tm::new("pre.overlays");
             self.sidebar_views
                 .sidebar_overlays
-                .request_dismissal(ui, input)
+                .request_dismissal(ui, input, now.as_secs_f64())
         };
         match dismissal {
             Ok(true) => return Some(true),
@@ -90,11 +146,9 @@ impl RootViews {
                 tracing::warn!(error = %diagnostics::chain(&error), "could not dismiss sidebar overlay");
             }
         }
-        let intercepted = self
-            .menus
-            .color_menu
-            .as_mut()
-            .map_or(Ok(false), |menu| menu.intercept(ui, input));
+        let intercepted = self.menus.color_menu.as_mut().map_or(Ok(false), |menu| {
+            menu.intercept(ui, input, now.as_secs_f64())
+        });
         match intercepted {
             Ok(true) => return Some(true),
             Ok(false) => {}
@@ -184,21 +238,9 @@ impl RootViews {
         }
         if let InputEvent::Scroll { at, delta } = input
             && self.media_views.image_preview.is_none()
-            && (delta.x != 0.0 || delta.y != 0.0)
-            && crate::shell::wheel::keyed_node(ui, "conversation-transcript")
-                .and_then(|node| ui.tree().visual_rect(node))
-                .is_some_and(|clip| clip.contains(*at))
+            && delta.y != 0.0
         {
-            self.transcript.observations.note_reader_move();
-            if delta.y != 0.0 {
-                self.transcript
-                    .observations
-                    .note_reader_direction(delta.y > 0.0);
-            }
-            self.scroll.smooth_scroll.cancel();
-            if delta.y < 0.0 {
-                crate::conversation::scroll::pause_tail(ui);
-            }
+            self.scroll_transcript(shell, ui, *at, delta.y);
         }
         if let Some(dialog) = &self.dialogs.palette_dialog {
             dialog.sync(ui);
