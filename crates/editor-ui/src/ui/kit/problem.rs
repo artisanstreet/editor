@@ -124,24 +124,28 @@ impl ProblemNotice {
 }
 
 fn details(theme: &ArtisanTheme, detail: String) -> Element {
-    let theme = *theme;
-    TextRole::Caption
-        .text(&theme, "Details".to_owned())
+    let label = TextRole::Caption
+        .text(theme, "Details".to_owned())
         .hsl_color(theme.colors.text_muted.to_reference_text_color())
-        .build()
-        .tooltip_with(DETAIL_DELAY, crate::ui::hint_card::presence(), move || {
-            Surface::Tooltip(Tooltip::Card)
-                .build(
-                    &theme,
-                    vec![
-                        Text::new(detail.clone())
-                            .text_style(TextRole::Caption.style(&theme))
-                            .hsl_color(theme.colors.text.to_reference_text_color())
-                            .wrap(true)
-                            .selectable(true)
-                            .build(),
-                    ],
-                )
-                .style(Style::new().width(Length::Px(DETAIL_WIDTH)))
-        })
+        .build();
+    with_details(theme, label, detail)
+}
+
+pub(crate) fn with_details(theme: &ArtisanTheme, element: Element, detail: String) -> Element {
+    let theme = *theme;
+    element.tooltip_with(DETAIL_DELAY, crate::ui::hint_card::presence(), move || {
+        Surface::Tooltip(Tooltip::Card)
+            .build(
+                &theme,
+                vec![
+                    Text::new(detail.clone())
+                        .text_style(TextRole::Caption.style(&theme))
+                        .hsl_color(theme.colors.text.to_reference_text_color())
+                        .wrap(true)
+                        .selectable(true)
+                        .build(),
+                ],
+            )
+            .style(Style::new().width(Length::Px(DETAIL_WIDTH)))
+    })
 }

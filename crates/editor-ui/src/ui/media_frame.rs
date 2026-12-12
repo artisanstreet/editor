@@ -1,21 +1,53 @@
 use aqua::ImageHandle;
-use aqua_core::{BackgroundPaint, CursorIcon, Insets, Role, Transform2D, image::ImageFit};
+use aqua_core::{
+    BackgroundPaint, CursorIcon, ImageRef, Insets, Point, Role, Size, Transform2D, image::ImageFit,
+    vector::PathCommand,
+};
 use aqua_ui::{
     element::{Button, Canvas, Container, Element, Key, Media},
-    style::{Length, Style},
+    style::{ClipPath, Length, Style},
     tree::ActionEvent,
 };
 use editor_core::host::ImageSurface;
 use std::rc::Rc;
 
 use super::{
-    kit::{Media as MediaKind, Surface, concentric},
+    kit::{Finish, IconButton, IconButtonSize, Media as MediaKind, Surface, concentric},
     theme::ArtisanTheme,
 };
 
 const FRAME: Surface = Surface::Media(MediaKind::Frame);
 const THUMB: Surface = Surface::Media(MediaKind::Thumb);
 const EDGE: f32 = 1.0;
+const PHOTO_RADIUS: f32 = 8.0;
+
+fn rounded_clip(width: f32, height: f32, radius: f32) -> ClipPath {
+    use PathCommand::{Arc, Close, Line, Move};
+    let radius = radius.min(width.min(height) * 0.5).max(0.0);
+    let corner = |x, y| Arc {
+        radii: Point::new(radius, radius),
+        rotation_radians: 0.0,
+        large: false,
+        sweep: true,
+        to: Point::new(x, y),
+    };
+    ClipPath {
+        size: Size::new(width, height),
+        commands: [
+            Move(Point::new(radius, 0.0)),
+            Line(Point::new(width - radius, 0.0)),
+            corner(width, radius),
+            Line(Point::new(width, height - radius)),
+            corner(width - radius, height),
+            Line(Point::new(radius, height)),
+            corner(0.0, height - radius),
+            Line(Point::new(0.0, radius)),
+            corner(radius, 0.0),
+            Close,
+        ]
+        .into(),
+    }
+}
 
 enum FrameSize {
     Aspect { aspect: f32, width: f32 },
@@ -42,7 +74,6 @@ fn turned(degrees: f32, edge: f32) -> Transform2D {
         })
         .then(Transform2D::translate(center, center))
 }
-const PHOTO_RADIUS: f32 = 8.0;
 
 type Activate = dyn Fn(ActionEvent);
 pub struct MediaFrame {
@@ -206,6 +237,22 @@ impl MediaFrame {
             .build()
     }
 
+    pub fn thumbnail(image: impl Into<ImageRef>) -> Element {
+        Media::new(image)
+            .width(Length::Pct(100.0))
+            .height(Length::Pct(100.0))
+            .fit(ImageFit::Cover)
+            .build()
+    }
+
+    pub(crate) fn frame_style(width: f32, height: f32) -> Style {
+        Style::new()
+            .width(Length::Px(width))
+            .height(Length::Px(height))
+            .radius(Length::Px(FRAME.radius_px()))
+            .clip_path(rounded_clip(width, height, FRAME.radius_px()))
+    }
+
     pub(crate) fn picture(
         theme: &ArtisanTheme,
         surface: ImageSurface,
@@ -218,7 +265,7 @@ impl MediaFrame {
             ImageSurface::Unframed => frame.build(),
             ImageSurface::Opaque => frame
                 .radius(PHOTO_RADIUS)
-                .clip(true)
+                .style(Style::new().clip_path(rounded_clip(width, height, PHOTO_RADIUS)))
                 .child(
                     Container::new()
                         .style(
@@ -256,7 +303,8 @@ impl MediaFrame {
         self
     }
 
-    pub(crate) const fn error(mut self, error: bool) -> Self {
+    #[must_use]
+    pub const fn error(mut self, error: bool) -> Self {
         self.error = error;
         self
     }
@@ -267,16 +315,28 @@ impl MediaFrame {
         self
     }
 
-    pub(crate) fn thumb_radius() -> f32 {
-        THUMB.radius_px()
+    pub(crate) fn thumb_inner_radius() -> f32 {
+        concentric(THUMB.radius_px(), EDGE)
     }
 
-    pub(crate) fn thumb_content_style() -> Style {
-        Style::new().radius(Length::Px(concentric(THUMB.radius_px(), EDGE)))
+    fn draft_outline(theme: &ArtisanTheme, failed: bool) -> Element {
+        let outline = super::carved::face::Outline::of(theme);
+        let outline = if failed {
+            outline.with_rim(theme.colors.destructive)
+        } else {
+            outline
+        };
+        outline.layer(THUMB.radius_px())
     }
 
-    pub fn sent_attachment_content_style() -> Style {
-        Self::thumb_content_style()
+    fn thumb_content(width: f32, content: Element) -> Element {
+        let inner = 2.0_f32.mul_add(-EDGE, width);
+        Container::new()
+            .width(Length::Pct(100.0))
+            .height(Length::Pct(100.0))
+            .style(Style::new().clip_path(rounded_clip(inner, inner, Self::thumb_inner_radius())))
+            .child(content)
+            .build()
     }
 
     pub fn placeholder(theme: &ArtisanTheme) -> Element {
@@ -287,6 +347,27 @@ impl MediaFrame {
                 theme.colors.raised.to_reference_paint(),
             )))
             .build()
+    }
+
+    pub fn sent_attachment_retry(
+        theme: &ArtisanTheme,
+        id: impl Into<Key>,
+        width: f32,
+        retry: impl Fn(ActionEvent) + 'static,
+    ) -> Element {
+        let size = IconButtonSize::Lg;
+        IconButton::new(
+            id,
+            *theme,
+            editor_assets::AssetId::TABLER_REFRESH,
+            "Try again",
+            size,
+            Finish::Plain,
+        )
+        .nested(THUMB.radius_px(), (width - size.edge()) * 0.5)
+        .on_activate(retry)
+        .build()
+        .aria_description("Couldn't load this image.")
     }
 
     #[must_use]
@@ -314,88 +395,90 @@ impl MediaFrame {
             .exclude_from_hit_testing()
     }
 
-    const fn dimensions(&self) -> (f32, f32, Surface, bool) {
+    const fn dimensions(&self) -> (f32, f32) {
         match self.size {
-            FrameSize::Aspect { aspect, width } => (width, width / aspect, FRAME, false),
-            FrameSize::Attachment => (72.0, 72.0, THUMB, true),
-            FrameSize::SentAttachment { width } => (width, width, THUMB, true),
+            FrameSize::Aspect { aspect, width } => (width, width / aspect),
+            FrameSize::Attachment => (72.0, 72.0),
+            FrameSize::SentAttachment { width } => (width, width),
             FrameSize::Transcript { aspect, width } => {
                 let width = width.min(576.0).min(480.0 * aspect);
-                (width, width / aspect, FRAME, false)
+                (width, width / aspect)
             }
             FrameSize::Message { aspect } => {
                 let width = MESSAGE_WIDTH.min(320.0 * aspect);
-                (width, width / aspect, FRAME, false)
+                (width, width / aspect)
             }
         }
     }
 
     pub fn build(self) -> Element {
-        let (width, height, surface, outlined) = self.dimensions();
-        let mut style = Style::new()
+        let (width, height) = self.dimensions();
+        let fixed = Style::new()
             .width(Length::Px(width))
-            .height(Length::Px(height));
-        style = match self.size {
-            FrameSize::Message { .. } if self.surface == ImageSurface::Opaque => style
-                .flex_shrink(0.0)
-                .clip_path(super::chat_bubble::message_clip(width, height)),
-            FrameSize::Aspect { .. } | FrameSize::Attachment | FrameSize::SentAttachment { .. } => {
-                style
-                    .radius(Length::Px(surface.radius_px()))
-                    .shadows(surface.elevation().shadows(&self.theme))
-            }
-            FrameSize::Transcript { .. } | FrameSize::Message { .. } => style.flex_shrink(0.0),
-        };
-        if outlined {
-            style = style
-                .flex_shrink(0.0)
-                .border_of(EDGE, aqua_core::Oklch::TRANSPARENT)
+            .height(Length::Px(height))
+            .flex_shrink(0.0);
+        let thumb = |style: Style| {
+            style
+                .radius(Length::Px(THUMB.radius_px()))
                 .background_paint(BackgroundPaint::Solid(
                     self.theme.colors.surface.to_reference_paint(),
-                ));
-        }
-        let mut children = vec![if matches!(self.size, FrameSize::Transcript { .. }) {
-            Self::picture(&self.theme, self.surface, width, height, self.content)
-        } else {
-            self.content
-        }];
-        if matches!(self.size, FrameSize::Message { .. }) && self.surface == ImageSurface::Opaque {
-            children.push(super::chat_bubble::message_rim(&self.theme));
-        } else if matches!(self.size, FrameSize::SentAttachment { .. }) {
-            let rim = if self.error {
-                self.theme.colors.destructive
-            } else {
-                self.theme.colors.line
-            };
-            style = style.hsla_border(Insets::uniform(EDGE), rim.to_reference_paint(), false);
-        } else if outlined {
-            let outline = super::carved::face::Outline::of(&self.theme);
-            let outline = if self.error {
-                outline.with_rim(self.theme.colors.destructive)
-            } else {
-                outline
-            };
-            children.push(outline.layer(surface.radius_px()));
-        }
+                ))
+        };
+        let (style, mut children) = match self.size {
+            FrameSize::Aspect { .. } => (
+                Self::frame_style(width, height).shadows(FRAME.elevation().shadows(&self.theme)),
+                vec![self.content],
+            ),
+            FrameSize::Attachment => (
+                thumb(fixed).padding(Length::Px(EDGE)),
+                vec![
+                    Self::thumb_content(width, self.content),
+                    Self::draft_outline(&self.theme, self.error),
+                ],
+            ),
+            FrameSize::SentAttachment { .. } => (
+                thumb(fixed).hsla_border(
+                    Insets::uniform(EDGE),
+                    if self.error {
+                        self.theme.colors.destructive
+                    } else {
+                        self.theme.colors.line
+                    }
+                    .to_reference_paint(),
+                    false,
+                ),
+                vec![Self::thumb_content(width, self.content)],
+            ),
+            FrameSize::Message { .. }
+                if self.surface == ImageSurface::Opaque
+                    && let Some(clip) = super::chat_bubble::message_clip(width, height) =>
+            {
+                (
+                    fixed.clip_path(clip),
+                    vec![self.content, super::chat_bubble::message_rim(&self.theme)],
+                )
+            }
+            FrameSize::Transcript { .. } | FrameSize::Message { .. } => (
+                fixed,
+                vec![Self::picture(
+                    &self.theme,
+                    self.surface,
+                    width,
+                    height,
+                    self.content,
+                )],
+            ),
+        };
         if let Some(visible) = self.visible {
-            children.push(
-                Canvas::new()
-                    .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-                    .on_observe(move |tree, node| {
-                        let Some(bounds) = tree.visual_rect(node) else {
-                            return;
-                        };
-                        if !bounds.intersect(tree.observe_clip(node)).is_empty() {
-                            visible();
-                        }
-                    })
-                    .build()
-                    .exclude_from_hit_testing(),
-            );
+            children.push(visibility_probe(visible));
         }
         let mut element = if let Some((label, action)) = self.activation {
             let focus = Style::new().hsla_border(
-                Insets::uniform(if outlined { EDGE } else { 0.0 }),
+                Insets::uniform(if matches!(self.size, FrameSize::SentAttachment { .. }) {
+                    EDGE
+                } else {
+                    0.0
+                }),
                 self.theme.colors.ring.to_reference_paint(),
                 false,
             );
@@ -426,3 +509,21 @@ impl MediaFrame {
         element
     }
 }
+
+fn visibility_probe(visible: Rc<dyn Fn()>) -> Element {
+    Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_observe(move |tree, node| {
+            if let Some(bounds) = tree.visual_rect(node)
+                && !bounds.intersect(tree.observe_clip(node)).is_empty()
+            {
+                visible();
+            }
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
+#[cfg(test)]
+#[path = "../../tests/ui/media_frame.rs"]
+mod tests;

@@ -96,6 +96,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 windows-registry = "0.6"
 
 [dev-dependencies]
+aqua-gpu-ref.workspace = true
 reqwest.workspace = true
 artisan-paths.workspace = true
 divan.workspace = true

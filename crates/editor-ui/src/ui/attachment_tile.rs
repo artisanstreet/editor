@@ -1,10 +1,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use aqua_core::{BackgroundPaint, Transform2D, image::ImageFit, scene::QuadPulse};
+use aqua_core::{BackgroundPaint, Transform2D, scene::QuadPulse};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button as UiButton, Container, Element, Key, Media},
+    element::{Button as UiButton, Container, Element, Key},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -144,14 +144,26 @@ impl AttachmentTile {
                 .hsl_color(color.to_reference_text_color())
         };
         let content = if let Some(error) = self.error {
-            Container::new()
-                .padded(Space::S6)
-                .child(
-                    caption(error.headline().to_owned(), theme.colors.destructive_text)
-                        .wrap(true)
-                        .build(),
+            let mut description = error.headline().to_owned();
+            if let Some(detail) = error.detail() {
+                description.push('\n');
+                description.push_str(detail);
+            }
+            let message = Container::new()
+                .width(Length::Pct(100.0))
+                .height(Length::Pct(100.0))
+                .style(
+                    Style::new()
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER),
                 )
-                .build()
+                .child(
+                    caption("Failed".to_owned(), theme.colors.destructive_text)
+                        .build()
+                        .aria_label(description.clone()),
+                )
+                .build();
+            super::kit::problem::with_details(&theme, message, description)
         } else if let Some(image) = self.image.clone() {
             let blur = if self.readiness != Readiness::Ready {
                 PREPARING_BLUR
@@ -162,15 +174,11 @@ impl AttachmentTile {
             } else {
                 0.0
             };
-            let mut image = Media::new(image)
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .fit(ImageFit::Cover)
-                .style(MediaFrame::thumb_content_style());
+            let mut image = MediaFrame::thumbnail(image);
             if blur > 0.0 {
                 image = image.style(Style::new().content_blur(blur));
             }
-            image.build()
+            image
         } else if let Some(glyph) = self.glyph {
             Container::column()
                 .spaced(Space::S4)
@@ -210,7 +218,7 @@ impl AttachmentTile {
         if self.readiness == Readiness::Waiting && !failed {
             layers = layers.child(waiting_dots(&theme, self.reduced_motion));
         }
-        let radius = MediaFrame::thumb_radius();
+        let radius = MediaFrame::thumb_inner_radius();
         if let Some(action) = self.retry {
             let retry = IconButton::new(
                 "retry",

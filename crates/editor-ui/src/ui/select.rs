@@ -326,12 +326,7 @@ fn thumbnail_edge(theme: &ArtisanTheme) -> f32 {
 
 fn thumbnail(theme: &ArtisanTheme, picture: aqua_core::ImageRef, index: usize) -> Element {
     let edge = thumbnail_edge(theme);
-    let content = aqua_ui::element::Media::new(picture)
-        .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
-        .fit(aqua_core::image::ImageFit::Cover)
-        .style(MediaFrame::sent_attachment_content_style())
-        .build();
+    let content = MediaFrame::thumbnail(picture);
     MediaFrame::sent_attachment(*theme, content)
         .sent_attachment_width(edge)
         .build()
