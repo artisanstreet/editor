@@ -1,5 +1,8 @@
 use super::Carve;
-use crate::ui::{chrome::card::hex, theme::ArtisanTheme};
+use crate::ui::{
+    chrome::card::{POLAR_BLUE, POLAR_HAZE, POLAR_NAVY, POLAR_SKY, hex},
+    theme::ArtisanTheme,
+};
 use aqua_core::{DisplayItem, Transform2D};
 use aqua_ui::{
     element::{Canvas, Element},
@@ -26,12 +29,13 @@ impl Lamp {
                 "translate(42 0) rotate(90)",
             ),
         };
-        let ink = hex(if theme.colors.mode.is_dark() {
-            Carve::of(theme).ink
+        let colors = if theme.colors.mode.is_dark() {
+            [Carve::of(theme).ink; 4]
         } else {
-            theme.colors.link_gradient[1]
-        });
-        let source: Arc<str> = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}"><defs><linearGradient id="g" x1="0" y1="0" x2="44" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{ink}" stop-opacity="0.34"/><stop offset="0.28" stop-color="{ink}" stop-opacity="0.11"/><stop offset="0.55" stop-color="{ink}" stop-opacity="0.022"/><stop offset="0.78" stop-color="{ink}" stop-opacity="0"/></linearGradient><radialGradient id="m" gradientUnits="userSpaceOnUse" cx="14.08" cy="21" r="30.8" gradientTransform="translate(14.08 21) scale(1 0.6545) translate(-14.08 -21)"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="0.42" stop-color="#fff" stop-opacity="0.5"/><stop offset="0.68" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.88" stop-color="#fff" stop-opacity="0"/></radialGradient><mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="44" height="42"><rect width="44" height="42" fill="url(#m)"/></mask><filter id="b" x="-10" y="-10" width="64" height="62" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="2.5"/></filter><linearGradient id="v" x1="0" y1="12" x2="0" y2="30" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{ink}" stop-opacity="0"/><stop offset="0.5" stop-color="{ink}" stop-opacity="0.55"/><stop offset="1" stop-color="{ink}" stop-opacity="0"/></linearGradient></defs><g transform="{transform}"><g mask="url(#k)"><rect width="44" height="42" fill="url(#g)" filter="url(#b)"/></g><rect x="0" y="12" width="1.5" height="18" rx="0.75" fill="url(#v)"/></g></svg>"##).into();
+            [POLAR_NAVY, POLAR_BLUE, POLAR_SKY, POLAR_HAZE]
+        };
+        let [navy, blue, sky, haze] = colors.map(hex);
+        let source: Arc<str> = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}"><defs><linearGradient id="g" x1="0" y1="0" x2="44" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{blue}" stop-opacity="0.34"/><stop offset="0.28" stop-color="{sky}" stop-opacity="0.11"/><stop offset="0.55" stop-color="{haze}" stop-opacity="0.022"/><stop offset="0.78" stop-color="{haze}" stop-opacity="0"/></linearGradient><radialGradient id="m" gradientUnits="userSpaceOnUse" cx="14.08" cy="21" r="30.8" gradientTransform="translate(14.08 21) scale(1 0.6545) translate(-14.08 -21)"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="0.42" stop-color="#fff" stop-opacity="0.5"/><stop offset="0.68" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.88" stop-color="#fff" stop-opacity="0"/></radialGradient><mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="44" height="42"><rect width="44" height="42" fill="url(#m)"/></mask><filter id="b" x="-10" y="-10" width="64" height="62" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="2.5"/></filter><linearGradient id="v" x1="0" y1="12" x2="0" y2="30" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{navy}" stop-opacity="0"/><stop offset="0.5" stop-color="{blue}" stop-opacity="0.55"/><stop offset="1" stop-color="{navy}" stop-opacity="0"/></linearGradient></defs><g transform="{transform}"><g mask="url(#k)"><rect width="44" height="42" fill="url(#g)" filter="url(#b)"/></g><rect x="0" y="12" width="1.5" height="18" rx="0.75" fill="url(#v)"/></g></svg>"##).into();
         Canvas::new()
             .width(width)
             .height(height)
