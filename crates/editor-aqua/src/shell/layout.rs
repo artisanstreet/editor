@@ -22,7 +22,8 @@ pub(crate) fn launch_size(visible: Option<Size>) -> Size {
     size
 }
 
-const SETTINGS_MARGIN: f32 = 20.0;
+pub(crate) const SETTINGS_MAX_WIDTH: f32 = 1320.0;
+pub(crate) const SETTINGS_MARGIN: f32 = 20.0;
 const SETTINGS_BLOCK_MARGIN: f32 = if cfg!(target_arch = "wasm32") {
     SETTINGS_MARGIN
 } else {
@@ -40,7 +41,7 @@ pub(crate) fn settings_layout(window: Size) -> SettingsLayout {
     let size = Size {
         width: 2.0f32
             .mul_add(-SETTINGS_MARGIN, window.width)
-            .clamp(1.0, 1320.0),
+            .clamp(1.0, SETTINGS_MAX_WIDTH),
         height: 2.0f32
             .mul_add(-SETTINGS_BLOCK_MARGIN, window.height)
             .clamp(1.0, 880.0),

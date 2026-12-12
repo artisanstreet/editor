@@ -10,7 +10,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(super) struct DialogHosts {
     pub(super) settings: Option<crate::ui::dialog::DialogHost>,
-    pub(super) settings_panel: Option<(Element, f32)>,
+    pub(super) settings_panel: Option<Element>,
     pub(super) settings_dismissed: Rc<Cell<bool>>,
     pub(super) palette: Option<crate::shell::palette::view::PaletteView>,
     pub(super) palette_dialog: Option<crate::ui::dialog::DialogHost>,
