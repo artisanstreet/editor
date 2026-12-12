@@ -1,11 +1,12 @@
 use super::{GROUP_HEADER, Tree, treemap};
+use crate::ui::chrome::card;
 use crate::ui::kit::Space;
 use crate::ui::rich::charts::finish;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of_count, percent};
 use crate::ui::rich::charts::scene::{self, Probe};
 use crate::ui::rich::kit::{format_number, with_unit};
-use crate::ui::theme::ArtisanTheme;
+use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{
     BackgroundPaint, CornerRadii, DisplayItem, Hsla, InputEvent, Insets, NamedKey, Point, Rect,
 };
@@ -252,12 +253,21 @@ fn paint(
         let corners = CornerRadii::uniform(radius);
         let index = tree.branch(geometry.focus, part.node).unwrap_or(0);
         if part.group || rect.w < 24.0 || rect.h < 18.0 {
-            let fill =
-                finish::series(theme, index).with_alpha(if part.group { 0.18 } else { 0.65 });
+            let series = finish::series(theme, index);
+            let background = if part.group && theme.colors.mode.is_dark() {
+                let hue = series.to_paint().h;
+                card::vertical(Oklch::new(0.45, 0.15, hue), Oklch::new(0.32, 0.11, hue))
+            } else {
+                BackgroundPaint::Solid(
+                    series
+                        .with_alpha(if part.group { 0.18 } else { 0.65 })
+                        .to_reference_paint(),
+                )
+            };
             items.push(DisplayItem::BackgroundPaint {
                 bounds: rect,
                 corners,
-                background: BackgroundPaint::Solid(fill.to_reference_paint()),
+                background,
             });
             if part.group {
                 items.extend(crate::ui::carved::face::Outline::of(theme).item(rect, radius));
