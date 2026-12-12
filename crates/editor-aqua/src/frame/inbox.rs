@@ -72,7 +72,7 @@ pub(crate) fn view(
             }
         }
         let no_results = no_search_results(sidebar, core, entries.is_empty());
-        let notices = face_states(sidebar, core, &theme, side, entries.is_empty(), emit);
+        let notices = face_states(sidebar, core, &theme, entries.is_empty(), emit);
         let pane = match side {
             Face::Working => ThreadPane::Inbox,
             Face::Settled => ThreadPane::Settled,
@@ -98,11 +98,7 @@ pub(crate) fn view(
             .children(no_results.then(|| {
                 Container::column()
                     .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), None)])
-                    .child(guidance(
-                        &theme,
-                        "No search results found.".to_owned(),
-                        None,
-                    ))
+                    .child(guidance(&theme, "No search results found.".to_owned()))
                     .build()
             }))
             .children(notices)
@@ -174,12 +170,10 @@ fn button(
         .build()
 }
 
-fn guidance(theme: &ArtisanTheme, text: String, action: Option<Element>) -> Element {
+fn guidance(theme: &ArtisanTheme, text: String) -> Element {
     aqua_ui::element::Container::column()
-        .spaced(Space::S8)
         .padded(Space::S12)
         .child(page::note(theme, text).build())
-        .children(action)
         .build()
 }
 
@@ -204,14 +198,7 @@ pub fn states(
 ) -> Vec<Element> {
     let lists = &sidebar.lists;
     let empty = lists.inbox.is_empty() && lists.history.is_empty() && lists.hits.is_empty();
-    face_states(
-        sidebar,
-        core,
-        theme,
-        crate::sidebar::faces::Face::Working,
-        empty,
-        emit,
-    )
+    face_states(sidebar, core, theme, empty, emit)
 }
 
 #[must_use]
@@ -228,11 +215,10 @@ fn face_states(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    face: crate::sidebar::faces::Face,
     empty: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
-    let mut states = notices_and_guidance(sidebar, core, theme, face, empty, emit);
+    let mut states = notices_and_guidance(sidebar, core, theme, empty, emit);
     states.extend(sidebar.text_search_gap().map(|gap| {
         guidance(
             theme,
@@ -245,7 +231,6 @@ fn face_states(
                 }
             }
             .to_owned(),
-            None,
         )
     }));
     states
@@ -255,7 +240,6 @@ fn notices_and_guidance(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    face: crate::sidebar::faces::Face,
     empty: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
@@ -311,29 +295,13 @@ fn notices_and_guidance(
             emit,
         ));
     }
-    let Some(host) = host.filter(|_| empty && states.is_empty()) else {
-        return states;
-    };
-    if !sidebar.search.borrow().text().trim().is_empty() {
-        return states;
+    if empty
+        && states.is_empty()
+        && sidebar.search.borrow().text().trim().is_empty()
+        && host.is_some_and(|host| !host.thread_page(false).is_loaded())
+    {
+        states.push(guidance(theme, "Loading threads…".to_owned()));
     }
-    states.push(if !host.thread_page(false).is_loaded() {
-        guidance(theme, "Loading threads…".to_owned(), None)
-    } else if face == crate::sidebar::faces::Face::Settled {
-        guidance(theme, "No settled threads.".to_owned(), None)
-    } else {
-        guidance(
-            theme,
-            "No threads yet.".to_owned(),
-            Some(button(
-                "sidebar-empty-new-thread",
-                theme,
-                "New thread",
-                ViewAction::NewThread(None),
-                emit,
-            )),
-        )
-    });
     states
 }
 

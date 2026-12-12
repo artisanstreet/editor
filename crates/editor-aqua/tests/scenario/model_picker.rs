@@ -33,6 +33,6 @@ fn the_model_picker_says_why_no_engine_can_run_and_offers_the_fix() {
 fn a_forge_without_threads_opens_on_an_empty_new_thread_page() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply").open(Opening::NewThread);
     insta::assert_snapshot!(editor.settle("the new thread page", |view| {
-        view.shows("No threads yet.") && view.find(Role::ComboBox, "Project").is_some()
+        view.find(Role::ComboBox, "Project").is_some()
     }));
 }

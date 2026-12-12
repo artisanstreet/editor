@@ -412,7 +412,7 @@ fn a_failed_message_search_says_so_and_retries() {
 }
 
 #[test]
-fn an_empty_inbox_moves_from_loading_to_a_new_thread_prompt() {
+fn an_empty_inbox_stays_blank_after_sync_and_clearing_search() {
     use editor_aqua::sidebar::{
         controller::Sidebar,
         view::{ViewAction, dispatch},
@@ -428,13 +428,8 @@ fn an_empty_inbox_moves_from_loading_to_a_new_thread_prompt() {
 
     forge.answer_with_an_empty_forge();
     sidebar.sync(&forge.core, 0);
-    let (mut app, texts, actions) = rendered(&sidebar, &forge.core);
-    assert_eq!(texts, ["No threads yet.", "New thread"]);
-    test_support::editor::ui::click(&mut app, "sidebar-empty-new-thread");
-    assert!(matches!(
-        actions.borrow().as_slice(),
-        [ViewAction::NewThread(None)]
-    ));
+    let (_app, texts, _) = rendered(&sidebar, &forge.core);
+    assert!(texts.is_empty());
 
     sidebar.search.borrow_mut().set_text("zz");
     sidebar.sync(&forge.core, 0);
@@ -448,7 +443,7 @@ fn an_empty_inbox_moves_from_loading_to_a_new_thread_prompt() {
     dispatch(&mut sidebar, &mut forge.core, ViewAction::ClearSearch);
     assert_eq!(sidebar.search.borrow().text(), "");
     let (_app, texts, _) = rendered(&sidebar, &forge.core);
-    assert_eq!(texts, ["No threads yet.", "New thread"]);
+    assert!(texts.is_empty());
 }
 
 #[test]
