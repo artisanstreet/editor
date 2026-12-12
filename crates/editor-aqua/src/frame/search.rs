@@ -1,12 +1,11 @@
 use crate::frame::sidebar::{Command, Event};
-use crate::frame::sign_in::card::{field_key, key_lip, keyed_field};
-use crate::ui::chrome::card::POLAR_INK;
+use crate::sidebar::rail::{Glyph, destination};
+use crate::ui::chrome::card::Surfaces;
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
-use crate::ui::kit::{HitArea, IconSize, KeySize, Radius, Space, Spaced, Surface};
-use crate::ui::theme::{ArtisanTheme, Opacity};
+use crate::ui::kit::{HitArea, Hover, IconSize, KeySize, Radius, Space, Spaced, TextRole, live};
+use crate::ui::theme::ArtisanTheme;
 use aqua_core::{
-    CursorIcon, DisplayItem, InputEvent, Key as Pressed, NamedKey, Oklch, PointerButton, Role,
-    Transform2D,
+    CursorIcon, DisplayItem, InputEvent, Key as Pressed, NamedKey, PointerButton, Role, Transform2D,
 };
 use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
@@ -20,13 +19,10 @@ use web_time::Instant;
 pub(crate) const OVERLAY: &str = "artisan-frame-search-overlay";
 pub const QUERY: &str = "sidebar-thread-search";
 const SCOPE: &str = "artisan-frame-search-scope";
-const RAIL_KEY: KeySize = KeySize::Md;
 const BAR: KeySize = KeySize::Lg;
-const BLUR: f32 = 4.0;
-const RISE: f32 = 8.0;
-const RESULTS_BLUR: f32 = 2.0;
-const RESULTS_DELAY: f32 = 0.3;
-const BAR_FADE: f32 = 0.4;
+const RAIL_EDGE: f32 = BAR.edge() + Space::S8.px();
+const TAB: f32 = RAIL_EDGE + 2.0 * Space::S4.px();
+const RESULT_ROWS: f32 = 7.0;
 pub(crate) const INDICATOR: &str = "artisan-sidebar-search-indicator";
 const ICON_SWAP: Transition = Transition {
     duration: Duration::from_millis(250),
@@ -40,18 +36,44 @@ pub(crate) fn bar(
     indicator: Element,
     emit: Rc<dyn Fn(Event)>,
 ) -> Element {
-    let content = Container::row()
-        .spaced(Space::S8)
-        .style(Style::new().align(AlignItems::CENTER))
-        .child(indicator)
+    Container::column()
+        .style(Style::new().flex_shrink(0.0))
+        .child(input_row(editor, indicator, Layout::Expanded))
+        .children(destinations(theme, emit, Layout::Expanded))
+        .build()
+}
+
+pub(crate) fn popout_input(editor: Element, indicator: Element) -> Element {
+    input_row(editor, indicator, Layout::Rail)
+}
+
+fn input_row(editor: Element, indicator: Element, layout: Layout) -> Element {
+    let slot = match layout {
+        Layout::Expanded => Space::S32.px(),
+        Layout::Rail => TAB,
+    };
+    Container::row()
+        .height(BAR.edge())
+        .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
+        .child(
+            Container::new()
+                .width(slot)
+                .style(
+                    Style::new()
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER)
+                        .flex_shrink(0.0),
+                )
+                .child(indicator)
+                .build(),
+        )
         .child(
             Container::column()
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(editor)
                 .build(),
         )
-        .build();
-    keyed_field(theme, content, new_thread_key(theme, emit))
+        .build()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,81 +196,110 @@ impl SearchMotion {
     }
 }
 
-fn new_thread_key(theme: &ArtisanTheme, emit: Rc<dyn Fn(Event)>) -> Element {
-    field_key(
-        theme,
-        "artisan-sidebar-new-thread",
-        "New thread",
-        BAR,
-        CursorIcon::Pointer,
-        IconSize::Md.glyph(AssetId::TABLER_PENCIL_PLUS, POLAR_INK.to_reference_paint()),
-        Rc::new(move || emit(Event::Navigate(Command::New))),
-    )
+#[derive(Clone, Copy)]
+enum Layout {
+    Expanded,
+    Rail,
+}
+
+fn destinations(
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(Event)>,
+    layout: Layout,
+) -> impl Iterator<Item = Element> + '_ {
+    [
+        (Glyph::Pen, "New thread", Command::New),
+        (Glyph::Bag, "Marketplace", Command::Marketplace),
+        (Glyph::Bars, "Usage", Command::Usage),
+    ]
+    .into_iter()
+    .map(move |(glyph, label, command)| {
+        let key = match (layout, glyph) {
+            (Layout::Expanded, Glyph::Pen) => "artisan-sidebar-new-thread",
+            (Layout::Expanded, Glyph::Bag) => "artisan-sidebar-marketplace",
+            (Layout::Expanded, Glyph::Bars) => "artisan-sidebar-usage",
+            (Layout::Rail, Glyph::Pen) => "artisan-sidebar-rail-new-thread",
+            (Layout::Rail, Glyph::Bag) => "artisan-sidebar-rail-marketplace",
+            (Layout::Rail, Glyph::Bars) => "artisan-sidebar-rail-usage",
+        };
+        let tint = theme.colors.text.to_reference_paint();
+        let activate = Rc::clone(&emit);
+        let action = HitArea::new(key, theme, Role::Button, label)
+            .on_activate(move || activate(Event::Navigate(command.clone())));
+        match layout {
+            Layout::Expanded => {
+                let row = Container::row()
+                    .padded(Space::S8)
+                    .spaced(Space::S12)
+                    .style(Style::new().align(AlignItems::CENTER))
+                    .child(destination(glyph, tint, IconSize::Md.px()))
+                    .child(TextRole::Label.tracked(theme, label).build())
+                    .build();
+                Container::new()
+                    .height(BAR.edge())
+                    .child(live::track(
+                        action
+                            .child(live::layer(Hover::Neutral, theme, Radius::Row.px(), false))
+                            .child(row)
+                            .build(),
+                    ))
+                    .build()
+            }
+            Layout::Rail => rail_button(action, destination(glyph, tint, Space::S24.px())),
+        }
+    })
+}
+
+fn rail_button(action: HitArea, icon: Element) -> Element {
+    let face = Container::new()
+        .width(RAIL_EDGE)
+        .height(RAIL_EDGE)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER),
+        )
+        .child(icon)
+        .build();
+    Container::new()
+        .width(RAIL_EDGE)
+        .height(RAIL_EDGE)
+        .child(action.child(face).build())
+        .build()
 }
 
 #[must_use]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the search glyph pads only its right side, by the key's lip, so it centres on the key face"
-)]
 pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
-    let edge = RAIL_KEY.edge();
-    let lip = key_lip(RAIL_KEY);
     let search = Rc::clone(emit);
-    let create = Rc::clone(emit);
-    let glyph = Container::new()
-        .style(
-            Style::new()
-                .flex_grow(1.0)
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER)
-                .padding_insets(aqua_core::Insets {
-                    left: 0.0,
-                    right: lip,
-                    top: 0.0,
-                    bottom: 0.0,
-                }),
-        )
-        .child(IconSize::Md.glyph(
-            AssetId::TABLER_SEARCH,
-            theme.colors.text_muted.to_reference_paint(),
-        ))
+    let action = HitArea::new("artisan-sidebar-rail-search", theme, Role::Button, "Search")
+        .on_activate(move || search(Event::Search(true)));
+    Container::column()
+        .spaced(Space::S8)
+        .child(rail_button(action, search_glyph(theme)))
+        .children(destinations(theme, Rc::clone(emit), Layout::Rail))
         .build()
-        .exclude_from_hit_testing();
-    let field = Container::new()
-        .width(edge + lip)
-        .height(edge)
-        .style(Style::new().flex_shrink(0.0))
-        .child(
-            HitArea::new(
-                "artisan-sidebar-rail-search",
-                theme,
-                Role::Button,
-                "Search threads",
-            )
-            .child(Surface::Field.build(theme, vec![glyph]))
-            .on_activate(move || search(Event::Search(true)))
-            .build()
-            .cursor(CursorIcon::Pointer),
-        )
-        .build();
-    Container::row()
-        .child(field)
-        .child(field_key(
-            theme,
-            "artisan-sidebar-rail-new-thread",
-            "New thread",
-            RAIL_KEY,
-            CursorIcon::Pointer,
-            IconSize::Md.glyph(AssetId::TABLER_PENCIL_PLUS, POLAR_INK.to_reference_paint()),
-            Rc::new(move || create(Event::Navigate(Command::New))),
-        ))
+}
+
+fn search_glyph(theme: &ArtisanTheme) -> Element {
+    let source: std::sync::Arc<str> = editor_assets::get(AssetId::TABLER_SEARCH).source.into();
+    let tint = theme.colors.text.to_reference_paint();
+    Canvas::new()
+        .width(Space::S24.px())
+        .height(Space::S24.px())
+        .on_paint(move |bounds| {
+            vec![DisplayItem::SvgMask {
+                bounds,
+                source: std::sync::Arc::clone(&source),
+                tint: Some(tint),
+                opacity: 1.0,
+            }]
+        })
         .build()
 }
 
 #[must_use]
 pub(crate) const fn rail_width() -> f32 {
-    2.0 * RAIL_KEY.edge() + key_lip(RAIL_KEY)
+    RAIL_EDGE
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -274,10 +325,6 @@ impl std::fmt::Debug for Overlay {
 }
 
 #[must_use]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the field grows out of the rail key, so its radius sits on the absolutely placed box that animates"
-)]
 pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
     let root = Container::column().style(Style::new().absolute_at(
         Some(0.0),
@@ -295,66 +342,51 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
     if bar.is_none() {
         return root.build().with_key(OVERLAY).exclude_from_hit_testing();
     }
-    let height = BAR.edge();
-    let top = (RAIL_KEY.edge() - height).mul_add(0.5, anchor.top);
-    let reveal = ((progress - RESULTS_DELAY) / (1.0 - RESULTS_DELAY)).clamp(0.0, 1.0);
-    let fill = (progress / BAR_FADE).min(1.0);
-    let field = Container::new()
-        .width((anchor.width - rail_width()).mul_add(progress, rail_width()))
-        .height(height)
+    let panel = Container::column()
+        .width(anchor.width)
         .style(
             Style::new()
-                .absolute_at(Some(anchor.left), Some(top), None, None)
-                .radius(Length::Px(Radius::Field.px()))
-                .clip(true),
-        )
-        .child(
-            Container::column()
-                .width(anchor.width)
-                .style(
-                    Style::new()
-                        .absolute_at(Some(0.0), Some(0.0), None, None)
-                        .opacity(fill),
+                .absolute_at(
+                    Some(anchor.left - Space::S4.px()),
+                    Some(anchor.top - Space::S4.px()),
+                    None,
+                    Some(anchor.bottom),
                 )
-                .children(bar)
+                .max_height(Length::Px(BAR.edge().mul_add(RESULT_ROWS, TAB)))
+                .opacity(progress),
+        )
+        .child(popout(theme))
+        .child(
+            Container::row()
+                .height(TAB)
+                .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
+                .child(
+                    Container::column()
+                        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
+                        .children(bar)
+                        .build(),
+                )
                 .build(),
         )
-        .build();
-    let mut list = Style::new()
-        .absolute_at(
-            Some(anchor.left),
-            Some(top + height + Space::S16.px()),
-            None,
-            Some(anchor.bottom),
-        )
-        .opacity(reveal)
-        .transform(Transform2D::translate(0.0, RISE * (1.0 - reveal)));
-    if reveal < 0.99 {
-        list = list.content_blur(RESULTS_BLUR * (1.0 - reveal));
-    }
-    let list = Container::column()
-        .width(anchor.width)
-        .style(list)
         .child(
-            Surface::Card
-                .build(
-                    theme,
-                    vec![
-                        Container::column()
-                            .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
-                            .children(results)
-                            .build(),
-                    ],
+            Container::row()
+                .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
+                .child(Container::new().width(TAB).build())
+                .child(
+                    Container::column()
+                        .padded(Space::S6)
+                        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
+                        .children(results)
+                        .build(),
                 )
-                .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0))),
+                .build(),
         )
         .build();
     let escape = Rc::clone(&emit);
     let scope = Container::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .child(scrim(theme, progress, emit))
-        .child(list)
-        .child(field)
+        .child(scrim(emit))
+        .child(panel)
         .build()
         .with_key(SCOPE)
         .modal_scope();
@@ -373,28 +405,36 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
     )
 }
 
-fn scrim(theme: &ArtisanTheme, progress: f32, emit: Rc<dyn Fn(Event)>) -> Element {
-    let shade = theme.colors.black.at(Opacity::SettingsBackdrop).to_paint();
-    let shade = Oklch {
-        alpha: shade.alpha * progress,
-        ..shade
-    };
-    let radius = BLUR * progress;
+fn popout(theme: &ArtisanTheme) -> Element {
+    let tint = Surfaces::of(theme).bg.to_reference_paint();
+    let line = theme.colors.line.to_reference_paint();
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_paint(move |bounds| {
-            vec![
-                DisplayItem::BackdropBlur { bounds, radius },
-                DisplayItem::Rect {
+            let w = bounds.w;
+            let h = bounds.h;
+            let r = Radius::Panel.px();
+
+            let path = format!(
+                "M{r} 0 H{} q{r} 0 {r} {r} V{} q0 {r} -{r} {r} H{} q-{r} 0 -{r} -{r} V{} q0 -{r} -{r} -{r} H{r} q-{r} 0 -{r} -{r} V{r} Q0 0 {r} 0 Z",
+                w-r, h-r, TAB+r, TAB+r
+            );
+            [("fill='white'", tint), ("fill='none' stroke='white' stroke-width='2'", line)]
+                .map(|(paint, color)| DisplayItem::SvgMask {
                     bounds,
-                    radius: 0.0,
-                    fill: shade,
-                    border_width: 0.0,
-                    border_color: Oklch::TRANSPARENT,
-                    shadow: None,
-                },
-            ]
+                    source: format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {w} {h}'><path {paint} d='{path}'/></svg>").into(),
+                    tint: Some(color),
+                    opacity: 1.0,
+                })
+                .into()
         })
+        .build()
+        .exclude_from_hit_testing()
+}
+
+fn scrim(emit: Rc<dyn Fn(Event)>) -> Element {
+    Container::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .build()
         .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
             if matches!(

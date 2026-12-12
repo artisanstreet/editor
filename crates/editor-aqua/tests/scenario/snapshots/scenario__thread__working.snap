@@ -4,8 +4,13 @@ expression: "editor.settle(\"the turn to start\", |view|\n{\n    view.find(Role:
 ---
 Group "Artisan Editor"
   Button "Hide sidebar"
-  TextInput "Search threads"
+  TextInput "Search"
   Button "New thread"
+    Label "New thread"
+  Button "Marketplace"
+    Label "Marketplace"
+  Button "Usage"
+    Label "Usage"
   Group "Working threads"
     List
       ListItem

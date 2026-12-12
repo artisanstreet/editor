@@ -20,7 +20,7 @@ fn a_search_that_matches_nothing_leaves_no_thread_rows_behind() {
     for title in TITLES {
         editor.shows(title);
     }
-    editor.click(Role::TextInput, "Search threads");
+    editor.click(Role::TextInput, "Search");
     editor.type_text("zzqxv");
     let settled = editor.shows("No search results found.");
     for title in TITLES {
@@ -33,4 +33,30 @@ fn a_search_that_matches_nothing_leaves_no_thread_rows_behind() {
     for title in TITLES {
         editor.shows(title);
     }
+}
+
+#[test]
+fn navigation_and_thread_search_work_without_expanding_the_rail() {
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("first", "Review the layout")
+        .thread("second", "Review the parser")
+        .exchange("second", "Which token?", "The closing bracket.")
+        .open(Opening::Thread("first"));
+    editor.click(Role::Button, "Marketplace");
+    editor.shows("Global prompt");
+    editor.click(Role::Button, "Hide sidebar");
+    editor.click(Role::Button, "Usage");
+    editor.shows("The limits and spend of every engine account on your Forges.");
+    editor.click(Role::Button, "Search");
+    editor.settle("collapsed search to take focus", |view| {
+        view.focused()
+            .is_some_and(|node| node.role == Role::TextInput)
+    });
+    editor.type_text("parser");
+    editor.settle("only matching threads remain", |view| {
+        view.shows("Review the parser") && !view.shows("Review the layout")
+    });
+    editor.click(Role::Button, "Review the parser");
+    editor.shows("The closing bracket.");
+    editor.shows("Show sidebar");
 }

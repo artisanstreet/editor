@@ -268,7 +268,7 @@ impl Turn {
             .unwrap_or(0);
         let shown: String = kind.chars().take(usize::from(typed)).collect();
         match shown.trim_end() {
-            "" => "Search threads".to_owned(),
+            "" => "Search".to_owned(),
             shown => format!("Search {shown} threads"),
         }
     }

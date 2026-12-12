@@ -30,6 +30,8 @@ impl RootViews {
         for command in self.sidebar_views.sidebar.take_commands() {
             match command {
                 Command::Open(thread) => workspace.sidebar.open_thread(core, thread),
+                Command::Marketplace => core.navigate(crate::core::Screen::Marketplace),
+                Command::Usage => core.navigate(crate::core::Screen::Usage),
                 Command::New => workspace.sidebar.new_thread(core, None),
                 Command::Project(project) => workspace.sidebar.new_thread(core, Some(project)),
                 Command::Agent(agent) => workspace.conversation.open_agent(core, agent),

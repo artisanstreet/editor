@@ -4,8 +4,13 @@ expression: "editor.settle(\"the agent's thread on the other machine\", |view|\n
 ---
 Group "Artisan Editor"
   Button "Hide sidebar"
-  TextInput "Search threads"
+  TextInput "Search"
   Button "New thread"
+    Label "New thread"
+  Button "Marketplace"
+    Label "Marketplace"
+  Button "Usage"
+    Label "Usage"
   Group "Working threads"
     List
       ListItem
