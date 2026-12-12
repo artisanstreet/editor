@@ -258,3 +258,27 @@ fn at_the_largest_text_size_arrowing_keeps_the_highlighted_option_in_view() {
         "Option 12 at {option:?} is inside the menu at {list:?}"
     );
 }
+
+#[test]
+fn hovering_an_open_select_keeps_the_active_fill() {
+    use aqua_core::{Point, PointerEvent, PointerKind};
+
+    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
+    state.borrow_mut().set_open(true);
+    let mut app = mounted(trigger(&state));
+    let rect = bounds(
+        &app.tree()
+            .emit_semantics()
+            .into_iter()
+            .find(|node| node.role == Role::ComboBox)
+            .unwrap(),
+    );
+    app.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+        buttons: 0,
+    }));
+    let frame = live::advance(&mut app, Instant::now() + Duration::from_secs(1), false);
+    assert!(!frame.changed);
+}
