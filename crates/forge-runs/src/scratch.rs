@@ -115,23 +115,9 @@ impl Hub {
         &self,
         thread: &Thread,
     ) -> Result<PathBuf, ThreadFolderError> {
-        self.thread_folder_with_input(thread, None).await
-    }
-
-    pub(crate) async fn thread_folder_with_input(
-        &self,
-        thread: &Thread,
-        input: Option<&str>,
-    ) -> Result<PathBuf, ThreadFolderError> {
         if thread.project_id.is_scratch() {
             let (root, scratch) = (self.scratch_root(), thread.clone());
-            let words = thread
-                .title
-                .clone()
-                .or_else(|| input.and_then(crate::first_line_title))
-                .as_deref()
-                .map_or_else(String::new, folder_words);
-            return tokio::task::spawn_blocking(move || scratch_folder(&root, &scratch, words))
+            return tokio::task::spawn_blocking(move || scratch_folder(&root, &scratch))
                 .await
                 .map_err(|source| ThreadFolderError::Task {
                     thread: thread.id.clone(),
@@ -247,11 +233,7 @@ pub(crate) fn remove_scratch_folder(
     })
 }
 
-fn scratch_folder(
-    root: &Path,
-    thread: &Thread,
-    words: String,
-) -> Result<PathBuf, ScratchFolderError> {
+fn scratch_folder(root: &Path, thread: &Thread) -> Result<PathBuf, ScratchFolderError> {
     let key = FolderKey::of(&thread.id);
     std::fs::create_dir_all(root).map_err(|source| ScratchFolderError::Create {
         path: root.to_path_buf(),
@@ -265,6 +247,11 @@ fn scratch_folder(
     if let Some(folder) = found {
         return Ok(folder);
     }
+    let words = thread
+        .title
+        .as_deref()
+        .map(folder_words)
+        .unwrap_or_default();
     let name = [date(thread.created_at), words, key.current().to_owned()]
         .into_iter()
         .filter(|part| !part.is_empty())

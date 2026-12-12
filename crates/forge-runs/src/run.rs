@@ -1104,8 +1104,12 @@ pub(crate) async fn prepare(
             thread: thread.id.clone(),
             source,
         })?;
+    let mut folder_thread = std::borrow::Cow::Borrowed(thread);
+    if thread.project_id.is_scratch() && thread.title.is_none() {
+        folder_thread.to_mut().title = input.text.lines().next().map(str::to_owned);
+    }
     let cwd = hub
-        .thread_folder_with_input(thread, Some(&input.text))
+        .thread_folder(&folder_thread)
         .await
         .map_err(|source| PrepareError::Folder {
             thread: thread.id.clone(),

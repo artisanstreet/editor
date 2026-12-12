@@ -92,7 +92,10 @@ fn insert_thread(
         (
             key,
             Entry {
-                label: crate::frame::projects::title_of(thread.title.as_deref()).to_owned(),
+                label: thread
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "Untitled thread".into()),
                 detail: detail.to_owned(),
                 screen: Screen::Thread {
                     host: host.clone(),
@@ -343,7 +346,7 @@ impl Palette {
                 .values()
                 .filter(|thread| !thread.archived && thread.parent_thread_id.is_none())
             {
-                let label = crate::frame::projects::title_of(thread.title.as_deref());
+                let label = thread.title.as_deref().unwrap_or("Untitled thread");
                 let detail = host
                     .projects
                     .get(&thread.project_id)
