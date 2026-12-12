@@ -1,0 +1,7 @@
+version,launch,heap_allocated_MiB,heap_committed_MiB,regions,allocations,heaps,presented,waits,lower_ms,lower_max_ms,execute_ms,present_ms,commands,glyphs,skipped,failures,recoveries,backlog,partial,full,trims,atlas_resident_bytes,atlas_staging_bytes,surface_mirror_bytes
+before,first-trace,70.5,72.9,431,88,7,5,7,13.80,8.01,87.06,0.78,2338,495,0,0,0,0,0,5,0,11553716,0,0
+before,repeat-trace,43.4,45.3,293,85,7,5,8,13.48,9.99,24.30,0.81,2338,495,0,0,0,0,0,5,0,11553716,0,0
+before,resize,43.5,45.5,296,82,7,38,41,38.17,7.25,91.88,4.28,17791,3762,0,0,0,0,0,38,0,11553716,0,0
+after,first-trace,41.9,44.3,409,81,7,5,7,8.97,5.33,64.48,0.79,2338,495,0,0,0,0,0,5,0,11553716,0,0
+after,repeat-trace,14.6,16.5,284,79,7,5,8,7.36,4.40,8.19,0.76,2338,495,0,0,0,0,0,5,0,11553716,0,0
+after,resize,14.7,16.6,297,78,7,40,43,36.92,4.66,51.45,3.85,18733,3960,0,0,0,0,0,40,0,11553716,0,0

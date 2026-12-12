@@ -1,0 +1,4 @@
+version,editor,aqua,target,editor_crate
+before,b4d7c2d0171437872c0fdc2790346b1f90606407,8372f31d0d99e6d49b7efa99919905e3af723b46,x86_64-pc-windows-gnu,editor-aqua
+mask only,938d563fa35affa5e8d235ddd41c14419ce60f4d,6f1af224ec3e886d92ca51ed4507b0383f57ab5b,x86_64-pc-windows-gnu,editor-aqua
+after,a32223b00c091a5e1b9b5e921bd94fbddc04c030,72f6cd080b280103c588f63d884fa17a205f2790,x86_64-pc-windows-gnu,editor-aqua
