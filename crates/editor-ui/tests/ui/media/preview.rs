@@ -228,9 +228,11 @@ fn open_request_retains_the_opener_and_rejects_invalid_gallery_index() {
     };
     let request = OpenPreview {
         fetcher: fetcher.clone(),
-        sources: sources.clone(),
-        index: 1,
-        image: preview.picture.image().unwrap().clone(),
+        subject: Subject::Gallery {
+            sources: sources.clone(),
+            index: 1,
+            image: preview.picture.image().unwrap().clone(),
+        },
         opener_key: "row-42-image-1".into(),
     };
     let opened = Preview::from_request(
@@ -245,7 +247,11 @@ fn open_request_retains_the_opener_and_rejects_invalid_gallery_index() {
     assert_eq!(opened.opener_key(), Some("row-42-image-1"));
     assert_eq!(opened.gallery_index(), 1);
     let invalid = OpenPreview {
-        index: 2,
+        subject: Subject::Gallery {
+            sources: sources.clone(),
+            index: 2,
+            image: preview.picture.image().unwrap().clone(),
+        },
         ..request
     };
     assert!(
@@ -553,7 +559,10 @@ fn the_viewer_shows_the_inline_copy_then_swaps_in_the_original_it_alone_holds() 
             preview.refresh(&core);
             match &preview.picture {
                 Picture::Settled(original) => Some(original.clone()),
-                Picture::Loading | Picture::Upgrading(_) | Picture::Failed(_) => None,
+                Picture::Comparison(_)
+                | Picture::Loading
+                | Picture::Upgrading(_)
+                | Picture::Failed(_) => None,
             }
         },
     );
