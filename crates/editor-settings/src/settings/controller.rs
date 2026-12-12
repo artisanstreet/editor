@@ -100,6 +100,7 @@ pub struct SettingsController {
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
+    pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
     pub version_select: Rc<RefCell<editor_ui::select::SelectState<String>>>,
@@ -148,6 +149,7 @@ impl Default for SettingsController {
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
+            artwork_thumbnails: HashMap::new(),
             artwork_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),

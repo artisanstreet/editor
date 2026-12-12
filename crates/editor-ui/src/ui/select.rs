@@ -444,15 +444,17 @@ impl<V: Clone + Eq + 'static> Select<V> {
             .borrow_mut()
             .reconcile(&self.entries, self.selected.as_ref(), disabled);
         let open = self.state.borrow().open;
-        let display = self
+        let selected = self
             .entries
             .iter()
-            .find(|entry| self.selected.as_ref() == Some(&entry.value))
-            .map_or_else(|| self.label.clone(), |entry| entry.label.clone());
+            .enumerate()
+            .find(|(_, entry)| self.selected.as_ref() == Some(&entry.value));
+        let display = selected.map_or_else(|| self.label.clone(), |(_, entry)| entry.label.clone());
         let theme = self.theme;
         let carve = super::carved::Carve::of(&theme);
         let label = super::carved::Type::sans(14.0, 21.0, 500)
             .text(&theme, carve.ink, display.clone())
+            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
             .style(
                 Style::new()
                     .flex_grow(1.0)
@@ -482,7 +484,13 @@ impl<V: Clone + Eq + 'static> Select<V> {
                     .shadows(carve.inset())
                     .align(aqua_ui::AlignItems::CENTER)
                     .justify(aqua_ui::JustifyContent::SPACE_BETWEEN),
-            )
+            );
+        if let Some((index, entry)) = selected
+            && let Some(picture) = &entry.picture
+        {
+            button = button.child(thumbnail(&theme, picture.clone(), index).aria_hidden());
+        }
+        button = button
             .child(label)
             .child(icon)
             .child(super::carved::face::outline_layer(

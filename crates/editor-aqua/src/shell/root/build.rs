@@ -60,6 +60,9 @@ impl RootViews {
             reduced,
         };
         let workspace = shell.entry.workspace_mut().ok_or(BuildError::NoWorkspace)?;
+        if matches!(shell.core.screen(), Screen::Settings(_)) {
+            workspace.load_artwork_thumbnails(&app_media.image_assets, shell.preferences.artwork);
+        }
         if self.workspace_key != Some(workspace.selections.key) {
             self.release_workspace_views(ui);
             self.workspace_key = Some(workspace.selections.key);

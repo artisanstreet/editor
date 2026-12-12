@@ -1998,10 +1998,8 @@ fn streaming_row(
     ui::row(theme, "Text streaming", "", Some(ui::fixed(select)))
 }
 
-pub type ArtworkPictures<'a> = &'a dyn Fn(editor_core::Artwork) -> Option<aqua_core::ImageRef>;
-
 fn artwork_entries(
-    pictures: ArtworkPictures<'_>,
+    controller: &SettingsController,
 ) -> Vec<SelectEntry<editor_core::DisplayedArtwork>> {
     std::iter::once(SelectEntry::item(
         editor_core::DisplayedArtwork::None,
@@ -2012,8 +2010,8 @@ fn artwork_entries(
             editor_core::DisplayedArtwork::Shown(artwork),
             artwork.title(),
         );
-        match pictures(artwork) {
-            Some(picture) => entry.with_picture(picture),
+        match controller.artwork_thumbnails.get(&artwork) {
+            Some(picture) => entry.with_picture(picture.clone()),
             None => entry,
         }
     }))
@@ -2025,13 +2023,12 @@ pub fn artwork_menu(
     core: &Core,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-    pictures: ArtworkPictures<'_>,
 ) -> SelectMenu<editor_core::DisplayedArtwork> {
     let change = Rc::clone(&emit);
     SelectMenu::new(
         *theme,
         Some(core.settings().preferences().displayed_artwork),
-        artwork_entries(pictures),
+        artwork_entries(controller),
         Rc::clone(&controller.artwork_select),
         ui::CONTROL_WIDTH,
     )
@@ -2051,7 +2048,7 @@ fn artwork_row(
         "settings-displayed-artwork",
         *theme,
         Some(chosen),
-        artwork_entries(&|_| None),
+        artwork_entries(controller),
         Rc::clone(&controller.artwork_select),
     )
     .label("Displayed artwork")
