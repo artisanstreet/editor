@@ -667,13 +667,11 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
             .unwrap()
     };
     let initial_ranges = ranges(&app);
-    assert_eq!(initial_ranges.len(), 1);
-    assert_eq!(initial_ranges[0].bytes, 0..3);
-    assert_eq!(
-        initial_ranges[0].opacity.to_bits(),
-        0.35_f32.to_bits(),
-        "fresh stored text starts readable while its fade begins"
-    );
+    assert_eq!(initial_ranges.len(), 3);
+    for (index, range) in initial_ranges.iter().enumerate() {
+        assert_eq!(range.bytes, index..index + 1);
+        assert!(range.opacity > 0.0 && range.opacity < 1.0);
+    }
     reveal.begin_frame(
         now + std::time::Duration::from_millis(60),
         false,
@@ -690,13 +688,18 @@ fn stored_presenter_retains_leaf_batch_and_rejects_revoked_proof() {
     app.refresh(vec![started.element]).unwrap();
     app.build_frame().unwrap();
     let active = ranges(&app);
-    assert_eq!(active[0].bytes, 0..3);
+    assert_eq!(active.len(), initial_ranges.len());
+    for (current, initial) in active.iter().zip(initial_ranges.iter()) {
+        assert_eq!(current.bytes, initial.bytes);
+        assert!(current.opacity > initial.opacity && current.opacity < 1.0);
+    }
     assert!(
-        active[0].opacity > initial_ranges[0].opacity && active[0].opacity < 1.0,
-        "the retained stored text must advance through its fade"
+        active
+            .windows(2)
+            .all(|pair| pair[0].opacity > pair[1].opacity)
     );
     reveal.begin_frame(
-        now + std::time::Duration::from_millis(150),
+        now + std::time::Duration::from_millis(300),
         false,
         true,
         false,

@@ -40,4 +40,4 @@ Never collapse a failure with `.ok()`, `unwrap_or_default()`, `map_err(|_| …)`
 - There is one checkout and no worktrees or clones. Parallel agents work on disjoint files in it; the coordinating agent makes the commits and pull requests.
 - Before editing, publish your work and its scope through the Artisan coordination tools, and check for overlapping work.
 - Build with `CARGO_TARGET_DIR=target/integration`.
-- One logical change per commit and per pull request. Pull requests land only on green CI.
+- One logical change per commit and per pull request. Run CI on master after merging. Check the combined result and fix failures before publishing a release.

@@ -381,7 +381,7 @@ impl ProjectedDocument {
 
     pub(super) fn paragraph(&self, row: usize) -> Option<&[super::Span]> {
         if let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) =
-            &self.leaves.get(row)?.content
+            self.leaves.get(row)?.content.as_ref()?
         {
             Some(spans)
         } else {

@@ -589,8 +589,13 @@ impl Workspace {
         }
         if let Some(host) = core.active_host() {
             let now = core.clock().now();
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "each title advances independently at the same timestamp"
+            )]
             for thread in host.threads.values() {
-                self.titles.observe(&thread.id, thread.title.as_deref(), now);
+                self.titles
+                    .observe(&thread.id, thread.title.as_deref(), now);
             }
         }
         self.sidebar.sync(core, self.clock.timestamp());

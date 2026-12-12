@@ -219,8 +219,10 @@ impl MarkdownPresenter {
             return Err(PresenterError::Unavailable("unprepared"));
         }
         if self.document.is_none() {
-            self.document =
-                Some(engine.parse_document_with_fence_memo(&self.source, &mut self.fence_tokens)?);
+            let mut document =
+                engine.parse_document_with_fence_memo(&self.source, &mut self.fence_tokens)?;
+            self.group_document_images(&mut document);
+            self.document = Some(document);
         }
         Ok(())
     }

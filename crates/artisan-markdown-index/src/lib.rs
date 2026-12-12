@@ -26,6 +26,7 @@ pub const PARSE_OPTIONS: pulldown_cmark::Options =
     pulldown_cmark::Options::ENABLE_TASKLISTS.union(pulldown_cmark::Options::ENABLE_TABLES);
 
 mod build;
+mod gallery;
 
 const SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const INDEX_BYTES: usize = 16 * 1024 * 1024;
@@ -278,6 +279,9 @@ impl MarkdownIndex {
     fn resume_points(&self, previous: &str) -> Vec<(usize, usize, Resume)> {
         let mut points = Vec::with_capacity(RESUME_ATTEMPTS + 1);
         let follows = |kept: usize, boundary: usize| {
+            if self.gallery_tail(kept, previous) {
+                return false;
+            }
             self.leaves
                 .get(kept)
                 .is_none_or(|next| next.range.start >= boundary)

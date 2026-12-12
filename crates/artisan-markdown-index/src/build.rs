@@ -129,7 +129,7 @@ pub(crate) fn build_from(
                 token: Token::Structural(Event::End(TagEnd::Paragraph)),
                 range: leaf.range.clone(),
             });
-            result.leaves.push(leaf);
+            result.push_paragraph(leaf, source);
             for item in &mut items {
                 item.first = false;
             }
@@ -419,7 +419,7 @@ pub(crate) fn build_from(
             return Err(BuildIndexError::IndexTooLarge);
         }
         if finishes && let Some(done) = active.take() {
-            result.leaves.push(done.leaf);
+            result.push_paragraph(done.leaf, source);
             for item in &mut items {
                 item.first = false;
             }
@@ -432,7 +432,7 @@ pub(crate) fn build_from(
                 range: current.leaf.range.clone(),
             });
         }
-        result.leaves.push(current.leaf);
+        result.push_paragraph(current.leaf, source);
     }
     if continued.is_some() {
         return Ok(None);

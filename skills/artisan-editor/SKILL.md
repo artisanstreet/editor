@@ -7,7 +7,7 @@ description: How to use Artisan Editor. Covers the artisan MCP tools for threads
 
 ## Rich blocks
 
-Use Markdown links for media. Write `[Screenshot](shots/after.png)`, `[Audio](out/mix.wav)` or `[Video](out/demo.mp4)`. Adjacent image links form a gallery. Use only these five rich blocks when they make the reply easier to understand.
+Use Markdown links for media. Write `[Screenshot](shots/after.png)`, `[Audio](out/mix.wav)` or `[Video](out/demo.mp4)`. For related images, put ordinary links together, for example `[Front](front.png) [Side](side.png)`. Artisan groups them automatically, including across blank lines and simple bullets. Put explanations before or after the group. Use only these five rich blocks when they make the reply easier to understand.
 
 - `artisan-image-compare` for matched before and after images
 - `artisan-code-ref` for a passage the reader can open in the project

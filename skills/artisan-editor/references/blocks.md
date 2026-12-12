@@ -6,13 +6,15 @@ Use one JSON object per fence. All five blocks accept an optional `title`,
 ## Markdown media
 
 Use ordinary Markdown links for images, animated GIFs, audio and video.
-You can also use Markdown image syntax. Put adjacent pictures in one
-paragraph for a gallery of up to 16 images per group.
+You can also use Markdown image syntax. For a gallery, place related pictures together.
+A single line, separate paragraphs and simple bullet lists all work.
+Artisan groups up to 16 pictures at a time in source order. Put text
+between pictures to start a separate group.
 
 ```markdown
 [Front](shots/front.png) [Side](shots/side.png)
 
-![Animation](shots/flow.gif)
+![Top](shots/top.png)
 
 [Listen](out/clip.wav)
 

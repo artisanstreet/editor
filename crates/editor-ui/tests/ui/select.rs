@@ -266,9 +266,7 @@ fn opening_a_select_preserves_its_inset_fill() {
         let app = mounted(trigger(&state));
         let id = app
             .tree()
-            .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
-                TRIGGER,
-            )))
+            .sole_node_with_key(aqua_ui::tree::hash_key(Key::from(TRIGGER)))
             .unwrap();
         app.tree().paint(id).unwrap().fill.unwrap()
     };
