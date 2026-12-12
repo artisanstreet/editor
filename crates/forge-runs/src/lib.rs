@@ -68,7 +68,7 @@ use run::Inbound;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -125,7 +125,6 @@ struct Inner {
     mcp: Mcp,
     shutdown: CancellationToken,
     tasks: TaskTracker,
-    harness_slots: Arc<Semaphore>,
     dispatch: Notify,
     admission: tokio::sync::Mutex<()>,
     gateway: gateway::Gateway,
@@ -152,8 +151,6 @@ impl Surroundings {
 }
 
 const STOP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
-
-const RUN_CAPACITY: usize = 8;
 
 const FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 const LONGEST_RETRY: std::time::Duration = std::time::Duration::from_mins(1);
@@ -317,7 +314,6 @@ impl Hub {
                 mcp,
                 shutdown: CancellationToken::new(),
                 tasks: TaskTracker::new(),
-                harness_slots: Arc::new(Semaphore::new(RUN_CAPACITY)),
                 dispatch: Notify::new(),
                 admission: tokio::sync::Mutex::new(()),
                 gateway: gateway::Gateway::default(),
@@ -1367,15 +1363,7 @@ impl Hub {
                         break;
                     }
                     let mut excluded = hub.active_thread_ids();
-                    let foreign = excluded.len().saturating_sub(hub.local_active_count());
-                    if hub.inner.harness_slots.available_permits() <= foreign {
-                        break;
-                    }
                     excluded.extend(hub.lock().waiting(passed_at).cloned());
-                    let Ok(permit) = Arc::clone(&hub.inner.harness_slots).try_acquire_owned()
-                    else {
-                        break;
-                    };
                     let next = match hub.store().pending_threads(1, excluded).await {
                         Ok(threads) => threads.into_iter().next(),
                         Err(error) => {
@@ -1391,7 +1379,7 @@ impl Hub {
                         break;
                     };
                     unclaimed_at = None;
-                    hub.claim(thread, permit);
+                    hub.claim(thread);
                 }
                 failures = if failed {
                     failures.saturating_add(1)
@@ -1402,7 +1390,7 @@ impl Hub {
         });
     }
 
-    fn claim(&self, thread_id: ThreadId, permit: OwnedSemaphorePermit) {
+    fn claim(&self, thread_id: ThreadId) {
         let (inbox, receiver) = mpsc::channel(64);
         let cancel = CancellationToken::new();
         let stop = turns::StopSignal::default();
@@ -1452,11 +1440,8 @@ impl Hub {
                     None
                 }
             };
-            drop(permit);
             if !hub.inner.shutdown.is_cancelled() {
                 hub.resume_pending();
-            }
-            if !hub.inner.shutdown.is_cancelled() {
                 hub.agent_attention(&thread_id).await;
             }
             if status == Some(artisan_api::RunStatus::Done)

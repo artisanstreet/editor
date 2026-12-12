@@ -96,11 +96,7 @@ async fn an_agent_whose_run_failed_before_taking_its_prompt_reports_failed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_stopped_before_its_first_run_reports_cancelled_to_its_waiter() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
-    let _every_slot = Arc::clone(&fixture.hub.inner.harness_slots)
-        .acquire_many_owned(u32::try_from(RUN_CAPACITY).unwrap())
-        .await
-        .unwrap();
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let (parent, agent, child, _) = spawned_agent(&fixture).await;
     let waiting = {
         let hub = fixture.hub.clone();

@@ -188,6 +188,16 @@ async fn fixture_stopping_within(script: Script, stop_deadline: Duration) -> Fix
     .await
 }
 
+async fn standby_fixture(script: Script) -> Fixture {
+    let fixture = fixture_in_generation(script).await;
+    fixture
+        .hub
+        .generation()
+        .unwrap()
+        .set_phase(runtime::Phase::Standby);
+    fixture
+}
+
 async fn fixture_in_generation(script: Script) -> Fixture {
     let harness: Arc<dyn Harness> = Arc::new(Scripted(script));
     fixture_in(
@@ -315,6 +325,14 @@ fn reply(key: &str, text: &str) -> EngineEvent {
 }
 
 impl Fixture {
+    fn activate(&self) {
+        self.hub
+            .generation()
+            .unwrap()
+            .set_phase(runtime::Phase::Active);
+        self.hub.resume_pending();
+    }
+
     async fn by_native(&self, key: &str) -> Item {
         self.hub
             .store()
@@ -2032,7 +2050,7 @@ async fn controller_shutdown_preserves_undelivered_input() {
 async fn canceling_a_queued_run_cancels_earlier_inputs_and_runs_later_inputs() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&seen);
-    let fixture = fixture(Arc::new(move |turn, io| {
+    let fixture = standby_fixture(Arc::new(move |turn, io| {
         let observed = Arc::clone(&observed);
         Box::pin(async move {
             observed.lock().unwrap().push(turn.input.text.clone());
@@ -2041,10 +2059,6 @@ async fn canceling_a_queued_run_cancels_earlier_inputs_and_runs_later_inputs() {
         })
     }))
     .await;
-    let slots = Arc::clone(&fixture.hub.inner.harness_slots)
-        .acquire_many_owned(8)
-        .await
-        .unwrap();
     let earlier = fixture
         .hub
         .send_message(&fixture.thread_id, message("before cancel"))
@@ -2063,8 +2077,7 @@ async fn canceling_a_queued_run_cancels_earlier_inputs_and_runs_later_inputs() {
         .send_message(&fixture.thread_id, message("after cancel"))
         .await
         .unwrap();
-    drop(slots);
-    fixture.hub.resume_pending();
+    fixture.activate();
     fixture.settled().await;
     assert_eq!(*seen.lock().unwrap(), ["after cancel"]);
     assert_eq!(
@@ -2081,26 +2094,14 @@ async fn canceling_a_queued_run_cancels_earlier_inputs_and_runs_later_inputs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn at_most_eight_harnesses_execute_at_once() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let active = Arc::new(AtomicUsize::new(0));
-    let maximum = Arc::new(AtomicUsize::new(0));
-    let started = Arc::new(AtomicUsize::new(0));
-    let release = Arc::new(Semaphore::new(0));
-    let observed = (
-        Arc::clone(&active),
-        Arc::clone(&maximum),
-        Arc::clone(&started),
-        Arc::clone(&release),
-    );
+async fn independent_threads_can_all_enter_their_harness_before_any_finishes() {
+    const THREADS: usize = 10;
+    let barrier = Arc::new(tokio::sync::Barrier::new(THREADS + 1));
+    let started = Arc::clone(&barrier);
     let fixture = fixture(Arc::new(move |_, _| {
-        let (active, maximum, started, release) = observed.clone();
+        let started = Arc::clone(&started);
         Box::pin(async move {
-            let count = active.fetch_add(1, Ordering::SeqCst) + 1;
-            maximum.fetch_max(count, Ordering::SeqCst);
-            started.fetch_add(1, Ordering::SeqCst);
-            release.acquire().await.unwrap().forget();
-            active.fetch_sub(1, Ordering::SeqCst);
+            started.wait().await;
             Outcome::done()
         })
     }))
@@ -2113,7 +2114,7 @@ async fn at_most_eight_harnesses_execute_at_once() {
         .unwrap()
         .unwrap();
     let mut threads = vec![fixture.thread_id.clone()];
-    for _ in 1..10 {
+    for _ in 1..THREADS {
         threads.push(
             fixture
                 .hub
@@ -2138,25 +2139,13 @@ async fn at_most_eight_harnesses_execute_at_once() {
             .await
             .unwrap();
     }
-    test_support::wait::eventually(
-        "eight runs to start",
-        test_support::wait::LIVENESS,
-        || async { started.load(Ordering::SeqCst) >= 8 },
-    )
-    .await;
-    assert_eq!(started.load(Ordering::SeqCst), 8);
-    release.add_permits(10);
-    test_support::wait::eventually(
-        "every run to start and end",
-        test_support::wait::LIVENESS,
-        || async {
-            started.load(Ordering::SeqCst) >= 10
-                && !threads.iter().any(|thread| fixture.hub.is_live(thread))
-        },
-    )
-    .await;
-    assert_eq!(started.load(Ordering::SeqCst), 10);
-    assert!(maximum.load(Ordering::SeqCst) <= 8);
+    tokio::time::timeout(test_support::wait::LIVENESS, barrier.wait())
+        .await
+        .expect("every harness starts without waiting for another thread to finish");
+    for thread in &threads {
+        fixture.settled_of(thread).await;
+    }
+    fixture.hub.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2282,88 +2271,24 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Native reply","usa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn durable_queued_threads_do_not_allocate_live_owners_until_a_slot_is_free() {
-    let finish = Arc::new(Semaphore::new(0));
-    let gate = Arc::clone(&finish);
-    let fixture = fixture(Arc::new(move |_, io| {
-        let gate = Arc::clone(&gate);
-        Box::pin(async move {
-            tokio::select! {
-                () = io.cancel.cancelled() => Outcome::cancelled(),
-                permit = gate.acquire_owned() => { permit.unwrap().forget(); Outcome::done() }
-            }
-        })
-    }))
-    .await;
-    let first = fixture
+async fn cancelling_an_input_on_standby_prevents_a_run_after_activation() {
+    let fixture = standby_fixture(Arc::new(|_, _| panic!("cancelled input ran"))).await;
+    let thread = &fixture.thread_id;
+    fixture
         .hub
-        .store()
-        .thread(&fixture.thread_id)
+        .send_message(thread, message("queued"))
         .await
-        .unwrap()
         .unwrap();
-    let mut queued = Vec::new();
-    for _ in 0..32 {
-        let thread = fixture
-            .hub
-            .store()
-            .create_thread(CreateThread {
-                id: ThreadId::new(),
-                project_id: first.project_id.clone(),
-                config: first.config.clone(),
-                title: None,
-                parent_thread_id: None,
-                spawned_by: None,
-            })
-            .await
-            .unwrap();
-        fixture
-            .hub
-            .send_message(&thread.id, message("queued"))
-            .await
-            .unwrap();
-        queued.push(thread.id);
-    }
-    tokio::time::timeout(test_support::wait::LIVENESS, async {
-        while fixture.hub.lock().keys().count() < 8 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(fixture.hub.lock().keys().count(), 8);
-    assert!(
-        fixture.hub.inner.tasks.len() <= 12,
-        "only dispatcher, status forwarder, coordination worker, parked-session listener and eight run tasks"
-    );
-    let last = queued.last().unwrap();
-    assert!(!fixture.hub.is_live(last));
-    fixture.hub.cancel(last).await.unwrap();
-    assert!(undelivered(fixture.hub.store(), last).await.is_empty());
-    finish.add_permits(32);
-    tokio::time::timeout(test_support::wait::LIVENESS, async {
-        loop {
-            if fixture.hub.lock().keys().next().is_none()
-                && fixture
-                    .hub
-                    .store()
-                    .pending_threads(8, Vec::new())
-                    .await
-                    .unwrap()
-                    .is_empty()
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    assert!(!fixture.hub.is_live(thread));
+    fixture.hub.cancel(thread).await.unwrap();
+    assert!(undelivered(fixture.hub.store(), thread).await.is_empty());
+    fixture.activate();
+    fixture.settled().await;
     assert!(
         fixture
             .hub
             .store()
-            .latest_run(last)
+            .latest_run(thread)
             .await
             .unwrap()
             .is_none(),
@@ -2459,7 +2384,7 @@ async fn new_input_during_failed_preparation_allows_one_new_attempt() {
 async fn one_thread_drains_multiple_bounded_initial_batches_in_order() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&seen);
-    let fixture = fixture(Arc::new(move |turn, _| {
+    let fixture = standby_fixture(Arc::new(move |turn, _| {
         let record = Arc::clone(&record);
         Box::pin(async move {
             record.lock().unwrap().push(turn.input.text);
@@ -2467,10 +2392,6 @@ async fn one_thread_drains_multiple_bounded_initial_batches_in_order() {
         })
     }))
     .await;
-    let slots = Arc::clone(&fixture.hub.inner.harness_slots)
-        .acquire_many_owned(8)
-        .await
-        .unwrap();
     for n in 0..40 {
         fixture
             .hub
@@ -2479,8 +2400,7 @@ async fn one_thread_drains_multiple_bounded_initial_batches_in_order() {
             .unwrap();
     }
     assert!(fixture.hub.lock().keys().next().is_none());
-    drop(slots);
-    fixture.hub.resume_pending();
+    fixture.activate();
     fixture.settled().await;
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
@@ -2500,12 +2420,8 @@ async fn one_thread_drains_multiple_bounded_initial_batches_in_order() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_bounded_batch_leaves_the_inputs_it_never_attempted_to_the_next_run() {
-    let fixture = fixture(Arc::new(|_, _| panic!("uninstalled engine"))).await;
+    let fixture = standby_fixture(Arc::new(|_, _| panic!("uninstalled engine"))).await;
     std::fs::remove_file(fixture.dir.path().join("engines/claude/current")).unwrap();
-    let slots = Arc::clone(&fixture.hub.inner.harness_slots)
-        .acquire_many_owned(8)
-        .await
-        .unwrap();
     let mut sent = Vec::new();
     for n in 0..40 {
         sent.push(
@@ -2517,8 +2433,7 @@ async fn a_failed_bounded_batch_leaves_the_inputs_it_never_attempted_to_the_next
                 .seq,
         );
     }
-    drop(slots);
-    fixture.hub.resume_pending();
+    fixture.activate();
     fixture.settled().await;
     let latest = fixture
         .hub
@@ -2562,7 +2477,7 @@ async fn a_failed_bounded_batch_leaves_the_inputs_it_never_attempted_to_the_next
 #[tokio::test(flavor = "multi_thread")]
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn shutdown_leaves_unclaimed_durable_threads_for_the_next_dispatcher() {
-    let fixture = fixture(Arc::new(|_, io| {
+    let fixture = fixture_in_generation(Arc::new(|_, io| {
         Box::pin(async move {
             io.cancel.cancelled().await;
             Outcome::cancelled()
@@ -2577,7 +2492,14 @@ async fn shutdown_leaves_unclaimed_durable_threads_for_the_next_dispatcher() {
         .unwrap()
         .unwrap();
     let mut threads = Vec::new();
-    for _ in 0..24 {
+    for index in 0..24 {
+        if index == 8 {
+            fixture
+                .hub
+                .generation()
+                .unwrap()
+                .set_phase(runtime::Phase::Standby);
+        }
         let thread = fixture
             .hub
             .store()
@@ -2596,22 +2518,16 @@ async fn shutdown_leaves_unclaimed_durable_threads_for_the_next_dispatcher() {
             .send_message(&thread.id, message("pending restart"))
             .await
             .unwrap();
+        if index < 8 {
+            test_support::wait::eventually(
+                "the active input to be acknowledged",
+                test_support::wait::LIVENESS,
+                || fixture.delivered(&thread.id),
+            )
+            .await;
+        }
         threads.push(thread.id);
     }
-    tokio::time::timeout(test_support::wait::LIVENESS, async {
-        loop {
-            let mut delivered = 0;
-            for thread in &threads {
-                delivered += usize::from(fixture.delivered(thread).await);
-            }
-            if fixture.hub.lock().keys().count() == 8 && delivered == 8 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
     fixture.hub.shutdown();
     fixture.hub.inner.tasks.wait().await;
     assert!(fixture.hub.lock().keys().next().is_none());
@@ -2681,7 +2597,7 @@ async fn shutdown_leaves_unclaimed_durable_threads_for_the_next_dispatcher() {
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_historical_image_fails_a_created_run_and_its_input_without_retrying() {
     use image::ImageEncoder as _;
-    let fixture = fixture(Arc::new(|_, _| {
+    let fixture = standby_fixture(Arc::new(|_, _| {
         panic!("invalid image must fail before harness")
     }))
     .await;
@@ -2691,10 +2607,6 @@ async fn missing_historical_image_fails_a_created_run_and_its_input_without_retr
         .unwrap();
     let blob = fixture.hub.store().put_image(png).await.unwrap();
     let path = fixture.hub.store().blob_path(&blob.hash).unwrap();
-    let slots = Arc::clone(&fixture.hub.inner.harness_slots)
-        .acquire_many_owned(8)
-        .await
-        .unwrap();
     let mut message = message("historical image");
     message.images.push(blob.hash);
     let input = fixture
@@ -2703,8 +2615,7 @@ async fn missing_historical_image_fails_a_created_run_and_its_input_without_retr
         .await
         .unwrap();
     std::fs::remove_file(path).unwrap();
-    drop(slots);
-    fixture.hub.resume_pending();
+    fixture.activate();
     fixture.settled().await;
     let run = fixture
         .hub
