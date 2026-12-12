@@ -37,6 +37,7 @@ pub enum Row {
     },
     Prompt(ItemId),
     Failure(ItemId, Recovery),
+    Notice(ItemId, SystemNotice),
     Compaction(ItemId),
     Image(ItemId),
     Unread,
@@ -281,7 +282,10 @@ impl PlainSection {
     }
     pub(crate) const fn text(self, item: &Item) -> Option<&artisan_api::TextContent> {
         match (self, &item.kind) {
-            (Self::Error, ItemKind::Error { message, .. }) => Some(message),
+            (
+                Self::Error,
+                ItemKind::Error { message, .. } | ItemKind::Notice { text: message, .. },
+            ) => Some(message),
             _ => None,
         }
     }
@@ -307,6 +311,63 @@ pub(crate) fn selection_order(agent_scope: bool, position: u64, slot: Slot) -> V
 }
 
 const ROW_BYTES: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SystemNotice {
+    DiskLow(String),
+    ImageUnavailable,
+    UnsupportedInput,
+    ProviderWarning,
+}
+
+impl SystemNotice {
+    fn from_notice(kind: &NoticeKind, text: &artisan_api::TextContent) -> Option<Self> {
+        match kind {
+            NoticeKind::DiskLow { free_bytes } => {
+                let tenths = (u128::from(*free_bytes) * 10 + (1 << 29)) >> 30;
+                let amount = if tenths == 0 {
+                    "Less than 0.1 GiB".to_owned()
+                } else if tenths.is_multiple_of(10) {
+                    format!("{} GiB", tenths / 10)
+                } else {
+                    format!("{}.{} GiB", tenths / 10, tenths % 10)
+                };
+                Some(Self::DiskLow(amount))
+            }
+            NoticeKind::ImageUnavailable => Some(Self::ImageUnavailable),
+            NoticeKind::UnsupportedInput => Some(Self::UnsupportedInput),
+            NoticeKind::ProviderWarning => Some(Self::ProviderWarning),
+            NoticeKind::Info => Self::legacy(text.inline()?),
+            NoticeKind::Goal { .. }
+            | NoticeKind::Safety
+            | NoticeKind::Reroute { .. }
+            | NoticeKind::YouShouldKnow { .. } => None,
+        }
+    }
+
+    fn legacy(text: &str) -> Option<Self> {
+        if text.starts_with("The engine made an image that can't be shown: ") {
+            return Some(Self::ImageUnavailable);
+        }
+        if text.contains(" asked for input Artisan can't show yet: ") {
+            return Some(Self::UnsupportedInput);
+        }
+        let (amount, rest) = text
+            .strip_prefix("Disk low: ")?
+            .split_once(" GiB free on ")?;
+        let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+        let valid = !amount.ends_with('.')
+            && !whole.is_empty()
+            && whole.len() <= 10
+            && fraction.len() <= 1
+            && whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|byte| byte.is_ascii_digit());
+        (valid && rest.contains(". Asked the agent to free space; runs stop below "))
+            .then(|| Self::DiskLow(format!("{amount} GiB")))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Diagnostic<'a> {
@@ -510,6 +571,7 @@ impl Row {
             | Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -528,6 +590,7 @@ impl Row {
             | Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -543,6 +606,7 @@ impl Row {
             | Self::Prompt(id)
             | Self::Compaction(id)
             | Self::Failure(id, _)
+            | Self::Notice(id, _)
             | Self::Image(id)
             | Self::AgentResult(id) => Some(id),
             Self::Work { members, .. } => members.entries().first(),
@@ -562,6 +626,7 @@ impl Row {
             | Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -580,6 +645,7 @@ impl Row {
             | Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -606,10 +672,7 @@ impl Row {
             | Self::AgentResult(id) => RowKey::AgentResult(id.clone()),
             Self::Text {
                 id,
-                slot:
-                    Slot::Prose
-                    | Slot::Text(TextSection::User | TextSection::AgentMessage)
-                    | Slot::Plain(PlainSection::Error),
+                slot: Slot::Prose | Slot::Text(TextSection::User | TextSection::AgentMessage),
                 block: 0,
                 ..
             }
@@ -617,6 +680,7 @@ impl Row {
             | Self::Prompt(id)
             | Self::Compaction(id)
             | Self::Failure(id, _)
+            | Self::Notice(id, _)
             | Self::Image(id) => RowKey::Item(id.clone()),
             Self::Text {
                 id, slot, block, ..
@@ -652,6 +716,7 @@ impl Row {
             Self::Prompt(_)
             | Self::Compaction(_)
             | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::AgentResult(_)
@@ -713,8 +778,14 @@ pub struct Folded {
     pub turns: Turns,
 }
 
-pub(crate) const fn composer_only(item: &Item) -> bool {
+pub(crate) fn composer_only(item: &Item) -> bool {
     match &item.kind {
+        ItemKind::Notice {
+            kind: NoticeKind::Info | NoticeKind::ProviderWarning,
+            text,
+        } => text
+            .inline()
+            .is_some_and(|message| message.trim().is_empty()),
         ItemKind::Notice {
             kind: NoticeKind::Goal { .. } | NoticeKind::YouShouldKnow { .. },
             ..
@@ -1055,6 +1126,8 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
                 ..
             } if scope.is_none() => Some(Row::text(item.id.clone(), Slot::Prose)),
             ItemKind::Question { .. } => Some(Row::Prompt(item.id.clone())),
+            ItemKind::Notice { kind, text } => SystemNotice::from_notice(kind, text)
+                .map(|notice| Row::Notice(item.id.clone(), notice)),
             ItemKind::Error { .. } => {
                 let state = item
                     .run_id
@@ -1076,8 +1149,7 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
             | ItemKind::Tool { .. }
             | ItemKind::Agent { .. }
             | ItemKind::Plan { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::Notice { .. } => None,
+            | ItemKind::Compaction { .. } => None,
         };
         if let Some(row) = own_row {
             flush(&mut work, &mut rows);
@@ -1162,6 +1234,7 @@ pub(crate) fn row_ids(row: &Row) -> impl Iterator<Item = &ItemId> {
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Failure(..)
+        | Row::Notice(..)
         | Row::Image(_)
         | Row::Unread
         | Row::Status(_)
@@ -1240,6 +1313,7 @@ fn head_every_run(
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Unread
             | Row::Status(_)
@@ -1505,19 +1579,18 @@ pub(crate) fn expand(
                 });
                 emit(Row::Prompt(id));
             }
-            Row::Failure(id, state)
-                if view.ui.get(&id).and_then(|ui| ui.expanded) == Some(true)
-                    && view.item(&id).is_some_and(|item| {
-                        matches!(
-                            &item.kind,
-                            ItemKind::Error { message, .. } if diagnostic(message) == Diagnostic::Paged
-                        )
-                    }) =>
+            ref alert @ (Row::Failure(ref id, _) | Row::Notice(ref id, _))
+                if view.ui.get(id).and_then(|ui| ui.expanded) == Some(true)
+                    && view
+                        .item(id)
+                        .and_then(|item| PlainSection::Error.text(item))
+                        .is_some_and(|text| diagnostic(text) == Diagnostic::Paged) =>
             {
-                emit(Row::Failure(id.clone(), state));
-                emit(Row::text(id, Slot::Plain(PlainSection::Error)));
+                emit(alert.clone());
+                emit(Row::text(id.clone(), Slot::Plain(PlainSection::Error)));
             }
             other @ (Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Projected { .. }
             | Row::WorkHeader(_)
@@ -1886,6 +1959,7 @@ fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Failure(..)
+        | Row::Notice(..)
         | Row::Image(_)
         | Row::Unread
         | Row::AgentResult(_)
@@ -2028,6 +2102,7 @@ fn version(
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Failure(..)
+        | Row::Notice(..)
         | Row::Image(_)
         | Row::Unread => row.anchor().into_iter().collect(),
     };

@@ -177,6 +177,7 @@ impl RowFactory {
                 | Row::Prompt(_)
                 | Row::Compaction(_)
                 | Row::Failure(..)
+                | Row::Notice(..)
                 | Row::Image(_)
                 | Row::Unread
                 | Row::Status(_)
@@ -234,6 +235,15 @@ impl RowFactory {
                 ..
             } => self.prose_row(cx, out, id, *slot, *block),
             Row::Prompt(id) => self.prompt_row(cx, out, id),
+            Row::Notice(id, notice) => {
+                let item = row
+                    .model
+                    .items
+                    .get(id)
+                    .ok_or(RealizeRowError::Unavailable(Part::Item))?;
+                let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
+                Ok(Some(self.system_card(item, notice, expanded)))
+            }
             Row::Failure(id, state) => {
                 let item = row
                     .model
@@ -811,6 +821,7 @@ impl RowFactory {
                     Row::Chain { ids, .. } => (Some(ids.first()), false),
                     Row::Prompt(id)
                     | Row::Failure(id, _)
+                    | Row::Notice(id, _)
                     | Row::Image(id)
                     | Row::AgentResult(id) => (Some(id), true),
                     Row::Text {
@@ -902,6 +913,7 @@ impl RowFactory {
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Unread
             | Row::AgentResult(_)

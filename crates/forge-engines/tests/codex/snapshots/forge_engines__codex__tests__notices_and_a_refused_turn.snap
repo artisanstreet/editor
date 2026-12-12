@@ -90,7 +90,7 @@ expression: "replay(\"notices\")"
             parent: None,
             status: Done,
             kind: Notice {
-                kind: Info,
+                kind: ProviderWarning,
                 text: Inline(
                     "Disk almost full",
                 ),

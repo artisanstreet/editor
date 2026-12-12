@@ -123,6 +123,7 @@ impl DriveError {
 }
 
 enum Ending {
+    DiskFull(String),
     Finished(Outcome),
     Stopped(Cleanup),
 }
@@ -142,6 +143,7 @@ impl Ending {
 
     fn stopped_by_user(self) -> Self {
         match self {
+            Self::DiskFull(message) => Self::Stopped(Cleanup::Failed(message)),
             Self::Finished(Outcome::Failed(failure)) => {
                 Self::Stopped(Cleanup::Failed(failure.message))
             }
@@ -158,6 +160,7 @@ impl Ending {
             Self::Stopped(Cleanup::Failed(error)) => {
                 Self::Stopped(Cleanup::Failed(format!("{error}\n\n{STOP_UNCONFIRMED}")))
             }
+            Self::DiskFull(message) => Self::DiskFull(format!("{message}\n\n{STOP_UNCONFIRMED}")),
             Self::Finished(Outcome::Failed(mut failure)) => {
                 failure.message = format!("{}\n\n{STOP_UNCONFIRMED}", failure.message);
                 Self::Finished(Outcome::Failed(failure))
@@ -171,12 +174,14 @@ impl Ending {
     fn failed_cleanup(self, error: String) -> Self {
         match self {
             Self::Stopped(_) => Self::Stopped(Cleanup::Failed(error)),
+            Self::DiskFull(message) => Self::DiskFull(format!("{message}\n\n{error}")),
             Self::Finished(_) => Self::Finished(Outcome::failed(error)),
         }
     }
 
     fn error(&self) -> Option<&str> {
         match self {
+            Self::DiskFull(message) => Some(message),
             Self::Finished(outcome) => outcome.error(),
             Self::Stopped(Cleanup::Confirmed) => None,
             Self::Stopped(Cleanup::Failed(error)) => Some(error),
@@ -186,6 +191,7 @@ impl Ending {
 
     fn run_outcome(&self, stopped_by: Option<StoppedBy>, run: &RunId) -> RunOutcome {
         match (self, stopped_by) {
+            (Self::DiskFull(_), _) => RunOutcome::Failed,
             (Self::Stopped(_), Some(StoppedBy::User)) => RunOutcome::Cancelled,
             (Self::Stopped(_), Some(StoppedBy::Shutdown)) => RunOutcome::Interrupted,
             (Self::Stopped(_), None) => {
@@ -482,6 +488,7 @@ async fn conclude(
             crate::park::plan(hub, run, outcome).await
         }
         Ending::Finished(Outcome::Done | Outcome::Cancelled | Outcome::Refused)
+        | Ending::DiskFull(_)
         | Ending::Stopped(_) => None,
     };
     let _admission = hub.inner.admission.lock().await;
@@ -861,7 +868,7 @@ async fn execute(
                 }
                 () = disk.due() => {
                     if let Some(stopped) = guard_disk(hub, run, &mut disk).await {
-                        break Ending::Finished(stopped);
+                        break stopped;
                     }
                 }
             }
@@ -888,7 +895,7 @@ async fn execute(
                         ending = match ending {
                             Ending::Stopped(Cleanup::Confirmed) => Ending::Stopped(Cleanup::Failed(failure.message.clone())),
                             Ending::Finished(outcome) if outcome.failure().is_none() => Ending::Finished(stopped),
-                            kept @ (Ending::Stopped(_) | Ending::Finished(_)) => kept,
+                            kept @ (Ending::DiskFull(_) | Ending::Stopped(_) | Ending::Finished(_)) => kept,
                         };
                     }
                     break;
@@ -998,13 +1005,17 @@ const fn allow_once(key: String) -> Input {
     }
 }
 
-async fn guard_disk(hub: &Hub, run: &Run, disk: &mut crate::disk::Watch) -> Option<Outcome> {
+async fn guard_disk(hub: &Hub, run: &Run, disk: &mut crate::disk::Watch) -> Option<Ending> {
     match disk.check().await? {
         crate::disk::Alarm::Full { path, free } => {
-            Some(Outcome::failed(crate::disk::stopped(&path, free)))
+            Some(Ending::DiskFull(crate::disk::stopped(&path, free)))
         }
-        crate::disk::Alarm::Low { path, free } => {
-            if warn_disk_low(hub, run, &path, free).await {
+        crate::disk::Alarm::Low {
+            path,
+            free,
+            stop_below,
+        } => {
+            if warn_disk_low(hub, run, &path, free, stop_below).await {
                 disk.warned();
             }
             None
@@ -1012,7 +1023,13 @@ async fn guard_disk(hub: &Hub, run: &Run, disk: &mut crate::disk::Watch) -> Opti
     }
 }
 
-async fn warn_disk_low(hub: &Hub, run: &Run, path: &std::path::Path, free: u64) -> bool {
+async fn warn_disk_low(
+    hub: &Hub,
+    run: &Run,
+    path: &std::path::Path,
+    free: u64,
+    stop_below: u64,
+) -> bool {
     let Some(inbox) = hub
         .lock()
         .get(&run.thread_id)
@@ -1021,7 +1038,10 @@ async fn warn_disk_low(hub: &Hub, run: &Run, path: &std::path::Path, free: u64) 
         return false;
     };
     let steer = Inbound::Steer(
-        crate::images::Message::text_only(ItemId::new(), crate::disk::steer(path, free)),
+        crate::images::Message::text_only(
+            ItemId::new(),
+            crate::disk::steer(path, free, stop_below),
+        ),
         artisan_api::Steer::Queue,
     );
     if inbox.try_send(steer).is_err() {
@@ -1035,8 +1055,8 @@ async fn warn_disk_low(hub: &Hub, run: &Run, path: &std::path::Path, free: u64) 
         None,
         Status::Done,
         ItemKind::Notice {
-            kind: artisan_api::NoticeKind::Info,
-            text: crate::disk::notice(path, free).into(),
+            kind: artisan_api::NoticeKind::DiskLow { free_bytes: free },
+            text: crate::disk::notice(path, free, stop_below).into(),
         },
     );
     if let Err(error) = hub.store().upsert_item(notice).await {
@@ -1581,9 +1601,8 @@ async fn apply(
                     (
                         Status::Done,
                         ItemKind::Notice {
-                            kind: artisan_api::NoticeKind::Info,
-                            text: format!("The engine made an image that can't be shown: {reason}")
-                                .into(),
+                            kind: artisan_api::NoticeKind::ImageUnavailable,
+                            text: reason.into(),
                         },
                     )
                 }
@@ -1946,7 +1965,7 @@ async fn finish(
         tracing::warn!(thread = %run.thread_id, run = %run.id, outcome = ?ended, failure_bytes = error.len(), "the run ended with a failure, shown in the thread");
     }
     let note = match ending.error() {
-        Some(error) if !items.errored => Some(new_item(
+        Some(error) if !items.errored || matches!(ending, Ending::DiskFull(_)) => Some(new_item(
             ItemId::new(),
             &run.thread_id,
             Some(&run.id),
@@ -1954,7 +1973,11 @@ async fn finish(
             None,
             Status::Done,
             ItemKind::Error {
-                kind: artisan_api::ErrorKind::Execution,
+                kind: if matches!(ending, Ending::DiskFull(_)) {
+                    artisan_api::ErrorKind::DiskFull
+                } else {
+                    artisan_api::ErrorKind::Execution
+                },
                 message: error.to_owned().into(),
                 retryable: false,
             },

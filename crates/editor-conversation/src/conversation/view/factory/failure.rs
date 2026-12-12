@@ -1,11 +1,11 @@
 use super::RowFactory;
 use crate::conversation::adapter::Action;
-use crate::conversation::fold::{Diagnostic, Recovery, diagnostic};
+use crate::conversation::fold::{Diagnostic, Recovery, SystemNotice, diagnostic};
 use aqua_core::{BackgroundPaint, DisplayItem, LiveRegion};
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{EngineId, ErrorKind, Item, ItemKind};
+use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind};
 use editor_assets::AssetId;
 use editor_ui::carved::face::Outline;
 use editor_ui::chrome::card::hex;
@@ -16,9 +16,9 @@ use editor_ui::kit::{
 use editor_ui::theme::{ArtisanTheme, Oklch};
 use std::rc::Rc;
 
-struct Summary<'a> {
+struct Summary {
     title: String,
-    body: &'a str,
+    body: String,
     color: Oklch,
     icon: AssetId,
 }
@@ -48,7 +48,7 @@ fn summary<'a>(
     kind: ErrorKind,
     retryable: bool,
     diagnostic: Diagnostic<'a>,
-) -> (Summary<'a>, Diagnostic<'a>) {
+) -> (Summary, Diagnostic<'a>) {
     let colors = &theme.colors;
     let name = match engine {
         Some(EngineId::Claude) => "Claude",
@@ -71,7 +71,7 @@ fn summary<'a>(
             return (
                 Summary {
                     title: format!("{name} refused this request"),
-                    body,
+                    body: body.to_owned(),
                     color: colors.ansi.0[5],
                     icon: AssetId::TABLER_SHIELD_LOCK,
                 },
@@ -83,6 +83,11 @@ fn summary<'a>(
             "You can continue where you left off with a follow-up message.",
             colors.amber.text,
         ),
+        ErrorKind::DiskFull => (
+            "The run stopped because disk space was low".to_owned(),
+            "You can continue once there’s more space available.",
+            colors.red.text,
+        ),
         ErrorKind::Execution => (
             "The agent couldn’t finish this step".to_owned(),
             "Some changes may already be in place.",
@@ -92,7 +97,7 @@ fn summary<'a>(
     (
         Summary {
             title,
-            body,
+            body: body.to_owned(),
             color,
             icon: AssetId::TABLER_ALERT_TRIANGLE,
         },
@@ -169,10 +174,77 @@ impl RowFactory {
         };
         let theme = &self.theme;
         let (summary, diagnostic) = summary(theme, engine, *kind, *retryable, diagnostic(message));
+        self.status_card(id, summary, diagnostic, Some(state), expanded)
+    }
+
+    pub(super) fn system_card(
+        &self,
+        item: &Item,
+        notice: &SystemNotice,
+        expanded: bool,
+    ) -> Element {
+        let ItemKind::Notice { text, .. } = &item.kind else {
+            unreachable!("invariant: system notice {} belongs to a notice", item.id)
+        };
+        let details = diagnostic(text);
+        let (title, body, details) = match notice {
+            SystemNotice::DiskLow(free) => (
+                "Disk space is running low",
+                format!(
+                    "{free} remains on this disk. Artisan Editor asked the agent to free up space."
+                ),
+                details,
+            ),
+            SystemNotice::ImageUnavailable => (
+                "Image unavailable",
+                "Artisan Editor couldn’t open the image the model generated.".to_owned(),
+                details,
+            ),
+            SystemNotice::UnsupportedInput => (
+                "Artisan Editor couldn’t display an input request",
+                "The request was declined automatically.".to_owned(),
+                details,
+            ),
+            SystemNotice::ProviderWarning => {
+                let (body, details) = match details {
+                    Diagnostic::Inline(message)
+                        if message.len() <= 180 && !message.contains(['\n', '{', '}', '\\']) =>
+                    {
+                        (message.trim().to_owned(), Diagnostic::Empty)
+                    }
+                    Diagnostic::Inline(_)
+                    | Diagnostic::Paged
+                    | Diagnostic::Redacted
+                    | Diagnostic::Empty => (
+                        "The provider reported a problem with this request.".to_owned(),
+                        details,
+                    ),
+                };
+                ("Provider warning", body, details)
+            }
+        };
+        let summary = Summary {
+            title: title.to_owned(),
+            body,
+            color: self.theme.colors.amber.text,
+            icon: AssetId::TABLER_ALERT_TRIANGLE,
+        };
+        self.status_card(&item.id, summary, details, None, expanded)
+    }
+
+    fn status_card(
+        &self,
+        id: &ItemId,
+        summary: Summary,
+        diagnostic: Diagnostic<'_>,
+        recovery: Option<Recovery>,
+        expanded: bool,
+    ) -> Element {
+        let theme = &self.theme;
         let (chevron, label) = if expanded {
-            (AssetId::TABLER_CHEVRON_UP, "Hide error details")
+            (AssetId::TABLER_CHEVRON_UP, "Hide details")
         } else {
-            (AssetId::TABLER_CHEVRON_DOWN, "Show error details")
+            (AssetId::TABLER_CHEVRON_DOWN, "Show details")
         };
         let dispatch = Rc::clone(&self.dispatch);
         let target = id.clone();
@@ -195,17 +267,17 @@ impl RowFactory {
             .build()
             .aria_expanded(expanded)
         });
-        let (body, surface) = match state {
-            Recovery::Failed => {
+        let (body, surface) = match recovery {
+            None | Some(Recovery::Failed) => {
                 let color = summary.color;
                 let body = self.failure_summary(summary, details_button);
                 (body, Some(color))
             }
-            Recovery::Retrying => (
+            Some(Recovery::Retrying) => (
                 self.retry_label(AssetId::TABLER_REFRESH, "Retrying request", details_button),
                 None,
             ),
-            Recovery::Recovered => (
+            Some(Recovery::Recovered) => (
                 self.retry_label(
                     AssetId::TABLER_CHECK,
                     "Request completed on retry",
@@ -213,7 +285,7 @@ impl RowFactory {
                 ),
                 None,
             ),
-            Recovery::Retried => (
+            Some(Recovery::Retried) => (
                 self.retry_label(AssetId::TABLER_REFRESH, "Request retried", details_button),
                 None,
             ),
@@ -248,7 +320,7 @@ impl RowFactory {
             .build()
     }
 
-    fn failure_summary(&self, summary: Summary<'_>, details_button: Option<Element>) -> Element {
+    fn failure_summary(&self, summary: Summary, details_button: Option<Element>) -> Element {
         let theme = &self.theme;
         let icon = IconSize::Md.glyph(summary.icon, summary.color.to_reference_paint());
         let heading = TextRole::LabelStrong
@@ -257,7 +329,7 @@ impl RowFactory {
             .wrap(true)
             .build();
         let description = TextRole::Label
-            .text(theme, summary.body.to_owned())
+            .text(theme, summary.body)
             .hsl_color(theme.colors.text_muted.to_reference_text_color())
             .wrap(true)
             .build();

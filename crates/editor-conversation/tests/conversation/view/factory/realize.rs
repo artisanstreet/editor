@@ -302,3 +302,65 @@ fn a_refusal_explains_the_policy_without_exposing_the_engine_diagnostic() {
         "raw diagnostics belong behind Details"
     );
 }
+
+#[test]
+fn disk_details_are_hidden_until_the_reader_opens_the_notice() {
+    let path = "/home/user/projects/editor";
+    let mut notice = item(
+        "disk",
+        "bounded-thread",
+        2,
+        ItemKind::Notice {
+            kind: artisan_api::NoticeKind::DiskLow {
+                free_bytes: 10_307_921_510,
+            },
+            text: path.into(),
+        },
+    );
+    notice.run_id = Some(RunId("bounded-run".into()));
+    let mut shown = show(notice);
+    for open in [false, true, false] {
+        let words = shown.transcript.texts().join(" ");
+        assert!(words.contains("9.6 GiB"));
+        assert_eq!(words.contains(path), open);
+        let mut actions = shown.transcript.click("failure-details-disk");
+        assert_eq!(actions.len(), 1);
+        let action =
+            crate::conversation::adapter::ScopedAction::new(&shown.conversation, actions.remove(0))
+                .unwrap();
+        assert!(action.dispatch(
+            &mut shown.conversation,
+            &mut crate::conversation::stored::StoredConversation::default(),
+            &shown.core,
+            true,
+            web_time::Instant::now()
+        ));
+        shown
+            .transcript
+            .render(&mut shown.conversation, &shown.core);
+    }
+}
+
+#[test]
+fn provider_warnings_keep_private_diagnostics_out_of_the_summary() {
+    for (message, visible) in [
+        ("The model uses its default reasoning level.", true),
+        ("Authorization: Bearer hidden", false),
+        ("{\"reason\":\"internal error\"}", false),
+    ] {
+        let mut notice = item(
+            "warning",
+            "bounded-thread",
+            2,
+            ItemKind::Notice {
+                kind: artisan_api::NoticeKind::ProviderWarning,
+                text: message.into(),
+            },
+        );
+        notice.run_id = Some(RunId("bounded-run".into()));
+        let shown = show(notice);
+        let words = shown.transcript.texts().join(" ");
+        assert!(words.contains("Provider warning"));
+        assert_eq!(words.contains(message), visible);
+    }
+}

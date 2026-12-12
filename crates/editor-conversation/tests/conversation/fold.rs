@@ -327,6 +327,7 @@ fn row_shape(rows: &[Row]) -> Vec<String> {
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..)) => other.anchor().map_or("-", |id| id.as_str()).to_owned(),
@@ -851,6 +852,7 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
             | Row::Prompt(_)
             | Row::Compaction(_)
             | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Unread
             | Row::Status(_)
@@ -1100,6 +1102,105 @@ fn expanding_a_large_failure_pages_its_text_unless_it_contains_credentials() {
                 open && visible,
                 "the trace should only be loaded when it can be shown"
             );
+        }
+    }
+}
+
+#[test]
+fn notices_keep_their_meaning_when_work_is_collapsed() {
+    use super::SystemNotice;
+    use artisan_api::NoticeKind;
+    for (kind, text, expected) in [
+        (
+            NoticeKind::DiskLow {
+                free_bytes: 10_307_921_510,
+            },
+            "/project",
+            Some(SystemNotice::DiskLow("9.6 GiB".into())),
+        ),
+        (
+            NoticeKind::Info,
+            "Disk low: 9.6 GiB free on /project. Asked the agent to free space; runs stop below 3 GiB.",
+            Some(SystemNotice::DiskLow("9.6 GiB".into())),
+        ),
+        (
+            NoticeKind::Info,
+            "Disk low: unknown GiB free on /project. Asked the agent to free space; runs stop below 3 GiB.",
+            None,
+        ),
+        (
+            NoticeKind::ImageUnavailable,
+            "image read failure",
+            Some(SystemNotice::ImageUnavailable),
+        ),
+        (
+            NoticeKind::UnsupportedInput,
+            "Which workspace?",
+            Some(SystemNotice::UnsupportedInput),
+        ),
+        (
+            NoticeKind::ProviderWarning,
+            "Disk almost full",
+            Some(SystemNotice::ProviderWarning),
+        ),
+        (NoticeKind::Info, "  ", None),
+    ] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        let item = Item {
+            kind: ItemKind::Notice {
+                kind,
+                text: text.into(),
+            },
+            ..reply_in("a", 1)
+        };
+        let id = item.id.clone();
+        assert!(view.apply_item(item, None));
+        let folded = fold(&view, None, None);
+        assert_eq!(
+            folded.rows.iter().find_map(|row| match row {
+                Row::Notice(_, notice) => Some(notice.clone()),
+                _ => None,
+            }),
+            expected,
+            "{text}"
+        );
+        if text.trim().is_empty() {
+            assert!(!folded.rows.iter().any(|row| row.anchor() == Some(&id)));
+        }
+    }
+}
+
+#[test]
+fn long_warnings_page_only_after_disclosure_and_keep_distinct_row_keys() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let item = Item {
+        kind: ItemKind::Notice {
+            kind: artisan_api::NoticeKind::ProviderWarning,
+            text: "diagnostic ".repeat(400).into(),
+        },
+        ..reply_in("a", 1)
+    };
+    let id = item.id.clone();
+    assert!(view.apply_item(item, None));
+    for open in [false, true, false] {
+        view.ui.make_mut().entry(id.clone()).or_default().expanded = Some(open);
+        let rows = expanded_rows(&view, None);
+        let notice = rows
+            .iter()
+            .find(|row| matches!(row, Row::Notice(..)))
+            .unwrap();
+        let details = rows.iter().find(|row| {
+            matches!(
+                row,
+                Row::Text {
+                    slot: super::Slot::Plain(_),
+                    ..
+                }
+            )
+        });
+        assert_eq!(details.is_some(), open);
+        if let Some(details) = details {
+            assert_ne!(notice.key(), details.key());
         }
     }
 }
