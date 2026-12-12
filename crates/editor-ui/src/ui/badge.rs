@@ -1,7 +1,7 @@
 use crate::ui::kit::Face;
 use std::sync::Arc;
 
-use super::theme::{ArtisanTheme, Oklch};
+use super::theme::{ArtisanTheme, Oklch, ThemeMode};
 use aqua_core::{
     BackgroundPaint, BackgroundStop, DisplayItem, GradientColorSpace, Insets, Point, Rect,
     Transform2D,
@@ -50,23 +50,31 @@ impl Key {
     }
 }
 
-const CONTRAST: f32 = 0.18;
 const CAST: f32 = 0.3;
 const INNER_DARK: f32 = 0.18;
 const INNER_LIGHT: f32 = 0.02;
 const RIM: f32 = 0.03;
 
 #[derive(Clone, Copy)]
-struct Base(f32);
+struct Base {
+    brightness: f32,
+    contrast: f32,
+}
 
 impl Base {
     fn under(theme: &ArtisanTheme) -> Self {
         let field = crate::ui::chrome::card::Surfaces::of(theme).inner;
-        Self(theme.colors.background.animate_to(field, 0.5).to_srgb().g * 100.0)
+        Self {
+            brightness: theme.colors.background.animate_to(field, 0.5).to_srgb().g * 100.0,
+            contrast: match theme.colors.mode {
+                ThemeMode::Light => 0.32,
+                ThemeMode::Dark => 0.18,
+            },
+        }
     }
 
     fn shade(self, offset: f32) -> Oklch {
-        gray(offset.mul_add(CONTRAST, self.0))
+        gray(offset.mul_add(self.contrast, self.brightness))
     }
 }
 
@@ -184,6 +192,10 @@ pub(crate) fn keycap(
     label: impl Into<String>,
 ) -> Element {
     let key = Key::of(theme);
+    let ink = match theme.colors.mode {
+        ThemeMode::Light => theme.colors.text_muted.animate_to(theme.colors.text, 0.18),
+        ThemeMode::Dark => theme.colors.text_muted,
+    };
     let legend = Container::row()
         .style(
             Style::new()
@@ -193,14 +205,14 @@ pub(crate) fn keycap(
         .child(crate::ui::asset::source_asset_glyph(
             icon,
             key.legend().round(),
-            theme.colors.text_muted.to_reference_paint(),
+            ink.to_reference_paint(),
         ))
-        .child(word(theme, label.into()))
+        .child(word(theme, label.into(), ink))
         .build();
     key_with(theme, legend)
 }
 
-fn word(theme: &ArtisanTheme, label: String) -> Element {
+fn word(theme: &ArtisanTheme, label: String, ink: Oklch) -> Element {
     let key = Key::of(theme);
     Text::new(label)
         .text_style(Face::Sans.style(
@@ -209,7 +221,7 @@ fn word(theme: &ArtisanTheme, label: String) -> Element {
             key.face_height(),
             FontWeight::MEDIUM,
         ))
-        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+        .hsl_color(ink.to_reference_text_color())
         .wrap(false)
         .build()
 }
