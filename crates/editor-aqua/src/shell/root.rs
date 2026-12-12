@@ -14,6 +14,8 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 mod account;
 mod animation;
 mod build;
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop;
 mod dispatch;
 mod frame;
 mod image_preview;
@@ -126,6 +128,8 @@ struct ImagePreview {
 
 #[derive(Default)]
 pub struct RootViews {
+    #[cfg(not(target_arch = "wasm32"))]
+    desktop: desktop::Desktop,
     noted: Invalidation,
     #[cfg(feature = "qualification")]
     qualification_paint: crate::qualification::observation::PaintCollector,
@@ -406,6 +410,14 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.desktop.active() {
+            let changed = self.desktop.update(shell, ctx);
+            if self.desktop.streaming() {
+                ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+            }
+            return changed;
+        }
         self.step_animation(shell, ui, ctx, window) | self.confirm_landing(shell, ui, ctx, window)
     }
 
@@ -420,6 +432,10 @@ impl SectionViews for RootViews {
         input: &InputEvent,
         now: aqua::Instant,
     ) -> Option<bool> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.desktop.intercept(shell, ui, input) {
+            return Some(true);
+        }
         self.intercept_input(shell, ui, input, now)
     }
     fn build(
@@ -428,6 +444,10 @@ impl SectionViews for RootViews {
         ui: &mut UiApp,
         window: &ObservedWindowState,
     ) -> Result<Element, BuildError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(view) = self.desktop.build(shell, window) {
+            return Ok(view);
+        }
         self.build_root(shell, ui, window)
     }
 
@@ -438,6 +458,10 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.desktop.active() {
+            return;
+        }
         self.after_mount(shell, ui, ctx, window);
     }
 
@@ -461,6 +485,13 @@ impl SectionViews for RootViews {
         input: &InputEvent,
         consumed: bool,
     ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.desktop.consumed(input, ctx) {
+            if self.desktop.streaming() {
+                ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+            }
+            return true;
+        }
         self.route_input(shell, ui, ctx, window, input, consumed)
     }
 

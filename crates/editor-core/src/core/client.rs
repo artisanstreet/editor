@@ -144,7 +144,7 @@ impl ForgeClient {
     }
 
     #[must_use]
-    pub(crate) fn path(&self) -> ForgePath {
+    pub fn path(&self) -> ForgePath {
         use artisan_account::endpoint::EndpointKind;
         use artisan_account::relay_client::Carrier;
         match &self.transport {
@@ -1162,6 +1162,14 @@ impl ForgeClient {
         resolution: &artisan_api::ResolvePrompt,
     ) -> Result<artisan_api::GlobalPrompt, CallError> {
         self.call(self.json(reqwest::Method::POST, "/prompt/resolve", resolution))
+            .await
+    }
+
+    pub async fn desktop(
+        &self,
+        request: &artisan_api::desktop::Request,
+    ) -> Result<artisan_api::desktop::Reply, CallError> {
+        self.call(self.json(reqwest::Method::POST, "/desktop", request))
             .await
     }
 
