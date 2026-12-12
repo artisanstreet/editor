@@ -1,7 +1,7 @@
 use std::time::Duration;
 use web_time::Instant;
 
-use super::kit::{Hover, live};
+use super::kit::live;
 use super::picker_motion::MenuMotion;
 
 const MENU: super::kit::Surface = super::kit::Surface::Menu;
@@ -489,10 +489,14 @@ impl<V: Clone + Eq + 'static> Select<V> {
                     .align(aqua_ui::AlignItems::CENTER)
                     .justify(aqua_ui::JustifyContent::SPACE_BETWEEN),
             )
-            .children(
-                (!disabled)
-                    .then(|| live::layer(Hover::Neutral, &theme, super::carved::RADIUS_MD, false)),
-            )
+            .children((!disabled && !open).then(|| {
+                live::fade_layer(
+                    Style::new()
+                        .radius(Length::Px(super::carved::RADIUS_MD))
+                        .background(carve.toward_ink(carve.well, 0.04).to_paint())
+                        .shadows(carve.inset()),
+                )
+            }))
             .child(label)
             .child(icon)
             .child(super::carved::face::outline_layer(
