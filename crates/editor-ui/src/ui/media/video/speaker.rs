@@ -9,7 +9,7 @@ use aqua_core::{
     CursorIcon, InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Role,
 };
 use aqua_ui::{
-    element::{Canvas, Container},
+    element::Container,
     input::{CaptureRequest, EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput},
     style::{Axis, Length, Style},
 };
@@ -160,16 +160,11 @@ impl Video {
     }
 
     fn volume(&self, theme: &ArtisanTheme, height: f32) -> Element {
-        let palette = *theme;
         let level = Volume::current().percent();
-
-        let mut slider = Canvas::new()
-            .style(
-                Style::new()
-                    .width(Length::Px(32.0))
-                    .height(Length::Px(height)),
-            )
-            .on_paint(move |bounds| track(&palette, bounds, Axis::Column, f32::from(level) / 100.0))
+        let reach = Space::S32.px();
+        let mut slider = track(theme, Axis::Column, f32::from(level) / 100.0, reach)
+            .width(reach)
+            .height(height)
             .build()
             .with_key(format!("{}-volume", self.key))
             .cursor(CursorIcon::Pointer)

@@ -9,7 +9,7 @@ use aqua_ui::element::{Container, Element};
 use aqua_ui::style::Style;
 
 pub const HEIGHT: f32 = 16.0;
-const INSET: f32 = 2.5;
+pub(crate) const INSET: f32 = 2.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -62,6 +62,14 @@ pub(crate) fn quota(theme: &ArtisanTheme, engine: artisan_api::EngineId, percent
     )
 }
 
+pub(crate) fn track_style(carve: &Carve, track: Oklch, thickness: f32) -> Style {
+    Style::new()
+        .radius(px(Radius::Field.px().min(thickness * 0.5)))
+        .background(track.to_paint())
+        .shadows(carve.inset())
+        .padding(px(INSET))
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "quota percentages are bounded before layout"
@@ -77,14 +85,10 @@ fn meter(
     let used = used.clamp(0.0, 100.0);
     let radius = Radius::Field.px().min(height * 0.5);
     let fill_radius = concentric(radius, INSET);
-    let style = Style::new()
-        .radius(px(radius))
-        .background(track.to_paint())
-        .shadows(carve.inset())
+    let style = track_style(carve, track, height)
         .height(px(height))
         .flex_grow(1.0)
-        .min_width(px(0.0))
-        .padding(px(INSET));
+        .min_width(px(0.0));
     Container::new()
         .styles([style])
         .children((used > 0.0).then(|| meter_fill(used as f32, fill_radius, offsets, colors)))

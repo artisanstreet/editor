@@ -2,12 +2,16 @@ use super::{
     ArtisanTheme, Duration, Element, Frame, MediaServices, Playback, Rc, Transport, Video,
 };
 use crate::ui::{
-    carved::face::{Face, Outline},
+    carved::{
+        Carve,
+        face::{Face, Outline},
+    },
     kit::{
         Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, IconSize,
         Media as MediaKind, Space, Spaced, Surface, TextRole, Underlay, concentric,
     },
     media::preview::{Effect, OpenPreview, Subject},
+    progress,
     theme::{Oklch, Opacity, ThemeMode},
 };
 use aqua_core::{
@@ -59,48 +63,63 @@ fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
     }
 }
 
-pub(super) fn track(
-    theme: &ArtisanTheme,
-    bounds: Rect,
-    axis: Axis,
-    share: f32,
-) -> Vec<DisplayItem> {
+const FILL: f32 = 4.0;
+
+pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) -> Container {
+    let carve = Carve::of(theme);
+    let thickness = 2.0_f32.mul_add(progress::INSET, FILL);
+    let edge = (reach - thickness) / 2.0;
+    let end = Some(-progress::INSET);
+    let well = progress::track_style(&carve, theme.colors.pressed, thickness);
+    let style = match axis {
+        Axis::Row => well
+            .absolute_at(end, Some(edge), end, None)
+            .height(Length::Px(thickness)),
+        Axis::Column => well
+            .absolute_at(Some(edge), end, None, end)
+            .width(Length::Px(thickness)),
+    };
+    let palette = *theme;
+    Container::new()
+        .child(
+            Container::new()
+                .style(style)
+                .child(carve.outline().layer(thickness / 2.0))
+                .build()
+                .exclude_from_hit_testing(),
+        )
+        .child(
+            Canvas::new()
+                .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+                .on_paint(move |bounds| paint_fill(&palette, bounds, axis, share))
+                .build()
+                .exclude_from_hit_testing(),
+        )
+}
+
+fn paint_fill(theme: &ArtisanTheme, bounds: Rect, axis: Axis, share: f32) -> Vec<DisplayItem> {
     let x = bounds.x + bounds.w / 2.0;
     let y = bounds.y + bounds.h / 2.0;
-    let (rail, fill, angle, cx, cy) = match axis {
+    let (fill, angle, cx, cy) = match axis {
         Axis::Row => {
-            let rail = Rect {
-                x: bounds.x,
-                y: y - 2.0,
-                w: bounds.w,
-                h: 4.0,
-            };
             let fill = Rect {
-                w: rail.w * share,
-                ..rail
+                x: bounds.x,
+                y: y - FILL / 2.0,
+                w: bounds.w * share,
+                h: FILL,
             };
-            (rail, fill, 90.0, fill.x + fill.w, y)
+            (fill, 90.0, fill.x + fill.w, y)
         }
         Axis::Column => {
-            let rail = Rect {
-                x: x - 2.0,
-                y: bounds.y,
-                w: 4.0,
-                h: bounds.h,
-            };
-            let h = rail.h * share;
+            let h = bounds.h * share;
             let fill = Rect {
-                y: rail.y + rail.h - h,
+                x: x - FILL / 2.0,
+                y: bounds.y + bounds.h - h,
+                w: FILL,
                 h,
-                ..rail
             };
-            (rail, fill, 0.0, x, fill.y)
+            (fill, 0.0, x, fill.y)
         }
-    };
-    let bar = |bounds, background| DisplayItem::BackgroundPaint {
-        bounds,
-        corners: CornerRadii::uniform(2.0),
-        background,
     };
     let thumb = Rect {
         x: cx - 8.0,
@@ -110,17 +129,11 @@ pub(super) fn track(
     };
     let radius = 5.0;
     let mut items = vec![
-        bar(
-            rail,
-            BackgroundPaint::Solid(
-                theme
-                    .colors
-                    .white
-                    .at(Opacity::ProgressTrack)
-                    .to_reference_paint(),
-            ),
-        ),
-        bar(fill, gradient(angle, theme.colors.link_gradient)),
+        DisplayItem::BackgroundPaint {
+            bounds: fill,
+            corners: CornerRadii::uniform(FILL / 2.0),
+            background: gradient(angle, theme.colors.link_gradient),
+        },
         Face::pill(radius).item(thumb),
     ];
     items.extend(
@@ -484,14 +497,10 @@ impl Video {
         });
         let keyboard = Rc::clone(&seek);
         let step = Duration::from_secs(5);
-        let palette = *theme;
-        Canvas::new()
-            .style(
-                Style::new()
-                    .height(Length::Px(Space::S20.px()))
-                    .flex_grow(1.0),
-            )
-            .on_paint(move |bounds| track(&palette, bounds, Axis::Row, share))
+        let reach = Space::S20.px();
+        track(theme, Axis::Row, share, reach)
+            .height(reach)
+            .style(Style::new().flex_grow(1.0))
             .build()
             .with_key(format!("{}-timeline", self.key))
             .cursor(CursorIcon::Pointer)
