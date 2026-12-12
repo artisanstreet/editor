@@ -83,7 +83,7 @@ pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) ->
         .child(
             Container::new()
                 .style(style)
-                .child(carve.outline().layer(thickness / 2.0))
+                .children((axis == Axis::Row).then(|| carve.outline().layer(thickness / 2.0)))
                 .build()
                 .exclude_from_hit_testing(),
         )
