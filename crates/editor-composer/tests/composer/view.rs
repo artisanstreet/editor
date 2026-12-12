@@ -583,17 +583,14 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
         ComposerAction::TooltipHover { content: Some(content), hovered: true, .. }
             if content.text == "Superfast"
     )));
-    let index = actions
-        .iter()
-        .find_map(|action| match action {
-            ComposerAction::ChooseAxis {
-                axis: Axis::Speed,
-                index,
-            } => Some(*index),
-            _ => None,
-        })
-        .unwrap();
-    let selected = &options[index].apply;
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        ComposerAction::ChooseAxis {
+            axis: Axis::Speed,
+            index: 2,
+        }
+    )));
+    let selected = &options[2].apply;
     assert_eq!(selected.speed.as_deref(), Some("ultrafast"));
     assert_eq!(super::model_details(selected, Some(&model)), ["Superfast"]);
     let reopened = picker.axis_options(Axis::Speed, selected, Some(&model));
