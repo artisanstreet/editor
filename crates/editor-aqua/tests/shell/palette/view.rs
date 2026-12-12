@@ -98,7 +98,7 @@ fn palette_texts(
 }
 
 #[test]
-fn an_empty_query_keeps_room_for_recent_threads_after_the_commands() {
+fn recent_threads_include_and_match_a_thread_awaiting_its_title() {
     use artisan_api::{Project, ProjectId, Thread, ThreadId};
     use std::collections::{BTreeMap, HashMap};
     use test_support::editor::core::{connect, remote_host, test_core};
@@ -107,7 +107,7 @@ fn an_empty_query_keeps_room_for_recent_threads_after_the_commands() {
             let thread: Thread = serde_json::from_value(serde_json::json!({
                 "id": format!("thread-{index}"),
                 "project_id": "project",
-                "title": format!("Thread {index}"),
+                "title": (index != 19).then(|| format!("Thread {index}")),
                 "config": {"engine": "claude"},
                 "activity_seq": index,
                 "activity_at": index,
@@ -129,16 +129,14 @@ fn an_empty_query_keeps_room_for_recent_threads_after_the_commands() {
     let host = config.id.clone();
     let instance = core.host(&host).unwrap().instance();
     let mut palette = Palette::default();
-    palette.refresh(
-        Some(&host),
-        &[super::super::HostSnapshot {
-            id: &host,
-            name: "Forge",
-            instance,
-            threads: &threads,
-            projects: &projects,
-        }],
-    );
+    let hosts = [super::super::HostSnapshot {
+        id: &host,
+        name: "Forge",
+        instance,
+        threads: &threads,
+        projects: &projects,
+    }];
+    palette.refresh(Some(&host), &hosts);
     let labels: Vec<&str> = palette
         .entries
         .iter()
@@ -149,13 +147,23 @@ fn an_empty_query_keeps_room_for_recent_threads_after_the_commands() {
     assert_eq!(
         &labels[6..],
         [
-            "Thread 19",
+            "New thread",
             "Thread 18",
             "Thread 17",
             "Thread 16",
             "Thread 15",
             "Thread 14"
         ]
+    );
+    palette.set_query("new thread".into());
+    palette.refresh(Some(&host), &hosts);
+    palette.down();
+    assert_eq!(
+        palette.selected(),
+        Some(&Screen::Thread {
+            host,
+            thread: ThreadId::from("thread-19"),
+        })
     );
 }
 

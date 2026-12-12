@@ -450,7 +450,7 @@ async fn clients_catch_up_on_engine_statuses_after_a_burst_of_changes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_runs_and_the_reply_is_stored() {
+async fn a_message_runs_and_keeps_its_first_line_as_the_title_without_summaries() {
     let fixture = fixture(Arc::new(|turn, io| {
         Box::pin(async move {
             io.emit(EngineEvent::Session {
@@ -463,6 +463,12 @@ async fn a_message_runs_and_the_reply_is_stored() {
         })
     }))
     .await;
+    fixture
+        .hub
+        .store()
+        .set_setting(SUMMARY_TITLES_KEY.into(), false.into())
+        .await
+        .unwrap();
     fixture
         .hub
         .send_message(&fixture.thread_id, message("Fix the login bug\nplease"))
@@ -5798,7 +5804,7 @@ impl Harness for BackgroundTitle {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn background_titles_replace_the_prompt_and_reach_the_adapter_before_the_turn_ends() {
+async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter() {
     let engine = EngineId::Codex;
     for stopped in [false, true] {
         let harness = Arc::new(BackgroundTitle {
@@ -5817,18 +5823,6 @@ async fn background_titles_replace_the_prompt_and_reach_the_adapter_before_the_t
             .await
             .unwrap();
         fixture.notified(&harness.title_started).await;
-        assert_eq!(
-            fixture
-                .hub
-                .store()
-                .thread(&fixture.thread_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .title
-                .as_deref(),
-            Some("repair the sidebar")
-        );
         if stopped {
             fixture.hub.cancel(&fixture.thread_id).await.unwrap();
             fixture.settled().await;
@@ -5842,6 +5836,14 @@ async fn background_titles_replace_the_prompt_and_reach_the_adapter_before_the_t
                         ItemKind::UserMessage { text, .. } if text.inline().is_some_and(|text| text == "keep working"))
                 })).await;
         }
+        let pending = fixture
+            .hub
+            .store()
+            .thread(&fixture.thread_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.title, None);
         harness.release_title.notify_one();
         fixture.notified(&harness.named).await;
         assert_eq!(
@@ -5940,7 +5942,7 @@ async fn a_late_background_title_preserves_a_manual_rename() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn native_titles_replace_the_prompt_while_every_adapter_is_working() {
+async fn native_titles_arrive_while_every_adapter_is_working() {
     for engine in [EngineId::Codex, EngineId::Claude, EngineId::OpenCode] {
         let adapter: Arc<dyn Harness> = Arc::new(Scripted(Arc::new(|_, io| {
             Box::pin(async move {

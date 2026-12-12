@@ -335,7 +335,8 @@ impl RootViews {
                                 .filter(|(shown, thread)| shown == &host.id && thread == id)
                                 .map(|_| workspace.conversation.agent_trail())
                                 .unwrap_or_default(),
-                            title: crate::frame::projects::title_of(thread.title.as_deref()),
+                            title: crate::frame::projects::title_of(thread.title.as_deref())
+                                .to_owned(),
                             location: (!project.id.is_scratch()).then(|| {
                                 host.repository(&project.id)
                                     .and_then(|repository| repository.web_url.as_deref())
