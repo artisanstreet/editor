@@ -1,6 +1,3 @@
-mod background;
-pub use background::Background;
-
 use std::{
     num::NonZeroUsize,
     rc::Rc,
@@ -95,7 +92,6 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Compare(CompareAction),
-    Background(Background),
     Close,
     Navigate(bool),
     Press {
@@ -174,7 +170,6 @@ impl Picture {
 
 pub struct Preview {
     generation: u64,
-    background: Background,
     opener_key: Option<String>,
     host: HostId,
     instance: HostInstance,
@@ -317,7 +312,6 @@ impl Preview {
     ) -> Self {
         Self {
             generation,
-            background: Background::Dark,
             opener_key,
             host,
             instance,
@@ -487,7 +481,6 @@ impl Preview {
             return false;
         }
         match action {
-            Action::Background(next) => std::mem::replace(&mut self.background, next) != next,
             Action::Compare(event) => match &mut self.picture {
                 Picture::Comparison(full) => full.state.dispatch(event),
                 Picture::Loading
@@ -745,13 +738,6 @@ impl Preview {
                 .transform(transform),
         );
         let comparing = matches!(self.picture, Picture::Comparison(_));
-        if comparing || self.picture.image().is_some() {
-            let w = width.min(viewport.w);
-            let h = height.min(viewport.h);
-            let x = (-left).clamp(0.0, width - w);
-            let y = (-top).clamp(0.0, height - h);
-            stage = stage.child(self.background.layer(w, h, x, y));
-        }
         stage = stage.child(if let Picture::Comparison(full) = &self.picture {
             let comparison = Rc::clone(&emit);
             full.state.slider(
@@ -891,7 +877,6 @@ impl Preview {
                     )),
             )
             .child(stage)
-            .child(self.background.controls(theme, viewport.w, &emit))
             .child(close_button);
         if self.gallery_count() > 1 {
             for forward in [false, true] {
