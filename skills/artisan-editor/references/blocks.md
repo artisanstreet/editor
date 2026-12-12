@@ -1,47 +1,49 @@
 # Rich blocks
 
-Use one JSON object per fence. All six blocks accept an optional `title`,
+Use one JSON object per fence. All five blocks accept an optional `title`,
 `subtitle` and `caption`. If you include a title, state the finding.
 
-## Images
+## Markdown media
+
+Use ordinary Markdown links for images, animated GIFs, audio and video.
+You can also use Markdown image syntax. Put adjacent pictures in one
+paragraph for a gallery of up to 16 images per group.
+
+```markdown
+[Front](shots/front.png) [Side](shots/side.png)
+
+![Animation](shots/flow.gif)
+
+[Listen](out/clip.wav)
+
+[Watch](out/demo.mp4)
+```
 
 Use a project-relative path, an absolute path, a `file://` URI or an HTTP(S)
-URL for `src`. Forge reads paths on its own machine and can resolve Windows
-paths under WSL. Save local images before finishing the reply. Forge copies
+URL. Keep audio and video files inside the project. Desktop video playback
+requires FFmpeg. Forge reads paths on its own machine and can resolve Windows
+paths under WSL. Save local files before finishing the reply. Forge copies
 files up to 32 MiB each when the reply finishes.
 
 Use the original image format. The Editor reads PNG, JPEG, WebP, GIF, BMP,
 TIFF, ICO, AVIF, HEIC and SVG. Limits are 128 MiB, 65,535 px per side and
-128 megapixels. Optional `width` and `height` reserve space while a single
-image or comparison loads.
+128 megapixels.
+
+## Image comparison
 
 ### image-compare
 
 Capture the same content, viewport and theme for both images. Supply both
 `before` and `after` as objects. Each requires a `src` path or URL and accepts
-an optional `label`. The default `mode` is `slider`. Other modes are
-`side-by-side`, `toggle` and `blend`.
+an optional `label`. Optional `width` and `height` reserve space while the
+images load. Click the comparison to open it fullscreen. Drag the grip
+horizontally to compare the images or vertically to uncover a detail.
 
 ```artisan-image-compare
 {
   "before": { "src": "docs/assets/before.png", "label": "Before" },
   "after": { "src": "docs/assets/after.png", "label": "After" }
 }
-```
-
-### image
-
-Use `src` and descriptive `alt` text for a single image.
-
-```artisan-image
-{ "src": "docs/assets/after.png", "alt": "The settings page after the fix" }
-```
-
-For a gallery, use `images` with up to 16 paths or objects. Each object
-requires `src` and can include `alt` and `caption`.
-
-```artisan-image
-{ "images": ["docs/assets/front.png", "docs/assets/side.png", "docs/assets/back.png"] }
 ```
 
 ## Code and findings
