@@ -17,6 +17,26 @@ fn arc(radius: f32, sweep: bool, x: f32, y: f32) -> PathCommand {
     }
 }
 
+fn shoulder(room: f32, height: f32, inset: f32) -> f32 {
+    (TAB.px() + inset).min(room * 0.5).min(height * 0.5)
+}
+
+pub fn drawer(drawer: Rect, tab: Option<Rect>, right: f32, inset: f32) -> Option<Vec<PathCommand>> {
+    let edge = drawer.right();
+    let x = edge - inset;
+    if x <= 0.0 || drawer.h <= 0.0 {
+        return None;
+    }
+    let joined = tab.filter(|tab| tab.h > 0.0 && (tab.right() - edge).abs() < 0.5);
+    let start = joined.map_or(drawer.y, |tab| {
+        drawer.y + inset - shoulder((right - edge).max(0.0), tab.h, inset)
+    });
+    Some(vec![
+        PathCommand::Move(Point::new(x, start)),
+        PathCommand::Line(Point::new(x, drawer.bottom())),
+    ])
+}
+
 pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
     let x0 = body.x + inset;
     let y0 = body.y + inset;
@@ -40,9 +60,7 @@ pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
         let left_fillet = (TAB.px() + inset)
             .min((left - x0) * 0.5)
             .min((y0 - top) * 0.5);
-        let right_fillet = (TAB.px() + inset)
-            .min((x1 - right) * 0.5)
-            .min((y0 - top) * 0.5);
+        let right_fillet = shoulder(x1 - right, y0 - top, inset);
         let left_corner = radius.min((left - x0 - left_fillet).max(0.0));
         let right_corner = radius.min((x1 - right - right_fillet).max(0.0));
         path.extend([

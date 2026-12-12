@@ -119,6 +119,40 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
         .exclude_from_hit_testing()
 }
 
+pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motion>>) -> Element {
+    let outline = Outline::of(theme);
+    let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
+        crate::ui::kit::surface::drawer::TURN_SHEET,
+    ));
+    let geometry = Rc::new(Cell::new(None));
+    let measured = Rc::clone(&geometry);
+    aqua::ui::Canvas::new()
+        .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))])
+        .on_prepaint(move |tree, _| {
+            measured.set(
+                tree.sole_node_with_key(key)
+                    .and_then(|id| tree.visual_rect(id)),
+            );
+        })
+        .on_paint(move |bounds| {
+            let Some(sheet) = geometry.get() else {
+                return Vec::new();
+            };
+            let drawer = sheet.translate(-bounds.x, -bounds.y);
+            let tab = motion.borrow().destination();
+            let right = bounds.w - crate::frame::view::SHEET_PADDING;
+            outline
+                .paths(bounds, |inset| outline::drawer(drawer, tab, right, inset))
+                .map(|path| DisplayItem::VectorPath {
+                    transformed_window_logical_bounds: bounds,
+                    path,
+                })
+                .collect()
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
 const DARK: usize = 8;
 const HIGH_CONTRAST: usize = 9;
 
