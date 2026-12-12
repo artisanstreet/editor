@@ -153,7 +153,7 @@ impl Stats {
                             h,
                         },
                         12.0,
-                        index,
+                        finish::series(&face, index),
                         0.12,
                         &mut items,
                     );

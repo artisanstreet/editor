@@ -34,11 +34,11 @@ pub(crate) fn tile(
     theme: &ArtisanTheme,
     bounds: Rect,
     radius: f32,
-    index: usize,
+    series: Oklch,
     shade: f32,
     items: &mut Vec<DisplayItem>,
 ) {
-    let offset = hue(index) - card::POLAR_BLUE.to_paint().h;
+    let offset = series.to_paint().h - card::POLAR_BLUE.to_paint().h;
     let dark = theme.colors.mode.is_dark();
     items.push(card::tinted_polar_face(bounds, radius, |stop| {
         let polar = stop.to_paint();
