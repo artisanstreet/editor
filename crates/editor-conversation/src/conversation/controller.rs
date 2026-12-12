@@ -185,7 +185,6 @@ pub struct Conversation {
     unread_after: Option<Seq>,
     reveal_started: Option<Instant>,
     away: bool,
-    scroll_frame: Option<Instant>,
     generation: u64,
     work_reading: Option<Seq>,
     page_task: Option<AbortOnDropHandle<()>>,
@@ -281,7 +280,6 @@ impl Conversation {
             unread_after: None,
             reveal_started: None,
             away: false,
-            scroll_frame: None,
             generation: 0,
             work_reading: None,
             page_task: None,
@@ -545,7 +543,6 @@ impl Conversation {
         self.landing = None;
         self.reveal_started = None;
         self.away = false;
-        self.scroll_frame = None;
         self.scroll.clear();
         self.disclosures = DisclosureState::default();
         self.question_pages.clear();
@@ -1228,7 +1225,6 @@ impl Conversation {
         self.work_reading = None;
         self.abandon_answers();
         self.load_error = None;
-        self.scroll_frame = None;
         self.disclosures = DisclosureState::default();
         self.question_pages.clear();
         self.question_collection.clear();
@@ -1575,9 +1571,6 @@ impl Conversation {
                     if watched && matches!(item.kind, ItemKind::AssistantMessage { .. }) {
                         self.observe_live_prose_arrival(&item.id);
                     }
-                    if watched && self.landing.is_none() {
-                        self.scroll_frame.get_or_insert(now);
-                    }
                     if sent {
                         self.reveal.borrow_mut().rush(item.position);
                     }
@@ -1591,9 +1584,6 @@ impl Conversation {
                 if view.update_live(target, text) {
                     if watched && let artisan_api::LiveTarget::Text { item_id } = target {
                         self.observe_live_prose_arrival(item_id);
-                    }
-                    if watched && self.landing.is_none() {
-                        self.scroll_frame.get_or_insert_with(|| self.clock.now());
                     }
                     self.rebuild(core);
                 }

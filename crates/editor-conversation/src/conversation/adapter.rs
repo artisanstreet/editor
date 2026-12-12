@@ -358,7 +358,9 @@ pub fn resolve_scroll(
 ) -> ScrollResolution {
     let animate = !reduce_motion && !conversation.is_landing();
     match action {
-        ScrollAction::End if animate => ScrollResolution::Ready(ScrollDirective::EaseToEnd),
+        ScrollAction::Tail | ScrollAction::End if animate => {
+            ScrollResolution::Ready(ScrollDirective::EaseToEnd)
+        }
         ScrollAction::End | ScrollAction::Tail => {
             ScrollResolution::Ready(ScrollDirective::FollowEnd)
         }
