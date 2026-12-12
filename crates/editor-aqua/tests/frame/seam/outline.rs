@@ -141,3 +141,28 @@ fn transcript_fade_tracks_the_tab_when_the_panel_moves_and_the_title_resizes() {
         }
     }
 }
+
+#[test]
+fn the_open_drawer_wraps_the_tab_and_releases_it_while_sliding() {
+    use editor_aqua::frame::seam::outline::{drawer, header};
+    for edge in [238.4, 628.0] {
+        let tab = Rect::from_edges(0.0, 4.0, edge, 42.0);
+        let title = header(tab).unwrap();
+        let panel = Rect::from_edges(title.x, title.bottom(), title.right(), 480.0);
+        for inset in [0.5, 1.5] {
+            let path = drawer(panel, Some(tab), inset).unwrap();
+            let PathCommand::Move(start) = path[0] else {
+                panic!("the inset outline must start above the drawer");
+            };
+            assert!(start.y < panel.y && start.y > tab.y);
+            assert_eq!(path.last(), Some(&PathCommand::Close));
+            let moving = panel.translate(-32.0, 0.0);
+            let path = drawer(moving, Some(tab), inset).unwrap();
+            assert_eq!(
+                path[0],
+                PathCommand::Move(Point::new(moving.right() - inset, panel.y))
+            );
+            assert!(drawer(panel.translate(-edge, 0.0), Some(tab), inset).is_none());
+        }
+    }
+}

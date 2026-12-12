@@ -54,6 +54,7 @@ pub(crate) fn body(
     artwork: Option<&std::sync::Arc<aqua::images::ImageHandle>>,
     reduced: bool,
 ) -> Element {
+    let edge = crate::frame::seam::drawer_edge(theme, Rc::clone(&seam.motion));
     let sheet = Container::column()
         .style(grow())
         .children(artwork.map(crate::frame::imprint::layer))
@@ -74,6 +75,7 @@ pub(crate) fn body(
                         .child(placed(sheet, 0.0, 0.0, SHEET_PADDING, SHEET_PADDING))
                         .build(),
                 )
+                .child(edge)
                 .build(),
         )
         .child(overlay)
