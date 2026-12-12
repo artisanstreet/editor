@@ -60,10 +60,6 @@ impl MarkdownPresenter {
         Ok(enveloped(theme, envelope, content))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one image block render covering fetch, open, retry and caption"
-    )]
     pub(super) fn render_image(
         &self,
         model: &Arc<rich::media::image::ImageBlock>,
@@ -84,11 +80,28 @@ impl MarkdownPresenter {
             .cloned()
             .ok_or(PresenterError::Unavailable("measured media services"))?;
         let block_id = format!("{id}-rich-{}-image", entry.id);
+        let content = self.image_view(id, &block_id, model, theme, &services, invalidate)?;
+        Ok(enveloped(theme, envelope, content))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one image block render covering fetch, open, retry and caption"
+    )]
+    pub(super) fn image_view(
+        &self,
+        id: &str,
+        block_id: &str,
+        model: &Arc<rich::media::image::ImageBlock>,
+        theme: &crate::ui::theme::ArtisanTheme,
+        services: &MediaServices,
+        invalidate: &Rc<dyn Fn()>,
+    ) -> Result<Element, PresenterError> {
         self.image_ids
             .borrow_mut()
             .entry(id.to_owned())
             .or_default()
-            .insert(block_id.clone());
+            .insert(block_id.to_owned());
         let scope_key = format!(
             "{}:{}",
             services.fetcher.scope(),
@@ -97,7 +110,7 @@ impl MarkdownPresenter {
         let shown = services.shown_size();
         let state = {
             let mut states = self.images.borrow_mut();
-            let state = states.entry(block_id.clone()).or_insert_with(|| {
+            let state = states.entry(block_id.to_owned()).or_insert_with(|| {
                 let state = rich::media::image::ImageState::new(
                     model,
                     services.fetcher.clone(),
@@ -111,7 +124,9 @@ impl MarkdownPresenter {
                     Rc::new(RefCell::new(state)),
                 )
             });
-            if !Arc::ptr_eq(&state.0, model) || state.1 != scope_key {
+            if state.1 != scope_key
+                || (!Arc::ptr_eq(&state.0, model) && !state.0.same_pictures(model))
+            {
                 let replacement = rich::media::image::ImageState::new(
                     model,
                     services.fetcher.clone(),
@@ -140,7 +155,7 @@ impl MarkdownPresenter {
         }
         drop(image_state);
         let event_state = Rc::downgrade(&state);
-        let event_id = block_id.clone();
+        let event_id = block_id.to_owned();
         let effect = Rc::clone(&services.effect);
         let refresh = Rc::clone(invalidate);
         let emit: Rc<dyn Fn(rich::media::image::Action)> = Rc::new(move |action| {
@@ -189,9 +204,9 @@ impl MarkdownPresenter {
         });
         let content = state
             .borrow()
-            .view(model, theme, &block_id, services.width, &emit)
+            .view(model, theme, block_id, services.width, &emit)
             .map_err(PresenterError::Unavailable)?;
-        Ok(enveloped(theme, envelope, content))
+        Ok(content)
     }
 
     pub(super) fn render_audio(
@@ -334,6 +349,10 @@ impl MarkdownPresenter {
 
     pub fn drain_media(&self) -> bool {
         let mut changed = self.audio.drain();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            changed |= self.videos.drain();
+        }
         let assets = self
             .media_services
             .borrow()

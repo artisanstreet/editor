@@ -217,3 +217,25 @@ fn windows_canonical_paths_compare_in_the_form_permission_rules_are_written_in()
         PathBuf::from("/home/ada/project/.env")
     );
 }
+
+#[test]
+fn markdown_media_links_keep_local_targets_once_and_skip_prose_and_remote_urls() {
+    let reply = r"[Frame](shots/frame.PNG#first) ![Frame](shots/frame.PNG)
+[Listen](~/out/mix.wav) [Watch](clip.mp4?download=1)
+[Code](src/lib.rs) [Web](https://example.org/movie.mp4)
+[Page](https://example.org/?q=cover.png) [Unsafe](javascript:cover.png)
+`[Example](not-a-file.gif)`";
+    let paths = written_sources(reply);
+    assert_eq!(
+        paths,
+        [
+            ("shots/frame.PNG", false),
+            ("out/mix.wav", true),
+            ("clip.mp4", false)
+        ]
+        .map(|(path, from_home)| Written {
+            path: path.to_owned(),
+            from_home
+        })
+    );
+}

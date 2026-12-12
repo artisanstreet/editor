@@ -24,6 +24,7 @@ use crate::ui::rich::{self, RichFence};
 use crate::ui::theme::ArtisanTheme;
 mod chart_views;
 mod code;
+mod links;
 mod media;
 mod narrative;
 mod preparation;
@@ -338,6 +339,8 @@ pub struct MarkdownPresenter {
     models: rich::media::model::ModelState,
     model_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     model_hover: RefCell<HashMap<String, Rc<Cell<bool>>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    videos: crate::ui::media::video::Videos,
     audio: rich::media::audio::AudioState,
     audio_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     media_services: RefCell<HashMap<String, MediaServices>>,
@@ -451,6 +454,8 @@ impl Default for MarkdownPresenter {
             models: rich::media::model::ModelState::default(),
             model_ids: RefCell::new(BTreeMap::new()),
             model_hover: RefCell::new(HashMap::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            videos: crate::ui::media::video::Videos::default(),
             audio: rich::media::audio::AudioState::default(),
             audio_ids: RefCell::new(BTreeMap::new()),
             media_services: RefCell::new(HashMap::new()),
@@ -513,6 +518,8 @@ impl MarkdownPresenter {
             .borrow_mut()
             .retain(|(owner, _), _| owner != id);
         self.reveals.borrow_mut().remove(id);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.videos.release(&format!("{id}-link-"));
         self.media_services.borrow_mut().remove(id);
         self.media_invalidations.borrow_mut().remove(id);
         let diagram_prefix = format!("{id}-diagram-");

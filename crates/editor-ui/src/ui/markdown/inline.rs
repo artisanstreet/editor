@@ -202,6 +202,7 @@ fn flatten(spans: &[Span], chain: &mut Vec<InlineLayer>, flat: &mut FlatInline, 
                 flatten(inner, chain, flat, in_link);
                 chain.pop();
             }
+            Span::Image { .. } => {}
             Span::Link { label, destination } => {
                 if is_openable_link_destination(destination) {
                     flatten_link(label, destination, chain, flat);

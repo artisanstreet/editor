@@ -59,7 +59,7 @@ pub struct ImageKey {
 }
 
 pub(crate) fn sized_by_forge(source: &MediaSource) -> bool {
-    matches!(source.parsed(), Parsed::File { .. })
+    matches!(source.parsed(), Parsed::File { path, .. } if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif")))
 }
 
 pub(crate) fn cache_key(

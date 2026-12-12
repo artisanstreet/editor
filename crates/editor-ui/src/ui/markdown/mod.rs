@@ -148,6 +148,10 @@ pub enum Span {
         label: Vec<Self>,
         destination: String,
     },
+    Image {
+        label: Vec<Self>,
+        destination: String,
+    },
 }
 
 impl Span {
@@ -163,7 +167,9 @@ impl Span {
             Self::Emphasis(inner) | Self::Strong(inner) => {
                 inner.iter().map(Self::text_content).collect()
             }
-            Self::Link { label, .. } => label.iter().map(Self::text_content).collect(),
+            Self::Link { label, .. } | Self::Image { label, .. } => {
+                label.iter().map(Self::text_content).collect()
+            }
         }
     }
 }
@@ -238,7 +244,9 @@ fn spans_bytes(spans: &Vec<Span>) -> usize {
                 | Span::MentionTail { text, .. }
                 | Span::MentionLead { name: text, .. } => text.capacity(),
                 Span::Emphasis(inner) | Span::Strong(inner) => spans_bytes(inner),
-                Span::Link { label, destination } => spans_bytes(label) + destination.capacity(),
+                Span::Link { label, destination } | Span::Image { label, destination } => {
+                    spans_bytes(label) + destination.capacity()
+                }
             })
             .sum::<usize>()
 }
@@ -553,14 +561,17 @@ enum FormatFrame {
         label: Vec<Span>,
         destination: String,
     },
-    ImageAlt(Vec<Span>),
+    Image {
+        label: Vec<Span>,
+        destination: String,
+    },
 }
 
 impl FormatFrame {
     const fn spans_mut(&mut self) -> &mut Vec<Span> {
         match self {
-            Self::Emphasis(spans) | Self::Strong(spans) | Self::ImageAlt(spans) => spans,
-            Self::Link { label, .. } => label,
+            Self::Emphasis(spans) | Self::Strong(spans) => spans,
+            Self::Link { label, .. } | Self::Image { label, .. } => label,
         }
     }
 
@@ -569,7 +580,7 @@ impl FormatFrame {
             Self::Emphasis(spans) => Span::Emphasis(spans),
             Self::Strong(spans) => Span::Strong(spans),
             Self::Link { label, destination } => Span::Link { label, destination },
-            Self::ImageAlt(spans) => Span::Text(spans_text(&spans)),
+            Self::Image { label, destination } => Span::Image { label, destination },
         }
     }
 }
@@ -733,11 +744,14 @@ impl DocumentBuilder {
             }
             Tag::Emphasis => self.formats.push(FormatFrame::Emphasis(Vec::new())),
             Tag::Strong => self.formats.push(FormatFrame::Strong(Vec::new())),
+            Tag::Image { dest_url, .. } => self.formats.push(FormatFrame::Image {
+                label: Vec::new(),
+                destination: dest_url.to_string(),
+            }),
             Tag::Link { dest_url, .. } => self.formats.push(FormatFrame::Link {
                 label: Vec::new(),
                 destination: dest_url.to_string(),
             }),
-            Tag::Image { .. } => self.formats.push(FormatFrame::ImageAlt(Vec::new())),
             Tag::Table(alignments) => {
                 self.flush_tight_before_block();
                 self.table = Some(TableBuilder::new(&alignments, start));

@@ -22,6 +22,7 @@ impl MarkdownPresenter {
     }
 
     pub fn release_stored_leaf(&self, id: &str, ordinal: usize) {
+        self.release_links(id, ordinal);
         let removed = self
             .stored_leaves
             .borrow_mut()
@@ -212,6 +213,15 @@ impl MarkdownPresenter {
                 ordinary: Some(&ordinary),
             },
         )?;
+        let spans =
+            if let super::super::IndexedLeafContent::Block(Block::Paragraph { spans, .. }) =
+                &entry.leaf.content
+            {
+                Some(spans.as_slice())
+            } else {
+                None
+            };
+        let element = self.linked_media(id, ordinal, spans, element, body.theme, services)?;
         Ok(StoredProjectedMarkdown {
             element,
             selection_batch: Arc::clone(&entry.selection_batch),

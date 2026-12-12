@@ -12,6 +12,26 @@ pub(crate) struct ImageBlock {
     hint: SizeHint,
 }
 impl ImageBlock {
+    pub(crate) fn linked(images: impl Iterator<Item = (MediaSource, String)>) -> Self {
+        Self {
+            images: images
+                .map(|(src, alt)| Picture {
+                    src,
+                    alt: Some(alt),
+                    caption: None,
+                })
+                .collect(),
+            hint: SizeHint::default(),
+        }
+    }
+
+    pub(crate) fn same_pictures(&self, other: &Self) -> bool {
+        self.images
+            .iter()
+            .map(|picture| picture.src.raw())
+            .eq(other.images.iter().map(|picture| picture.src.raw()))
+    }
+
     pub(crate) fn resident_bytes(&self) -> usize {
         use crate::ui::rich::kit::{retained_optional, retained_vec};
         size_of::<Self>()
