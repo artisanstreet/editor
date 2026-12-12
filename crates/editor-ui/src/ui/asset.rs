@@ -10,6 +10,10 @@ pub(crate) fn source_asset_glyph(id: AssetId, edge: f32, tint: aqua::style::Hsla
         Presentation::Tinted => Some(tint),
         Presentation::FullColor => None,
     };
+    svg_glyph(source, edge, tint)
+}
+
+pub(crate) fn svg_glyph(source: Arc<str>, edge: f32, tint: Option<aqua::style::Hsla>) -> Element {
     Canvas::new()
         .width(edge)
         .height(edge)

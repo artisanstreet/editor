@@ -1,5 +1,5 @@
 use crate::ui::kit::{IconSize, Radius};
-use crate::ui::theme::Oklch;
+use crate::ui::theme::{Oklch, ThemeMode};
 use aqua::images::ImageHandle;
 use aqua_core::{Hsla, ImageRef, image::ImageFit};
 use aqua_ui::element::{Container, Element, Media};
@@ -9,27 +9,24 @@ use editor_assets::AssetId;
 use editor_core::HostData;
 use std::sync::Arc;
 
+mod gradient;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Forge {
     #[default]
     Folder,
     Repository {
-        host: Option<String>,
+        asset: AssetId,
+        mode: ThemeMode,
     },
 }
 
 impl Forge {
     #[must_use]
-    pub fn of(repository: Option<&ProjectRepository>) -> Self {
+    pub fn of(repository: Option<&ProjectRepository>, mode: ThemeMode) -> Self {
         repository.map_or(Self::Folder, |repository| Self::Repository {
-            host: repository.host.clone(),
-        })
-    }
-
-    fn asset(&self) -> AssetId {
-        match self {
-            Self::Folder => AssetId::TABLER_FOLDER,
-            Self::Repository { host } => match host.as_deref() {
+            mode,
+            asset: match repository.host.as_deref() {
                 Some("github") => AssetId::SVGL_GITHUB,
                 Some("gitlab") => AssetId::SVGL_GITLAB,
                 Some("azure") => AssetId::SVGL_MICROSOFT_AZURE,
@@ -39,8 +36,14 @@ impl Forge {
                 Some("sourcehut") => AssetId::SIMPLE_ICONS_SOURCEHUT,
                 Some(_) | None => AssetId::SVGL_GIT,
             },
-        }
+        })
     }
+}
+
+pub fn icon(host: &HostData, project: &ProjectId, mode: ThemeMode) -> Option<Arc<ImageHandle>> {
+    host.project_icon_with(project, mode.is_dark(), |bytes| {
+        gradient::paint(bytes, mode)
+    })
 }
 
 pub fn project_mark(
@@ -57,7 +60,12 @@ pub fn project_mark(
             .fit(ImageFit::Contain)
             .build();
     }
-    size.glyph(forge.asset(), tint)
+    match forge {
+        Forge::Folder => size.glyph(AssetId::TABLER_FOLDER, tint),
+        Forge::Repository { asset, mode } => {
+            crate::ui::asset::svg_glyph(gradient::repository(*asset, *mode), size.px(), None)
+        }
+    }
 }
 
 const ICON: IconSize = IconSize::Md;
@@ -70,10 +78,10 @@ pub struct Mark {
 
 impl Mark {
     #[must_use]
-    pub fn of(host: &HostData, project: &ProjectId) -> Self {
+    pub fn of(host: &HostData, project: &ProjectId, mode: ThemeMode) -> Self {
         Self {
-            icon: host.project_icon(project),
-            forge: Forge::of(host.repository(project)),
+            icon: icon(host, project, mode),
+            forge: Forge::of(host.repository(project), mode),
         }
     }
 
@@ -91,3 +99,7 @@ impl Mark {
             .build()
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/ui/project_mark.rs"]
+mod tests;

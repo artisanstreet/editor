@@ -1,6 +1,6 @@
 use super::{BlobImage, HostCompletion, HostData, HostEvent, HostMessage};
 use crate::core::runtime::AbortOnDropHandle;
-use aqua::images::ImageHandle;
+use aqua::images::{DecodedImage, ImageHandle, MediaError};
 use artisan_api::{BlobHash, Edge, ProjectId};
 use std::{
     collections::{HashMap, VecDeque},
@@ -63,6 +63,16 @@ impl HostData {
             BlobImage::Ready(image) => Some(image),
             BlobImage::Loading | BlobImage::Failed(_) => None,
         }
+    }
+    pub fn project_icon_with(
+        &self,
+        project: &ProjectId,
+        dark: bool,
+        paint: impl FnOnce(&[u8]) -> Result<DecodedImage, MediaError>,
+    ) -> Option<Arc<ImageHandle>> {
+        let original = self.project_icon(project)?;
+        let hash = self.project_icons.entries.get(project)?.hash.as_ref()?;
+        self.painted_thumbnail(hash, dark, paint).or(Some(original))
     }
     pub(super) fn project_icons_reading(&self) -> bool {
         !self.project_icons.reading.is_empty()

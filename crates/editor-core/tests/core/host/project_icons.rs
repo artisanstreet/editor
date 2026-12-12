@@ -58,6 +58,50 @@ fn decode(forge: &mut StubbedHost, hash: &BlobHash, shade: u8) {
 }
 
 #[test]
+fn project_tints_share_the_download_but_never_replace_the_message_preview() {
+    let mut forge = forge();
+    let hash = BlobHash("shared".into());
+    let source = png(255);
+    forge.host_mut().load_project_icon(&project());
+    forge.take("GET", ICON).respond(Some(blob("shared")));
+    forge
+        .take("GET", "/blobs/shared")
+        .respond_bytes("image/png", source.clone());
+    settle_image(&mut forge, &hash, |image| {
+        matches!(image, BlobImage::Ready(_))
+    });
+    let host = forge.host();
+    let render = |dark| {
+        host.project_icon_with(&project(), dark, |bytes| {
+            assert_eq!(bytes, source, "the renderer receives the original preview");
+            aqua::images::DecodedImage::from_rgba(1, 1, vec![15, 100, 175, 255])
+        })
+        .unwrap()
+    };
+    let light = render(false);
+    let dark = render(true);
+    assert_ne!(
+        light.id(),
+        dark.id(),
+        "each appearance has its own rendering"
+    );
+    assert_eq!(
+        render(false).id(),
+        light.id(),
+        "repainting reuses the same handle"
+    );
+    let Some(BlobImage::Ready(original)) = host.image(&hash, artisan_api::Edge::SMALLEST) else {
+        panic!("the same blob remains available as a regular preview");
+    };
+    assert_ne!(
+        original.id(),
+        light.id(),
+        "a message keeps its original image"
+    );
+    assert_ne!(original.id(), dark.id(), "dark mode leaves messages alone");
+}
+
+#[test]
 fn an_evicted_project_icon_frees_its_pixels() {
     let mut forge = forge();
     let icon = BlobHash("icon".into());
@@ -69,18 +113,28 @@ fn an_evicted_project_icon_frees_its_pixels() {
     settle_image(&mut forge, &icon, |image| {
         matches!(image, BlobImage::Ready(_))
     });
-    let shown = forge.host().project_icon(&project());
-    let pixels = shown
-        .as_ref()
+    let pixels = forge
+        .host()
+        .project_icon(&project())
         .expect("the sidebar shows the decoded icon")
         .downgrade();
-    drop(shown);
+    let painted = forge
+        .host()
+        .project_icon_with(&project(), false, |_| {
+            aqua::images::DecodedImage::from_rgba(1, 1, vec![15, 100, 175, 255])
+        })
+        .expect("the sidebar can paint a project icon")
+        .downgrade();
     for index in 0..32 {
         decode(&mut forge, &BlobHash(format!("other-{index}")), 30);
     }
     assert!(
         pixels.upgrade().is_none(),
         "no hidden reference keeps the evicted icon's pixels alive"
+    );
+    assert!(
+        painted.upgrade().is_none(),
+        "eviction also frees the tinted copy"
     );
     assert!(forge.host().project_icon(&project()).is_none());
 }

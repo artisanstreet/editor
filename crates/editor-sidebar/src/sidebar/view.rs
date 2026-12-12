@@ -1011,8 +1011,11 @@ pub fn thread_entries_view(
             Some((
                 row.id.clone(),
                 ThreadMetadata {
-                    icon: host.project_icon(&row.project),
-                    forge: editor_ui::project_mark::Forge::of(host.repository(&row.project)),
+                    icon: editor_ui::project_mark::icon(host, &row.project, theme.colors.mode),
+                    forge: editor_ui::project_mark::Forge::of(
+                        host.repository(&row.project),
+                        theme.colors.mode,
+                    ),
                     drag: super::row::drag(host.id.clone(), thread),
                 },
             ))
@@ -1024,7 +1027,10 @@ pub fn thread_entries_view(
             let Entry::Project { id, .. } = entry else {
                 return None;
             };
-            Some((id.clone(), editor_ui::project_mark::Mark::of(host, id)))
+            Some((
+                id.clone(),
+                editor_ui::project_mark::Mark::of(host, id, theme.colors.mode),
+            ))
         })
         .collect();
     let row_entries = entries;
