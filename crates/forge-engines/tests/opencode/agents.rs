@@ -18,8 +18,8 @@ fn each_server_reads_its_own_agents_and_they_go_with_it() {
             .collect::<Vec<_>>()
     };
 
-    let one = write_agents(home.path(), std::slice::from_ref(&first)).unwrap();
-    let two = write_agents(home.path(), std::slice::from_ref(&second)).unwrap();
+    let one = write_agents(home.path(), std::slice::from_ref(&first), None).unwrap();
+    let two = write_agents(home.path(), std::slice::from_ref(&second), None).unwrap();
 
     assert_eq!(allowed(&one), [folder_pattern(&first)]);
     assert_eq!(allowed(&two), [folder_pattern(&second)]);
@@ -32,7 +32,7 @@ fn each_server_reads_its_own_agents_and_they_go_with_it() {
 fn the_sweep_removes_server_folders_this_process_does_not_own() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path().join("opencode");
-    let live = write_agents(&home, &[]).unwrap();
+    let live = write_agents(&home, &[], None).unwrap();
     let parent = servers_folder(&home);
     let leftover = parent.join(format!("{SERVER_PREFIX}killed"));
     std::fs::create_dir_all(&leftover).unwrap();
@@ -84,4 +84,18 @@ fn the_sweep_counts_only_removals_and_goes_on_past_a_folder_it_cannot_remove() {
         stuck.exists(),
         "the locked folder could not have been removed"
     );
+}
+
+#[test]
+fn limited_sessions_route_delegation_through_forge_for_both_access_levels() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = write_agents(home.path(), &[], std::num::NonZeroU32::new(7)).unwrap();
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(agents.path().join("opencode.json")).unwrap())
+            .unwrap();
+    for mode in [Permissions::Auto, Permissions::Full] {
+        let agent = &config["agent"][agent_name(mode)];
+        assert_eq!(agent["permission"]["subagent"], "deny");
+        assert!(agent["prompt"].as_str().unwrap().contains("7 concurrent"));
+    }
 }

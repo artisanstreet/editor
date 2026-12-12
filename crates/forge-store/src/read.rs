@@ -400,6 +400,25 @@ pub(crate) fn setting(conn: &Connection, key: &str) -> Result<Option<serde_json:
     )
 }
 
+pub(crate) fn subagent_limit(conn: &Connection) -> Result<artisan_api::SubagentLimit> {
+    one(
+        conn,
+        "settings/value.sql",
+        include_str!("sql/settings/value.sql"),
+        [artisan_api::SUBAGENT_LIMIT_KEY],
+    )
+    .map(Option::flatten)
+}
+
+pub(crate) fn active_agents(conn: &Connection, parent: &ThreadId) -> Result<u32> {
+    conn.query_row(
+        include_str!("sql/state/active_agents.sql"),
+        [parent.as_str()],
+        |row| row.get(0),
+    )
+    .at("state/active_agents.sql")
+}
+
 pub(crate) fn prompt_version(conn: &Connection) -> Result<u64> {
     let version: i64 = conn
         .query_row(include_str!("sql/settings/prompt_version.sql"), [], |row| {

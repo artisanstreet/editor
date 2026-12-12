@@ -183,6 +183,7 @@ pub struct ShellApplication<V> {
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_thumbnails: Option<crate::frame::imprint::Thumbnails>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub gear_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -281,6 +282,7 @@ impl<V: SectionViews> ShellApplication<V> {
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
+            &mut self.subagent_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
             &mut self.gear_popup,
@@ -409,6 +411,7 @@ impl<V: SectionViews> ShellApplication<V> {
             artwork_popup: None,
             artwork_thumbnails: None,
             zoom_popup: None,
+            subagent_popup: None,
             retention_popup: None,
             version_popup: None,
             gear_popup: None,
@@ -796,6 +799,7 @@ impl<V: SectionViews> ShellApplication<V> {
             close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
             close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
             close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
+            close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
             close_popup(self.ui.ui_mut(), &mut self.retention_popup);
             close_popup(self.ui.ui_mut(), &mut self.version_popup);
             close_popup(self.ui.ui_mut(), &mut self.gear_popup);
@@ -807,6 +811,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let streaming_open =
             settings_open && workspace.settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
+        let subagent_open = settings_open && workspace.settings.subagent_select.borrow().is_open();
         let retention_open =
             settings_open && workspace.settings.retention_select.borrow().is_open();
         let theme = self.shell.preferences.theme();
@@ -837,19 +842,21 @@ impl<V: SectionViews> ShellApplication<V> {
             )
             .into_parts()
         });
-        let retention = if retention_open {
-            self.shell.core.active_host().map(|host| {
-                crate::settings::archive_view::retention_menu(
-                    &workspace.settings,
-                    host,
-                    &theme,
-                    workspace.settings_emit(),
-                )
+        let host = self.shell.core.active_host();
+        let settings = &workspace.settings;
+        let subagent = host.filter(|_| subagent_open).map(|host| {
+            crate::settings::view::subagent_menu(settings, host, &theme, workspace.settings_emit())
                 .into_parts()
-            })
-        } else {
-            None
-        };
+        });
+        let retention = host.filter(|_| retention_open).map(|host| {
+            crate::settings::archive_view::retention_menu(
+                settings,
+                host,
+                &theme,
+                workspace.settings_emit(),
+            )
+            .into_parts()
+        });
         let ui = self.ui.ui_mut();
         for (popup, key, content) in [
             (&mut self.font_popup, "settings-font-set", font),
@@ -859,6 +866,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 streaming,
             ),
             (&mut self.zoom_popup, "settings-zoom", zoom),
+            (&mut self.subagent_popup, "settings-subagents", subagent),
             (
                 &mut self.retention_popup,
                 "settings-thread-retention",
@@ -1521,6 +1529,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
+            &mut self.subagent_popup,
             &mut self.retention_popup,
             &mut self.version_popup,
             &mut self.gear_popup,

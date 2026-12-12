@@ -215,6 +215,11 @@ fn set_title(turn: &Turn, title: &str) -> Result<(), SetTitleError> {
 }
 
 fn apply_env(turn: &mut Turn) {
+    let key = "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS";
+    turn.launch.env.retain(|(existing, _)| existing != key);
+    turn.launch
+        .env
+        .push((key.to_owned(), turn.launch.native_limit().to_string()));
     if let Some((key, value)) = context_window_env(&turn.config) {
         turn.launch.env.retain(|(existing, _)| existing != key);
         turn.launch.env.push((key.to_owned(), value));

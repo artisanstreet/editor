@@ -1155,6 +1155,7 @@ pub(crate) async fn prepare(
     for (name, url) in gateway.servers() {
         forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
     }
+    launch.subagent_limit = hub.store().subagent_limit().await?;
     launch.readable.extend(image_folder(hub, &thread.id).await?);
     let mut config = thread.config.clone();
     config.options.remove("transport");

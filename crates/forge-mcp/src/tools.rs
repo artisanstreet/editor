@@ -1396,6 +1396,9 @@ pub(crate) async fn call(
                     SettingOwner::Editor => None,
                 };
                 let allowed = match &decl.kind {
+                    artisan_api::SettingKind::SubagentLimit => {
+                        "positive integer or null for unlimited".to_owned()
+                    }
                     artisan_api::SettingKind::Bool => "true or false".to_owned(),
                     artisan_api::SettingKind::SystemSwitch => {
                         "true, false or null to follow the system".to_owned()

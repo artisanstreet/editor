@@ -1803,3 +1803,22 @@ fn long_script() -> String {
         "print('listing')\n".repeat(600)
     )
 }
+
+#[tokio::test]
+async fn limited_subagents_add_a_separate_delegation_block_without_rewriting_the_request() {
+    let input = crate::UserInput {
+        text: "Review the changes".into(),
+        ..crate::UserInput::default()
+    };
+    let plain = super::blocks(&input, None).await.unwrap();
+    let limited = super::blocks(&input, std::num::NonZeroU32::new(2))
+        .await
+        .unwrap();
+    assert_eq!(&limited[1..], plain.as_slice());
+    assert!(
+        limited[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("2 concurrent")
+    );
+}

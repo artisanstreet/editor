@@ -149,6 +149,7 @@ pub(crate) const fn create_thread(error: &CreateThreadError) -> ErrorClass {
 #[must_use]
 pub(crate) const fn spawn(failure: &SpawnFailure) -> ErrorClass {
     match failure {
+        SpawnFailure::AtCapacity { .. } => ErrorClass::Conflict,
         SpawnFailure::Thread(thread) => create_thread(thread),
         SpawnFailure::Input(input) => self::input(input),
     }

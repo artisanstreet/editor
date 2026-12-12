@@ -31,11 +31,27 @@ pub struct UserInput {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
+    pub subagent_limit: artisan_api::SubagentLimit,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub gateway_mcp: Vec<(String, String)>,
     pub mcp_servers: Vec<McpServer>,
     pub readable: Vec<PathBuf>,
+}
+
+impl Launch {
+    pub(crate) const fn native_limit(&self) -> u32 {
+        match self.subagent_limit {
+            Some(count) => count.get(),
+            None => u32::MAX,
+        }
+    }
+}
+
+pub(crate) fn delegation_instructions(limit: std::num::NonZeroU32) -> String {
+    format!(
+        "Use Artisan's spawn_agent tool for all delegation. Run at most {limit} concurrent subagents in this thread. Wait for a slot before starting another. Do not use native subagent tools."
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -253,6 +253,12 @@ pub enum SpawnAgentError {
     LatestRun(#[from] forge_store::LatestRunError),
     #[error(transparent)]
     Store(#[from] forge_store::SpawnAgentError),
+    #[error("check capacity for a remote agent of thread {parent}")]
+    Capacity {
+        parent: ThreadId,
+        #[source]
+        source: Box<forge_store::SpawnFailure>,
+    },
 }
 
 impl SpawnAgentError {
@@ -262,6 +268,7 @@ impl SpawnAgentError {
             Self::Refused { .. } => ErrorClass::Conflict,
             Self::ParentNotFound { .. } => ErrorClass::NotFound,
             Self::Store(store) => error::spawn(&store.cause),
+            Self::Capacity { source, .. } => error::spawn(source),
             Self::ReadThread(_) | Self::LatestRun(_) => ErrorClass::Internal,
         }
     }
@@ -551,6 +558,21 @@ impl Hub {
         config
     }
 
+    pub async fn reserve_remote_spawn(
+        &self,
+        parent: &ThreadId,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, SpawnAgentError> {
+        let reservation = self.inner.agents.spawns(parent).write_owned().await;
+        self.store()
+            .check_agent_capacity(parent)
+            .await
+            .map_err(|source| SpawnAgentError::Capacity {
+                parent: parent.clone(),
+                source: Box::new(source),
+            })?;
+        Ok(reservation)
+    }
+
     pub async fn spawn_agent(
         &self,
         parent: &ThreadId,
@@ -587,6 +609,7 @@ impl Hub {
         let child = ThreadId::new();
         let agent = ItemId::new();
         let run_id = self.running_run(parent).await?;
+        let _local = self.inner.agents.spawns(parent).read_owned().await;
         store
             .spawn_agent(
                 NewItem {
@@ -1569,8 +1592,11 @@ impl Hub {
     }
 }
 
+type SpawnLocks = std::collections::HashMap<ThreadId, std::sync::Weak<tokio::sync::RwLock<()>>>;
+
 #[derive(Debug)]
 pub(crate) struct AgentWatch {
+    spawns: std::sync::Mutex<SpawnLocks>,
     changed: tokio::sync::watch::Sender<u64>,
     waiters: std::sync::Mutex<std::collections::HashMap<ItemId, usize>>,
     remote_errors: std::sync::Mutex<std::collections::HashMap<ItemId, String>>,
@@ -1579,6 +1605,7 @@ pub(crate) struct AgentWatch {
 impl Default for AgentWatch {
     fn default() -> Self {
         Self {
+            spawns: std::sync::Mutex::default(),
             changed: tokio::sync::watch::channel(0).0,
             waiters: std::sync::Mutex::default(),
             remote_errors: std::sync::Mutex::default(),
@@ -1587,6 +1614,20 @@ impl Default for AgentWatch {
 }
 
 impl AgentWatch {
+    fn spawns(&self, parent: &ThreadId) -> std::sync::Arc<tokio::sync::RwLock<()>> {
+        let mut locks = self
+            .spawns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(parent).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        let lock = std::sync::Arc::new(tokio::sync::RwLock::new(()));
+        locks.insert(parent.clone(), std::sync::Arc::downgrade(&lock));
+        lock
+    }
+
     fn waiters(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<ItemId, usize>> {
         self.waiters
             .lock()
