@@ -282,59 +282,81 @@ impl MarkdownPresenter {
         let trail_id = block_id.clone();
         let services = charts::hierarchy::Services {
             label: Rc::new(move |part: charts::hierarchy::PartLabel| {
-                let text_style = |weight| aqua_text::TextStyle {
+                let text_style = |size, weight| aqua_text::TextStyle {
                     families: vec![aqua_text::FontFamily::Named(
                         current_theme.typography.sans.family.to_owned(),
                     )],
-                    size_px: current_theme.typography.size(11.0),
-                    line_height_px: current_theme.typography.size(14.0),
+                    size_px: current_theme.typography.size(size),
+                    line_height_px: current_theme.typography.size(17.0),
                     weight,
                     ..aqua_text::TextStyle::default()
                 };
                 let name = ui::Text::new(part.name)
-                    .text_style(text_style(aqua_text::FontWeight::MEDIUM))
+                    .text_style(text_style(13.0, aqua_text::FontWeight(600)))
                     .hsl_color(current_theme.colors.text.to_reference_text_color())
                     .wrap(false)
-                    .clip(true)
+                    .style(
+                        Style::new()
+                            .min_width(Length::Px(0.0))
+                            .max_width(Length::Pct(100.0)),
+                    )
+                    .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                     .build();
                 let mut label = ui::Container::new()
                     .layout(if part.stacked { "column" } else { "row" })
-                    .width(part.width * part.plot_width)
+                    .width(Length::Pct(part.width * 100.0))
                     .height(part.height)
-                    .gap(if part.stacked { 0.0 } else { 6.0 })
+                    .gap(if part.stacked { 1.0 } else { 8.0 })
                     .style(
                         Style::new()
-                            .absolute_at(
-                                Some(part.x * part.plot_width),
-                                Some(part.y * part.plot_height),
-                                None,
-                                None,
-                            )
                             .clip(true)
+                            .min_width(Length::Px(0.0))
                             .padding_insets(Insets {
-                                left: 6.0,
-                                right: 6.0,
-                                top: if part.stacked { 3.0 } else { 0.0 },
-                                bottom: if part.stacked { 3.0 } else { 0.0 },
+                                left: 10.0,
+                                right: 8.0,
+                                top: if part.stacked { 7.0 } else { 0.0 },
+                                bottom: 0.0,
                             })
                             .align(if part.stacked {
-                                aqua_ui::AlignItems::START
+                                aqua_ui::AlignItems::STRETCH
                             } else {
                                 aqua_ui::AlignItems::CENTER
                             }),
-                    );
-                label = label.child(name);
+                    )
+                    .child(name);
                 if let Some(value) = part.value {
                     label = label.child(
                         ui::Text::new(value)
-                            .text_style(text_style(aqua_text::FontWeight::NORMAL))
-                            .hsl_color(current_theme.colors.text_muted.to_reference_text_color())
+                            .text_style(text_style(12.0, aqua_text::FontWeight::MEDIUM))
+                            .hsl_color(
+                                current_theme
+                                    .colors
+                                    .text
+                                    .with_alpha(0.83)
+                                    .to_reference_text_color(),
+                            )
                             .wrap(false)
-                            .clip(true)
+                            .style(
+                                Style::new()
+                                    .min_width(Length::Px(0.0))
+                                    .max_width(Length::Pct(100.0)),
+                            )
+                            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                             .build(),
                     );
                 }
-                label.build()
+                ui::Container::row()
+                    .width(Length::Pct(100.0))
+                    .height(part.height)
+                    .style(Style::new().absolute_at(Some(0.0), Some(part.y), None, None))
+                    .child(
+                        ui::Container::new()
+                            .width(Length::Pct(part.x * 100.0))
+                            .style(Style::new().flex_shrink(0.0))
+                            .build(),
+                    )
+                    .child(label.build())
+                    .build()
             }),
             readout: Rc::new(move |high, x, heading, rows| {
                 let card = charts::frame::readout_rows_at(
@@ -388,6 +410,25 @@ impl MarkdownPresenter {
                             current_theme.colors.text_muted,
                         ));
                     }
+                    if current {
+                        trail = trail.child(
+                            ui::Text::new(name)
+                                .text_style(TextRole::Label.style(&current_theme))
+                                .hsl_color(
+                                    current_theme.colors.text_muted.to_reference_text_color(),
+                                )
+                                .style(
+                                    Style::new()
+                                        .min_width(Length::Px(0.0))
+                                        .max_width(Length::Pct(100.0)),
+                                )
+                                .wrap(false)
+                                .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                                .build()
+                                .with_key(format!("{trail_id}-trail-{node}")),
+                        );
+                        continue;
+                    }
                     let choose = Rc::clone(&select);
                     trail = trail.child(
                         Button::text(
@@ -397,7 +438,6 @@ impl MarkdownPresenter {
                             name,
                         )
                         .size(ButtonSize::Sm)
-                        .disabled(current)
                         .on_activate(move |_| choose(node))
                         .build(),
                     );
@@ -428,9 +468,8 @@ impl MarkdownPresenter {
             block_id,
             theme,
             &spec.tree,
-            spec.layout,
-            spec.unit.clone().as_ref(),
-            charts::hierarchy::levels(spec.layout, spec.depth),
+            spec.unit.as_ref(),
+            spec.levels,
             self.hierarchies.clone(),
             &services,
             invalidate,

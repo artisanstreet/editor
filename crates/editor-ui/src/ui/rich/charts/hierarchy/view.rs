@@ -1,10 +1,10 @@
-use super::{GROUP_HEADER, Layout, Tree, partition, treemap};
+use super::{GROUP_HEADER, Tree, treemap};
 use crate::ui::kit::Space;
 use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of_count, percent};
 use crate::ui::rich::charts::scene::{self, Probe};
 use crate::ui::rich::kit::{format_number, with_unit};
-use crate::ui::theme::{ArtisanTheme, Opacity};
+use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{
     BackgroundPaint, CornerRadii, DisplayItem, Hsla, InputEvent, Insets, NamedKey, Point, Rect,
 };
@@ -22,8 +22,6 @@ pub(crate) struct PartLabel {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub plot_width: f32,
-    pub plot_height: f32,
     pub stacked: bool,
     pub name: String,
     pub value: Option<String>,
@@ -40,16 +38,6 @@ pub(crate) struct Services {
     pub trail: TrailFactory,
     pub click: ClickFactory,
     pub navigation: NavigationFrame,
-}
-
-pub(crate) fn levels(layout: Layout, depth: Option<usize>) -> usize {
-    depth
-        .filter(|depth| *depth > 0)
-        .unwrap_or(match layout {
-            Layout::Treemap => 2,
-            Layout::Icicle | Layout::Flame => 6,
-        })
-        .min(12)
 }
 
 #[derive(Clone, Debug)]
@@ -73,7 +61,6 @@ impl Part {
     }
 }
 struct Geometry {
-    layout: Layout,
     focus: usize,
     levels: usize,
     width: f32,
@@ -110,20 +97,12 @@ impl HierarchyState {
         }
         (entry.focus, entry.hover, Rc::clone(&entry.probe))
     }
-    fn geometry(
-        &self,
-        id: &str,
-        tree: &Tree,
-        layout: Layout,
-        levels: usize,
-        width: f32,
-    ) -> Arc<Geometry> {
+    fn geometry(&self, id: &str, tree: &Tree, levels: usize, width: f32) -> Arc<Geometry> {
         let mut states = self.0.borrow_mut();
         let entry = states
             .get_mut(id)
             .unwrap_or_else(|| panic!("invariant: hierarchy {id} is synced before its geometry"));
         if let Some(geometry) = &entry.geometry
-            && geometry.layout == layout
             && geometry.focus == entry.focus
             && geometry.levels == levels
             && geometry.width.to_bits() == width.to_bits()
@@ -131,63 +110,26 @@ impl HierarchyState {
             return Arc::clone(geometry);
         }
         let focus = entry.focus;
-        let (height, parts) = match layout {
-            Layout::Treemap => (
-                340.0,
-                treemap(tree, focus, levels, width, 340.0)
-                    .into_iter()
-                    .map(|cell| Part {
-                        node: cell.node,
-                        x: cell.rect.x / width,
-                        y: cell.rect.y / 340.0,
-                        w: cell.rect.w / width,
-                        h: cell.rect.h / 340.0,
-                        group: cell.group,
-                        target: (!tree.node(cell.node).children.is_empty()).then_some(cell.node),
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            Layout::Icicle | Layout::Flame => {
-                let bars = partition(tree, focus, levels);
-                let depth = bars.iter().map(|bar| bar.level).max().unwrap_or(0) + 1;
-                let height = f32_of_count(depth) * 24.0;
-                (
-                    height,
-                    bars.into_iter()
-                        .map(|bar| {
-                            let row = if layout == Layout::Flame {
-                                depth - 1 - bar.level
-                            } else {
-                                bar.level
-                            };
-                            let node = tree.node(bar.node);
-                            Part {
-                                node: bar.node,
-                                x: bar.x0,
-                                y: f32_of_count(row) * 24.0 / height,
-                                w: bar.x1 - bar.x0,
-                                h: 22.0 / height,
-                                group: false,
-                                target: if bar.node == focus {
-                                    node.parent
-                                } else {
-                                    (!node.children.is_empty()).then_some(bar.node)
-                                },
-                            }
-                        })
-                        .collect(),
-                )
-            }
-        };
+        let height = 340.0;
+        let parts = treemap(tree, focus, levels, width, height)
+            .into_iter()
+            .map(|cell| Part {
+                node: cell.node,
+                x: cell.rect.x / width,
+                y: cell.rect.y / height,
+                w: cell.rect.w / width,
+                h: cell.rect.h / height,
+                group: cell.group,
+                target: (!tree.node(cell.node).children.is_empty()).then_some(cell.node),
+            })
+            .collect::<Vec<_>>();
         let parts: Arc<[Part]> = parts.into();
         let mut seen = HashSet::new();
-        let nodes = parts
-            .iter()
-            .map(|part| part.node)
+        let nodes = std::iter::once(focus)
+            .chain(parts.iter().map(|part| part.node))
             .filter(|node| seen.insert(*node))
             .collect();
         let geometry = Arc::new(Geometry {
-            layout,
             focus,
             levels,
             width,
@@ -284,29 +226,36 @@ impl HierarchyState {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Mark {
-    Leaf,
-    LeafHover,
-    Group,
-    Edge,
-    Header,
+fn branch_hue(tree: &Tree, focus: usize, node: usize) -> f32 {
+    const HUES: [f32; 8] = [262.0, 174.0, 72.0, 308.0, 204.0, 18.0, 127.0, 346.0];
+    let branch = tree.branch(focus, node).unwrap_or(0);
+    HUES[branch % HUES.len()]
 }
-fn color(theme: &ArtisanTheme, tree: &Tree, focus: usize, node: usize, mark: Mark) -> Hsla {
-    let (branch, focus_opacity) = match mark {
-        Mark::Leaf => (Opacity::TreemapLeaf, Opacity::TreemapFocusLeaf),
-        Mark::LeafHover => (Opacity::TreemapLeafHover, Opacity::TreemapFocusLeafHover),
-        Mark::Group => (Opacity::TreemapGroup, Opacity::TreemapFocusGroup),
-        Mark::Edge => (Opacity::TreemapEdge, Opacity::TreemapFocusEdge),
-        Mark::Header => (Opacity::TreemapHeader, Opacity::TreemapFocusHeader),
+
+fn tile_color(
+    theme: &ArtisanTheme,
+    tree: &Tree,
+    focus: usize,
+    part: &Part,
+    selected: bool,
+) -> Hsla {
+    let hue = branch_hue(tree, focus, part.node);
+    let tone = f32_of_count(tree.node(part.node).sibling % 4);
+    let dark = theme.colors.mode.is_dark();
+    let (lightness, chroma) = match (dark, part.group) {
+        (true, true) => (0.276, 0.05),
+        (true, false) => (tone.mul_add(-0.028, 0.462), 0.112),
+        (false, true) => (0.944, 0.032),
+        (false, false) => (tone.mul_add(0.032, 0.764), 0.095),
     };
-    tree.branch(focus, node)
-        .map_or_else(
-            || theme.colors.text.at(focus_opacity),
-            |index| theme.colors.palette[index % 8].at(branch),
-        )
-        .to_reference_paint()
+    let highlight = if selected {
+        if dark { 0.055 } else { -0.05 }
+    } else {
+        0.0
+    };
+    Oklch::new(lightness + highlight, chroma, hue).to_reference_paint()
 }
+
 fn paint(
     bounds: Rect,
     theme: &ArtisanTheme,
@@ -319,92 +268,32 @@ fn paint(
         radius: 0.0,
     }];
     for part in geometry.parts.iter() {
-        let pad = if geometry.layout == Layout::Treemap {
-            1.0
-        } else {
-            0.5
-        };
-        let vertical = if geometry.layout == Layout::Treemap {
-            pad
-        } else {
-            0.0
-        };
+        let pad = 1.5;
         let rect = Rect {
             x: bounds.w.mul_add(part.x, bounds.x) + pad,
-            y: bounds.h.mul_add(part.y, bounds.y) + vertical,
+            y: bounds.h.mul_add(part.y, bounds.y) + pad,
             w: bounds.w.mul_add(part.w, -(pad * 2.0)).max(0.0),
-            h: bounds.h.mul_add(part.h, -(vertical * 2.0)).max(0.0),
+            h: bounds.h.mul_add(part.h, -(pad * 2.0)).max(0.0),
         };
         if rect.w <= 0.0 || rect.h <= 0.0 {
             continue;
         }
         let selected = hover == Some(part.node);
-        let mark = if part.group {
-            Mark::Group
-        } else if selected {
-            Mark::LeafHover
-        } else {
-            Mark::Leaf
-        };
-        let fill = color(theme, tree, geometry.focus, part.node, mark);
-        let radius = if part.group {
-            6.0
-        } else if geometry.layout == Layout::Treemap {
-            5.0
-        } else {
-            4.0
-        };
-        let ring = if part.group {
-            color(theme, tree, geometry.focus, part.node, Mark::Edge)
-        } else {
-            theme
-                .colors
-                .text
-                .at(if selected {
-                    Opacity::HoverRing
-                } else {
-                    Opacity::Clear
-                })
-                .to_reference_paint()
-        };
-        let border = if part.group {
-            1.0
-        } else if selected {
-            0.5
-        } else {
-            0.0
-        };
+        let radius = if part.group { 9.0_f32 } else { 6.0_f32 };
+        let corners = CornerRadii::uniform(radius.min(rect.w.min(rect.h) * 0.5));
+        let fill = tile_color(theme, tree, geometry.focus, part, selected);
         items.push(DisplayItem::BackgroundPaint {
             bounds: rect,
-            corners: CornerRadii::uniform(radius),
+            corners,
             background: BackgroundPaint::Solid(fill),
         });
-        if border > 0.0 {
+        if selected {
             items.push(DisplayItem::HslaBorder {
                 bounds: rect,
-                corners: CornerRadii::uniform(radius),
-                widths: Insets::uniform(border),
-                color: ring,
+                corners,
+                widths: Insets::uniform(1.5),
+                color: theme.colors.text.with_alpha(0.8).to_reference_paint(),
                 dashed: false,
-            });
-        }
-        if part.group && selected {
-            let strip = Rect {
-                x: rect.x + 1.0,
-                y: rect.y + 1.0,
-                w: (rect.w - 2.0).max(0.0),
-                h: (GROUP_HEADER - 1.0).min((rect.h - 2.0).max(0.0)),
-            };
-            let fill = color(theme, tree, geometry.focus, part.node, Mark::Header);
-            items.push(DisplayItem::BackgroundPaint {
-                bounds: strip,
-                corners: CornerRadii {
-                    top_left: 5.0,
-                    top_right: 5.0,
-                    bottom_left: 0.0,
-                    bottom_right: 0.0,
-                },
-                background: BackgroundPaint::Solid(fill),
             });
         }
     }
@@ -418,13 +307,12 @@ fn reading(size: f64, unit: Option<&str>) -> String {
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "the hierarchy view takes its tree, layout, unit, levels, state and services"
+    reason = "the hierarchy view takes its tree, unit, levels, state and services"
 )]
 pub(crate) fn view(
     id: String,
     theme: &ArtisanTheme,
     tree: &Arc<Tree>,
-    layout: Layout,
     unit: Option<&String>,
     levels: usize,
     state: HierarchyState,
@@ -433,12 +321,13 @@ pub(crate) fn view(
 ) -> Element {
     let theme = *theme;
     let (focus, hover, probe) = state.sync(&id, tree);
-    let width = probe.get().map_or(640.0, |bounds| bounds.w);
-    let geometry = state.geometry(&id, tree, layout, levels, width);
+    let width = probe.get().map_or(640.0, |bounds| bounds.w.max(1.0));
+    let geometry = state.geometry(&id, tree, levels, width);
     let height = geometry.height;
     let draw_geometry = Arc::clone(&geometry);
     let draw_tree = Arc::clone(tree);
     let draw_probe = Rc::clone(&probe);
+    let resize = Rc::clone(invalidate);
     let canvas = ui::Canvas::new()
         .style(
             Style::new()
@@ -447,7 +336,7 @@ pub(crate) fn view(
                 .height(Length::Pct(100.0)),
         )
         .on_paint(move |bounds| {
-            draw_probe.set(Some(bounds));
+            scene::record_plot(&draw_probe, bounds, width, resize.as_ref());
             paint(bounds, &theme, &draw_tree, &draw_geometry, hover)
         })
         .build();
@@ -461,20 +350,25 @@ pub(crate) fn view(
     for part in geometry.parts.iter() {
         let w = part.w * width;
         let h = part.h * height;
-        if w < 36.0 || h < 18.0 {
+        if w < theme.typography.size(42.0) || h < theme.typography.size(21.0) {
             continue;
         }
         let node = tree.node(part.node);
-        let value = (layout == Layout::Treemap && (part.group || h >= 36.0))
-            .then(|| reading(node.size, unit.map(String::as_str)));
+        let stacked = !part.group && h >= theme.typography.size(50.0);
+        let show_value = stacked || w >= theme.typography.size(114.0);
+        let value = show_value.then(|| {
+            if w >= theme.typography.size(if stacked { 96.0 } else { 166.0 }) {
+                reading(node.size, unit.map(String::as_str))
+            } else {
+                format_number(node.size)
+            }
+        });
         plot = plot.child((services.label)(PartLabel {
             x: part.x,
-            y: part.y,
+            y: part.y * height,
             width: part.w,
             height: if part.group { GROUP_HEADER } else { h },
-            plot_width: width,
-            plot_height: height,
-            stacked: !part.group && layout == Layout::Treemap,
+            stacked,
             name: node.name.clone(),
             value,
         }));
@@ -495,13 +389,7 @@ pub(crate) fn view(
     }) {
         let current = tree.node(node);
         let focused = tree.node(focus);
-        let swatch = tree
-            .branch(focus, node)
-            .map_or_else(
-                || theme.colors.text.at(Opacity::TreemapFocusSwatch),
-                |branch| theme.colors.palette[branch % 8],
-            )
-            .to_reference_paint();
+        let swatch = Oklch::new(0.68, 0.14, branch_hue(tree, focus, node)).to_reference_paint();
         let mut rows = vec![(
             Some(swatch),
             "Size".to_owned(),
@@ -636,7 +524,19 @@ pub(crate) fn view(
     let entries = path
         .into_iter()
         .enumerate()
-        .map(|(i, node)| (node, tree.node(node).name.clone(), i == last))
+        .map(|(i, node)| {
+            let entry = tree.node(node);
+            let title = if i == last {
+                format!(
+                    "{}  ·  {}",
+                    entry.name,
+                    reading(entry.size, unit.map(String::as_str))
+                )
+            } else {
+                entry.name.clone()
+            };
+            (node, title, i == last)
+        })
         .collect();
     let trail_state = state;
     let trail_id = id;
