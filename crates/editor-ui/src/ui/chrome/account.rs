@@ -1,5 +1,5 @@
 use crate::ui::asset::source_asset_glyph;
-use crate::ui::chrome::card::POLAR_HAZE;
+use crate::ui::chrome::card::{POLAR_HAZE, Surfaces, outlined};
 use crate::ui::chrome::limits::{EngineLimits, Gauge, Limit};
 use crate::ui::chrome::menu::{Event, Menu, Spot};
 use crate::ui::engine::engine_icon;
@@ -174,7 +174,15 @@ impl std::fmt::Debug for Sheet<'_> {
 
 #[must_use]
 fn menu_surface(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
-    Surface::Menu.build(theme, children)
+    let surface = Surface::Menu;
+    outlined(
+        theme,
+        Surfaces::of(theme).bg,
+        surface.radius_px(),
+        surface.elevation().shadows(theme),
+        children,
+    )
+    .style(Style::new().padding(px(surface.padding_px())))
 }
 
 pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
