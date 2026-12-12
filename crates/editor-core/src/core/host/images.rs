@@ -1,9 +1,11 @@
 use super::{HostCompletion, HostData, HostMessage};
 use crate::core::runtime::AbortOnDropHandle;
-use aqua::images::{ImageAssets, ImageHandle, ImageStatus, WeakImageHandle};
+use aqua::images::{
+    DecodedImage, ImageAssets, ImageHandle, ImageStatus, MediaError, WeakImageHandle,
+};
 use artisan_api::{BlobHash, Edge, ImageSize};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, VecDeque},
     rc::{Rc, Weak},
     sync::{Arc, Weak as ArcWeak},
@@ -43,6 +45,12 @@ pub(crate) struct BlobRequest {
 }
 
 type Shown = (BlobHash, Edge);
+
+struct Thumbnail {
+    source: Arc<[u8]>,
+    light: OnceCell<Option<Arc<ImageHandle>>>,
+    dark: OnceCell<Option<Arc<ImageHandle>>>,
+}
 
 #[derive(Default)]
 struct ImageValues {
@@ -98,6 +106,7 @@ impl ImageValues {
 #[derive(Default)]
 pub(super) struct ImageCache {
     values: Rc<RefCell<ImageValues>>,
+    thumbnails: HashMap<BlobHash, Thumbnail>,
     loads: HashMap<BlobRequest, (u64, AbortOnDropHandle<()>)>,
     decoding: HashMap<BlobRequest, (u64, AbortOnDropHandle<()>)>,
     order: VecDeque<Shown>,
@@ -106,6 +115,37 @@ pub(super) struct ImageCache {
 }
 
 impl HostData {
+    pub(super) fn painted_thumbnail(
+        &self,
+        hash: &BlobHash,
+        dark: bool,
+        paint: impl FnOnce(&[u8]) -> Result<DecodedImage, MediaError>,
+    ) -> Option<Arc<ImageHandle>> {
+        let assets = self.images.assets.as_ref()?;
+        let thumbnail = self.images.thumbnails.get(hash)?;
+        let variant = if dark {
+            &thumbnail.dark
+        } else {
+            &thumbnail.light
+        };
+        variant.get_or_init(|| {
+            let image = match paint(&thumbnail.source) {
+                Ok(image) => image,
+                Err(error) => {
+                    tracing::debug!(host = %self.id, image = %hash, %error, "couldn't paint a project icon");
+                    return None;
+                }
+            };
+            match assets.insert(image) {
+                Ok(handle) => Some(Arc::new(handle)),
+                Err(error) => {
+                    tracing::debug!(host = %self.id, image = %hash, %error, "couldn't register a project icon");
+                    None
+                }
+            }
+        }).clone()
+    }
+
     pub(crate) fn set_image_assets(&mut self, assets: ImageAssets) {
         self.images.assets = Some(assets);
     }
@@ -197,18 +237,31 @@ impl HostData {
                 self.finish_image(request, Err(DECODE_FAILURE.into()));
                 true
             }
-            (Ok(bytes), Some(assets)) => match assets.decode_preview(Arc::<[u8]>::from(bytes)) {
-                Ok(handle) => {
-                    let assets = assets.clone();
-                    self.watch_decode(request, generation, &assets, handle);
-                    false
+            (Ok(bytes), Some(assets)) => {
+                let bytes = Arc::<[u8]>::from(bytes);
+                if request.size == ImageSize::Fit(Edge::SMALLEST) && bytes.len() <= 128 * 1024 {
+                    self.images.thumbnails.insert(
+                        request.hash.clone(),
+                        Thumbnail {
+                            source: Arc::clone(&bytes),
+                            light: OnceCell::new(),
+                            dark: OnceCell::new(),
+                        },
+                    );
                 }
-                Err(error) => {
-                    tracing::debug!(host = %self.id, image = %request.hash, %error, "couldn't start decoding an image");
-                    self.finish_image(request, Err(DECODE_FAILURE.into()));
-                    true
+                match assets.decode_preview(bytes) {
+                    Ok(handle) => {
+                        let assets = assets.clone();
+                        self.watch_decode(request, generation, &assets, handle);
+                        false
+                    }
+                    Err(error) => {
+                        tracing::debug!(host = %self.id, image = %request.hash, %error, "couldn't start decoding an image");
+                        self.finish_image(request, Err(DECODE_FAILURE.into()));
+                        true
+                    }
                 }
-            },
+            }
             (Ok(_), None) => {
                 self.finish_image(request, Err("This Editor can't decode images.".into()));
                 true
@@ -293,6 +346,9 @@ impl HostData {
             }
         };
         let shown = (request.hash, edge);
+        if edge == Edge::SMALLEST && matches!(image, BlobImage::Failed(_)) {
+            self.images.thumbnails.remove(&shown.0);
+        }
         values.retained.remove(&shown);
         values.kept.insert(shown.clone(), image);
         self.images.order.push_back(shown);
@@ -310,6 +366,9 @@ impl HostData {
             let Some(oldest) = self.images.order.pop_front() else {
                 break;
             };
+            if oldest.1 == Edge::SMALLEST {
+                self.images.thumbnails.remove(&oldest.0);
+            }
             match values.kept.remove(&oldest) {
                 Some(BlobImage::Ready(image)) => {
                     values
