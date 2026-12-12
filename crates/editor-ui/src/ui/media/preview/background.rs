@@ -9,52 +9,49 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Background {
+    Transparent,
     Dark,
     Light,
-    Checkerboard,
 }
 
 impl Background {
-    pub(super) fn layer(self, width: f32, height: f32, x: f32, y: f32) -> Element {
-        let layer = Container::new()
-            .width(width)
-            .height(height)
-            .style(Style::new().absolute_at(Some(x), Some(y), None, None));
+    pub(super) fn paint(self) -> Option<BackgroundPaint> {
         let lightness = match self {
+            Self::Transparent => return None,
             Self::Dark => 0.18,
             Self::Light => 1.0,
-            Self::Checkerboard => {
-                let tile = if width <= 24.0 && height <= 24.0 {
-                    8.0
-                } else {
-                    24.0
-                };
-                let source: std::sync::Arc<str> = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><defs><pattern id="tiles" width="{tile}" height="{tile}" patternUnits="userSpaceOnUse" viewBox="0 0 2 2"><rect width="2" height="2" fill="#e4e4e4"/><path d="M0 0h1v1H0zM1 1h1v1H1z" fill="#bcbcbc"/></pattern></defs><rect width="100%" height="100%" fill="url(#tiles)"/></svg>"##).into();
-                return Canvas::new()
-                    .style(
-                        Style::new()
-                            .absolute_at(Some(x), Some(y), None, None)
-                            .width(Length::Px(width))
-                            .height(Length::Px(height)),
-                    )
-                    .on_paint(move |bounds| {
-                        vec![aqua_core::DisplayItem::SvgMask {
-                            bounds,
-                            source: std::sync::Arc::clone(&source),
-                            tint: None,
-                            opacity: 1.0,
-                        }]
-                    })
-                    .build()
-                    .exclude_from_hit_testing();
-            }
         };
-        layer
-            .style(Style::new().background_paint(BackgroundPaint::Solid(
-                Oklch::new(lightness, 0.0, 0.0).to_reference_paint(),
-            )))
+        Some(BackgroundPaint::Solid(
+            Oklch::new(lightness, 0.0, 0.0).to_reference_paint(),
+        ))
+    }
+
+    fn swatch(self, theme: &ArtisanTheme) -> Element {
+        let Some(paint) = self.paint() else {
+            let tint = theme.colors.text_muted.to_reference_paint();
+            return Canvas::new()
+                .width(18.0)
+                .height(18.0)
+                .on_paint(move |bounds| {
+                    vec![aqua_core::DisplayItem::SvgMask {
+                        bounds,
+                        source: r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" fill="none" stroke="black" stroke-width="1.4"><circle cx="9" cy="9" r="8"/><path d="M3.35 14.65 14.65 3.35"/></svg>"#.into(),
+                        tint: Some(tint),
+                        opacity: 1.0,
+                    }]
+                })
+                .build();
+        };
+        Container::new()
+            .width(18.0)
+            .height(18.0)
+            .radius(9.0)
+            .style(Style::new().background_paint(paint).hsla_border(
+                Insets::uniform(1.0),
+                theme.colors.line.to_reference_paint(),
+                false,
+            ))
             .build()
-            .exclude_from_hit_testing()
     }
 
     pub(super) fn controls(
@@ -77,13 +74,13 @@ impl Background {
                 ),
         );
         for (choice, key, label) in [
+            (
+                Self::Transparent,
+                "background-transparent",
+                "Transparent background",
+            ),
             (Self::Dark, "background-dark", "Dark background"),
             (Self::Light, "background-light", "Light background"),
-            (
-                Self::Checkerboard,
-                "background-checkerboard",
-                "Checkerboard background",
-            ),
         ] {
             let change = Rc::clone(emit);
             let ring = if self == choice {
@@ -91,26 +88,6 @@ impl Background {
             } else {
                 theme.colors.text.with_alpha(0.0)
             };
-            let swatch = Container::new()
-                .width(18.0)
-                .height(18.0)
-                .radius(9.0)
-                .clip(true)
-                .child(choice.layer(18.0, 18.0, 0.0, 0.0))
-                .child(
-                    Container::new()
-                        .width(18.0)
-                        .height(18.0)
-                        .radius(9.0)
-                        .style(Style::new().hsla_border(
-                            Insets::uniform(1.0),
-                            theme.colors.line.to_reference_paint(),
-                            false,
-                        ))
-                        .build(),
-                )
-                .build()
-                .exclude_from_hit_testing();
             strip = strip.child(
                 Button::builder()
                     .width(30.0)
@@ -122,7 +99,7 @@ impl Background {
                             .justify(aqua_ui::JustifyContent::CENTER)
                             .hsla_border(Insets::uniform(1.5), ring.to_reference_paint(), false),
                     )
-                    .child(swatch)
+                    .child(choice.swatch(theme).exclude_from_hit_testing())
                     .on_activate(move || change(Action::Background(choice)))
                     .build()
                     .with_key(key)

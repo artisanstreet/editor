@@ -317,7 +317,7 @@ impl Preview {
     ) -> Self {
         Self {
             generation,
-            background: Background::Dark,
+            background: Background::Transparent,
             opener_key,
             host,
             instance,
@@ -745,12 +745,10 @@ impl Preview {
                 .transform(transform),
         );
         let comparing = matches!(self.picture, Picture::Comparison(_));
-        if comparing || self.picture.image().is_some() {
-            let w = width.min(viewport.w);
-            let h = height.min(viewport.h);
-            let x = (-left).clamp(0.0, width - w);
-            let y = (-top).clamp(0.0, height - h);
-            stage = stage.child(self.background.layer(w, h, x, y));
+        if (comparing || self.picture.image().is_some())
+            && let Some(paint) = self.background.paint()
+        {
+            stage = stage.style(Style::new().background_paint(paint));
         }
         stage = stage.child(if let Picture::Comparison(full) = &self.picture {
             let comparison = Rc::clone(&emit);

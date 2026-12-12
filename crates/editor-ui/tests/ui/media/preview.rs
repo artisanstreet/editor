@@ -610,6 +610,14 @@ fn changing_the_preview_background_keeps_the_current_image_and_zoom() {
         now,
         true
     ));
+    assert!(!preview.dispatch(
+        7,
+        Action::Background(Background::Transparent),
+        &core,
+        now,
+        true
+    ));
+    assert!(preview.dispatch(7, Action::Background(Background::Dark), &core, now, true));
     let zoom = preview.zoom;
     let actions = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&actions);
@@ -624,7 +632,7 @@ fn changing_the_preview_background_keeps_the_current_image_and_zoom() {
     app.mount(|_| view).unwrap();
     app.set_viewport(viewport.w, viewport.h, 1.0);
     app.build_frame().unwrap();
-    assert!(app.focus_key("background-checkerboard"));
+    assert!(app.focus_key("background-transparent"));
     let enter = KeyEvent {
         key: Key::Named(NamedKey::Enter),
         modifiers: Modifiers::default(),
@@ -636,10 +644,10 @@ fn changing_the_preview_background_keeps_the_current_image_and_zoom() {
     assert_eq!(events.len(), 1);
     let (generation, action) = events[0];
     assert!(preview.dispatch(generation, action, &core, now, true));
-    assert_eq!(preview.background, Background::Checkerboard);
+    assert_eq!(preview.background, Background::Transparent);
     assert_eq!(preview.picture.image().unwrap().id(), image);
     assert_eq!(preview.zoom.to_bits(), zoom.to_bits());
     assert!(!preview.dispatch(6, Action::Background(Background::Light), &core, now, true));
     assert!(preview.dispatch(7, Action::Navigate(true), &core, now, true));
-    assert_eq!(preview.background, Background::Checkerboard);
+    assert_eq!(preview.background, Background::Transparent);
 }
