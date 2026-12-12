@@ -210,23 +210,36 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
     };
     assert!(markdown.borrow().projected_range(&key(0), 0).is_some());
     assert!(markdown.borrow().projected_range(&key(999), 0).is_none());
-    let sources: Vec<_> = resources
-        .ui
-        .tree()
-        .traverse()
-        .into_iter()
-        .filter_map(|node| {
-            let aqua_ui::tree::NodeKind::Text(text) = &resources.ui.tree().get(node)?.kind else {
-                return None;
-            };
-            text.selection_source
-                .as_ref()
-                .filter(|binding| binding.document == document)
-                .map(|binding| binding.slice.source)
-        })
-        .collect();
+    let mounted = |ui: &aqua::UiApp| {
+        ui.tree()
+            .traverse()
+            .into_iter()
+            .filter_map(|node| {
+                let aqua_ui::tree::NodeKind::Text(text) = &ui.tree().get(node)?.kind else {
+                    return None;
+                };
+                text.selection_source
+                    .as_ref()
+                    .filter(|binding| binding.document == document)
+                    .map(|binding| binding.slice.source)
+            })
+            .collect::<Vec<_>>()
+    };
+    let sources = mounted(&resources.ui);
     assert!(!sources.is_empty());
     assert!(sources.len() < 100);
+    shell
+        .entry
+        .workspace_mut()
+        .unwrap()
+        .conversation_mut()
+        .landing = None;
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
+    assert_eq!(
+        mounted(&resources.ui),
+        sources,
+        "revealing the thread should preserve the mounted text until scrolling"
+    );
     let removed = ItemId("reply-0".into());
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace
