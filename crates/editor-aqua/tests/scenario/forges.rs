@@ -105,7 +105,9 @@ fn an_agent_on_another_machine_opens_its_thread_there_and_names_who_sent_it() {
         "opened",
         editor.settle("the agent's thread on the other machine", |view| {
             view.shows("From \u{201c}Greeting\u{201d} on Forge")
-                && view.shows("Port the parser to the new grammar")
+                && view
+                    .find_showing(Role::List, "Port the parser to the new grammar")
+                    .is_some_and(|list| list.focused)
         })
     );
 }

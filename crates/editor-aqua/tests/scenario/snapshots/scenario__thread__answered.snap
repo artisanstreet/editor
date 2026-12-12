@@ -1,50 +1,14 @@
 ---
 source: crates/editor-aqua/tests/scenario/thread.rs
-expression: "editor.settle(\"the approved turn to finish\", |view|\n{\n    view.shows(\"It printed hello.\") &&\n    view.find(Role::Button, \"Approve\").is_none() &&\n    view.find(Role::Button, \"Stop\").is_none()\n})"
+expression: "editor.settle_on(\"the approved turn to finish\", |view|\n{\n    view.find(Role::Button, \"Approve\").is_none() &&\n    view.find(Role::Button, \"Stop\").is_none() &&\n    view.find(Role::Button, \"Send message\").is_some_and(|send| send.disabled)\n    &&\n    view.find_showing(Role::List,\n    \"It printed hello.\").is_some_and(|list| list.focused)\n}, |view| view.part_showing(Role::List, \"It printed hello.\"))"
 ---
-Group "Artisan Editor"
-  Button "Hide sidebar"
-  TextInput "Search"
-  Button "New thread"
-    Label "New thread"
-  Button "Marketplace"
-    Label "Marketplace"
-  Button "Usage"
-    Label "Usage"
-  Group "Working threads"
-    List
-      ListItem
-        Group "Project"
-          Label "Project"
-      ListItem
-        Button "Echo" [selected]
-          Label "Echo"
-  Button "Test" [collapsed]
-    Label "Test"
-  Group "Project / Echo"
-    Group "Project / Echo"
-      Button "New thread in Project"
-        Label "Project"
-      Label "/"
-      Label "Echo"
-  Button "Minimize window"
-  Button "Maximize window"
-  Button "Close window"
-  List [focused]
-    ListItem
-      Group "You"
-        Label "Echo hello"
-    ListItem
-      Button "Show work"
-        Label "Worked for [duration]"
-    ListItem
-      Group "OpenCode"
-        Label "It printed hello."
-  Label "It printed hello.\n\nReply finished"
-  ComboBox "No model" [collapsed]
-    Label "No model"
-  ScrollView
-    TextInput "Message"
-  Group "Composer actions"
-    Button "Voice input" [disabled]
-    Button "Send message" [disabled]
+List [focused]
+  ListItem
+    Group "You"
+      Label "Echo hello"
+  ListItem
+    Button "Show work"
+      Label "Worked for [duration]"
+  ListItem
+    Group "OpenCode"
+      Label "It printed hello."

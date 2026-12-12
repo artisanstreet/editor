@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/forges.rs
-expression: "editor.settle(\"the agent's thread on the other machine\", |view|\n{\n    view.shows(\"From \\u{201c}Greeting\\u{201d} on Forge\") &&\n    view.shows(\"Port the parser to the new grammar\")\n})"
+expression: "editor.settle(\"the agent's thread on the other machine\", |view|\n{\n    view.shows(\"From \\u{201c}Greeting\\u{201d} on Forge\") &&\n    view.find_showing(Role::List,\n    \"Port the parser to the new grammar\").is_some_and(|list| list.focused)\n})"
 ---
 Group "Artisan Editor"
   Button "Hide sidebar"
