@@ -152,10 +152,12 @@ pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Re
 pub const LIFT: f32 = TAB.px();
 
 pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
-    const STEPS: u16 = 20;
+    const STEPS: u16 = 32;
     let lift = LIFT.min(tab.h * 0.5);
     let shoulder = bounds.x + tab.right() - crate::ui::kit::Space::S2.px();
-    let start = (shoulder - lift).clamp(bounds.x, bounds.right());
+    let span = 5.0 * lift;
+    let origin = shoulder + lift - span;
+    let start = origin.clamp(bounds.x, bounds.right());
     let end = (shoulder + lift).clamp(bounds.x, bounds.right());
     let mut bands = Vec::new();
     let mut push = |left: f32, right: f32, offset: f32| {
@@ -180,7 +182,7 @@ pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
         } else {
             (end - start).mul_add(f32::from(step) / f32::from(STEPS), start)
         };
-        let t = (x.midpoint(next) - shoulder + lift) / (2.0 * lift);
+        let t = (x.midpoint(next) - origin) / span;
         push(
             x,
             next,

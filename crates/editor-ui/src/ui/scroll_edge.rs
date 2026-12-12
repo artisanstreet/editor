@@ -8,6 +8,7 @@ use std::rc::Rc;
 use web_time::Instant;
 
 const SCROLL_EDGE_HEIGHT: f32 = 24.0;
+const CONTOURED_EDGE_HEIGHT: f32 = 44.0;
 const INSET_SHADOW_BLUR: f32 = 18.0;
 const INSET_SHADOW_REACH: f32 = 26.0;
 const SCROLL_EDGE_RAMP: f32 = 16.0;
@@ -230,7 +231,7 @@ impl ScrollEdges {
 
     pub fn contoured_top(&self, key: impl Into<Key>, lift: f32, contour: Element) -> Element {
         Container::new()
-            .height(SCROLL_EDGE_HEIGHT + lift)
+            .height(CONTOURED_EDGE_HEIGHT + lift)
             .opacity(self.fade(Edge::Top).shown())
             .clip(true)
             .child(contour)
