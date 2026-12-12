@@ -1,54 +1,19 @@
-use super::{ArtisanTheme, Element, Video, Volume, view::gradient};
+use super::{ArtisanTheme, Element, Video, Volume, view::track};
 use crate::ui::{
     asset::svg_glyph,
-    kit::{Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole},
+    kit::{Finish, IconButton, IconButtonSize, Space, Surface},
     motion::MotionDuration,
-    theme::{Motion, Opacity},
+    theme::Motion,
 };
 use aqua_core::{
-    BackgroundPaint, CornerRadii, CursorIcon, DisplayItem, InputEvent, Key, NamedKey,
-    NumericRangeSemantics, PointerButton, Rect, Role,
+    CursorIcon, InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Role,
 };
 use aqua_ui::{
     element::{Canvas, Container},
     input::{CaptureRequest, EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput},
-    style::{Length, Style},
+    style::{Axis, Length, Style},
 };
 use editor_assets::AssetId;
-
-fn track(theme: &ArtisanTheme, bounds: Rect, level: u8) -> Vec<DisplayItem> {
-    let x = bounds.x + bounds.w / 2.0;
-    let bottom = bounds.y + bounds.h;
-    let played = bounds.h * f32::from(level) / 100.0;
-    let rail = |h, background| DisplayItem::BackgroundPaint {
-        bounds: Rect {
-            x: x - 2.0,
-            y: bottom - h,
-            w: 4.0,
-            h,
-        },
-        corners: CornerRadii::uniform(2.0),
-        background,
-    };
-    let white = theme.colors.white;
-    vec![
-        rail(
-            bounds.h,
-            BackgroundPaint::Solid(white.at(Opacity::ProgressTrack).to_reference_paint()),
-        ),
-        rail(played, gradient(0.0, theme.colors.link_gradient)),
-        DisplayItem::BackgroundPaint {
-            bounds: Rect {
-                x: x - 5.0,
-                y: bottom - played - 5.0,
-                w: 10.0,
-                h: 10.0,
-            },
-            corners: CornerRadii::uniform(5.0),
-            background: BackgroundPaint::Solid(white.to_reference_paint()),
-        },
-    ]
-}
 
 fn glyph(theme: &ArtisanTheme, level: u8) -> Element {
     let edge = 22.0;
@@ -122,11 +87,7 @@ impl Video {
         let mut anchor = Container::new().width(edge).height(edge).child(button);
         let session = self.session.borrow();
         if session.volume_anchor.as_deref() == Some(&self.key) || session.volume_drag.is_some() {
-            let rail = (height - 136.0).clamp(24.0, 88.0);
-            let label = TextRole::Caption
-                .text(theme, format!("{level}%"))
-                .wrap(false)
-                .build();
+            let rail = (height - 112.0).clamp(24.0, 88.0);
             let content = Container::column()
                 .style(
                     Style::new()
@@ -134,17 +95,15 @@ impl Video {
                         .justify(aqua_ui::JustifyContent::CENTER)
                         .flex_grow(1.0),
                 )
-                .spaced(Space::S12)
-                .child(label)
                 .child(self.volume(theme, rail))
                 .build();
-            let pill = Surface::Pill(48.0)
+            let pill = Surface::Pill(edge)
                 .build(theme, vec![content])
-                .style(Style::new().height(Length::Px(rail + 56.0)));
+                .style(Style::new().height(Length::Px(rail + 32.0)));
             anchor = anchor.child(
                 Container::column()
-                    .width(48.0)
-                    .style(Style::new().absolute_at(Some(-6.0), None, None, Some(edge)))
+                    .width(edge)
+                    .style(Style::new().absolute_at(Some(0.0), None, None, Some(edge)))
                     .child(pill)
                     .child(Container::new().height(Space::S24.px()).build())
                     .build(),
@@ -210,7 +169,7 @@ impl Video {
                     .width(Length::Px(32.0))
                     .height(Length::Px(height)),
             )
-            .on_paint(move |bounds| track(&palette, bounds, level))
+            .on_paint(move |bounds| track(&palette, bounds, Axis::Column, f32::from(level) / 100.0))
             .build()
             .with_key(format!("{}-volume", self.key))
             .cursor(CursorIcon::Pointer)

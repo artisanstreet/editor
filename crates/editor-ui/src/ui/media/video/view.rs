@@ -2,6 +2,7 @@ use super::{
     ArtisanTheme, Duration, Element, Frame, MediaServices, Playback, Rc, Transport, Video,
 };
 use crate::ui::{
+    carved::face::{Face, Outline},
     kit::{
         Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, IconSize,
         Media as MediaKind, Space, Spaced, Surface, TextRole, Underlay, concentric,
@@ -16,7 +17,7 @@ use aqua_core::{
 use aqua_ui::{
     element::{Canvas, Container, Media, ui},
     input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedInput},
-    style::{Length, Style},
+    style::{Axis, Length, Style},
 };
 use editor_assets::AssetId;
 
@@ -41,7 +42,7 @@ fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-pub(super) fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
+fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
     BackgroundPaint::LinearGradient {
         angle,
         color_space: GradientColorSpace::Oklab,
@@ -58,37 +59,76 @@ pub(super) fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
     }
 }
 
-fn progress(theme: &ArtisanTheme, bounds: Rect, share: f32) -> Vec<DisplayItem> {
+pub(super) fn track(
+    theme: &ArtisanTheme,
+    bounds: Rect,
+    axis: Axis,
+    share: f32,
+) -> Vec<DisplayItem> {
+    let x = bounds.x + bounds.w / 2.0;
     let y = bounds.y + bounds.h / 2.0;
-    let played = bounds.w * share;
-    let rail = |w, background| DisplayItem::BackgroundPaint {
-        bounds: Rect {
-            x: bounds.x,
-            y: y - 2.0,
-            w,
-            h: 4.0,
-        },
+    let (rail, fill, angle, cx, cy) = match axis {
+        Axis::Row => {
+            let rail = Rect {
+                x: bounds.x,
+                y: y - 2.0,
+                w: bounds.w,
+                h: 4.0,
+            };
+            let fill = Rect {
+                w: rail.w * share,
+                ..rail
+            };
+            (rail, fill, 90.0, fill.x + fill.w, y)
+        }
+        Axis::Column => {
+            let rail = Rect {
+                x: x - 2.0,
+                y: bounds.y,
+                w: 4.0,
+                h: bounds.h,
+            };
+            let h = rail.h * share;
+            let fill = Rect {
+                y: rail.y + rail.h - h,
+                h,
+                ..rail
+            };
+            (rail, fill, 0.0, x, fill.y)
+        }
+    };
+    let bar = |bounds, background| DisplayItem::BackgroundPaint {
+        bounds,
         corners: CornerRadii::uniform(2.0),
         background,
     };
-    let white = theme.colors.white;
-    vec![
-        rail(
-            bounds.w,
-            BackgroundPaint::Solid(white.at(Opacity::ProgressTrack).to_reference_paint()),
+    let thumb = Rect {
+        x: cx - 8.0,
+        y: cy - 8.0,
+        w: 16.0,
+        h: 16.0,
+    };
+    let radius = 5.0;
+    let mut items = vec![
+        bar(
+            rail,
+            BackgroundPaint::Solid(
+                theme
+                    .colors
+                    .white
+                    .at(Opacity::ProgressTrack)
+                    .to_reference_paint(),
+            ),
         ),
-        rail(played, gradient(90.0, theme.colors.link_gradient)),
-        DisplayItem::BackgroundPaint {
-            bounds: Rect {
-                x: bounds.x + played - 5.0,
-                y: y - 5.0,
-                w: 10.0,
-                h: 10.0,
-            },
-            corners: CornerRadii::uniform(5.0),
-            background: BackgroundPaint::Solid(white.to_reference_paint()),
-        },
-    ]
+        bar(fill, gradient(angle, theme.colors.link_gradient)),
+        Face::pill(radius).item(thumb),
+    ];
+    items.extend(
+        Outline::of(theme)
+            .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
+            .item(thumb, radius),
+    );
+    items
 }
 
 fn shade(theme: &ArtisanTheme, height: f32) -> Element {
@@ -451,7 +491,7 @@ impl Video {
                     .height(Length::Px(Space::S20.px()))
                     .flex_grow(1.0),
             )
-            .on_paint(move |bounds| progress(&palette, bounds, share))
+            .on_paint(move |bounds| track(&palette, bounds, Axis::Row, share))
             .build()
             .with_key(format!("{}-timeline", self.key))
             .cursor(CursorIcon::Pointer)

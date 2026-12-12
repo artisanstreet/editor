@@ -292,7 +292,7 @@ impl Face {
     }
 
     #[must_use]
-    fn item(&self, bounds: Rect) -> DisplayItem {
+    pub(crate) fn item(&self, bounds: Rect) -> DisplayItem {
         DisplayItem::SvgMask {
             bounds,
             source: Arc::<str>::from(self.svg(bounds.w, bounds.h)),
