@@ -201,9 +201,9 @@ expression: "replay(\"user-input\")"
             parent: None,
             status: Done,
             kind: Notice {
-                kind: Info,
+                kind: UnsupportedInput,
                 text: Inline(
-                    "docs asked for input Artisan can't show yet: Which space?",
+                    "docs requested input.\n\nWhich space?",
                 ),
             },
         },

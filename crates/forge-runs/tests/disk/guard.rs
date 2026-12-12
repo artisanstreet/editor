@@ -109,10 +109,14 @@ async fn a_low_disk_tells_the_agent_once_to_free_space() {
         .expect("the agent read the steer");
     assert!(told.contains("has 7.5 GiB free"), "{told}");
     assert!(told.contains("Never delete source, uncommitted or unmerged work"));
+    assert!(items.iter().any(|item| matches!(
+        item.kind,
+        ItemKind::Notice {kind: artisan_api::NoticeKind::DiskLow { free_bytes }, ..} if free_bytes == 15 * GIB / 2
+    ) && !item.folds_into_work()));
     let shown = notices(&items);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(
-        shown[0].starts_with("Disk low: 7.5 GiB free on "),
+        shown[0].contains("7.5 GiB free") && shown[0].ends_with("below 3 GiB."),
         "{shown:?}"
     );
     assert!(
@@ -149,7 +153,15 @@ async fn a_full_disk_stops_the_run_and_says_why() {
     free.store(2 * GIB, Ordering::Relaxed);
     let runs = fixture.settled().await;
     assert_eq!(runs[0].status(), RunStatus::Failed);
-    let shown = errors(&fixture.items().await);
+    let items = fixture.items().await;
+    assert!(items.iter().any(|item| matches!(
+        item.kind,
+        ItemKind::Error {
+            kind: artisan_api::ErrorKind::DiskFull,
+            ..
+        }
+    )));
+    let shown = errors(&items);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(
         shown[0].starts_with("Stopped: only 2 GiB free on "),
@@ -189,7 +201,13 @@ async fn a_run_sent_on_a_full_disk_can_clean_it_up() {
         .unwrap();
     let runs = fixture.settled().await;
     assert_eq!(runs[0].status(), RunStatus::Done, "{:?}", runs[0].error());
-    assert!(errors(&fixture.items().await).is_empty());
+    let items = fixture.items().await;
+    assert!(errors(&items).is_empty());
+    assert!(
+        notices(&items)
+            .iter()
+            .any(|text| text.ends_with("below 1 GiB."))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

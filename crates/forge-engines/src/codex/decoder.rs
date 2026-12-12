@@ -479,10 +479,10 @@ impl Decoder {
                 self.failure_item(scope, policy, &message, out);
             }
             Notification::Warning(warning) => {
-                if let Some(message) = warning.message {
+                if let Some(message) = warning.message.filter(|text| !text.trim().is_empty()) {
                     self.notices += 1;
                     let key = format!("warning-{}", self.notices);
-                    self.notice(&key, scope, NoticeKind::Info, message, out);
+                    self.notice(&key, scope, NoticeKind::ProviderWarning, message, out);
                 }
             }
             Notification::RequestResolved(resolved) => self.resolved(&resolved.request_id, out),

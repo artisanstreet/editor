@@ -502,6 +502,10 @@ pub enum NoticeKind {
     Safety,
     Reroute { model: String },
     Info,
+    DiskLow { free_bytes: u64 },
+    ImageUnavailable,
+    UnsupportedInput,
+    ProviderWarning,
     YouShouldKnow { heads_up: bool },
 }
 
@@ -511,6 +515,7 @@ pub enum ErrorKind {
     Api,
     Refusal,
     MaxTurns,
+    DiskFull,
     Execution,
 }
 
@@ -577,7 +582,12 @@ impl Item {
             ItemKind::Tool { .. } | ItemKind::Plan { .. } => self.status != Status::AwaitingUser,
             ItemKind::Notice { kind, .. } => !matches!(
                 kind,
-                NoticeKind::Goal { .. } | NoticeKind::YouShouldKnow { .. }
+                NoticeKind::Goal { .. }
+                    | NoticeKind::YouShouldKnow { .. }
+                    | NoticeKind::DiskLow { .. }
+                    | NoticeKind::ImageUnavailable
+                    | NoticeKind::UnsupportedInput
+                    | NoticeKind::ProviderWarning
             ),
             ItemKind::Agent { .. } => true,
             ItemKind::Question { .. }
