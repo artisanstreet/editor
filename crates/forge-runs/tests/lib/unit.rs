@@ -489,7 +489,7 @@ async fn a_message_runs_and_the_reply_is_stored() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(thread.title.as_deref(), Some("Fix the login bug"));
+    assert_eq!(thread.title, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5798,7 +5798,7 @@ impl Harness for BackgroundTitle {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn background_titles_replace_the_prompt_and_reach_the_adapter_before_the_turn_ends() {
+async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter() {
     let engine = EngineId::Codex;
     for stopped in [false, true] {
         let harness = Arc::new(BackgroundTitle {
@@ -5827,7 +5827,7 @@ async fn background_titles_replace_the_prompt_and_reach_the_adapter_before_the_t
                 .unwrap()
                 .title
                 .as_deref(),
-            Some("repair the sidebar")
+            None
         );
         if stopped {
             fixture.hub.cancel(&fixture.thread_id).await.unwrap();

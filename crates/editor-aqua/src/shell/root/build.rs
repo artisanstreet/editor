@@ -325,6 +325,8 @@ impl RootViews {
                     .and_then(|id| {
                         let thread = host.threads.get(id)?;
                         let project = host.projects.get(&thread.project_id)?;
+                        let mut title = crate::frame::projects::title_of(thread.title.as_deref());
+                        workspace.titles.reveal(id, &mut title, now, reduced);
                         Some(crate::frame::strip::Tab {
                             id: id.clone(),
                             project: project.id.clone(),
@@ -335,7 +337,7 @@ impl RootViews {
                                 .filter(|(shown, thread)| shown == &host.id && thread == id)
                                 .map(|_| workspace.conversation.agent_trail())
                                 .unwrap_or_default(),
-                            title: crate::frame::projects::title_of(thread.title.as_deref()),
+                            title,
                             location: (!project.id.is_scratch()).then(|| {
                                 host.repository(&project.id)
                                     .and_then(|repository| repository.web_url.as_deref())
@@ -360,6 +362,7 @@ impl RootViews {
                         .unwrap_or_else(|| (viewport.height - 260.0).max(0.0));
                 let tree = crate::frame::inbox::view(
                     &workspace.sidebar,
+                    &workspace.titles,
                     &shell.core,
                     theme,
                     height,

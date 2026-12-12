@@ -40,6 +40,7 @@ pub enum Cause {
     WorkspaceActions,
     LiveText,
     ThreadItems,
+    TitleReveal,
     ListedThreads,
     OpenThread,
     HostState,
@@ -114,6 +115,7 @@ impl Cause {
             Self::WorkspaceActions => "workspace_actions",
             Self::LiveText => "live_text",
             Self::ThreadItems => "thread_items",
+            Self::TitleReveal => "title_reveal",
             Self::ListedThreads => "listed_threads",
             Self::OpenThread => "open_thread",
             Self::HostState => "host_state",
@@ -216,6 +218,7 @@ impl Cause {
             | Self::ConversationInput
             | Self::PaletteInput
             | Self::SidebarInput
+            | Self::TitleReveal
             | Self::WheelInput
             | Self::LandingAnimation
             | Self::LoadingAnimation

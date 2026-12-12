@@ -614,7 +614,7 @@ impl Hub {
         &self,
         thread_id: &ThreadId,
         message: SendMessage,
-        acceptance: forge_store::Acceptance,
+        mut acceptance: forge_store::Acceptance,
     ) -> Result<Item, SendError> {
         let thread =
             self.store()
@@ -658,6 +658,12 @@ impl Hub {
                     thread: thread_id.clone(),
                 });
             }
+        }
+        if thread.title.is_none()
+            && acceptance.title.is_some()
+            && self.enabled(SUMMARY_TITLES_KEY).await
+        {
+            acceptance.title = None;
         }
         let steer = message.steer;
         let (item, created, saved_engine) = self

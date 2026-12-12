@@ -1380,6 +1380,10 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             let reduced = self.ui.ui().host().motion().reduced_motion()
                 == aqua_ui::motion::ReducedMotion::Reduce;
             let now = self.shell.core.clock().now();
+            if workspace.titles.advance(now, reduced) {
+                ctx.request_frame(id, FrameReason::ANIMATION);
+                refresh |= causes.note(Cause::TitleReveal, true);
+            }
             let sidebar_moving = workspace.sidebar.advance_motion(now, reduced)
                 | workspace.settings_sidebar.advance_motion(now, reduced);
             if sidebar_moving {
