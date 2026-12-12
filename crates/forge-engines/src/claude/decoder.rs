@@ -1384,47 +1384,7 @@ impl ClaudeDecoder {
         let outcome = if aborted {
             Outcome::cancelled()
         } else if failed {
-            let subtype = str_at(frame, "subtype").unwrap_or("error");
-            let message = frame["errors"]
-                .as_array()
-                .map(|errors| {
-                    errors
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .filter(|message| !message.is_empty())
-                .or_else(|| str_at(frame, "result").map(str::to_owned))
-                .unwrap_or_else(|| subtype.to_owned());
-            let kind = match subtype {
-                "error_max_turns" => ErrorKind::MaxTurns,
-                "error_during_execution" => ErrorKind::Execution,
-                _ => ErrorKind::Api,
-            };
-            let status = frame["api_error_status"].as_u64();
-            let retryable = status.is_some_and(|code| code == 429 || code >= 500);
-            let key = self.next_key("error");
-            let limit = self
-                .limit_reached
-                .take()
-                .or_else(|| usage_limit_text(&message).then_some(LimitReached { resets_at: None }));
-            let kind = match &limit {
-                Some(limit) => ErrorKind::UsageLimit {
-                    resets_at: limit.resets_at,
-                },
-                None => kind,
-            };
-            out.push(error_item(key, kind, message.clone(), retryable));
-            match limit {
-                Some(LimitReached { resets_at }) => {
-                    Outcome::retryable(message, Retry::UsageLimit { resets_at })
-                }
-                None if retryable || message.to_lowercase().contains("overloaded") => {
-                    Outcome::retryable(message, Retry::Overloaded)
-                }
-                None => Outcome::failed(message),
-            }
+            self.failed_result(frame, out)
         } else if let Some(message) = refused {
             self.refused(message, out)
         } else {
@@ -1432,6 +1392,50 @@ impl ClaudeDecoder {
         };
         self.limit_reached = None;
         self.result = TurnResult::Arrived(outcome);
+    }
+
+    fn failed_result(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) -> Outcome {
+        let subtype = str_at(frame, "subtype").unwrap_or("error");
+        let message = frame["errors"]
+            .as_array()
+            .map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .filter(|message| !message.is_empty())
+            .or_else(|| str_at(frame, "result").map(str::to_owned))
+            .unwrap_or_else(|| subtype.to_owned());
+        let kind = match subtype {
+            "error_max_turns" => ErrorKind::MaxTurns,
+            "error_during_execution" => ErrorKind::Execution,
+            _ => ErrorKind::Api,
+        };
+        let status = frame["api_error_status"].as_u64();
+        let retryable = status.is_some_and(|code| code == 429 || code >= 500);
+        let key = self.next_key("error");
+        let limit = self
+            .limit_reached
+            .take()
+            .or_else(|| usage_limit_text(&message).then_some(LimitReached { resets_at: None }));
+        let kind = match &limit {
+            Some(limit) => ErrorKind::UsageLimit {
+                resets_at: limit.resets_at,
+            },
+            None => kind,
+        };
+        out.push(error_item(key, kind, message.clone(), retryable));
+        match limit {
+            Some(LimitReached { resets_at }) => {
+                Outcome::retryable(message, Retry::UsageLimit { resets_at })
+            }
+            None if retryable || message.to_lowercase().contains("overloaded") => {
+                Outcome::retryable(message, Retry::Overloaded)
+            }
+            None => Outcome::failed(message),
+        }
     }
 
     fn refused(&mut self, message: String, out: &mut Vec<EngineEvent>) -> Outcome {

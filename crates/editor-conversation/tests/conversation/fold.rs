@@ -1179,9 +1179,12 @@ fn notices_keep_their_meaning_when_work_is_collapsed() {
         assert!(view.apply_item(item, None));
         let folded = fold(&view, None, None);
         assert_eq!(
-            folded.rows.iter().find_map(|row| match row {
-                Row::Notice(_, notice) => Some(notice.clone()),
-                _ => None,
+            folded.rows.iter().find_map(|row| {
+                if let Row::Notice(_, notice) = row {
+                    Some(notice.clone())
+                } else {
+                    None
+                }
             }),
             expected,
             "{text}"
