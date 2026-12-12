@@ -1724,6 +1724,9 @@ impl Conversation {
                             }
                             retire_echoes(core, &origin, &view.thread, &page.items);
                             let apply_started = Instant::now();
+                            if self.agent.is_none() {
+                                view.make_room_for_page(fetch, items + spans, &self.rows);
+                            }
                             let effects = view.apply_page(fetch, page);
                             if let Some(host) = core.host_if_instance(&origin.host, origin.instance)
                             {

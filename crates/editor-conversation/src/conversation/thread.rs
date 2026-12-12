@@ -7,6 +7,8 @@ use editor_core::ResidentBytes as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+mod summaries;
+
 pub(crate) const PAGE: u32 = 100;
 pub(crate) const ROWS_PAGE: u32 = 40;
 const WINDOW_MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -119,6 +121,7 @@ pub struct ThreadView {
     pub context: Shared<HashMap<ItemId, Arc<Item>>>,
     pub items: Shared<BTreeMap<Seq, Arc<Item>>>,
     pub(crate) work: Shared<BTreeMap<Seq, WorkSpan>>,
+    summaries: Shared<BTreeMap<Seq, summaries::Summary>>,
     positions: Shared<HashMap<ItemId, Seq>>,
     local: Shared<BTreeMap<Seq, Arc<Item>>>,
     resident_bytes: usize,
@@ -140,6 +143,7 @@ impl ThreadView {
             context: Shared::default(),
             items: Shared::default(),
             work: Shared::default(),
+            summaries: Shared::default(),
             positions: Shared::default(),
             local: Shared::default(),
             resident_bytes: 0,
@@ -166,6 +170,7 @@ impl ThreadView {
     pub(crate) fn reset(&mut self) -> Vec<Effect> {
         self.items = Shared::default();
         self.work = Shared::default();
+        self.summaries = Shared::default();
         self.positions = Shared::default();
         self.local = Shared::default();
         self.resident_bytes = 0;
@@ -281,6 +286,7 @@ impl ThreadView {
             + self.items.len() * size_of::<(Seq, Arc<Item>)>()
             + self.context.capacity() * size_of::<(ItemId, Arc<Item>)>()
             + self.work.len() * size_of::<(Seq, WorkSpan)>()
+            + self.summary_bytes()
             + self.positions.capacity() * size_of::<(ItemId, Seq)>()
             + self.ui.capacity() * size_of::<(ItemId, ItemUi)>()
             + self.answers.capacity() * size_of::<(ItemId, ItemAnswer)>()
@@ -379,7 +385,10 @@ impl ThreadView {
 
     pub(crate) fn shown_work(&self) -> impl DoubleEndedIterator<Item = &WorkSpan> {
         let end = self.window().gap.unwrap_or(Seq::MAX);
-        self.work.range(..=end).map(|(_, span)| span)
+        self.work
+            .range(..=end)
+            .filter(|(first, _)| !self.summaries.contains_key(first))
+            .map(|(_, span)| span)
     }
 
     fn unloaded_at(&self, position: Seq) -> Option<&WorkSpan> {
@@ -388,6 +397,13 @@ impl ThreadView {
             .next_back()
             .map(|(_, span)| span)
             .filter(|span| position <= span.last)
+    }
+
+    fn represents(&self, position: Seq) -> bool {
+        self.items.contains_key(&position)
+            || self
+                .unloaded_at(position)
+                .is_some_and(|span| self.summaries.contains_key(&span.first))
     }
 
     pub fn item(&self, id: &ItemId) -> Option<&Item> {
@@ -585,7 +601,7 @@ impl ThreadView {
             ..
         } = self.viewport.state().clone()
         {
-            let loaded = self.items.contains_key(&position);
+            let loaded = self.represents(position);
             effects.extend(self.handle(&Input::Present { position, loaded }));
         }
         effects
@@ -609,7 +625,9 @@ impl ThreadView {
                 self.work.make_mut().remove(&first);
             }
         }
-        self.keep_chain_key(after);
+        if !self.restore_summary(first, &page) {
+            self.keep_chain_key(after);
+        }
         for run in page.runs {
             self.remember_run(run);
         }
@@ -675,7 +693,7 @@ impl ThreadView {
     pub(crate) fn jump(&mut self, jump: Jump) -> Vec<Effect> {
         let mut effects = self.handle(&Input::Jump(jump));
         if let Jump::To(position) = jump {
-            let loaded = self.items.contains_key(&position);
+            let loaded = self.represents(position);
             effects.extend(self.handle(&Input::Present { position, loaded }));
         }
         effects
@@ -760,6 +778,7 @@ impl ThreadView {
     }
 
     fn prune_window(&mut self) {
+        self.prune_summaries();
         self.ui.retain(|id, _| {
             self.positions.contains_key(id)
                 || self.context.contains_key(id)
@@ -814,14 +833,18 @@ impl ThreadView {
             self.items.make_mut().pop_last()
         };
         if let Some((_, item)) = removed {
-            self.resident_bytes -= item.resident_bytes();
-            self.positions.remove(&item.id);
-            self.ui.remove(&item.id);
-            if self.streamed_while_loading.contains(&item.id) {
-                self.streamed_while_loading.make_mut().remove(&item.id);
-            }
+            self.forget_item(&item);
         }
         true
+    }
+
+    fn forget_item(&mut self, item: &Item) {
+        self.resident_bytes -= item.resident_bytes();
+        self.positions.remove(&item.id);
+        self.ui.remove(&item.id);
+        if self.streamed_while_loading.contains(&item.id) {
+            self.streamed_while_loading.make_mut().remove(&item.id);
+        }
     }
 
     fn shows_live_target(&self, target: &LiveTarget) -> bool {

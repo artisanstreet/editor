@@ -205,6 +205,58 @@ fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
 }
 
 #[test]
+fn paging_through_packed_work_keeps_the_newest_visible_group_whole() {
+    use artisan_api::ItemKind;
+    use test_support::items::read_tool;
+
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = Conversation::new(&stub.core);
+    let observations = TranscriptObservations::default();
+    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let newest = 14 * 188 + 94;
+    let mut end = newest;
+    for count in [40, 200].into_iter().chain([100; 21]) {
+        if count == 100 {
+            conversation.landing = None;
+            observations.note_reader_direction(false);
+            observe_short_thread(&mut conversation, &stub.core, &observations);
+        }
+        let request = stub.forge.take("GET", "/threads/thread/transcript");
+        assert!(request.query().unwrap().contains(&format!("limit={count}")));
+        request.respond(ItemsPage {
+            items: (end + 1 - count..=end)
+                .map(|seq| {
+                    let kind = if seq % 188 == 0 {
+                        ItemKind::Compaction {
+                            summary: None,
+                            tokens_before: None,
+                            tokens_after: None,
+                            switch: None,
+                        }
+                    } else {
+                        read_tool("file")
+                    };
+                    item(format!("step-{seq}"), "thread", seq, kind)
+                })
+                .collect(),
+            runs: Vec::new(),
+            work: Vec::new(),
+            more: true,
+        });
+        wait_until("a page of grouped work", LIVENESS, || {
+            conversation.drain(&mut stub.core)
+        });
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+        let view = conversation.view.as_ref().unwrap();
+        assert_eq!(view.viewport.oldest, Some(end + 1 - count));
+        assert_eq!(view.viewport.gap, None, "all rows still fit at {end}");
+        assert!(view.items.len() <= 500);
+        assert_eq!(view.items.keys().next_back(), Some(&newest));
+        end -= count;
+    }
+}
+
+#[test]
 fn scrolling_down_from_a_jump_restores_live_text_without_rebuilding_for_hidden_updates() {
     use artisan_api::{Event, LiveCoverage, LiveTarget, Status};
     use editor_aqua::conversation::adapter::row_model;

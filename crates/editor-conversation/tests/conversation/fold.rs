@@ -486,6 +486,99 @@ fn extending_a_chain_backwards_keeps_its_scroll_key_and_disclosure() {
 }
 
 #[test]
+fn a_folded_activity_keeps_its_counts_and_restores_its_middle_in_order_on_expansion() {
+    use crate::conversation::activity::chain_clause;
+    use crate::conversation::viewport::{Effect, Fetch, Input, Jump};
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    let live = run("live", RunStatus::Running, 1_000, false);
+    let page = |range: std::ops::RangeInclusive<u64>, more| artisan_api::ItemsPage {
+        items: range
+            .map(|position| {
+                let mut item = tool_in("live", position, Status::Done);
+                if position == 288 {
+                    item.kind = ItemKind::Compaction {
+                        summary: None,
+                        tokens_before: None,
+                        tokens_after: None,
+                        switch: None,
+                    };
+                } else if matches!(position, 123 | 218)
+                    && let ItemKind::Tool { tool, .. } = &mut item.kind
+                {
+                    *tool = ToolKind::Read {
+                        path: "image.png".into(),
+                        range: None,
+                    };
+                }
+                item
+            })
+            .collect(),
+        runs: vec![live.clone()],
+        more,
+        work: Vec::new(),
+    };
+    let rows = |view: &ThreadView| {
+        let folded = fold(view, Some(&live), None);
+        super::expand(view, folded.rows, &folded.runs)
+    };
+    let first_group = |rows: &super::Expansion| {
+        rows.rows
+            .iter()
+            .find_map(|(row, _)| {
+                if let Row::Chain { ids, .. } = row {
+                    Some((row.key(), chain_clause(ids.categories.iter().copied())))
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    view.apply_page(Fetch::Tail, page(401..=440, true));
+    view.observe_density(1);
+    view.handle(&Input::TopReached);
+    view.apply_page(Fetch::Older { before: 401 }, page(101..=400, true));
+    view.handle(&Input::ScrolledAway {
+        anchor: 101,
+        through: 440,
+    });
+    let original = rows(&view);
+    let group = first_group(&original);
+    assert_eq!(group.1, "Ran 185 commands, viewed 2 images");
+    view.make_room_for_page(Fetch::Older { before: 101 }, 100, &original.rows);
+    let folded = rows(&view);
+    assert!(folded.work.is_empty());
+    assert_eq!(first_group(&folded), group);
+    assert!(!view.items.contains_key(&218));
+    assert_eq!(view.jump(Jump::To(218)), [Effect::ScrollTo(218)]);
+    let super::RowKey::Chain(id) = &group.0 else {
+        unreachable!()
+    };
+    view.ui.make_mut().entry(id.clone()).or_default().chain_open = Some(true);
+    for (range, more) in [(187..=286, true), (102..=186, false)] {
+        let open = rows(&view);
+        assert_eq!(first_group(&open), group);
+        assert_eq!(open.work.len(), 1);
+        assert_eq!(open.work[0].demand == super::WorkDemand::Visible, more);
+        let first = open.work[0].first;
+        assert_eq!(first, 102);
+        assert_eq!(view.work[&first].last, *range.end());
+        assert!(view.apply_work(first, page(range, more)));
+    }
+    let restored = rows(&view);
+    assert!(restored.work.is_empty());
+    assert_eq!(first_group(&restored), group);
+    let tools: Vec<_> = restored
+        .rows
+        .iter()
+        .filter_map(|(row, _)| match row {
+            Row::WorkEntry { id, .. } => view.position_of(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools, (101..=287).collect::<Vec<_>>());
+}
+
+#[test]
 #[expect(clippy::too_many_lines, reason = "multi-run fold scenario")]
 fn non_user_followup_runs_share_one_header_from_the_opening_message() {
     let (mut view, _) = ThreadView::open(ThreadId("thread".into()));

@@ -47,6 +47,7 @@ pub enum Row {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ActivityChain {
     items: Vec<ItemId>,
+    pub(crate) categories: Vec<activity::ActivityCategory>,
     key: usize,
 }
 
@@ -56,8 +57,16 @@ impl ActivityChain {
             .iter()
             .rposition(|id| view.ui.get(id).is_some_and(|ui| ui.chain_open.is_some()))
             .unwrap_or(0);
+        let mut categories = Vec::with_capacity(entries.len());
+        for id in entries {
+            if let Some((_, prefix, _)) = view.summary_before(id) {
+                categories.extend_from_slice(prefix);
+            }
+            categories.extend(view.item(id).and_then(activity::category));
+        }
         Self {
             items: entries.to_vec(),
+            categories,
             key,
         }
     }
@@ -1319,7 +1328,7 @@ pub(crate) struct Expansion {
     pub work: Vec<WorkBoundary>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkDemand {
     Visible,
     Scroll,
@@ -1332,7 +1341,21 @@ pub(crate) struct WorkBoundary {
 }
 
 impl Expansion {
-    fn with_boundaries(rows: Vec<(Row, u64)>, boundaries: Vec<(Seq, usize, WorkDemand)>) -> Self {
+    fn with_boundaries(
+        view: &ThreadView,
+        rows: Vec<(Row, u64)>,
+        mut boundaries: Vec<(Seq, usize, WorkDemand)>,
+    ) -> Self {
+        if view.has_summaries() {
+            for (index, (row, _)) in rows.iter().enumerate() {
+                if let Row::WorkEntry { id, .. } = row
+                    && let Some((first, _, demand)) = view.summary_before(id)
+                {
+                    boundaries.push((first, index, demand));
+                }
+            }
+            boundaries.sort_unstable_by_key(|(_, index, _)| *index);
+        }
         let work = boundaries
             .into_iter()
             .map(|(first, index, demand)| WorkBoundary {
@@ -1442,7 +1465,7 @@ pub(crate) fn expand(
             | Row::AgentStatus(..)) => emit(other),
         }
     }
-    Expansion::with_boundaries(expanded, boundaries)
+    Expansion::with_boundaries(view, expanded, boundaries)
 }
 
 fn expand_section(
