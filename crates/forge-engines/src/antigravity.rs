@@ -974,29 +974,14 @@ fn models(opened: &Opened) -> Lineup {
             };
             let id = &choice.value;
             let observed_at = artisan_api::now();
-            let mut sources = vec![
-                artisan_api::FieldSource {
-                    field: "id".into(),
-                    source: "antigravity.session/new".into(),
-                    observed_at,
-                },
-                artisan_api::FieldSource {
-                    field: "name".into(),
-                    source: "antigravity.session/new".into(),
-                    observed_at,
-                },
-                artisan_api::FieldSource {
-                    field: "images".into(),
-                    source: "antigravity.session/new".into(),
-                    observed_at,
-                },
-            ];
+            let source = |field: &str| artisan_api::FieldSource {
+                field: field.to_owned(),
+                source: "antigravity.session/new".into(),
+                observed_at,
+            };
+            let mut sources = vec![source("id"), source("name"), source("images")];
             if !efforts.is_empty() {
-                sources.push(artisan_api::FieldSource {
-                    field: "efforts".into(),
-                    source: "antigravity.session/new".into(),
-                    observed_at,
-                });
+                sources.push(source("efforts"));
             }
             Some(artisan_api::Model {
                 evidence: artisan_api::ModelEvidence { sources },
