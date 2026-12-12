@@ -77,11 +77,11 @@ fn layout(outline: Option<f32>) -> Placed {
             };
             (text.text() == "Open PR list").then_some(tree.visual_rect(id)?.y)
         })
-        .unwrap();
+        .expect("the active tab title has a visual position");
     Placed {
+        title_y,
         labels,
         chevron,
-        title_y,
     }
 }
 
