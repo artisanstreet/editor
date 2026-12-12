@@ -190,16 +190,18 @@ impl RowFactory {
         let (title, body, details) = match notice {
             SystemNotice::DiskLow(free) => (
                 "Disk space is running low",
-                format!("{free} remains on this disk. Artisan asked the agent to free up space."),
+                format!(
+                    "{free} remains on this disk. Artisan Editor asked the agent to free up space."
+                ),
                 details,
             ),
             SystemNotice::ImageUnavailable => (
                 "Image unavailable",
-                "Artisan couldn’t open the image the model generated.".to_owned(),
+                "Artisan Editor couldn’t open the image the model generated.".to_owned(),
                 details,
             ),
             SystemNotice::UnsupportedInput => (
-                "Artisan couldn’t display an input request",
+                "Artisan Editor couldn’t display an input request",
                 "The request was declined automatically.".to_owned(),
                 details,
             ),
