@@ -767,7 +767,7 @@ fn settings_search(
         ),
         (
             "Performance",
-            Vec::from(performance_rows(controller, theme, core, Rc::clone(emit))),
+            performance_rows(controller, theme, core, Rc::clone(emit)),
         ),
     ] {
         let rows: Vec<_> = rows
@@ -1897,20 +1897,27 @@ fn performance_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 2] {
+) -> Vec<(&'static str, Element)> {
     let preferences = core.settings().preferences();
-    let refresh = Rc::clone(&emit);
-    let rates = SegmentedControl::new(
-        "settings-refresh-rate",
-        *theme,
-        "Refresh rate",
-        preferences.lower_refresh_rate.on(),
-        Segment::new(false, controller.display_rate.label()),
-    )
-    .options([Segment::new(true, "60 Hz")])
-    .carved()
-    .on_change(move |limited| refresh(ViewAction::SetFrameRate(limited)))
-    .build();
+    let mut rows = Vec::with_capacity(2);
+    if let Some([limit, native]) = controller.display_rate.choices() {
+        let refresh = Rc::clone(&emit);
+        let rates = SegmentedControl::new(
+            "settings-refresh-rate",
+            *theme,
+            "Refresh rate",
+            preferences.lower_refresh_rate.on(),
+            Segment::new(false, native),
+        )
+        .options([Segment::new(true, limit)])
+        .carved()
+        .on_change(move |limited| refresh(ViewAction::SetFrameRate(limited)))
+        .build();
+        rows.push((
+            "refresh rate display monitor fps 60 hz",
+            ui::row(theme, "Refresh rate", "", Some(rates)),
+        ));
+    }
     let vsync = Switch::new(
         "settings-switch-vsync",
         *theme,
@@ -1919,16 +1926,11 @@ fn performance_rows(
     )
     .on_change(move |on| emit(ViewAction::SetVsync(on)))
     .build();
-    [
-        (
-            "refresh rate display monitor fps 60 hz",
-            ui::row(theme, "Refresh rate", "", Some(rates)),
-        ),
-        (
-            "vsync v-sync vertical sync gpu",
-            ui::row(theme, "V-Sync", "", Some(vsync)),
-        ),
-    ]
+    rows.push((
+        "vsync v-sync vertical sync gpu",
+        ui::row(theme, "V-Sync", "", Some(vsync)),
+    ));
+    rows
 }
 
 fn streaming_entries() -> Vec<SelectEntry<&'static str>> {
