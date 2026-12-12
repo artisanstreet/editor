@@ -30,14 +30,24 @@ fn centered() -> Style {
         .align(aqua_ui::AlignItems::CENTER)
         .justify(aqua_ui::JustifyContent::CENTER)
 }
-fn clock(time: Duration) -> String {
-    let seconds = time.as_secs();
+fn length(time: Duration) -> String {
+    clock(
+        time.as_secs()
+            .saturating_add(u64::from(time.subsec_nanos() != 0)),
+    )
+}
+
+fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 impl Video {
     pub(in crate::ui::media) fn refresh(&self) -> bool {
-        self.session.borrow_mut().drain()
+        let changed = self.session.borrow_mut().drain();
+        if changed {
+            (self.invalidate)();
+        }
+        changed
     }
 
     pub(super) fn inline(&self, theme: &ArtisanTheme, media: &MediaServices) -> Element {
@@ -100,6 +110,12 @@ impl Video {
                     .background_paint(dark(if prominent { 0.68 } else { 0.0 })),
             )
             .radius(size / 2.0)
+            .border((
+                1.0,
+                WHITE
+                    .with_alpha(if prominent { 0.27 } else { 0.0 })
+                    .to_paint(),
+            ))
             .child((self.glyph)(
                 icon,
                 if prominent { 30.0 } else { 19.0 },
@@ -170,15 +186,17 @@ impl Video {
                 stage = stage.child(
                     ui::Button::builder()
                         .style(
-                            Style::new()
+                            centered()
                                 .absolute_at(Some(0.0), Some(0.0), None, None)
                                 .width(Length::Px(width))
                                 .height(Length::Px(height)),
                         )
+                        .radius(12.0)
+                        .border((1.0, WHITE.with_alpha(0.15).to_paint()))
                         .child(
                             Media::new(frame.image.clone())
-                                .width(width)
-                                .height(height)
+                                .width((width - 2.0).max(1.0))
+                                .height((height - 2.0).max(1.0))
                                 .build(),
                         )
                         .on_activate(move || surface())
@@ -237,6 +255,7 @@ impl Video {
                             .background_paint(dark(0.68)),
                     )
                     .radius(10.0)
+                    .border((1.0, WHITE.with_alpha(0.16).to_paint()))
                     .child(expand)
                     .build(),
             );
@@ -251,9 +270,10 @@ impl Video {
                     .width(56.0)
                     .height(26.0)
                     .radius(8.0)
+                    .border((1.0, WHITE.with_alpha(0.16).to_paint()))
                     .child(
                         TextRole::Caption
-                            .text(theme, clock(duration))
+                            .text(theme, length(duration))
                             .hsl_color(WHITE.to_reference_text_color())
                             .build(),
                     )
@@ -305,6 +325,7 @@ impl Video {
         let mut controls = Container::row()
             .height(38.0)
             .radius(11.0)
+            .border((1.0, WHITE.with_alpha(0.14).to_paint()))
             .style(
                 centered()
                     .absolute_at(Some(8.0), None, Some(8.0), Some(8.0))
@@ -314,8 +335,8 @@ impl Video {
             .child(play);
         if width > 280.0 {
             let time = frame.clip.duration.map_or_else(
-                || clock(frame.position),
-                |duration| format!("{} / {}", clock(frame.position), clock(duration)),
+                || clock(frame.position.as_secs()),
+                |duration| format!("{} / {}", clock(frame.position.as_secs()), length(duration)),
             );
             controls = controls.child(
                 TextRole::Caption

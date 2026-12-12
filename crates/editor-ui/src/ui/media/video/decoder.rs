@@ -206,8 +206,8 @@ pub(super) async fn decode(
         .take()
         .expect("invariant: video decoder has piped output");
     let mut count = 0u32;
-    let mut clock = tokio::time::interval(Duration::from_secs(1) / FPS);
-    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut clock = None;
+    let period = Duration::from_secs(1) / FPS;
     loop {
         let mut data = vec![0; usize::from(clip.width) * usize::from(clip.height) * 4];
         if output.read(&mut data[..1]).await.map_err(Error::Read)? == 0 {
@@ -217,12 +217,14 @@ pub(super) async fn decode(
             .read_exact(&mut data[1..])
             .await
             .map_err(Error::Read)?;
-        if count == 0 {
-            clock.reset_immediately();
-        }
-        clock.tick().await;
-        let position = start + Duration::from_secs(u64::from(count)) / FPS;
+        let origin = *clock.get_or_insert_with(tokio::time::Instant::now);
+        let offset = Duration::from_secs(u64::from(count)) / FPS;
+        let position = start + offset;
         count += 1;
+        if origin.elapsed() > offset + period && !count.is_multiple_of(6) {
+            continue;
+        }
+        tokio::time::sleep_until(origin + offset).await;
         if frames
             .send(Update::Frame {
                 clip: Arc::clone(&clip),
