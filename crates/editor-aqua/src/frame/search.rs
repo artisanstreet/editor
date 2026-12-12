@@ -22,7 +22,7 @@ const SCOPE: &str = "artisan-frame-search-scope";
 const BAR: KeySize = KeySize::Lg;
 const RAIL_EDGE: f32 = BAR.edge() + Space::S8.px();
 const TAB: f32 = RAIL_EDGE + 2.0 * Space::S4.px();
-const RESULT_ROWS: f32 = 7.0;
+const RESULT_ROWS: f32 = 12.0;
 pub(crate) const INDICATOR: &str = "artisan-sidebar-search-indicator";
 const ICON_SWAP: Transition = Transition {
     duration: Duration::from_millis(250),
@@ -222,7 +222,7 @@ fn destinations(
             (Layout::Rail, Glyph::Bag) => "artisan-sidebar-rail-marketplace",
             (Layout::Rail, Glyph::Bars) => "artisan-sidebar-rail-usage",
         };
-        let tint = theme.colors.text.to_reference_paint();
+        let tint = theme.colors.text_muted.to_reference_paint();
         let activate = Rc::clone(&emit);
         let action = HitArea::new(key, theme, Role::Button, label)
             .on_activate(move || activate(Event::Navigate(command.clone())));
@@ -245,7 +245,7 @@ fn destinations(
                     ))
                     .build()
             }
-            Layout::Rail => rail_button(action, destination(glyph, tint, Space::S24.px())),
+            Layout::Rail => rail_button(action, destination(glyph, tint, IconSize::Md.px())),
         }
     })
 }
@@ -281,20 +281,10 @@ pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
 }
 
 fn search_glyph(theme: &ArtisanTheme) -> Element {
-    let source: std::sync::Arc<str> = editor_assets::get(AssetId::TABLER_SEARCH).source.into();
-    let tint = theme.colors.text.to_reference_paint();
-    Canvas::new()
-        .width(Space::S24.px())
-        .height(Space::S24.px())
-        .on_paint(move |bounds| {
-            vec![DisplayItem::SvgMask {
-                bounds,
-                source: std::sync::Arc::clone(&source),
-                tint: Some(tint),
-                opacity: 1.0,
-            }]
-        })
-        .build()
+    IconSize::Md.glyph(
+        AssetId::TABLER_SEARCH,
+        theme.colors.text_muted.to_reference_paint(),
+    )
 }
 
 #[must_use]
@@ -342,6 +332,12 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
     if bar.is_none() {
         return root.build().with_key(OVERLAY).exclude_from_hit_testing();
     }
+    let reveal = ((progress - 0.35) / 0.65).clamp(0.0, 1.0);
+    let scale = 0.04_f32.mul_add(progress, 0.96);
+    let pivot = TAB * 0.5;
+    let expand = Transform2D::translate(-pivot, -pivot)
+        .then(Transform2D::scale(scale, scale))
+        .then(Transform2D::translate(pivot, pivot));
     let panel = Container::column()
         .width(anchor.width)
         .style(
@@ -353,6 +349,7 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
                     Some(anchor.bottom),
                 )
                 .max_height(Length::Px(BAR.edge().mul_add(RESULT_ROWS, TAB)))
+                .transform(expand)
                 .opacity(progress),
         )
         .child(popout(theme))
@@ -375,7 +372,16 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
                 .child(
                     Container::column()
                         .padded(Space::S6)
-                        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
+                        .style(
+                            Style::new()
+                                .flex_grow(1.0)
+                                .min_width(Length::Pct(0.0))
+                                .opacity(reveal)
+                                .transform(Transform2D::translate(
+                                    0.0,
+                                    -Space::S8.px() * (1.0 - reveal),
+                                )),
+                        )
                         .children(results)
                         .build(),
                 )
