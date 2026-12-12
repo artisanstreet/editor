@@ -135,38 +135,6 @@ impl SliderState {
     }
 }
 
-pub(crate) fn paint_track(theme: &ArtisanTheme, bounds: Rect, fraction: f32) -> Vec<DisplayItem> {
-    let accent = theme.colors.amber.solid.to_reference_paint();
-    let bar = |x: f32, width: f32, fill| DisplayItem::BackgroundPaint {
-        bounds: Rect {
-            x,
-            y: bounds.y + 9.0,
-            w: width,
-            h: 2.0,
-        },
-        corners: CornerRadii::uniform(1.0),
-        background: BackgroundPaint::Solid(fill),
-    };
-    let thumb_bounds = Rect {
-        x: bounds.w.mul_add(fraction, bounds.x) - 6.0,
-        y: bounds.y + 4.0,
-        w: 12.0,
-        h: 12.0,
-    };
-    let mut items = vec![
-        bar(bounds.x, bounds.w, theme.colors.line.to_reference_paint()),
-        bar(bounds.x, bounds.w * fraction, accent),
-        DisplayItem::BackgroundPaint {
-            bounds: thumb_bounds,
-            corners: CornerRadii::uniform(6.0),
-            background: BackgroundPaint::Solid(theme.colors.background.to_reference_paint()),
-        },
-    ];
-    let outline = super::carved::face::Outline::of(theme).with_rim(theme.colors.amber.solid);
-    items.extend(outline.item(thumb_bounds, 6.0));
-    items
-}
-
 pub(crate) struct Slider {
     id: Key,
     theme: ArtisanTheme,
@@ -211,6 +179,7 @@ impl Slider {
     )]
     pub(crate) fn build(self) -> Element {
         let theme = self.theme;
+        let accent = theme.colors.amber.solid.to_reference_paint();
         let range = {
             let state = self.state.borrow();
             NumericRangeSemantics {
@@ -233,7 +202,37 @@ impl Slider {
             .border((1.0, PaintColor::TRANSPARENT))
             .on_paint(move |bounds| {
                 let fraction = state.borrow().fraction();
-                paint_track(&theme, bounds, fraction)
+                let bar = |x: f32, width: f32, fill| DisplayItem::BackgroundPaint {
+                    bounds: Rect {
+                        x,
+                        y: bounds.y + 9.0,
+                        w: width,
+                        h: 2.0,
+                    },
+                    corners: CornerRadii::uniform(1.0),
+                    background: BackgroundPaint::Solid(fill),
+                };
+                let thumb_bounds = Rect {
+                    x: bounds.w.mul_add(fraction, bounds.x) - 6.0,
+                    y: bounds.y + 4.0,
+                    w: 12.0,
+                    h: 12.0,
+                };
+                let mut items = vec![
+                    bar(bounds.x, bounds.w, theme.colors.line.to_reference_paint()),
+                    bar(bounds.x, bounds.w * fraction, accent),
+                    DisplayItem::BackgroundPaint {
+                        bounds: thumb_bounds,
+                        corners: CornerRadii::uniform(6.0),
+                        background: BackgroundPaint::Solid(
+                            theme.colors.background.to_reference_paint(),
+                        ),
+                    },
+                ];
+                let outline =
+                    super::carved::face::Outline::of(&theme).with_rim(theme.colors.amber.solid);
+                items.extend(outline.item(thumb_bounds, 6.0));
+                items
             })
             .build()
             .with_key(self.id)

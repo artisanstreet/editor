@@ -7,11 +7,11 @@ use crate::ui::{
         Media as MediaKind, Space, Spaced, Surface, TextRole, Underlay, concentric,
     },
     media::preview::{Effect, OpenPreview, Subject},
-    slider::paint_track,
+    theme::{Oklch, Opacity, ThemeMode},
 };
 use aqua_core::{
-    BackgroundPaint, CursorIcon, InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton,
-    Role,
+    BackgroundPaint, BackgroundStop, CornerRadii, CursorIcon, DisplayItem, GradientColorSpace,
+    InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Rect, Role,
 };
 use aqua_ui::{
     element::{Canvas, Container, Media, ui},
@@ -21,7 +21,7 @@ use aqua_ui::{
 use editor_assets::AssetId;
 
 const FRAME: Surface = Surface::Media(MediaKind::Frame);
-const CONTROLS: Surface = Surface::Menu;
+
 const INSET: f32 = Space::S8.px();
 
 fn centered() -> Style {
@@ -29,6 +29,7 @@ fn centered() -> Style {
         .align(aqua_ui::AlignItems::CENTER)
         .justify(aqua_ui::JustifyContent::CENTER)
 }
+
 fn length(time: Duration) -> String {
     clock(
         time.as_secs()
@@ -38,6 +39,73 @@ fn length(time: Duration) -> String {
 
 fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
+    BackgroundPaint::LinearGradient {
+        angle,
+        color_space: GradientColorSpace::Oklab,
+        stops: [
+            BackgroundStop {
+                percentage: 0.0,
+                color: from.to_reference_paint(),
+            },
+            BackgroundStop {
+                percentage: 1.0,
+                color: to.to_reference_paint(),
+            },
+        ],
+    }
+}
+
+fn progress(theme: &ArtisanTheme, bounds: Rect, share: f32) -> Vec<DisplayItem> {
+    let y = bounds.y + bounds.h / 2.0;
+    let played = bounds.w * share;
+    let rail = |w, background| DisplayItem::BackgroundPaint {
+        bounds: Rect {
+            x: bounds.x,
+            y: y - 2.0,
+            w,
+            h: 4.0,
+        },
+        corners: CornerRadii::uniform(2.0),
+        background,
+    };
+    let white = theme.colors.white;
+    vec![
+        rail(
+            bounds.w,
+            BackgroundPaint::Solid(white.at(Opacity::ProgressTrack).to_reference_paint()),
+        ),
+        rail(played, gradient(90.0, theme.colors.link_gradient)),
+        DisplayItem::BackgroundPaint {
+            bounds: Rect {
+                x: bounds.x + played - 5.0,
+                y: y - 5.0,
+                w: 10.0,
+                h: 10.0,
+            },
+            corners: CornerRadii::uniform(5.0),
+            background: BackgroundPaint::Solid(white.to_reference_paint()),
+        },
+    ]
+}
+
+fn shade(theme: &ArtisanTheme, height: f32) -> Element {
+    let black = theme.colors.black;
+    Container::new()
+        .height((height - 2.0).clamp(0.0, 120.0))
+        .radius(concentric(FRAME.radius_px(), 1.0))
+        .style(
+            Style::new()
+                .absolute_at(Some(1.0), None, Some(1.0), Some(1.0))
+                .background_paint(gradient(
+                    180.0,
+                    [black.at(Opacity::Clear), black.at(Opacity::Backdrop)],
+                )),
+        )
+        .build()
+        .exclude_from_hit_testing()
 }
 
 impl Video {
@@ -105,12 +173,36 @@ impl Video {
             *theme,
             icon,
             format!("{label} {}", self.name),
-            IconButtonSize::Md,
+            IconButtonSize::Lg,
             finish,
         )
-        .within(CONTROLS)
         .on_activate(move |_| activate())
-        .build()
+        .build_with_glyph(IconSize::Lg.glyph(icon, theme.colors.text.to_reference_paint()))
+    }
+
+    fn expand_button(
+        &self,
+        theme: &ArtisanTheme,
+        expanded: bool,
+        poster: bool,
+        resize: Rc<dyn Fn()>,
+    ) -> Element {
+        self.button(
+            theme,
+            "expand",
+            if expanded { "Collapse" } else { "Expand" },
+            if expanded {
+                AssetId::ARTISAN_VIDEO_SHRINK
+            } else {
+                AssetId::ARTISAN_VIDEO_EXPAND
+            },
+            if poster {
+                Finish::Floating(Underlay::Inset)
+            } else {
+                Finish::Plain
+            },
+            resize,
+        )
     }
 
     fn view(
@@ -200,26 +292,17 @@ impl Video {
                         .focusable(true)
                         .cursor(CursorIcon::Pointer),
                 );
-                let expand = self.button(
-                    theme,
-                    "expand",
-                    if expanded { "Collapse" } else { "Expand" },
-                    if expanded {
-                        AssetId::ARTISAN_VIDEO_SHRINK
-                    } else {
-                        AssetId::ARTISAN_VIDEO_EXPAND
-                    },
-                    if poster {
-                        Finish::Floating(Underlay::Inset)
-                    } else {
-                        Finish::Plain
-                    },
-                    resize,
-                );
+                let overlay = ArtisanTheme {
+                    typography: theme.typography,
+                    ..*ArtisanTheme::for_mode_and_contrast(ThemeMode::Dark, theme.colors.contrast)
+                };
+                let theme = &overlay;
+                let expand = self.expand_button(theme, expanded, poster, resize);
                 if poster {
                     self.poster(stage, theme, frame, expand, toggle, action)
                 } else {
                     stage
+                        .child(shade(theme, height))
                         .child(self.controls(theme, width, frame, expand, session.muted))
                         .build()
                 }
@@ -237,7 +320,9 @@ impl Video {
         action: &str,
     ) -> Element {
         let play = AssetId::TABLER_PLAYER_PLAY_FILLED;
-        let face = Surface::Pill(IconButtonSize::Lg.edge() + 2.0 * Surface::Pill(0.0).padding_px());
+        let face = Surface::Pill(
+            2.0_f32.mul_add(Surface::Pill(0.0).padding_px(), IconButtonSize::Lg.edge()),
+        );
         let button = IconButton::new(
             format!("{}-play", self.key),
             *theme,
@@ -256,7 +341,10 @@ impl Video {
                 .build(),
         );
         if let Some(duration) = frame.clip.duration {
-            let height = TextRole::Caption.line_px(theme) + 2.0 * Surface::Pill(0.0).padding_px();
+            let height = 2.0_f32.mul_add(
+                Surface::Pill(0.0).padding_px(),
+                TextRole::Caption.line_px(theme),
+            );
             let stamp = TextRole::Caption
                 .text(theme, length(duration))
                 .wrap(false)
@@ -312,37 +400,62 @@ impl Video {
                 s.sync_audio();
             }),
         );
-        let mut controls = Container::row()
+        let mut row = Container::row()
             .width(Length::Pct(100.0))
-            .spaced(Space::S4)
+            .spaced(Space::S8)
             .style(centered())
             .child(play);
-        if width > 280.0 {
-            let time = frame.clip.duration.map_or_else(
-                || clock(frame.position.as_secs()),
-                |duration| format!("{} / {}", clock(frame.position.as_secs()), length(duration)),
-            );
-            controls = controls.child(
-                TextRole::Caption
-                    .text(theme, time)
-                    .hsl_color(theme.colors.text.to_reference_text_color())
+        if width >= 184.0 {
+            row = row.child(
+                TextRole::LabelStrong
+                    .text(theme, clock(frame.position.as_secs()))
+                    .wrap(false)
                     .build(),
             );
+            if width >= 240.0
+                && let Some(duration) = frame.clip.duration
+            {
+                row = row.child(
+                    TextRole::Label
+                        .text(theme, format!("/  {}", length(duration)))
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                        .wrap(false)
+                        .build(),
+                );
+            }
         }
-        let row = controls
-            .child(self.timeline(theme, frame, playing))
+        let buttons = row
+            .child(Container::new().style(Style::new().flex_grow(1.0)).build())
             .child(mute)
             .child(expand)
             .build();
-        CONTROLS
-            .build(theme, vec![row])
-            .style(Style::new().absolute_at(Some(INSET), None, Some(INSET), Some(INSET)))
+        let inset = Space::S12.px();
+        let mut controls = Container::column().style(Style::new().absolute_at(
+            Some(inset),
+            None,
+            Some(inset),
+            Some(INSET),
+        ));
+        if let Some(duration) = frame.clip.duration {
+            controls = controls.child(
+                Container::row()
+                    .width(Length::Pct(100.0))
+                    .child(Container::new().width(INSET).build())
+                    .child(self.timeline(theme, frame, playing, duration))
+                    .child(Container::new().width(INSET).build())
+                    .build(),
+            );
+        }
+        controls.child(buttons).build()
     }
 
-    fn timeline(&self, theme: &ArtisanTheme, frame: &Frame, playing: bool) -> Element {
-        let Some(duration) = frame.clip.duration else {
-            return Container::new().style(Style::new().flex_grow(1.0)).build();
-        };
+    fn timeline(
+        &self,
+        theme: &ArtisanTheme,
+        frame: &Frame,
+        playing: bool,
+        duration: Duration,
+    ) -> Element {
         let share = (frame.position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
         let session = Rc::clone(&self.session);
         let invalidate = Rc::clone(&self.invalidate);
@@ -361,7 +474,7 @@ impl Video {
                     .height(Length::Px(Space::S20.px()))
                     .flex_grow(1.0),
             )
-            .on_paint(move |bounds| paint_track(&palette, bounds, share))
+            .on_paint(move |bounds| progress(&palette, bounds, share))
             .build()
             .with_key(format!("{}-timeline", self.key))
             .cursor(CursorIcon::Pointer)
