@@ -1,3 +1,4 @@
+mod layout;
 mod view;
 pub(crate) use view::{Action, ImageState};
 
@@ -96,19 +97,4 @@ impl TryFrom<Spec> for ImageBlock {
             hint: spec.hint,
         })
     }
-}
-
-fn gallery_rows(mut count: usize) -> Vec<u16> {
-    let mut rows = Vec::new();
-    while count > 0 {
-        let columns = match count {
-            1 => 1,
-            2 | 4 => 2,
-            _ if count.is_multiple_of(3) => 3,
-            _ => 2,
-        };
-        rows.push(columns);
-        count -= usize::from(columns);
-    }
-    rows
 }
