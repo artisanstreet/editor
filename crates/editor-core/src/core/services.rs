@@ -13,6 +13,8 @@ const RELAY_URL_DEFAULT: &str = "wss://relay.editor.artisan.st";
 
 #[derive(Debug, Clone)]
 pub struct Services {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) vault: crate::core::account::vault::Vault,
     pub(crate) core_url: Option<String>,
     pub(crate) ae: Ae,
     pub(crate) relay: RelayRoute,
@@ -81,6 +83,8 @@ impl Services {
             }),
         };
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            vault: crate::core::account::vault::Vault::System,
             core_url: None,
             ae: Ae::new(InstalledAe),
             relay,
@@ -92,6 +96,10 @@ impl Services {
     #[must_use]
     pub fn new(core_url: &str, ae: Ae, relay: RelayRoute, clock: Clock, wsl: Wsl) -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            vault: crate::core::account::vault::Vault::Isolated(Arc::new(
+                keyring::Entry::new_with_credential(Box::<keyring::mock::MockCredential>::default()),
+            )),
             core_url: Some(core_url.to_owned()),
             ae,
             relay,
