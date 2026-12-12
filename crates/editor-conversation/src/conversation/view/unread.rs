@@ -1,4 +1,3 @@
-use aqua_core::BackgroundPaint;
 use aqua_ui::{
     AlignItems,
     element::{Container, Element},
@@ -9,28 +8,13 @@ use editor_ui::{
     theme::ArtisanTheme,
 };
 
-fn dot(theme: &ArtisanTheme) -> Element {
-    let diameter = Space::S6.px();
-    Container::new()
-        .width(diameter)
-        .height(diameter)
-        .radius(diameter / 2.0)
-        .style(
-            Style::new()
-                .flex_shrink(0.0)
-                .background_paint(BackgroundPaint::Solid(
-                    theme.colors.unread.fade(0.7).to_reference_paint(),
-                )),
-        )
-        .build()
-}
-
 pub(crate) fn divider(theme: &ArtisanTheme) -> Element {
+    let rule = || Container::new().height(1.0).style(Divider::guide(theme));
     Container::row()
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
-        .child(dot(theme))
+        .child(rule().width(Space::S32.px()).build())
         .child(
             TextRole::Caption
                 .text(theme, "Unread")
@@ -39,13 +23,8 @@ pub(crate) fn divider(theme: &ArtisanTheme) -> Element {
                 .build(),
         )
         .child(
-            Container::new()
-                .height(1.0)
-                .style(
-                    Divider::guide(theme)
-                        .flex_grow(1.0)
-                        .min_width(Length::Px(0.0)),
-                )
+            rule()
+                .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .build(),
         )
         .build()
