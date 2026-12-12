@@ -181,7 +181,6 @@ pub struct ShellApplication<V> {
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub artwork_thumbnails: Option<crate::frame::imprint::Thumbnails>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -452,7 +451,6 @@ impl<V: SectionViews> ShellApplication<V> {
             font_popup: None,
             streaming_popup: None,
             artwork_popup: None,
-            artwork_thumbnails: None,
             zoom_popup: None,
             subagent_popup: None,
             retention_popup: None,
@@ -923,32 +921,17 @@ impl<V: SectionViews> ShellApplication<V> {
     }
 
     fn sync_artwork_popup(&mut self, settings_open: bool, now: f64) {
-        let open = settings_open
-            && self
-                .shell
-                .entry
-                .workspace()
-                .is_some_and(|workspace| workspace.settings.artwork_select.borrow().is_open());
-        if open && self.artwork_thumbnails.is_none() {
-            match crate::frame::imprint::Thumbnails::load(self.shell.images()) {
-                Ok(thumbnails) => self.artwork_thumbnails = Some(thumbnails),
-                Err(error) => {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not show the artwork thumbnails");
-                }
-            }
-        }
         let Some(workspace) = self.shell.entry.workspace() else {
             return;
         };
+        let open = settings_open && workspace.settings.artwork_select.borrow().is_open();
         let theme = self.shell.preferences.theme();
-        let thumbnails = self.artwork_thumbnails.as_ref();
         let content = open.then(|| {
             crate::settings::view::artwork_menu(
                 &workspace.settings,
                 &self.shell.core,
                 &theme,
                 workspace.settings_emit(),
-                &|artwork| thumbnails.and_then(|thumbnails| thumbnails.picture(artwork)),
             )
             .into_parts()
         });

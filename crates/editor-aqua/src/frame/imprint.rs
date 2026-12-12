@@ -234,46 +234,17 @@ pub(crate) fn layer(image: &Arc<ImageHandle>) -> Element {
         .aria_hidden()
 }
 
-pub struct Thumbnails(Vec<(Artwork, Arc<ImageHandle>)>);
-
-impl std::fmt::Debug for Thumbnails {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Thumbnails").field(&self.0.len()).finish()
-    }
-}
-
-impl Thumbnails {
-    pub(crate) fn load(assets: &ImageAssets) -> Result<Self, ImprintError> {
-        Artwork::ALL
-            .into_iter()
-            .map(|artwork| {
-                let pixels = image::load_from_memory(crate::ui::artwork::files(artwork).thumbnail)
-                    .unwrap_or_else(|error| {
-                        unreachable!(
-                            "invariant: the bundled {artwork:?} thumbnail decodes: {error}"
-                        )
-                    })
-                    .to_rgba8();
-                let (width, height) = pixels.dimensions();
-                let decoded = DecodedImage::from_rgba(width, height, pixels.into_raw())
-                    .expect("invariant: a decoded thumbnail holds one RGBA pixel per pixel");
-                assets
-                    .insert(decoded)
-                    .map(|image| (artwork, Arc::new(image)))
-                    .map_err(|source| ImprintError::Thumbnail { artwork, source })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Self)
-    }
-
-    #[must_use]
-    pub(crate) fn picture(&self, artwork: Artwork) -> Option<ImageRef> {
-        self.0
-            .iter()
-            .find(|(shown, _)| *shown == artwork)
-            .map(|(_, image)| {
-                let lease: Arc<dyn std::any::Any + Send + Sync> = Arc::<ImageHandle>::clone(image);
-                ImageRef::with_lease(image.id(), lease)
-            })
-    }
+pub(crate) fn thumbnail(assets: &ImageAssets, artwork: Artwork) -> Result<ImageRef, ImprintError> {
+    let pixels = image::load_from_memory(crate::ui::artwork::files(artwork).thumbnail)
+        .unwrap_or_else(|error| {
+            unreachable!("invariant: the bundled {artwork:?} thumbnail decodes: {error}")
+        })
+        .to_rgba8();
+    let (width, height) = pixels.dimensions();
+    let decoded = DecodedImage::from_rgba(width, height, pixels.into_raw())
+        .expect("invariant: a decoded thumbnail holds one RGBA pixel per pixel");
+    assets
+        .insert(decoded)
+        .map(ImageRef::from)
+        .map_err(|source| ImprintError::Thumbnail { artwork, source })
 }

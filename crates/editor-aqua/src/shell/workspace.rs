@@ -1927,6 +1927,31 @@ impl Workspace {
         crate::marketplace::view::build(&self.marketplace, core, theme, self.marketplace_emit())
     }
 
+    pub(crate) fn load_artwork_thumbnails(
+        &mut self,
+        assets: &aqua::images::ImageAssets,
+        selected: editor_core::DisplayedArtwork,
+    ) {
+        let open = self.settings.artwork_select.borrow().is_open();
+        for artwork in editor_core::Artwork::ALL {
+            if !open && selected != editor_core::DisplayedArtwork::Shown(artwork) {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.settings.artwork_thumbnails.entry(artwork)
+            {
+                match crate::frame::imprint::thumbnail(assets, artwork) {
+                    Ok(image) => {
+                        slot.insert(image);
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %diagnostics::chain(&error), "could not show the artwork thumbnail");
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn settings_view(
         &self,
         core: &Core,

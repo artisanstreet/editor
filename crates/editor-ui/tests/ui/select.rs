@@ -274,3 +274,43 @@ fn opening_a_select_preserves_its_inset_fill() {
     state.borrow_mut().set_open(true);
     assert_eq!(fill(), closed);
 }
+
+#[test]
+fn a_long_selected_title_leaves_room_for_its_own_thumbnail_and_the_selector() {
+    use aqua::images::{DecodedImage, ImageAssetBudget, ImageAssets};
+    use aqua_ui::tree::NodeKind;
+
+    let assets = ImageAssets::new(ImageAssetBudget::editor());
+    let picture = assets
+        .insert(DecodedImage::from_rgba(1, 1, vec![255; 4]).unwrap())
+        .unwrap();
+    let id = picture.id();
+    let title = "Brudeferden i Hardanger";
+    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
+    let select = Select::new(
+        TRIGGER,
+        ArtisanTheme::resolved(),
+        Some(1),
+        vec![
+            SelectEntry::item(0, "None"),
+            SelectEntry::item(1, title).with_picture(picture.into()),
+        ],
+        state,
+    )
+    .label("Artwork")
+    .build();
+    let app = mounted(Container::new().width(148.0).child(select).build());
+    let tree = app.tree();
+    let image = tree
+        .traverse()
+        .into_iter()
+        .find_map(|key| match &tree.get(key)?.kind {
+            NodeKind::Media(media) if media.image.as_ref()?.id() == id => tree.rect(key),
+            _ => None,
+        })
+        .expect("the selected artwork is visible");
+    let label = text_rect(&app, title);
+    let trigger = bounds(&node(&app, Role::ComboBox, "Artwork"));
+    assert!(image.w > 0.0 && image.x + image.w <= label.x);
+    assert!(label.w > 0.0 && label.x + label.w < trigger.x + trigger.w);
+}
