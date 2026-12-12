@@ -391,6 +391,10 @@ async fn spawn_there(
     }
     let from = caller_thread(hub, caller).await?;
     let project = project_there(hub, machines, machine, &from, spawn.project.as_deref()).await?;
+    let _reservation = hub
+        .reserve_remote_spawn(caller)
+        .await
+        .map_err(crate::tools::forge("reserve a remote agent slot"))?;
     let thread: Thread = machines
         .call(
             machine,

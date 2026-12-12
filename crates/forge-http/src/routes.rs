@@ -354,6 +354,7 @@ impl Rejected {
                 error @ (Value::NotBool { key }
                 | Value::NotSystemSwitch { key }
                 | Value::NotText { key, .. }
+                | Value::InvalidSubagentLimit { key, .. }
                 | Value::NotAChoice { key, .. }
                 | Value::NotAnOption { key, .. }
                 | Value::ModelCustomizations { key, .. }),
@@ -1484,7 +1485,10 @@ async fn set_setting(
     }
     if let Some(switch) = artisan_api::setting_decl(&key).filter(|decl| {
         decl.owner == artisan_api::SettingOwner::Forge
-            && matches!(decl.kind, artisan_api::SettingKind::Bool)
+            && matches!(
+                decl.kind,
+                artisan_api::SettingKind::Bool | artisan_api::SettingKind::SubagentLimit
+            )
     }) {
         switch.check(&value).map_err(Rejected::from)?;
         let revision = app.hub.store().set_setting(key, value).await?;

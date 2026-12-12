@@ -73,6 +73,7 @@ impl SettingsPlatformEffect {
             | ViewAction::ForgeRefresh
             | ViewAction::ForgeClaim
             | ViewAction::RetentionMenu(_)
+            | ViewAction::SubagentLimit(..)
             | ViewAction::SetRetention(..)
             | ViewAction::ArchiveLatest
             | ViewAction::ArchiveOlder

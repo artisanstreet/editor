@@ -49,3 +49,23 @@ fn a_switch_holding_neither_on_nor_off_follows_its_declared_default_everywhere()
         );
     }
 }
+
+#[test]
+fn concurrent_subagents_accepts_positive_counts_or_unlimited() {
+    let setting = setting_decl(artisan_api::SUBAGENT_LIMIT_KEY).unwrap();
+    for value in [json!(null), json!(1), json!(37), json!(u32::MAX)] {
+        setting.check(&value).unwrap();
+    }
+    for value in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!("4"),
+        json!(4_294_967_296_u64),
+    ] {
+        assert!(matches!(
+            setting.check(&value),
+            Err(SettingValueError::InvalidSubagentLimit { .. })
+        ));
+    }
+}

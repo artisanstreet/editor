@@ -11,6 +11,7 @@ pub enum SettingOwner {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SettingKind {
+    SubagentLimit,
     Bool,
     SystemSwitch,
     ModelCustomizations,
@@ -21,6 +22,12 @@ pub enum SettingKind {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingValueError {
+    #[error("{key} takes a positive whole number up to 4294967295 or null for unlimited")]
+    InvalidSubagentLimit {
+        key: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("{key} takes true or false")]
     NotBool { key: &'static str },
     #[error("{key} takes true, false or null to follow the system")]
@@ -115,6 +122,9 @@ impl SettingDecl {
     pub fn check(&self, value: &Value) -> Result<(), SettingValueError> {
         let key = self.key;
         match self.kind {
+            SettingKind::SubagentLimit => serde_json::from_value::<SubagentLimit>(value.clone())
+                .map(drop)
+                .map_err(|source| SettingValueError::InvalidSubagentLimit { key, source }),
             SettingKind::ModelCustomizations => crate::model_customizations(value)
                 .map(|_| ())
                 .map_err(|source| SettingValueError::ModelCustomizations { key, source }),
@@ -146,6 +156,10 @@ impl SettingDecl {
         }
     }
 }
+
+pub type SubagentLimit = Option<std::num::NonZeroU32>;
+
+pub const SUBAGENT_LIMIT_KEY: &str = "subagent_limit";
 
 pub const THREAD_RETENTION_DAYS_KEY: &str = "thread_retention_days";
 
@@ -254,6 +268,15 @@ pub const SETTINGS: &[SettingDecl] = &[
         label: "Continue when the usage limit resets",
         description: "When a turn stops because the account ran out of usage, park the thread and carry its turn on once the limit resets.",
         needs_approval: false,
+    },
+    SettingDecl {
+        key: SUBAGENT_LIMIT_KEY,
+        owner: SettingOwner::Forge,
+        kind: SettingKind::SubagentLimit,
+        default: "null",
+        label: "Concurrent subagents",
+        description: "Maximum number of subagents a thread can run at once across engines. Null means unlimited.",
+        needs_approval: true,
     },
     SettingDecl {
         key: THREAD_RETENTION_DAYS_KEY,
@@ -468,6 +491,7 @@ pub fn choice_values(key: &str) -> &'static [Option<u32>] {
         Some(SettingKind::Choice { values }) => values,
         Some(
             SettingKind::Bool
+            | SettingKind::SubagentLimit
             | SettingKind::SystemSwitch
             | SettingKind::ModelCustomizations
             | SettingKind::Options { .. }

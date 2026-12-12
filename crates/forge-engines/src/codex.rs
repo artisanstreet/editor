@@ -897,6 +897,10 @@ impl Run {
 fn thread_params(turn: &Turn) -> (&'static str, Value) {
     let config = &turn.config;
     let mut settings = Map::new();
+    settings.insert(
+        "agents.max_threads".to_owned(),
+        json!(turn.launch.native_limit()),
+    );
     settings.insert("model_reasoning_summary".to_owned(), json!("auto"));
     if let Some(effort) = non_empty(config.effort.as_deref()) {
         settings.insert("model_reasoning_effort".to_owned(), json!(effort));

@@ -122,3 +122,56 @@ async fn a_run_launched_in_auto_cannot_start_a_full_access_agent_after_its_threa
         "a run launched in Auto started an agent with Full access"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_spawns_share_the_last_slot_until_the_agent_stops() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let _slots = Arc::clone(&hub.inner.harness_slots)
+        .acquire_many_owned(u32::try_from(RUN_CAPACITY).unwrap())
+        .await
+        .unwrap();
+    let parent = &fixture.thread_id;
+    let spawn = || {
+        hub.spawn_agent(
+            parent,
+            SpawnAgent {
+                task: "Review".into(),
+                prompt: "Check the changes".into(),
+                ..SpawnAgent::default()
+            },
+        )
+    };
+    let key = artisan_api::SUBAGENT_LIMIT_KEY;
+    hub.store()
+        .set_setting(key.into(), serde_json::json!(1))
+        .await
+        .unwrap();
+    let (one, two) = tokio::join!(spawn(), spawn());
+    let (running, refused) = match (one, two) {
+        (Ok(agent), Err(error)) | (Err(error), Ok(agent)) => (agent, error),
+        other => panic!("one agent should fit: {other:?}"),
+    };
+    assert!(
+        matches!(refused, SpawnAgentError::Store(error) if matches!(*error.cause, forge_store::SpawnFailure::AtCapacity { .. }))
+    );
+    assert!(matches!(
+        hub.reserve_remote_spawn(parent).await,
+        Err(SpawnAgentError::Capacity { .. })
+    ));
+    hub.cancel(&running.thread).await.unwrap();
+    hub.wait_agents(
+        parent,
+        &[running.agent.to_string()],
+        false,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    spawn().await.unwrap();
+    hub.store()
+        .set_setting(key.into(), serde_json::Value::Null)
+        .await
+        .unwrap();
+    spawn().await.unwrap();
+}

@@ -32,6 +32,14 @@ use editor_ui::{
     theme::ArtisanTheme,
 };
 
+#[derive(Clone, Copy, Debug)]
+pub enum SubagentChange {
+    Unlimited,
+    Limit,
+    Increase,
+    Decrease,
+}
+
 #[derive(Clone, Debug)]
 pub enum ViewAction {
     Navigate(Screen),
@@ -63,6 +71,11 @@ pub enum ViewAction {
     ForgeConfirm,
     ForgeRefresh,
     ForgeClaim,
+    SubagentLimit(
+        editor_core::HostId,
+        editor_core::HostInstance,
+        SubagentChange,
+    ),
     RetentionMenu(bool),
     SetRetention(editor_core::HostId, editor_core::HostInstance, Option<u32>),
     ArchiveLatest,
@@ -254,6 +267,28 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::ForgeConfirm => core.account_mut().confirm_forge(),
         ViewAction::ForgeRefresh => core.account_mut().refresh_local_forge(),
         ViewAction::ForgeClaim => controller.claim_forge(core),
+        ViewAction::SubagentLimit(host, instance, change) => {
+            if let Some(data) = core.host_if_instance(&host, instance) {
+                let current = subagent_limit(data);
+                let limit = match change {
+                    SubagentChange::Unlimited => None,
+                    SubagentChange::Limit => Some(std::num::NonZeroU32::MIN),
+                    SubagentChange::Increase => current.map(|n| n.saturating_add(1)),
+                    SubagentChange::Decrease => current
+                        .and_then(|n| std::num::NonZeroU32::new(n.get() - 1))
+                        .or(current),
+                };
+                if limit != current {
+                    controller.set_host_setting_for(
+                        core,
+                        host,
+                        instance,
+                        artisan_api::SUBAGENT_LIMIT_KEY,
+                        serde_json::json!(limit),
+                    );
+                }
+            }
+        }
         ViewAction::RetentionMenu(open) => controller.reported_menus.report(Menu::Retention, open),
         ViewAction::SetRetention(host, instance, days) => controller.set_host_setting_for(
             core,
@@ -540,6 +575,7 @@ pub fn build_with_account(
                         ThreadSection::Automation,
                         &emit,
                     ))
+                    .child(subagents(theme, host, &emit))
                     .child(thread_section(
                         theme,
                         host,
@@ -562,7 +598,15 @@ pub fn build_with_account(
         (SettingsPage::Threads, Some(host))
             if page == SettingsPage::Section(SettingsSection::Automation) =>
         {
-            thread_section(theme, host, ThreadSection::Automation, &emit)
+            ui::column()
+                .child(thread_section(
+                    theme,
+                    host,
+                    ThreadSection::Automation,
+                    &emit,
+                ))
+                .child(subagents(theme, host, &emit))
+                .build()
         }
         (SettingsPage::Threads, Some(host))
             if page == SettingsPage::Section(SettingsSection::Assistance) =>
@@ -1328,6 +1372,71 @@ fn thread_section(
     ui::section(theme, title, None, ui::card(theme, rows))
 }
 
+fn subagent_limit(host: &HostData) -> artisan_api::SubagentLimit {
+    host.setting(artisan_api::SUBAGENT_LIMIT_KEY)
+        .and_then(|value| {
+            serde_json::from_value(value.clone())
+                .expect("invariant: Forge validated the subagent limit")
+        })
+}
+
+fn subagents(theme: &ArtisanTheme, host: &HostData, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
+    use std::num::NonZeroU32;
+    let limit = subagent_limit(host);
+    let host_id = host.id.clone();
+    let instance = host.instance();
+    let send = Rc::clone(emit);
+    let set = move |value| send(ViewAction::SubagentLimit(host_id.clone(), instance, value));
+    let mut controls = ui::inline(12.0);
+    if let Some(count) = limit {
+        let step = |id, label, disabled, change| {
+            let save = set.clone();
+            ui::button(theme, id, label, ButtonTone::Neutral, disabled, move || {
+                save(change);
+            })
+        };
+        controls = controls
+            .child(step(
+                "subagents-decrease",
+                "−",
+                count == NonZeroU32::MIN,
+                SubagentChange::Decrease,
+            ))
+            .child(ui::label(theme, count.to_string()))
+            .child(step(
+                "subagents-increase",
+                "+",
+                count == NonZeroU32::MAX,
+                SubagentChange::Increase,
+            ));
+    }
+    let unlimited = Switch::new(
+        "subagents-unlimited",
+        *theme,
+        limit.is_none(),
+        "Unlimited subagents",
+    )
+    .on_change(move |enabled| {
+        set(if enabled {
+            SubagentChange::Unlimited
+        } else {
+            SubagentChange::Limit
+        });
+    })
+    .build();
+    let controls = controls
+        .child(ui::label(theme, "Unlimited"))
+        .child(unlimited)
+        .build();
+    let row = ui::row(
+        theme,
+        "Concurrent subagents",
+        "Maximum per thread across engines.",
+        Some(controls),
+    );
+    ui::section(theme, "Subagents", None, ui::card(theme, vec![row]))
+}
+
 fn host_switch(
     theme: &ArtisanTheme,
     host: &HostData,
@@ -1372,6 +1481,9 @@ fn search_host_controls(
         if !rows.is_empty() {
             sections.push(ui::section(theme, title, None, ui::card(theme, rows)));
         }
+    }
+    if matches("threads subagents concurrent parallel agents limit maximum unlimited engines") {
+        sections.push(subagents(theme, host, emit));
     }
     if matches("threads delete inactive threads retention cleanup archive days") {
         sections.push(super::archive_view::cleanup(

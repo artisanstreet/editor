@@ -222,7 +222,7 @@ fn the_chosen_variant_is_the_model_variant() {
 fn each_permission_level_is_an_agent_opencode_knows_and_auto_stays_in_its_worktree() {
     let home = tempfile::tempdir().unwrap();
     let images = home.path().join("data/run-images/thread");
-    let agents = super::write_agents(home.path(), std::slice::from_ref(&images)).unwrap();
+    let agents = super::write_agents(home.path(), std::slice::from_ref(&images), None).unwrap();
     let dir = agents.path();
     let config: Value =
         serde_json::from_slice(&std::fs::read(dir.join("opencode.json")).unwrap()).unwrap();

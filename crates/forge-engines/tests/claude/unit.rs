@@ -1,6 +1,20 @@
 use super::ClaudeDecoder;
 use artisan_api::ItemId;
 
+#[test]
+fn claude_receives_the_subagent_limit_in_its_launch_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut turn = super::scenario::turn(dir.path(), "plain", &[]);
+    turn.launch.subagent_limit = std::num::NonZeroU32::new(15);
+    super::apply_env(&mut turn);
+    assert!(
+        turn.launch
+            .env
+            .iter()
+            .any(|(key, value)| key == "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" && value == "15")
+    );
+}
+
 #[tokio::test]
 async fn generated_title_is_persisted_without_replacing_the_claude_transcript() {
     use crate::{Harness as _, Launch, Turn, UserInput};

@@ -1756,3 +1756,40 @@ fn a_forge_backed_page_says_what_to_do_about_a_forge_that_refuses_this_editor() 
         "{away:?}"
     );
 }
+
+#[test]
+fn rapid_subagent_steps_accumulate_while_the_first_save_is_pending() {
+    use editor_aqua::settings::controller::SettingsController;
+    use editor_aqua::settings::view::{SubagentChange, ViewAction, dispatch};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let forge = stub_forge();
+    let config = test_support::editor::core::stub_host("subagents", "Test Forge", &forge);
+    let mut core = test_support::editor::core::test_core(dir.path());
+    connect_live(&mut core, &config);
+    let instance = core.host(&config.id).unwrap().instance();
+    let mut settings = SettingsController::default();
+    for (change, expected) in [
+        (SubagentChange::Limit, json!(1)),
+        (SubagentChange::Decrease, json!(1)),
+        (SubagentChange::Increase, json!(2)),
+        (SubagentChange::Increase, json!(3)),
+        (SubagentChange::Decrease, json!(2)),
+        (SubagentChange::Unlimited, json!(null)),
+    ] {
+        dispatch(
+            &mut settings,
+            &mut core,
+            ViewAction::SubagentLimit(config.id.clone(), instance, change),
+        );
+        assert_eq!(
+            core.host(&config.id)
+                .unwrap()
+                .setting(artisan_api::SUBAGENT_LIMIT_KEY),
+            Some(&expected),
+            "after {change:?}"
+        );
+    }
+    let _held = forge.take("PUT", "/settings/subagent_limit");
+}

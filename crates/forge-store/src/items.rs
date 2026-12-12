@@ -22,10 +22,29 @@ pub struct Acceptance {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnFailure {
+    #[error(
+        "thread {parent} already has {limit} active subagents. Wait for one to finish before starting another"
+    )]
+    AtCapacity {
+        parent: ThreadId,
+        limit: std::num::NonZeroU32,
+    },
     #[error(transparent)]
     Thread(#[from] CreateThreadError),
     #[error(transparent)]
     Input(#[from] InputFailure),
+}
+
+fn check_capacity(conn: &rusqlite::Connection, parent: &ThreadId) -> Result<(), SpawnFailure> {
+    if let Some(limit) = read::subagent_limit(conn)?
+        && read::active_agents(conn, parent)? >= limit.get()
+    {
+        return Err(SpawnFailure::AtCapacity {
+            parent: parent.clone(),
+            limit,
+        });
+    }
+    Ok(())
 }
 
 impl From<StorageError> for SpawnFailure {
@@ -253,6 +272,11 @@ impl Store {
         })
     }
 
+    pub async fn check_agent_capacity(&self, parent: &ThreadId) -> Result<(), SpawnFailure> {
+        let parent = parent.clone();
+        self.read(move |conn| check_capacity(conn, &parent)).await
+    }
+
     pub async fn spawn_agent(
         &self,
         agent: NewItem,
@@ -266,6 +290,7 @@ impl Store {
             .saturating_add(crate::encoded::len(&child))
             .saturating_add(crate::encoded::len(&prompt));
         self.write_carrying(bytes, move |tx| {
+            check_capacity(tx, &agent.thread_id)?;
             let agent = tx.upsert_item(agent)?;
             let child = tx.create_thread(child)?;
             let (prompt, _, _) =
