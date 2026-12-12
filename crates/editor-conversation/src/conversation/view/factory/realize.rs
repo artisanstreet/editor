@@ -90,7 +90,7 @@ impl RowFactory {
             .on_refit(Rc::clone(&self.invalidate));
 
         let reveal = self.acquire_reveal(row, &row_owner);
-        let queue_held = self.queue_holds(row, key);
+        let queue_held = self.queue_holds(row, key, row_owner.admitted.get());
         let deferred = row.disclosure.clip.is_none()
             && row.disclosure.fraction.is_none()
             && row.disclosure.hidden;
@@ -123,6 +123,7 @@ impl RowFactory {
         let mut out = RowOutput::default();
         let content = self.row_content(&cx, &mut out)?;
         let (content, work_settling) = self.entered(&cx, content);
+        row_owner.admitted.set(content.is_some());
         self.settle(&cx, index, work_settling);
         let element = self.observed_frame(&cx, content, out.stored_proof);
         Ok(self.commit_row(key, row_owner, element, out.batches))
@@ -152,7 +153,7 @@ impl RowFactory {
         }
     }
 
-    fn queue_holds(&self, row: &RealizedRow, key: &RowKey) -> bool {
+    fn queue_holds(&self, row: &RealizedRow, key: &RowKey, admitted: bool) -> bool {
         self.admission.as_ref().is_some_and(|queue| {
             let semantic = row.model.row.semantic();
             let position = row
@@ -184,7 +185,8 @@ impl RowFactory {
                 | Row::AgentStatus(..) => (1, 0),
             };
             let mut queue = queue.borrow_mut();
-            let enabled = !crate::conversation::admission::immediate(semantic)
+            let enabled = !admitted
+                && !crate::conversation::admission::immediate(semantic)
                 && !queue.rushed(position)
                 && !self.reduced_motion;
             queue.begin(key.clone(), (position, part, ordinal), enabled, self.now)

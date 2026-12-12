@@ -92,6 +92,27 @@ impl Streaming {
 }
 
 #[test]
+fn a_new_reveal_above_the_stream_does_not_collapse_visible_paragraphs() {
+    let mut streaming = Streaming::start();
+    let mut transcript = Transcript::open(&streaming.conversation, &streaming.core);
+    streaming.stream("First part.\n\nSecond part.");
+    transcript.render(&mut streaming.conversation, &streaming.core);
+    let visible = transcript.text_bounds("Second part.");
+    assert!(!visible.is_empty());
+
+    streaming.stream("First part.\n\nSecond part.\n\nThird part.");
+    let first = crate::conversation::fold::RowKey::Item(ItemId("streaming-reply".into()));
+    streaming.conversation.reveal_frontier = Some(first);
+    transcript.render(&mut streaming.conversation, &streaming.core);
+    assert_eq!(transcript.text_bounds("Second part."), visible);
+    assert!(transcript.text_bounds("Third part.").is_empty());
+
+    transcript.render(&mut streaming.conversation, &streaming.core);
+    assert_eq!(transcript.text_bounds("Second part."), visible);
+    assert!(!transcript.text_bounds("Third part.").is_empty());
+}
+
+#[test]
 fn a_reply_that_has_not_streamed_a_block_yet_keeps_the_transcript_rendering() {
     let mut streaming = Streaming::start();
     let mut transcript = Transcript::open(&streaming.conversation, &streaming.core);
