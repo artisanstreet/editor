@@ -97,3 +97,69 @@ pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Re
     top.extend_from_slice(&full[full.len() - 3..]);
     (top, Rect::from_edges(x0, cut - 1.0, x1, y1))
 }
+
+pub const LIFT: f32 = TAB.px();
+
+pub fn fade_profile(bounds: Rect, tab: Rect) -> Vec<Rect> {
+    const STEPS: u16 = 20;
+    let lift = LIFT.min(tab.h * 0.5);
+    let shoulder = bounds.x + tab.right() - crate::ui::kit::Space::S2.px();
+    let start = (shoulder - lift).clamp(bounds.x, bounds.right());
+    let end = (shoulder + lift).clamp(bounds.x, bounds.right());
+    let mut bands = Vec::new();
+    let mut push = |left: f32, right: f32, offset: f32| {
+        if right > left {
+            bands.push(Rect::from_edges(
+                left,
+                bounds.y + offset,
+                right,
+                bounds.bottom() - LIFT + offset,
+            ));
+        }
+    };
+    if lift <= 0.0 || tab.w <= 0.0 {
+        push(bounds.x, bounds.right(), LIFT);
+        return bands;
+    }
+    push(bounds.x, start, LIFT - lift);
+    let mut x = start;
+    for step in 1..=STEPS {
+        let next = if step == STEPS {
+            end
+        } else {
+            (end - start).mul_add(f32::from(step) / f32::from(STEPS), start)
+        };
+        let t = (x.midpoint(next) - shoulder + lift) / (2.0 * lift);
+        push(
+            x,
+            next,
+            (lift * t * t).mul_add(2.0f32.mul_add(-t, 3.0), LIFT - lift),
+        );
+        x = next;
+    }
+    push(end, bounds.right(), LIFT);
+    bands
+}
+
+pub fn transcript_path(bounds: Rect, tab: Rect) -> Vec<PathCommand> {
+    const MASK_INSET: f32 = 1.0;
+    let mut commands = Vec::new();
+    for band in fade_profile(bounds, tab) {
+        let start = Point::new(band.x - bounds.x, band.y - bounds.y + MASK_INSET);
+        commands.push(if commands.is_empty() {
+            PathCommand::Move(start)
+        } else {
+            PathCommand::Line(start)
+        });
+        commands.push(PathCommand::Line(Point::new(
+            band.right() - bounds.x,
+            start.y,
+        )));
+    }
+    commands.extend([
+        PathCommand::Line(Point::new(bounds.w, bounds.h)),
+        PathCommand::Line(Point::new(0.0, bounds.h)),
+        PathCommand::Close,
+    ]);
+    commands
+}

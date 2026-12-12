@@ -142,7 +142,7 @@ impl RootViews {
             bottom: "conversation-edge-bottom",
             top_color: theme.colors.background,
             bottom_color: theme.colors.background,
-            paint: crate::ui::scroll_edge::EdgePaint::Gradient,
+            paint: crate::ui::scroll_edge::EdgePaint::ContouredTop,
         }
         .advance(ui, reduced, now);
         moving |= EdgeSurface {

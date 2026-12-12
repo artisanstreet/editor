@@ -68,6 +68,7 @@ pub(crate) struct Transcript {
     pub revision: crate::conversation::view::transcript::RowRevision,
     pub viewport: std::rc::Rc<dyn Fn(aqua_ui::collection_runtime::CollectionViewport)>,
     pub initial_height: InitialHeight,
+    pub contour: crate::conversation::view::TranscriptContour,
     pub overlays: Vec<Element>,
     pub drawer: Option<Element>,
 }
@@ -86,6 +87,7 @@ pub(crate) fn conversation_virtual(
         revision,
         viewport,
         initial_height,
+        contour,
         overlays,
         drawer,
     } = transcript;
@@ -101,6 +103,7 @@ pub(crate) fn conversation_virtual(
         revision,
         viewport,
         initial_height,
+        contour,
         overlays,
         card,
         drawer,
@@ -263,7 +266,11 @@ pub(crate) fn under_cover(
 pub(crate) fn conversation_edge_style(edge: crate::ui::scroll_edge::Edge) -> Style {
     let radius = concentric(Radius::Shell.px(), EDGE_INSET);
     let (top, bottom, corners) = match edge {
-        crate::ui::scroll_edge::Edge::Top => (Some(EDGE_INSET), None, Corners::Top),
+        crate::ui::scroll_edge::Edge::Top => (
+            Some(EDGE_INSET - crate::frame::seam::outline::LIFT),
+            None,
+            Corners::Top,
+        ),
         crate::ui::scroll_edge::Edge::Bottom => (None, Some(EDGE_INSET), Corners::Bottom),
     };
     Style::new()
@@ -310,18 +317,27 @@ pub(crate) fn new_conversation(
 }
 
 pub(crate) fn thread_workspace(content: Element) -> Element {
+    let lift = crate::frame::seam::outline::LIFT;
     Container::new()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
-        .clip(true)
         .child(
             Container::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-                .child(content)
-                .build()
-                .with_key("thread-workspace"),
+                .style(Style::new().absolute_at(Some(0.0), Some(-lift), Some(0.0), Some(0.0)))
+                .clip(true)
+                .child(
+                    Container::new()
+                        .style(Style::new().absolute_at(
+                            Some(0.0),
+                            Some(lift),
+                            Some(0.0),
+                            Some(0.0),
+                        ))
+                        .child(content)
+                        .build()
+                        .with_key("thread-workspace"),
+                )
+                .build(),
         )
         .build()
 }
