@@ -32,8 +32,8 @@ impl Tone {
 }
 
 #[must_use]
-pub fn bar(theme: &ArtisanTheme, percent: f64, height: f32) -> Element {
-    let color = match Tone::of(percent) {
+fn fill(theme: &ArtisanTheme, tone: Tone, percent: f32, radius: f32) -> Element {
+    let color = match tone {
         Tone::Normal => theme.colors.action_top,
         Tone::Warning => theme.colors.banner_warning.text,
         Tone::Danger => theme.colors.banner_error.text,
@@ -45,8 +45,15 @@ pub fn bar(theme: &ArtisanTheme, percent: f64, height: f32) -> Element {
         color.animate_to(theme.colors.black, 0.34),
     ]
     .map(crate::ui::chrome::card::hex);
+    meter_fill(percent, radius, [0, 30, 66, 100], stops)
+}
+
+#[must_use]
+pub fn bar(theme: &ArtisanTheme, percent: f64, height: f32) -> Element {
     let carve = Carve::of(theme);
-    meter(&carve, carve.well, percent, height, [0, 30, 66, 100], stops)
+    meter(&carve, carve.well, percent, height, |used, radius| {
+        fill(theme, Tone::of(percent), used, radius)
+    })
 }
 
 #[must_use]
@@ -57,8 +64,7 @@ pub(crate) fn quota(theme: &ArtisanTheme, engine: artisan_api::EngineId, percent
         theme.colors.frame,
         percent,
         HEIGHT,
-        offsets,
-        colors,
+        |used, radius| meter_fill(used, radius, offsets, colors),
     )
 }
 
@@ -79,8 +85,7 @@ fn meter(
     track: Oklch,
     used: f64,
     height: f32,
-    offsets: [u8; 4],
-    colors: [String; 4],
+    fill: impl FnOnce(f32, f32) -> Element,
 ) -> Element {
     let used = used.clamp(0.0, 100.0);
     let radius = Radius::Field.px().min(height * 0.5);
@@ -91,7 +96,7 @@ fn meter(
         .min_width(px(0.0));
     Container::new()
         .styles([style])
-        .children((used > 0.0).then(|| meter_fill(used as f32, fill_radius, offsets, colors)))
+        .children((used > 0.0).then(|| fill(used as f32, fill_radius)))
         .build()
         .role(Role::ProgressIndicator)
         .aria_value(format!("{used:.0}%"))
@@ -149,6 +154,28 @@ fn meter_fill(used: f32, radius: f32, offsets: [u8; 4], colors: [String; 4]) -> 
         write!(stops, r#"<stop offset="{offset}%" stop-color="{color}"/>"#)
             .expect("invariant: writing gradient stops to a String cannot fail");
     }
+    rimmed_fill(
+        used,
+        radius,
+        format!(
+            r#"<radialGradient id="fill" cx=".5" cy="1.15" r="1.5" gradientTransform="translate(0 1.15) scale(1 .86666667) translate(0 -1.15)">{stops}</radialGradient>"#
+        ),
+    )
+}
+
+#[must_use]
+pub(crate) fn horizontal_fill(colors: [Oklch; 2], used: f32, radius: f32) -> Element {
+    let [left, right] = colors.map(crate::ui::chrome::card::hex);
+    rimmed_fill(
+        used,
+        radius,
+        format!(
+            r#"<linearGradient id="fill"><stop offset="0%" stop-color="{left}"/><stop offset="100%" stop-color="{right}"/></linearGradient>"#
+        ),
+    )
+}
+
+fn rimmed_fill(used: f32, radius: f32, gradient: String) -> Element {
     aqua::ui::Canvas::new()
         .styles([Style::new().width(pct(used)).height(pct(100.0))])
         .on_paint(move |bounds| {
@@ -158,7 +185,7 @@ fn meter_fill(used: f32, radius: f32, offsets: [u8; 4], colors: [String; 4]) -> 
             let (w, h) = (bounds.w, bounds.h);
             let y = h - 0.5;
             let source = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs><radialGradient id="fill" cx=".5" cy="1.15" r="1.5" gradientTransform="translate(0 1.15) scale(1 .86666667) translate(0 -1.15)">{stops}</radialGradient><clipPath id="clip"><rect width="{w}" height="{h}" rx="{radius}"/></clipPath></defs><g clip-path="url(#clip)"><rect width="{w}" height="{h}" fill="url(#fill)"/><path d="M0 .5H{w}" stroke="#fff" stroke-opacity=".34"/><path d="M0 {y}H{w}" stroke="#000" stroke-opacity=".25"/></g></svg>"##
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><defs>{gradient}<clipPath id="clip"><rect width="{w}" height="{h}" rx="{radius}"/></clipPath></defs><g clip-path="url(#clip)"><rect width="{w}" height="{h}" fill="url(#fill)"/><path d="M0 .5H{w}" stroke="#fff" stroke-opacity=".34"/><path d="M0 {y}H{w}" stroke="#000" stroke-opacity=".25"/></g></svg>"##
             );
             vec![DisplayItem::SvgMask { bounds, source: source.into(), tint: None, opacity: 1.0 }]
         })
