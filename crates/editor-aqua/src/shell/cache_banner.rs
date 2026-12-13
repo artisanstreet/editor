@@ -1,5 +1,5 @@
 use crate::ui::kit::surface::tint;
-use crate::ui::kit::{Button, ButtonTone, IconSize, Space, Spaced, Surface, TextRole, Tone};
+use crate::ui::kit::{IconSize, Space, Spaced, TextRole, Tone};
 use crate::ui::theme::{ArtisanTheme, Opacity};
 use aqua::style::BackgroundPaint;
 use aqua_core::LiveRegion;
@@ -13,9 +13,7 @@ use std::time::Duration;
 pub const MIN_CONTEXT_TOKENS: u64 = 100_000;
 pub const DEFAULT_TTL_SECONDS: u64 = 3_600;
 
-const SURFACE: Surface = Surface::Callout(Tone::Warning);
 const BANNER_KEY: &str = "uncached-thread-banner";
-pub const NEW_THREAD_BUTTON_KEY: &str = "uncached-new-thread";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheState {
@@ -135,92 +133,39 @@ pub fn token_count(tokens: u64) -> String {
 #[must_use]
 pub fn body(context_tokens: u64) -> String {
     format!(
-        "Sending another message to this thread will cost you {} tokens. Start a new thread instead.",
+        "Cache expired · Next message may use {} tokens",
         token_count(context_tokens)
     )
 }
 
-#[must_use]
-pub(super) fn banner(
-    theme: &ArtisanTheme,
-    context_tokens: u64,
-    on_new_thread: impl Fn() + 'static,
-) -> Element {
+pub(super) fn banner(theme: &ArtisanTheme, context_tokens: u64) -> Element {
     let color = tint(theme, Tone::Warning);
-    let icon = Container::new()
-        .height(TextRole::LabelStrong.style(theme).line_height_px)
-        .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
-        .child(IconSize::Md.glyph(
+    Container::row()
+        .width(Length::Pct(100.0))
+        .spaced(Space::S6)
+        .padded(Space::S6)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER)
+                .flex_shrink(0.0)
+                .background_paint(BackgroundPaint::Solid(
+                    color.at(Opacity::ToneTint).to_reference_paint(),
+                )),
+        )
+        .child(IconSize::Sm.glyph(
             AssetId::TABLER_ALERT_TRIANGLE,
             color.at(Opacity::ToneIcon).to_reference_paint(),
         ))
-        .build();
-    let headline = TextRole::LabelStrong
-        .text(
-            theme,
-            "Artisan Editor has determined this thread is not cached",
-        )
-        .hsl_color(color.to_reference_text_color())
-        .wrap(true)
-        .build();
-    let detail = TextRole::Label
-        .text(theme, body(context_tokens))
-        .hsl_color(theme.colors.text.to_reference_text_color())
-        .wrap(true)
-        .build();
-    let action = Button::text(
-        NEW_THREAD_BUTTON_KEY,
-        *theme,
-        ButtonTone::Neutral,
-        "Start new thread",
-    )
-    .on_activate(move |_| on_new_thread())
-    .build();
-    let copy = Container::column()
-        .spaced(Space::S4)
-        .child(headline)
-        .child(detail)
-        .build();
-    let lines = Container::column()
-        .spaced(Space::S8)
-        .style(
-            Style::new()
-                .flex_grow(1.0)
-                .flex_shrink(1.0)
-                .min_width(Length::Pct(0.0)),
-        )
-        .child(copy)
         .child(
-            Container::row()
-                .style(
-                    Style::new()
-                        .align(AlignItems::CENTER)
-                        .justify(JustifyContent::START),
-                )
-                .child(action)
+            TextRole::Label
+                .text(theme, body(context_tokens))
+                .hsl_color(color.to_reference_text_color())
+                .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
                 .build(),
         )
-        .build();
-    let content = Container::row()
-        .spaced(Space::S8)
-        .style(Style::new().align(AlignItems::START))
-        .child(icon)
-        .child(lines)
-        .build();
-    let notice = SURFACE
-        .build(theme, vec![content])
-        .style(Style::new().width(Length::Pct(100.0)))
-        .with_key(BANNER_KEY)
-        .aria_live(LiveRegion::Polite);
-    Container::new()
-        .radius(SURFACE.radius_px())
-        .style(
-            Style::new()
-                .width(Length::Pct(100.0))
-                .background_paint(BackgroundPaint::Solid(
-                    theme.colors.background.to_reference_paint(),
-                )),
-        )
-        .child(notice)
         .build()
+        .with_key(BANNER_KEY)
+        .aria_live(LiveRegion::Polite)
 }
