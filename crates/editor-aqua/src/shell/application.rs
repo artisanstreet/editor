@@ -1652,9 +1652,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.ui.ui().a11y_revision_for(id)
     }
     fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {
-        if crate::shell::root::RootViews::preview_root(self.ui.ui()).is_some() {
-            return Some(DragRegions::default());
-        }
         self.shell
             .titlebar
             .regions()

@@ -93,7 +93,7 @@ fn destroying_the_window_drops_pending_routes() {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn viewer_close_owns_the_window_close_region_until_dismissed() {
+fn viewer_close_leaves_the_native_window_controls_available() {
     use aqua::Application;
     use aqua_core::{InputEvent, PointerButton, PointerEvent, PointerKind};
     use aqua_protocol::chrome::{ClientChromeHit, client_chrome_hit};
@@ -129,13 +129,16 @@ fn viewer_close_owns_the_window_close_region_until_dismissed() {
     app.shell = opened.shell;
     let closed = Rc::new(std::cell::Cell::new(false));
     let sink = Rc::clone(&closed);
-    let overlay = preview.view(
-        &ArtisanTheme::resolved(),
-        app.ui.ui().viewport(),
-        now,
-        true,
-        Rc::new(move |_, action| sink.set(matches!(action, Action::Close))),
-    );
+    let theme = ArtisanTheme::resolved();
+    let overlay = editor_aqua::shell::titlebar::below_workspace_bar(&theme, &window, |size| {
+        preview.view(
+            &theme,
+            size,
+            now,
+            true,
+            Rc::new(move |_, action| sink.set(matches!(action, Action::Close))),
+        )
+    });
     let body = app
         .views
         .build(&mut app.shell, app.ui.ui_mut(), &window)
@@ -158,14 +161,24 @@ fn viewer_close_owns_the_window_close_region_until_dismissed() {
         .visual_rect(tree.sole_node_with_key(key).unwrap())
         .unwrap();
     let position = aqua_core::Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-    let hit = |app: &ShellApplication<RootViews>| {
-        client_chrome_hit(
-            &app.chrome_regions(&window).unwrap(),
-            f64::from(position.x),
-            f64::from(position.y),
-        )
-    };
-    assert_eq!(hit(&app), ClientChromeHit::Client);
+    let regions = app.chrome_regions(&window).unwrap();
+    assert_eq!(
+        client_chrome_hit(&regions, f64::from(position.x), f64::from(position.y)),
+        ClientChromeHit::Client
+    );
+    for control in [
+        aqua::prelude::CaptionControl::Minimize,
+        aqua::prelude::CaptionControl::Maximize,
+        aqua::prelude::CaptionControl::Close,
+    ] {
+        let (_, top, _, height) = regions
+            .caption_controls
+            .iter()
+            .find(|region| region.control == control)
+            .unwrap()
+            .bounds;
+        assert!(top + height <= f64::from(rect.y));
+    }
     let pointer = |buttons| PointerEvent {
         contact: 0,
         kind: PointerKind::Mouse,
@@ -179,14 +192,4 @@ fn viewer_close_owns_the_window_close_region_until_dismissed() {
         .ui_mut()
         .handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
     assert!(closed.get());
-    let body = app
-        .views
-        .build(&mut app.shell, app.ui.ui_mut(), &window)
-        .unwrap();
-    app.ui.ui_mut().refresh(vec![body]).unwrap();
-    app.ui.ui_mut().build_frame().unwrap();
-    assert_eq!(
-        hit(&app),
-        ClientChromeHit::Caption(aqua::prelude::CaptionControl::Close)
-    );
 }

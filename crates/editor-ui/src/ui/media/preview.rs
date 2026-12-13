@@ -846,12 +846,14 @@ impl Preview {
         let close_button = Container::new()
             .style(Style::new().absolute_at(None, Some(15.0), Some(16.0), None))
             .child(
-                IconButton::corner_close(
+                Button::text(
                     "image-preview-close",
                     *theme,
-                    "Close image preview",
-                    FRAME.radius_px(),
+                    ButtonTone::Neutral,
+                    "Close preview",
                 )
+                .size(ButtonSize::Sm)
+                .within(FRAME)
                 .on_activate(move |_| close(Action::Close))
                 .build(),
             )
@@ -966,9 +968,11 @@ impl Preview {
                     InputResponse::default()
                 })
                 .on_input(InputKind::Scroll, EventPhase::Bubble, move |event| {
-                    if let RoutedInput::Native(InputEvent::Scroll { at, delta }) = &event.input {
+                    if let RoutedInput::Native(InputEvent::Scroll { delta, .. }) = &event.input
+                        && let Some(at) = event.local_position
+                    {
                         zooming(Action::Zoom {
-                            at: *at,
+                            at,
                             delta: delta.y,
                             viewport,
                         });

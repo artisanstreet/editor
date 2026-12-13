@@ -285,3 +285,22 @@ fn drag(selector: &'static str) -> Element {
 pub(crate) fn pinned_height(height: f32, zoom: f64) -> f32 {
     height / crate::measure::narrow(zoom)
 }
+
+pub fn below_workspace_bar(
+    theme: &ArtisanTheme,
+    window: &ObservedWindowState,
+    content: impl FnOnce(aqua_core::Size) -> Element,
+) -> Element {
+    let top = pinned_height(crate::frame::strip::bar_height(theme), window.zoom);
+    let size = aqua_core::Size::new(
+        crate::measure::narrow(window.inner_size.width),
+        crate::measure::narrow(window.inner_size.height) - top,
+    );
+    Container::new()
+        .width(size.w)
+        .height(size.h)
+        .clip(true)
+        .style(Style::new().absolute_at(Some(0.0), Some(top), None, None))
+        .child(content(size))
+        .build()
+}

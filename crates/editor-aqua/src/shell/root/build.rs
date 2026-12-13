@@ -418,15 +418,17 @@ impl RootViews {
         aqua_core::checkpoint::reach();
         let image_preview = self.media_views.image_preview.as_ref().map(|preview| {
             let events = Rc::clone(&self.media_views.preview_actions);
-            preview.view.view(
-                &theme,
-                aqua_core::Size::new(viewport.width, viewport.height),
-                now,
-                reduced,
-                Rc::new(move |generation, action| {
-                    events.borrow_mut().push_back((generation, action));
-                }),
-            )
+            crate::shell::titlebar::below_workspace_bar(&theme, window, |size| {
+                preview.view.view(
+                    &theme,
+                    size,
+                    now,
+                    reduced,
+                    Rc::new(move |generation, action| {
+                        events.borrow_mut().push_back((generation, action));
+                    }),
+                )
+            })
         });
         let body = {
             {
