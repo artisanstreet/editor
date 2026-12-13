@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/forges.rs
-expression: "editor.settle_part(\"the other Forge's threads to show\", Role::List, None,\n|view|\n{\n    view.find(Role::Dialog, \"Search threads and commands\").is_none() &&\n    view.find(Role::Button, \"Studio work\").is_some() &&\n    view.find(Role::Button, \"Greeting\").is_none()\n})"
+expression: "editor.settle_part(\"the composer to switch to Studio with both threads still listed\",\nRole::List, None, |view|\n{\n    view.find(Role::Dialog, \"Search threads and commands\").is_none() &&\n    view.find(Role::ComboBox, \"Studio\").is_some() &&\n    view.find_showing(Role::List, \"Studio work\").is_some() &&\n    view.find_showing(Role::List, \"Greeting\").is_some()\n})"
 ---
 List
   ListItem
@@ -9,3 +9,6 @@ List
   ListItem
     Button "Studio work"
       Label "Studio work"
+  ListItem
+    Button "Greeting"
+      Label "Greeting"

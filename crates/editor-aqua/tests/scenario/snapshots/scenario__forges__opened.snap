@@ -21,11 +21,9 @@ Group "Artisan Editor"
       ListItem
         Button "Port the parser" [selected]
           Label "Port the parser"
-  Group "Forge"
-    Label "Forge"
-  Button "Greeting"
-    Label "Greeting"
-    Label "Project"
+      ListItem
+        Button "Greeting"
+          Label "Greeting"
   Button "Test" [collapsed]
     Label "Test"
   Group "Project / Port the parser"

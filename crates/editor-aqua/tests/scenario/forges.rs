@@ -2,7 +2,7 @@ use artisan_api::{EngineId, ItemKind, Sender, SenderMachine, TextContent, Thread
 use test_support::scenario::{Key, Modifiers, NamedKey, Opening, Role, Scenario};
 
 #[test]
-fn switching_forge_from_the_palette_shows_that_forges_threads() {
+fn switching_forge_from_the_palette_retargets_the_composer_and_keeps_both_threads() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")
         .forge("Studio")
@@ -28,14 +28,15 @@ fn switching_forge_from_the_palette_shows_that_forges_threads() {
     insta::assert_snapshot!(
         "switched",
         editor.settle_part(
-            "the other Forge's threads to show",
+            "the composer to switch to Studio with both threads still listed",
             Role::List,
             None,
             |view| {
                 view.find(Role::Dialog, "Search threads and commands")
                     .is_none()
+                    && view.find(Role::ComboBox, "Studio").is_some()
                     && view.find_showing(Role::List, "Studio work").is_some()
-                    && view.find_showing(Role::List, "Greeting").is_none()
+                    && view.find_showing(Role::List, "Greeting").is_some()
             }
         )
     );
