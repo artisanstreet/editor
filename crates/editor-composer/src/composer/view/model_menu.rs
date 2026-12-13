@@ -413,11 +413,11 @@ fn model_engine_bar(
                 top: ENG_BAR_MARGIN_TOP,
                 right: ENG_BAR_MARGIN_X,
                 bottom: ENG_BAR_MARGIN_BOTTOM,
-                left: ENG_BAR_MARGIN_X,
+                left: SHELL_PADDING + ENG_BAR_MARGIN_X,
             })
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
-            .background(palette.shell)
+            .background(palette.pane)
             .shadows(editor_ui::chrome::card::rest_shadows(theme))
             .align(AlignItems::CENTER),
     );
@@ -562,6 +562,7 @@ fn model_list_pane(
         model_row_height,
     };
     use super::super::picker::ModelRow;
+    let row_inset = SHELL_PADDING + PADDING_X;
     let mut rows = Container::column().style(
         Style::new()
             .flex_shrink(0.0)
@@ -570,7 +571,7 @@ fn model_list_pane(
                 top: PADDING_TOP,
                 right: PADDING_X,
                 bottom: PADDING_BOTTOM,
-                left: PADDING_X,
+                left: row_inset,
             }),
     );
     let mut section = None;
@@ -748,7 +749,7 @@ fn model_list_pane(
                 if chosen {
                     button = button.child(Lamp::Left.layer(
                         theme,
-                        -PADDING_X,
+                        -row_inset,
                         model_row_height(theme) / 2.0,
                         0.0,
                     ));
@@ -1274,7 +1275,12 @@ pub(crate) fn model_menu(
         .style(
             Style::new()
                 .width(Length::Pct(100.0))
-                .padding(Length::Px(SHELL_PADDING))
+                .padding_insets(Insets {
+                    top: SHELL_PADDING,
+                    right: SHELL_PADDING,
+                    bottom: SHELL_PADDING,
+                    left: 0.0,
+                })
                 .column_gap(SHELL_GAP)
                 .align(AlignItems::STRETCH),
         )
