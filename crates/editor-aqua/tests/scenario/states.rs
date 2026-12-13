@@ -1,5 +1,5 @@
 use artisan_api::EngineId;
-use test_support::scenario::{Key, Modifiers, Opening, Role, Scenario};
+use test_support::scenario::{Key, Modifiers, Opening, Role, Scenario, View};
 
 #[test]
 fn a_thread_forge_does_not_have_says_so_without_an_empty_state_or_a_retry() {
@@ -38,6 +38,17 @@ fn a_thread_on_a_stopped_forge_turns_read_only_while_another_forge_is_live() {
     assert_eq!(editor.engine().launches(), 0, "nothing reached the engine");
 }
 
+fn loading_screen_explains_outage(view: View<'_>) -> bool {
+    view.find(Role::ProgressIndicator, "Artisan").is_some()
+        && [
+            "We'll reconnect as soon as it's back online.",
+            "We're doing everything we can to get it back online.",
+            "We're starting it back up for you.",
+        ]
+        .into_iter()
+        .any(|message| view.find_showing(Role::Label, message).is_some())
+}
+
 #[test]
 fn a_window_with_no_forge_left_tells_assistive_tech_why() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
@@ -46,12 +57,7 @@ fn a_window_with_no_forge_left_tells_assistive_tech_why() {
     editor.shows("Message");
     editor.stop_forge();
     let settled = editor.settle("the loading screen to explain", |view| {
-        view.find(Role::TextInput, "Message").is_none()
-            && (view
-                .find(Role::Label, "We'll reconnect as soon as it's back online.")
-                .is_some()
-                || view.shows("We're doing everything we can to get it back online.")
-                || view.shows("We're starting it back up for you."))
+        view.find(Role::TextInput, "Message").is_none() && loading_screen_explains_outage(*view)
     });
     assert!(
         !settled.contains("read-only"),
@@ -74,11 +80,7 @@ fn the_loading_screen_closes_a_command_palette_left_open_over_the_workspace() {
     let settled = editor.settle("the loading screen to replace the palette", |view| {
         view.part(Role::Dialog, Some("Search threads and commands"))
             .is_none()
-            && (view
-                .find(Role::Label, "We'll reconnect as soon as it's back online.")
-                .is_some()
-                || view.shows("We're doing everything we can to get it back online.")
-                || view.shows("We're starting it back up for you."))
+            && loading_screen_explains_outage(*view)
     });
     assert!(
         !settled.contains("Search threads and commands"),
