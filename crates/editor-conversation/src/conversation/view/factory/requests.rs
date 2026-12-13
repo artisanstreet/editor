@@ -1,5 +1,4 @@
-use super::super::work::Details;
-use super::{Part, RealizeRowError, RowFactory, Staleness, truncate};
+use super::{Part, RealizeRowError, RowFactory, Staleness};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::rc::Weak;
@@ -28,56 +27,6 @@ impl RowFactory {
         Ok(result)
     }
 
-    pub(super) fn activity_row(
-        &self,
-        owner: &Rc<super::super::row_cache::RowOwner>,
-        item: &artisan_api::Item,
-        expanded: bool,
-        names: &std::collections::HashMap<artisan_api::ItemId, String>,
-        dispatch: super::super::Dispatch,
-        batches: &mut Vec<std::sync::Arc<aqua_ui::collection::SelectionSourceBatch>>,
-    ) -> Result<Option<aqua_ui::element::Element>, RealizeRowError> {
-        let collected = RefCell::new(Vec::new());
-        let used = RefCell::new(std::collections::HashSet::new());
-        let now = self.now;
-        let disclosed = owner.motion.borrow_mut().disclosed(
-            format!("details-{}", item.id),
-            expanded,
-            self.reduced_motion,
-            now,
-        );
-        let invalidate = Rc::clone(&self.invalidate);
-        let state = match (expanded, disclosed.is_some()) {
-            (true, _) => Details::Open,
-            (false, true) => Details::Closing,
-            (false, false) => Details::Closed,
-        };
-        let result = super::super::work::activity_row(
-            item,
-            state,
-            names,
-            &self.theme,
-            |text, color, mono| truncate(text, color, mono, &self.theme),
-            dispatch,
-            || {
-                self.source_field(
-                    owner,
-                    item,
-                    crate::conversation::content::SourceField::Output,
-                    &collected,
-                    &used,
-                )
-            },
-            move |details| match disclosed {
-                Some(frame) => frame.wrap(details, 0.0, invalidate),
-                None => details,
-            },
-        )?;
-        owner.retain_batches(&used.into_inner());
-        batches.extend(collected.into_inner());
-        Ok(result)
-    }
-
     pub(super) fn notice_row(
         &self,
         owner: &Rc<super::super::row_cache::RowOwner>,
@@ -86,12 +35,9 @@ impl RowFactory {
     ) -> Result<Option<aqua_ui::element::Element>, RealizeRowError> {
         let collected = RefCell::new(Vec::new());
         let used = RefCell::new(std::collections::HashSet::new());
-        let result = super::super::notice::render(
-            item,
-            &self.theme,
-            |text, color| truncate(text, color, false, &self.theme),
-            |field| self.source_field(owner, item, field, &collected, &used),
-        )?;
+        let result = super::super::notice::render(item, &self.theme, |field| {
+            self.source_field(owner, item, field, &collected, &used)
+        })?;
         owner.retain_batches(&used.into_inner());
         batches.extend(collected.into_inner());
         Ok(result)

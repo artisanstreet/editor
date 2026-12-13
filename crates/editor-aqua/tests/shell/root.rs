@@ -895,16 +895,15 @@ fn a_wheel_notch_on_the_transcript_glides_by_the_frame_clock() {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one scenario from warm thread through expiry to the new thread"
+    reason = "one scenario from warm thread through expiry"
 )]
-fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project() {
+fn uncached_banner_appears_on_expiry_without_a_new_thread_action() {
     use artisan_api::{
         EngineConfig, EngineId, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
     };
-    use editor_aqua::shell::cache_banner::NEW_THREAD_BUTTON_KEY;
     use editor_aqua::shell::refresh::Refresh;
     use std::time::Duration;
-    use test_support::editor::ui::{click, painted_texts};
+    use test_support::editor::ui::painted_texts;
 
     enum Drive {
         Wake,
@@ -964,7 +963,7 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
         opened.thread.clone(),
         Thread {
             id: opened.thread.clone(),
-            project_id: project.clone(),
+            project_id: project,
             title: Some("Overnight thread".into()),
             config: EngineConfig::new(EngineId::Claude),
             activity_seq: 1,
@@ -1022,7 +1021,7 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
     assert!(
         !painted_texts(&resources.ui)
             .iter()
-            .any(|text| text.contains("not cached")),
+            .any(|text| text.contains("Cache expired")),
         "warm threads must not show the uncached banner"
     );
 
@@ -1051,32 +1050,10 @@ fn uncached_banner_appears_on_expiry_and_starts_a_new_thread_in_the_same_project
     assert!(
         texts
             .iter()
-            .any(|text| text == "Artisan Editor has determined this thread is not cached"),
-        "expected uncached headline in {texts:?}"
+            .any(|text| text.contains("Cache expired") && text.contains("227K")),
+        "{texts:?}"
     );
-    assert!(
-        texts.iter().any(|text| {
-            text == "Sending another message to this thread will cost you 227K tokens. Start a new thread instead."
-        }),
-        "expected uncached body in {texts:?}"
-    );
-
-    click(&mut resources.ui, NEW_THREAD_BUTTON_KEY);
-    let mut driver = Driver {
-        root: &mut root,
-        shell: &mut shell,
-        ui: &mut resources.ui,
-        mode: Drive::Wake,
-        changed: false,
-    };
-    runtime.dispatch_wake(&mut driver, window_id());
-    assert_eq!(
-        shell.core.screen(),
-        &Screen::NewThread {
-            host: host_id,
-            project: Some(project),
-        }
-    );
+    assert!(!texts.iter().any(|text| text == "Start new thread"));
 }
 
 #[cfg(not(target_os = "macos"))]

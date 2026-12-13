@@ -103,7 +103,7 @@ pub(crate) fn run<T>(
             live_text(LiveTarget::Status {
                 run_id: run.clone(),
             })
-            .filter(|text| !text.trim().is_empty())
+            .filter(|text| phase != Phase::SafetyCheck && !text.trim().is_empty())
             .or_else(|| {
                 model
                     .run

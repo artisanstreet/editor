@@ -13,7 +13,6 @@ use editor_ui::theme::ArtisanTheme;
 use std::collections::HashMap;
 
 const HEADER_TAIL: Space = Space::S8;
-const FAILURE_TAIL: Space = Space::S4;
 
 pub(crate) const fn line_role(mono: bool) -> TextRole {
     if mono {
@@ -203,7 +202,11 @@ pub(crate) fn agent(
                 .min_width(Length::Pct(0.0)),
         )
         .child(label(
-            "Delegated",
+            match item.status {
+                Status::Running => "Agent working",
+                Status::AwaitingUser => "Agent waiting",
+                Status::Done | Status::Failed | Status::Declined | Status::Cancelled => "Agent",
+            },
             theme,
             theme.colors.text.to_reference_text_color(),
             false,
@@ -236,49 +239,18 @@ pub(crate) fn agent(
     ))
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Details {
-    Closed,
-    Closing,
-    Open,
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the activity row takes the item, its agents, and the truncate, failure and details builders"
-)]
-pub(crate) fn activity_row<E>(
+pub(crate) fn activity_row(
     item: &Item,
-    state: Details,
+    expanded: bool,
     agents: &HashMap<ItemId, String>,
     theme: &ArtisanTheme,
     truncate: impl FnOnce(String, aqua::style::HslTextColor, bool) -> Element,
     dispatch: Dispatch,
-    stored_failure: impl FnOnce() -> Result<Element, E>,
-    details: impl FnOnce(Element) -> Element,
-) -> Result<Option<Element>, E> {
-    if activity::category(item).is_none() {
-        return Ok(None);
-    }
+) -> Option<Element> {
+    activity::category(item)?;
     let words = activity::line(item, agents);
-    let failure = match &item.kind {
-        ItemKind::Tool {
-            output: Some(output),
-            ..
-        } if item.status == Status::Failed && output.text.byte_len() > 0 => Some(&output.text),
-        ItemKind::UserMessage { .. }
-        | ItemKind::AssistantMessage { .. }
-        | ItemKind::Tool { .. }
-        | ItemKind::Agent { .. }
-        | ItemKind::Question { .. }
-        | ItemKind::Plan { .. }
-        | ItemKind::Image { .. }
-        | ItemKind::Compaction { .. }
-        | ItemKind::Notice { .. }
-        | ItemKind::Error { .. } => None,
-    };
-    let has_details = failure.is_some()
-        || activity::agent_message(item).is_some_and(|message| message.text.byte_len() > 0);
+    let has_details =
+        activity::agent_message(item).is_some_and(|message| message.text.byte_len() > 0);
     let line = Container::row()
         .spaced(Space::S8)
         .style(
@@ -308,7 +280,7 @@ pub(crate) fn activity_row<E>(
             move || {
                 dispatch(Action::ToggleItem {
                     id: id.clone(),
-                    expanded: !matches!(state, Details::Open),
+                    expanded: !expanded,
                 });
             },
         )
@@ -319,53 +291,5 @@ pub(crate) fn activity_row<E>(
             .child(line)
             .build()
     };
-    Ok(
-        match failure.filter(|_| !matches!(state, Details::Closed)) {
-            Some(error) => Some(
-                Container::column()
-                    .width(Length::Pct(100.0))
-                    .child(sentence)
-                    .child(details(
-                        Container::column()
-                            .width(Length::Pct(100.0))
-                            .child(match error {
-                                TextContent::Stored(_) => stored_failure()?,
-                                TextContent::Inline(error) => super::wrapped(
-                                    TextRole::Label
-                                        .text(theme, error.trim().to_owned())
-                                        .hsl_color(
-                                            theme.colors.destructive_text.to_reference_text_color(),
-                                        ),
-                                ),
-                            })
-                            .child(spacer(FAILURE_TAIL))
-                            .build(),
-                    ))
-                    .build(),
-            ),
-            None => Some(sentence),
-        },
-    )
+    Some(sentence)
 }
-
-pub(crate) fn plan_entry(item: &Item, theme: &ArtisanTheme) -> Option<Element> {
-    let ItemKind::Plan { approval, .. } = &item.kind else {
-        return None;
-    };
-    let mut content = Container::column().width(Length::Pct(100.0));
-    if let Some(decision) = approval.as_ref().and_then(|approval| approval.decision) {
-        let text = match decision {
-            artisan_api::Decision::AllowOnce => "You approved this request.",
-            artisan_api::Decision::AllowAlways => "You allowed this from now on.",
-            artisan_api::Decision::DenyOnce => "You denied this request.",
-            artisan_api::Decision::DenyAlways => "You denied this from now on.",
-            artisan_api::Decision::Cancelled => "Cancelled.",
-        };
-        content = content.child(TextRole::Label.text(theme, text).build());
-    }
-    Some(content.build())
-}
-
-#[cfg(test)]
-#[path = "../../../tests/conversation/view/work.rs"]
-mod tests;

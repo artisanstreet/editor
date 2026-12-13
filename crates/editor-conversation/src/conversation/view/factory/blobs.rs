@@ -115,7 +115,7 @@ impl RowFactory {
                 .style(MediaFrame::sent_attachment_content_style())
                 .build(),
             (_, Some(image)) => MediaFrame::image_content(image.clone()),
-            (Some(BlobImage::Failed(error)), _) => {
+            (Some(BlobImage::Failed(_)), _) => {
                 let emit = Rc::clone(&resources.emit);
                 let active = Rc::clone(&self.active);
                 let id = item.id.clone();
@@ -159,21 +159,7 @@ impl RowFactory {
                         )
                         .child(retry)
                         .build(),
-                    None => column
-                        .padded(Space::S16)
-                        .child(
-                            editor_ui::kit::ProblemNotice::new(
-                                format!("image-problem-{hash}"),
-                                self.theme,
-                                &editor_core::Problem::detailed(
-                                    "Couldn't load this image.",
-                                    error.to_string(),
-                                ),
-                            )
-                            .action(retry)
-                            .build(),
-                        )
-                        .build(),
+                    None => MediaFrame::unavailable(&self.theme, Some(retry)),
                 }
             }
             _ if attachment.is_none() => MediaFrame::placeholder(&self.theme),
@@ -198,7 +184,11 @@ impl RowFactory {
                 | aqua::images::ImageStatus::Cancelled => None,
             })
             .unwrap_or(16.0 / 9.0);
-        let surface = resources.images.surface(hash, edge);
+        let surface = if matches!(state, Some(BlobImage::Failed(_))) {
+            editor_core::host::ImageSurface::Opaque
+        } else {
+            resources.images.surface(hash, edge)
+        };
         let mut frame = match placement {
             Placement::Transcript { width } => {
                 MediaFrame::transcript_image(self.theme, aspect, width, content).surface(surface)

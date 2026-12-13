@@ -359,6 +359,7 @@ fn turn(conversation: &Conversation, now: Timestamp) -> Turn {
             Some(Phase::WaitingOnYou) => Turn::WaitingOnYou { engine },
             Some(
                 Phase::Unknown
+                | Phase::SafetyCheck
                 | Phase::Thinking
                 | Phase::Working
                 | Phase::Compacting

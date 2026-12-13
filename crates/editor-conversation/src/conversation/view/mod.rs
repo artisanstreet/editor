@@ -124,6 +124,7 @@ fn row_frame_with_body_observer(
         | Row::Prompt(_)
         | Row::Compaction(_)
         | Row::Failure(..)
+        | Row::Notice(..)
         | Row::Image(_)
         | Row::Unread
         | Row::Status(_)

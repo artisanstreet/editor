@@ -10,9 +10,7 @@ use aqua_ui::input::{CaptureRequest, FocusRequest, InputKind, InputResponse, Rou
 use artisan_api::ImageSize;
 
 use super::ImageCompare;
-use crate::ui::kit::{
-    Button, ButtonSize, ButtonTone, IconSize, Media, Space, Spaced, Surface, TextRole,
-};
+use crate::ui::kit::{Button, ButtonSize, ButtonTone, IconSize, Space, Spaced, Surface, TextRole};
 use crate::ui::media::{
     image::{ImageError, ImageLoader, Images, cache_key},
     source::{MediaFailure, MediaFetcher, MediaLoadError, MediaSource},
@@ -653,10 +651,11 @@ fn image_layer(
         };
         panel = panel
             .child(IconSize::Lg.glyph(icon, theme.colors.text_muted.to_reference_paint()))
-            .child(text(error.title().to_owned(), theme.colors.text))
-            .child(text(source.trim().to_owned(), theme.colors.text_muted));
+            .child(text(error.title().to_owned(), theme.colors.text));
         if let Some(hint) = hint {
-            panel = panel.child(text(hint.to_owned(), theme.colors.text_muted));
+            panel = panel
+                .child(text(source.trim().to_owned(), theme.colors.text_muted))
+                .child(text(hint.to_owned(), theme.colors.text_muted));
         }
         panel = panel.children(retry);
     } else {
@@ -764,12 +763,8 @@ fn frame(
     layers: Vec<aqua_ui::element::Element>,
     interaction: Interaction,
 ) -> aqua_ui::element::Element {
-    use aqua_ui::{input::EventPhase, style::Style};
-    let root = Surface::Media(Media::Frame).build(theme, layers).style(
-        Style::new()
-            .width(aqua_ui::style::Length::Px(width))
-            .height(aqua_ui::style::Length::Px(width / aspect)),
-    );
+    use aqua_ui::input::EventPhase;
+    let root = crate::ui::media_frame::MediaFrame::bordered(theme, width, width / aspect, layers);
     let consent = interaction.consent;
     let root = described(root, &interaction);
     let emit = interaction.emit;
