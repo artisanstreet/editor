@@ -49,7 +49,7 @@ pub enum ModelId {
     WhisperLargeV3Turbo,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Model {
     pub id: ModelId,
     pub name: &'static str,
