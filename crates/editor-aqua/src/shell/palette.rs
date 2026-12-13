@@ -257,6 +257,13 @@ impl Palette {
                 detail: "Skills and MCP servers".into(),
                 screen: Screen::Marketplace,
             });
+        }
+        commands.push(Entry {
+            label: "Computers".into(),
+            detail: "Remote desktop".into(),
+            screen: Screen::Computers,
+        });
+        if active.is_some() {
             commands.push(Entry {
                 label: "Usage".into(),
                 detail: "Engine limits and spend".into(),
@@ -316,6 +323,7 @@ impl Palette {
             query.is_empty()
                 || entry.label.to_lowercase().contains(&query)
                 || entry.detail.to_lowercase().contains(&query)
+                || (query == "rdp" && entry.screen == Screen::Computers)
         });
         let mut threads = Vec::new();
         if let Some(search) = &mut self.search {

@@ -338,6 +338,8 @@ impl Entry {
             | Screen::NewThread { .. }
             | Screen::Settings(_)
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage => self.landed = true,
         }
     }

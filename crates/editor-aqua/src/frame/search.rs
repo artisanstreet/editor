@@ -215,6 +215,7 @@ fn destinations(
     [
         (Glyph::Pen, "New thread", Command::New),
         (Glyph::Bag, "Marketplace", Command::Marketplace),
+        (Glyph::Laptop, "Computers", Command::Computers),
         (Glyph::Bars, "Usage", Command::Usage),
     ]
     .into_iter()
@@ -222,9 +223,11 @@ fn destinations(
         let key = match (layout, glyph) {
             (Layout::Expanded, Glyph::Pen) => "artisan-sidebar-new-thread",
             (Layout::Expanded, Glyph::Bag) => "artisan-sidebar-marketplace",
+            (Layout::Expanded, Glyph::Laptop) => "artisan-sidebar-computers",
             (Layout::Expanded, Glyph::Bars) => "artisan-sidebar-usage",
             (Layout::Rail, Glyph::Pen) => "artisan-sidebar-rail-new-thread",
             (Layout::Rail, Glyph::Bag) => "artisan-sidebar-rail-marketplace",
+            (Layout::Rail, Glyph::Laptop) => "artisan-sidebar-rail-computers",
             (Layout::Rail, Glyph::Bars) => "artisan-sidebar-rail-usage",
         };
         let tint = theme.colors.text_muted.to_reference_paint();

@@ -325,7 +325,11 @@ impl Conversation {
             }
             Screen::NewThread { .. } => self.close(core),
             Screen::Settings(_) => {}
-            Screen::Home | Screen::Marketplace | Screen::Usage => {
+            Screen::Home
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => {
                 self.away = self.open.is_some();
             }
         }

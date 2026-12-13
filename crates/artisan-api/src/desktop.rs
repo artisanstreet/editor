@@ -1,6 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Debug)]
+pub enum Support {
+    #[default]
+    Unreported,
+    Unsupported,
+    MacSetupRequired,
+    Mac,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Debug)]
 pub enum Quality {
     #[default]
     Clarity,

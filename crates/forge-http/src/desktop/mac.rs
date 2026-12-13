@@ -36,11 +36,11 @@ impl Session {
         match timeout(Duration::from_secs(2), self.child.wait()).await {
             Ok(Ok(status)) if status.success() => {}
             Ok(Ok(status)) => {
-                tracing::warn!(%status,owner=%self.owner,"Artisan Screen exited unexpectedly")
+                tracing::warn!(%status, owner = %self.owner, "Artisan Screen exited unexpectedly");
             }
             Ok(Err(error)) => tracing::warn!(%error,owner=%self.owner,"wait for Artisan Screen"),
             Err(error) => {
-                tracing::warn!(%error,owner=%self.owner,"Artisan Screen did not release input in time")
+                tracing::warn!(%error, owner = %self.owner, "Artisan Screen did not release input in time");
             }
         }
     }
@@ -91,9 +91,7 @@ pub(super) async fn serve(owner: DeviceId, request: Request) -> Result<Reply, Fa
             if let Some(stale) = slot.take() {
                 stale.stop().await;
             }
-            let path = dirs::home_dir()
-                .ok_or(Failure::Disabled)?
-                .join("Applications/Artisan Screen.app/Contents/MacOS/Artisan Screen");
+            let path = super::helper_path().ok_or(Failure::Disabled)?;
             let mut child = Command::new(&path)
                 .env_clear()
                 .stdin(Stdio::piped())

@@ -329,6 +329,8 @@ impl SettingsController {
             | Screen::Thread { .. }
             | Screen::NewThread { .. }
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage => {
                 self.engines.api_key = None;
                 self.clear_search();

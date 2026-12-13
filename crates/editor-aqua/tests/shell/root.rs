@@ -1,3 +1,6 @@
+#[path = "root/computers.rs"]
+mod computers;
+
 use artisan_api::ItemId;
 use editor_aqua::conversation::fold::{Row, Slot};
 use editor_aqua::conversation::presentation::BodyKey;
@@ -855,6 +858,9 @@ fn every_workspace_route_mounts_its_screen() {
     resources.ui.mount(|_| element).unwrap();
     for (query, screen, mounted) in [
         ("market", Screen::Marketplace, "marketplace-list"),
+        ("RDP", Screen::Computers, "computers-grid"),
+        ("remote desktop", Screen::Computers, "computers-grid"),
+        ("computers", Screen::Computers, "computers-grid"),
         ("usage", Screen::Usage, "usage-screen"),
     ] {
         let mut palette = editor_aqua::shell::palette::Palette::default();

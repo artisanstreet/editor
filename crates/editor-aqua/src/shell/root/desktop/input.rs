@@ -2,12 +2,24 @@ use aqua_core::{ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey};
 use artisan_api::desktop::{Input, Keyboard};
 
 pub(super) fn toggle(input: &InputEvent) -> bool {
-    matches!(input,InputEvent::KeyDown(KeyEvent{key:Key::Char('d'|'D'),modifiers,repeat:false}) if *modifiers==Modifiers::CONTROL.union(Modifiers::SHIFT))
+    matches!(
+        input,
+        InputEvent::KeyDown(KeyEvent {
+            key: Key::Char('d' | 'D'),
+            modifiers,
+            repeat: false,
+        }) if *modifiers == Modifiers::CONTROL.union(Modifiers::SHIFT)
+    )
 }
+
+const PRINTABLE: &str = "asdfhgzxcv\0bqwerty123465=97-80]ou[ip\0lj'k;\\,/nm.\0 \u{60}";
+const FUNCTIONS: [u16; 20] = [
+    122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+];
 
 fn mac_code(key: Key) -> Option<u16> {
     match key {
-        Key::Char(c) => "asdfhgzxcv\0bqwerty123465=97-80]ou[ip\0lj'k;\\,/nm.\0 \u{60}"
+        Key::Char(c) => PRINTABLE
             .chars()
             .position(|k| k == c.to_ascii_lowercase() && k != '\0')
             .map(|n| u16::try_from(n).expect("invariant: Mac key table fits in u16")),
@@ -25,13 +37,7 @@ fn mac_code(key: Key) -> Option<u16> {
             NamedKey::Right => 124,
             NamedKey::Down => 125,
             NamedKey::Up => 126,
-            NamedKey::Function(n) => {
-                *([
-                    122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64,
-                    79, 80, 90,
-                ]
-                .get(usize::from(n.checked_sub(1)?))?)
-            }
+            NamedKey::Function(n) => *FUNCTIONS.get(usize::from(n.checked_sub(1)?))?,
             NamedKey::Insert | NamedKey::ContextMenu | NamedKey::Unidentified => return None,
         }),
     }
@@ -53,7 +59,7 @@ pub(super) fn translate(input: &InputEvent, keyboard: Keyboard) -> Option<Input>
                 | u8::from(mods.contains(Modifiers::LOGO)) << 3;
             if matches!(event.key, Key::Char(_))
                 && keyboard != Keyboard::Physical
-                && (flags & 14 == 0 || flags & 6 == 6)
+                && (flags & 0b1110 == 0 || flags & 0b0110 == 0b0110)
             {
                 return None;
             }
@@ -68,21 +74,36 @@ pub(super) fn translate(input: &InputEvent, keyboard: Keyboard) -> Option<Input>
                 down: matches!(input, InputEvent::KeyDown(_)),
             })
         }
-        _ => None,
+        InputEvent::PointerMove(_)
+        | InputEvent::PointerDown(..)
+        | InputEvent::PointerUp(..)
+        | InputEvent::Scroll { .. }
+        | InputEvent::ModifiersChanged(_)
+        | InputEvent::TextInput { .. }
+        | InputEvent::Ime(_)
+        | InputEvent::ImeReplace { .. }
+        | InputEvent::ImeSelect { .. }
+        | InputEvent::Focused(true) => None,
     }
 }
 
-pub(super) fn clipboard(input: &InputEvent) -> Option<bool> {
+#[derive(Clone, Copy)]
+pub(super) enum Clipboard {
+    Fetch,
+    Send,
+}
+
+pub(super) fn clipboard(input: &InputEvent) -> Option<Clipboard> {
     let InputEvent::KeyDown(key) = input else {
         return None;
     };
-    if key.modifiers != Modifiers::CONTROL.union(Modifiers::SHIFT) || key.repeat {
+    if key.modifiers != Modifiers::CONTROL.union(Modifiers::SHIFT) {
         return None;
     }
     match key.key {
-        Key::Char('c' | 'C') => Some(true),
-        Key::Char('v' | 'V') => Some(false),
-        _ => None,
+        Key::Char('c' | 'C') => Some(Clipboard::Fetch),
+        Key::Char('v' | 'V') => Some(Clipboard::Send),
+        Key::Char(_) | Key::Named(_) => None,
     }
 }
 
@@ -93,11 +114,53 @@ pub(super) struct Chord {
 }
 
 impl Chord {
+    pub(super) fn label(self) -> String {
+        let mut name = String::new();
+        for (mask, modifier) in [(2, "Ctrl"), (4, "Alt"), (1, "Shift"), (8, "Win")] {
+            if self.flags & mask != 0 {
+                name.push_str(modifier);
+                name.push_str(" + ");
+            }
+        }
+        let key = match self.code {
+            36 => "Enter",
+            48 => "Tab",
+            49 => "Space",
+            51 => "Backspace",
+            53 => "Esc",
+            115 => "Home",
+            119 => "End",
+            117 => "Delete",
+            116 => "Page up",
+            121 => "Page down",
+            123 => "Left",
+            124 => "Right",
+            125 => "Down",
+            126 => "Up",
+            code => {
+                if let Some(index) = FUNCTIONS.iter().position(|key| *key == code) {
+                    return format!("{name}F{}", index + 1);
+                }
+                if let Some(c) = PRINTABLE
+                    .chars()
+                    .nth(usize::from(code))
+                    .filter(|&c| c != '\0')
+                {
+                    name.push(c.to_ascii_uppercase());
+                    return name;
+                }
+                return format!("{name}Key {code}");
+            }
+        };
+        name.push_str(key);
+        name
+    }
+
     pub(super) fn shortcut(event: &InputEvent) -> Option<Self> {
         let InputEvent::KeyDown(key) = event else {
             return None;
         };
-        if key.repeat || clipboard(event).is_some() {
+        if key.repeat || toggle(event) || clipboard(event).is_some() {
             return None;
         }
         match translate(event, Keyboard::Native) {
@@ -114,7 +177,7 @@ pub(super) struct Keys {
 
 impl Keys {
     pub(super) fn clear(&mut self) {
-        self.held.clear()
+        self.held.clear();
     }
 
     pub(super) fn action(
@@ -152,7 +215,16 @@ impl Keys {
                 self.clear();
                 Some(Input::Reset)
             }
-            _ => translate(event, keyboard),
+            InputEvent::PointerMove(_)
+            | InputEvent::PointerDown(..)
+            | InputEvent::PointerUp(..)
+            | InputEvent::Scroll { .. }
+            | InputEvent::ModifiersChanged(_)
+            | InputEvent::TextInput { .. }
+            | InputEvent::Ime(_)
+            | InputEvent::ImeReplace { .. }
+            | InputEvent::ImeSelect { .. }
+            | InputEvent::Focused(true) => translate(event, keyboard),
         }
     }
 }

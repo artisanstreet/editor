@@ -109,6 +109,8 @@ impl RootViews {
             | Screen::Thread { .. }
             | Screen::NewThread { .. }
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage) => screen.clone(),
         };
         self.sidebar_views.sidebar.fit(viewport.width, now, reduced);
@@ -123,9 +125,12 @@ impl RootViews {
         let route = match &screen {
             Screen::NewThread { .. } => Route::NewThread(workspace.new_thread_posting()),
             Screen::Thread { thread, .. } => Route::Thread { thread, sent },
-            Screen::Home | Screen::Settings(_) | Screen::Marketplace | Screen::Usage => {
-                Route::Elsewhere
-            }
+            Screen::Home
+            | Screen::Settings(_)
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => Route::Elsewhere,
         };
         self.navigation_views
             .composer_glide
@@ -133,6 +138,16 @@ impl RootViews {
         let center = match &screen {
             Screen::Home => workspace.home_view(&shell.core, &theme),
             Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
+            Screen::Computers | Screen::RemoteDesktop { .. } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let desktop = self.desktop.page(&shell.core, &theme, card_width);
+                #[cfg(target_arch = "wasm32")]
+                let desktop: Option<Element> = None;
+                desktop.unwrap_or_else(|| {
+                    self.computers
+                        .build(&shell.core, &theme, &app_media.image_assets, card_width)
+                })
+            }
             Screen::Usage => workspace.usage_view(&shell.core, &theme),
             Screen::Thread { .. } => {
                 workspace.conversation.sync_screen(&mut shell.core);
@@ -200,6 +215,8 @@ impl RootViews {
             | Screen::NewThread { .. }
             | Screen::Settings(_)
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage => center,
         };
         aqua_core::checkpoint::reach();
