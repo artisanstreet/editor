@@ -1578,9 +1578,6 @@ impl Conversation {
                 if watched && matches!(item.kind, ItemKind::AssistantMessage { .. }) {
                     self.observe_live_prose_arrival(&item.id);
                 }
-                if watched && self.landing.is_none() {
-                    self.scroll_frame.get_or_insert(now);
-                }
                 if sent {
                     self.reveal.borrow_mut().rush(item.position);
                 }
