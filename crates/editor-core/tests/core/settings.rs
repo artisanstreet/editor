@@ -1,6 +1,7 @@
 use artisan_api::Switch;
 use editor_core::{
-    Artwork, Browser, DisplayedArtwork, Fonts, SetSettingError, StoredSettingError, Streaming,
+    Artwork, Browser, DisplayedArtwork, Fonts, SetSettingError, SettingsSave, StoredSettingError,
+    Streaming, SurfaceShading,
 };
 use serde_json::json;
 
@@ -61,6 +62,41 @@ fn stored_editor_settings_read_as_typed_values_with_their_declared_defaults() {
         core.settings().rejected("fonts").map(|error| &**error),
         Some(StoredSettingError::Undeclared { .. })
     ));
+}
+
+#[test]
+fn surface_shading_survives_reopening_and_an_invalid_change() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    for choice in [
+        SurfaceShading::Wash,
+        SurfaceShading::Original,
+        SurfaceShading::Relief,
+        SurfaceShading::Edge,
+    ] {
+        let mut core = test_support::editor::core::test_core(directory.path());
+        core.set_setting("surface_shading", json!(choice.as_str()))
+            .expect("save the selected surface shading");
+        assert!(matches!(
+            core.set_setting("surface_shading", json!("unknown")),
+            Err(SetSettingError::Invalid { .. })
+        ));
+        assert_eq!(core.settings().preferences().surface_shading, choice);
+        test_support::wait::wait_until(
+            "the surface shading save",
+            test_support::wait::LIVENESS,
+            || {
+                core.drain();
+                match core.settings_save() {
+                    SettingsSave::Saving => false,
+                    SettingsSave::Saved => true,
+                    SettingsSave::Failed(error) => panic!("saving {choice:?} failed: {error}"),
+                }
+            },
+        );
+        drop(core);
+        let reopened = test_support::editor::core::test_core(directory.path());
+        assert_eq!(reopened.settings().preferences().surface_shading, choice);
+    }
 }
 
 #[test]

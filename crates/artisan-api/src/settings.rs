@@ -346,6 +346,17 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "surface_shading",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Options {
+            values: &["original", "edge", "wash", "relief"],
+        },
+        default: "\"edge\"",
+        label: "Surface shading",
+        description: "Choose how light falls across cards, menus and the composer in Artisan Editor.",
+        needs_approval: false,
+    },
+    SettingDecl {
         key: "artisan_system_prompt",
         owner: SettingOwner::Forge,
         kind: SettingKind::Bool,

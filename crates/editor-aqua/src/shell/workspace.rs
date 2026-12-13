@@ -101,9 +101,11 @@ impl SettingsPlatformEffect {
             | ViewAction::RetryPrompt
             | ViewAction::ResolvePrompt(_)
             | ViewAction::FontMenu(_)
+            | ViewAction::ShadingMenu(_)
             | ViewAction::SetFont(_)
             | ViewAction::SetDarkMode(_)
             | ViewAction::SetTheme(_)
+            | ViewAction::SetSurfaceShading(_)
             | ViewAction::SetCuratedModels(_)
             | ViewAction::SetShowAllModels(_)
             | ViewAction::SetHideBadModelOptions(_)

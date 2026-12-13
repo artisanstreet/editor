@@ -1,9 +1,12 @@
 pub mod band;
 pub mod drawer;
 
+mod depth;
+pub use depth::Depth;
+
 use crate::ui::chrome::card::{Surfaces, outlined};
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
-use crate::ui::theme::{ArtisanTheme, Opacity};
+use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua::style::BackgroundPaint;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
@@ -44,7 +47,7 @@ pub enum Underlay {
 
 impl Underlay {
     #[must_use]
-    pub const fn floating_fill(self, surfaces: &Surfaces) -> crate::ui::theme::Oklch {
+    pub const fn floating_fill(self, surfaces: &Surfaces) -> Oklch {
         match self {
             Self::Frame | Self::Inset => surfaces.bg,
             Self::Card => surfaces.inner,
@@ -52,13 +55,10 @@ impl Underlay {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 enum Material {
     Floating(Underlay),
-    Filled,
-    Recessed,
-    Sunken,
-    Key,
+    Outlined(Depth, Oklch),
     Raised,
     Clip,
     Tint(Tone),
@@ -121,7 +121,7 @@ impl Surface {
     }
 
     #[must_use]
-    const fn material(self) -> Material {
+    const fn material(self, surfaces: &Surfaces, frame: Oklch) -> Material {
         match self {
             Self::Menu | Self::Pill(_) | Self::Tooltip(Tooltip::Brief) => {
                 Material::Floating(Underlay::Inset)
@@ -129,10 +129,10 @@ impl Surface {
             Self::Picker(_) | Self::Tooltip(Tooltip::Card) | Self::Dialog | Self::Composer => {
                 Material::Floating(Underlay::Card)
             }
-            Self::Card => Material::Filled,
-            Self::Inset => Material::Recessed,
-            Self::Code => Material::Sunken,
-            Self::Field => Material::Key,
+            Self::Card => Material::Outlined(Depth::Raised, surfaces.bg),
+            Self::Inset => Material::Outlined(Depth::Recessed, surfaces.inner),
+            Self::Code => Material::Outlined(Depth::Recessed, frame),
+            Self::Field => Material::Outlined(Depth::Recessed, surfaces.bg),
             Self::Bubble => Material::Raised,
             Self::Media(_) => Material::Clip,
             Self::Callout(tone) => Material::Tint(tone),
@@ -217,23 +217,17 @@ impl Surface {
                 .radius(radius)
                 .style(Style::new().shadows(shadows))
         };
-        match self.material() {
+        match self.material(&surfaces, theme.colors.frame) {
             Material::Floating(underlay) => shell(shadows)
-                .style(Style::new().background_paint(BackgroundPaint::Solid(
-                    underlay.floating_fill(&surfaces).to_reference_paint(),
-                )))
+                .style(Style::new().background_paint(
+                    Depth::Raised.paint(theme, underlay.floating_fill(&surfaces)),
+                ))
                 .children(children)
                 .child(crate::ui::carved::face::Outline::of(theme).layer(radius))
                 .build()
                 .style(sized),
-            Material::Recessed => {
-                outlined(theme, surfaces.inner, radius, shadows, children).style(sized)
-            }
-            Material::Sunken => {
-                outlined(theme, theme.colors.frame, radius, shadows, children).style(sized)
-            }
-            Material::Filled | Material::Key => {
-                outlined(theme, surfaces.bg, radius, shadows, children).style(sized)
+            Material::Outlined(depth, base) => {
+                outlined(theme, depth.paint(theme, base), radius, shadows, children).style(sized)
             }
             Material::Raised => shell(shadows)
                 .style(Style::new().background_paint(BackgroundPaint::Solid(
@@ -259,7 +253,7 @@ impl Surface {
 }
 
 #[must_use]
-pub fn tint(theme: &ArtisanTheme, tone: Tone) -> crate::ui::theme::Oklch {
+pub fn tint(theme: &ArtisanTheme, tone: Tone) -> Oklch {
     match tone {
         Tone::Neutral => theme.colors.text,
         Tone::Info => theme.colors.banner_info.text,
@@ -282,7 +276,5 @@ pub fn backdrop(theme: &ArtisanTheme) -> Style {
 
 #[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
-    Style::new().background_paint(BackgroundPaint::Solid(
-        theme.colors.frame.to_reference_paint(),
-    ))
+    Style::new().background_paint(Depth::Frame.paint(theme, theme.colors.frame))
 }

@@ -24,11 +24,13 @@ pub fn build(theme: &ArtisanTheme, width: f32, progress: f32, children: Vec<Elem
                 })
                 .padding_insets(Insets::uniform(pad))
                 .shadows(SHEET.elevation().shadows(theme))
-                .background_paint(aqua_core::BackgroundPaint::Solid(
-                    super::Underlay::Card
-                        .floating_fill(&crate::ui::chrome::card::Surfaces::of(theme))
-                        .to_reference_paint(),
-                ))
+                .background_paint(
+                    super::Depth::Raised.paint(
+                        theme,
+                        super::Underlay::Card
+                            .floating_fill(&crate::ui::chrome::card::Surfaces::of(theme)),
+                    ),
+                )
                 .transform(Transform2D::translate(-width * hidden, 0.0)),
         )
         .children(children)

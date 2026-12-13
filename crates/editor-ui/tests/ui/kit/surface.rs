@@ -77,7 +77,10 @@ fn a_banded_card_keeps_the_card_padding_outside_and_none_at_its_seams() {
     );
 }
 
-fn painted_fill(surface: Surface, theme: &editor_ui::theme::ArtisanTheme) -> aqua::style::Hsla {
+fn painted_fill(
+    surface: Surface,
+    theme: &editor_ui::theme::ArtisanTheme,
+) -> aqua_core::BackgroundPaint {
     use aqua_core::{BackgroundPaint, DisplayItem};
     use aqua_ui::element::Container;
     let content = Container::new().width(160.0).height(80.0).build();
@@ -96,25 +99,24 @@ fn painted_fill(surface: Surface, theme: &editor_ui::theme::ArtisanTheme) -> aqu
         )),
         "{surface:?} must not sample the content behind it"
     );
-    let color = scene
+    let fill = scene
         .iter()
         .find_map(|(_, item)| {
-            if let DisplayItem::BackgroundPaint {
-                background: BackgroundPaint::Solid(color),
-                ..
-            } = item
-            {
-                Some(*color)
+            if let DisplayItem::BackgroundPaint { background, .. } = item {
+                Some(*background)
             } else {
                 None
             }
         })
         .expect("the surface covers the content behind it");
-    assert!(
-        close(color.a, 1.0),
-        "{surface:?} lets the page show through"
-    );
-    color
+    let opaque = match fill {
+        BackgroundPaint::Solid(color) => close(color.a, 1.0),
+        BackgroundPaint::LinearGradient { stops, .. } => {
+            stops.iter().all(|stop| close(stop.color.a, 1.0))
+        }
+    };
+    assert!(opaque, "{surface:?} lets the page show through");
+    fill
 }
 
 #[test]

@@ -45,7 +45,7 @@ pub(crate) fn double_rule(theme: &ArtisanTheme, bleed: f32) -> Element {
 #[must_use]
 pub(crate) fn outlined(
     theme: &ArtisanTheme,
-    surface: Oklch,
+    surface: BackgroundPaint,
     radius: f32,
     shadows: Vec<ShadowLayer>,
     children: Vec<Element>,
@@ -57,9 +57,7 @@ pub(crate) fn outlined(
                 .min_width(px(0.0))
                 .min_height(px(0.0))
                 .radius(px(radius)),
-            Style::new()
-                .background_paint(BackgroundPaint::Solid(surface.to_reference_paint()))
-                .shadows(shadows),
+            Style::new().background_paint(surface).shadows(shadows),
         ])
         .children(children)
         .child(crate::ui::carved::face::Outline::of(theme).layer(radius))
@@ -245,7 +243,7 @@ pub fn key_face(theme: &ArtisanTheme, radius: f32, height: f32) -> Element {
     let surfaces = Surfaces::of(theme);
     outlined(
         theme,
-        surfaces.bg,
+        crate::ui::kit::surface::Depth::Raised.paint(theme, surfaces.bg),
         radius,
         key_shadows(theme),
         vec![
