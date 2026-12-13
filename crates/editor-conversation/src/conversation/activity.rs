@@ -1,5 +1,6 @@
 use artisan_api::{
-    AgentAction, FileOp, Item, ItemId, ItemKind, MessageDirection, SearchMode, Status, ToolKind,
+    AgentAction, FileOp, Item, ItemId, ItemKind, MessageDirection, SearchMode, Status, TextContent,
+    ToolKind,
 };
 use std::collections::HashMap;
 
@@ -9,15 +10,13 @@ pub enum ActivityCategory {
     FileCreate,
     FileDelete,
     FileEdit,
+    FileMove,
     FileRead,
     ImageView,
     FileSearch,
     FolderList,
-    Integration,
-    Artisan,
+    Workflow,
     Message,
-    ThreadSearch,
-    ThreadRead,
     Subagent,
     Tool,
     WebSearch,
@@ -38,17 +37,15 @@ impl ActivityCategory {
             Self::FileCreate => counted("created a file", "created {n} files"),
             Self::FileDelete => counted("deleted a file", "deleted {n} files"),
             Self::FileEdit => counted("edited a file", "edited {n} files"),
+            Self::FileMove => counted("moved a file", "moved {n} files"),
             Self::FileRead => counted("read a file", "read {n} files"),
             Self::ImageView => counted("viewed an image", "viewed {n} images"),
             Self::FileSearch => counted("searched files", "ran {n} searches"),
             Self::FolderList => counted("listed a folder", "listed {n} folders"),
-            Self::Integration => counted("used an integration", "used {n} integrations"),
-            Self::Artisan => counted("used Artisan Editor", "took {n} actions in Artisan Editor"),
-            Self::ThreadSearch => counted("searched threads", "ran {n} thread searches"),
-            Self::ThreadRead => counted("read a thread", "read {n} threads"),
+            Self::Workflow => counted("ran a workflow", "ran {n} workflows"),
             Self::Message => counted("exchanged a message", "exchanged {n} messages"),
             Self::Subagent => counted("delegated a task", "delegated {n} tasks"),
-            Self::Tool => counted("used a tool", "used {n} tools"),
+            Self::Tool => counted("made a tool call", "made {n} tool calls"),
             Self::WebSearch => counted("searched the web", "ran {n} web searches"),
             Self::WebPage => counted("read a web page", "read {n} web pages"),
         }
@@ -71,7 +68,8 @@ pub(crate) fn category(item: &Item) -> Option<ActivityCategory> {
             ToolKind::Edit { changes } => match edit_op(changes) {
                 Some(FileOp::Add) => C::FileCreate,
                 Some(FileOp::Delete) => C::FileDelete,
-                _ => C::FileEdit,
+                Some(FileOp::Move { .. }) => C::FileMove,
+                Some(FileOp::Modify) | None => C::FileEdit,
             },
             ToolKind::Search {
                 mode: SearchMode::List,
@@ -80,14 +78,9 @@ pub(crate) fn category(item: &Item) -> Option<ActivityCategory> {
             ToolKind::Search { .. } => C::FileSearch,
             ToolKind::WebSearch { .. } => C::WebSearch,
             ToolKind::WebFetch { .. } => C::WebPage,
-            ToolKind::Mcp { server, tool, .. } if server == ARTISAN => match tool.as_str() {
-                "thread_read" => C::ThreadRead,
-                tool if THREAD_SEARCH.contains(&tool) => C::ThreadSearch,
-                _ => C::Artisan,
-            },
-            ToolKind::Mcp { .. } => C::Integration,
+            ToolKind::Workflow { .. } => C::Workflow,
             ToolKind::AgentMessage { .. } => C::Message,
-            ToolKind::Agents { .. } | ToolKind::Workflow { .. } | ToolKind::Other { .. } => C::Tool,
+            ToolKind::Agents { .. } | ToolKind::Mcp { .. } | ToolKind::Other { .. } => C::Tool,
         }),
         ItemKind::UserMessage { .. }
         | ItemKind::AssistantMessage { .. }
@@ -107,6 +100,20 @@ fn edit_op(changes: &artisan_api::Collection<artisan_api::FileChange>) -> Option
         .iter()
         .all(|change| std::mem::discriminant(&change.op) == std::mem::discriminant(first))
         .then_some(first)
+}
+
+pub(crate) fn image_path(item: &Item) -> Option<&str> {
+    if let ItemKind::Tool {
+        tool: ToolKind::Read { path, .. } | ToolKind::ViewImage { path },
+        ..
+    } = &item.kind
+        && category(item) == Some(ActivityCategory::ImageView)
+        && !path.trim().is_empty()
+    {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 fn is_image_path(path: &str) -> bool {
@@ -148,17 +155,26 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
     let live = matches!(item.status, Status::Running | Status::AwaitingUser);
     let tense = |done: &str, running: &str| if live { running } else { done }.to_owned();
     let agent = |id: Option<&ItemId>| id.and_then(|id| agents.get(id)).cloned();
-    let mut code = false;
+    let code = matches!(
+        &item.kind,
+        ItemKind::Tool {
+            tool: ToolKind::Shell { .. },
+            ..
+        }
+    );
     let (verb, object) = match &item.kind {
         ItemKind::UserMessage {
             from_agent: Some(from),
             ..
         } => (
-            "Reported back".to_owned(),
-            agent(Some(from)).unwrap_or_else(|| "an agent".to_owned()),
+            "Received".to_owned(),
+            format!(
+                "report from {}",
+                agent(Some(from)).unwrap_or_else(|| "an agent".to_owned())
+            ),
         ),
         ItemKind::Agent { description, .. } => (
-            "Delegated".to_owned(),
+            tense("Delegated", "Delegating"),
             description
                 .inline()
                 .map_or_else(|| "a task".to_owned(), first_line),
@@ -168,36 +184,33 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
                 command,
                 background,
                 ..
-            } => {
-                code = true;
-                (
-                    if *background {
-                        tense("Started", "Starting")
-                    } else {
-                        tense("Ran", "Running")
-                    },
-                    command
-                        .inline()
-                        .map_or_else(|| "a command".to_owned(), first_line),
-                )
-            }
+            } => (
+                if *background {
+                    tense("Started", "Starting")
+                } else {
+                    tense("Ran", "Running")
+                },
+                command
+                    .inline()
+                    .map_or_else(|| "a command".to_owned(), first_line),
+            ),
             ToolKind::Read { path, .. } if is_image_path(path) => {
-                (tense("Viewed", "Viewing"), path.clone())
+                (tense("Viewed", "Viewing"), display_path(path))
             }
             ToolKind::Read { path, range } => (
                 tense("Read", "Reading"),
                 match range {
-                    Some((from, to)) => format!("{path}:{from}-{to}"),
-                    None => path.clone(),
+                    Some((from, to)) => format!("{}:{from}-{to}", display_path(path)),
+                    None => display_path(path),
                 },
             ),
-            ToolKind::ViewImage { path } => (tense("Viewed", "Viewing"), path.clone()),
+            ToolKind::ViewImage { path } => (tense("Viewed", "Viewing"), display_path(path)),
             ToolKind::Edit { changes } => {
                 let verb = match edit_op(changes) {
                     Some(FileOp::Add) => tense("Created", "Creating"),
                     Some(FileOp::Delete) => tense("Deleted", "Deleting"),
                     Some(FileOp::Move { .. }) => tense("Moved", "Moving"),
-                    _ => tense("Edited", "Editing"),
+                    Some(FileOp::Modify) | None => tense("Edited", "Editing"),
                 };
                 let object = match changes {
                     artisan_api::Collection::Stored(source) => {
@@ -206,11 +219,15 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
                     artisan_api::Collection::Inline(changes) => match changes.as_slice() {
                         [] => "a file".to_owned(),
                         [one] => match &one.op {
-                            FileOp::Move { from } => format!("{from} to {}", one.path),
-                            FileOp::Add | FileOp::Modify | FileOp::Delete => one.path.clone(),
+                            FileOp::Move { from } => {
+                                format!("{} to {}", display_path(from), display_path(&one.path))
+                            }
+                            FileOp::Add | FileOp::Modify | FileOp::Delete => {
+                                display_path(&one.path)
+                            }
                         },
                         [first, rest @ ..] => {
-                            format!("{} and {} more", first.path, rest.len())
+                            format!("{} and {} more", display_path(&first.path), rest.len())
                         }
                     },
                 };
@@ -220,62 +237,54 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
                 pattern,
                 path,
                 mode,
-            } => {
-                let within = |text: &str| {
-                    path.as_ref()
-                        .map_or_else(|| text.to_owned(), |path| format!("{text} in {path}"))
-                };
-                match mode {
-                    SearchMode::Grep => (tense("Searched for", "Searching for"), within(pattern)),
-                    SearchMode::Glob => (tense("Found files", "Finding files"), within(pattern)),
-                    SearchMode::List => (
-                        tense("Listed", "Listing"),
-                        path.clone().unwrap_or_else(|| pattern.clone()),
-                    ),
+            } => match mode {
+                SearchMode::Grep | SearchMode::Glob => {
+                    let target = match (pattern.is_empty(), path) {
+                        (false, Some(path)) => format!("for {pattern} in {}", display_path(path)),
+                        (true, Some(path)) => display_path(path),
+                        (false, None) => format!("for {pattern}"),
+                        (true, None) => "files".to_owned(),
+                    };
+                    (tense("Searched", "Searching"), target)
                 }
-            }
+                SearchMode::List => (
+                    tense("Listed", "Listing"),
+                    display_path(path.as_deref().unwrap_or(pattern)),
+                ),
+            },
             ToolKind::WebSearch { query } => (
-                tense("Searched the web", "Searching the web"),
-                query.clone(),
+                tense("Searched", "Searching"),
+                format!("the web for {query}"),
             ),
             ToolKind::WebFetch { url } => (
-                tense("Read a page", "Reading a page"),
+                tense("Read", "Reading"),
                 url.trim_start_matches("https://")
                     .trim_start_matches("http://")
                     .to_owned(),
             ),
-            ToolKind::Mcp {
-                server,
-                tool,
-                input,
-            } if server == ARTISAN => {
-                let input = input
-                    .as_ref()
-                    .and_then(|input| serde_json::from_str(input.inline()?).ok())
-                    .unwrap_or_default();
-                let words = artisan(tool, &input, title.as_deref(), live);
-                code = words.2;
-                (words.0, words.1)
+            ToolKind::Mcp { server, tool, .. } => {
+                (tense("Called", "Calling"), call_label(server, tool))
             }
             ToolKind::Other { name, input } if name == "ToolSearch" => {
-                let query = input
+                match input
                     .as_ref()
-                    .and_then(|input| first_field(input.inline()?))
-                    .unwrap_or_default();
-                let loaded = query.strip_prefix("select:").map(tool_names);
-                loaded.map_or_else(
-                    || (tense("Searched tools for", "Searching tools for"), query),
-                    |names| (tense("Loaded tools", "Loading tools"), names),
-                )
+                    .and_then(TextContent::inline)
+                    .map(serde_json::from_str::<ToolQuery>)
+                {
+                    Some(Ok(ToolQuery { query })) if !query.trim().is_empty() => {
+                        match query.strip_prefix("select:") {
+                            Some(names) if !names.trim().is_empty() => {
+                                (tense("Loaded", "Loading"), tool_names(names))
+                            }
+                            Some(_) => (tense("Loaded", "Loading"), "tools".to_owned()),
+                            None => (tense("Searched", "Searching"), format!("tools for {query}")),
+                        }
+                    }
+                    Some(Ok(_) | Err(_)) | None => {
+                        (tense("Searched", "Searching"), "tools".to_owned())
+                    }
+                }
             }
-            ToolKind::Mcp { server, tool, .. } => (
-                tense("Used", "Using"),
-                format!(
-                    "{} {}",
-                    sentence(&words(server.trim_start_matches("claude_ai_"))),
-                    words(tool)
-                ),
-            ),
             ToolKind::AgentMessage {
                 recipient,
                 target,
@@ -288,30 +297,32 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
                     if recipient.starts_with("uds:") {
                         "another session".to_owned()
                     } else {
-                        recipient.clone()
+                        format!("session {recipient}")
                     }
                 };
                 let main = recipient == "main";
                 match (direction, peer) {
                     (MessageDirection::Report, _) => (
-                        tense("Reported back", "Reporting back"),
-                        summary
-                            .clone()
-                            .unwrap_or_else(|| text.inline().map(first_line).unwrap_or_default()),
+                        tense("Reported", "Reporting"),
+                        summary.clone().unwrap_or_else(|| {
+                            text.inline()
+                                .map_or_else(|| "a result".to_owned(), first_line)
+                        }),
                     ),
                     (MessageDirection::Sent, Some(task)) => (tense("Messaged", "Messaging"), task),
                     (MessageDirection::Sent, None) if main => {
                         (tense("Messaged", "Messaging"), "the main agent".to_owned())
                     }
-                    (MessageDirection::Sent, None) => {
-                        (tense("Messaged session", "Messaging session"), session())
+                    (MessageDirection::Sent, None) => (tense("Messaged", "Messaging"), session()),
+                    (MessageDirection::Received, Some(task)) => {
+                        ("Received".to_owned(), format!("reply from {task}"))
                     }
-                    (MessageDirection::Received, Some(task)) => ("Reply from".to_owned(), task),
-                    (MessageDirection::Received, None) if main => {
-                        ("Message from".to_owned(), "the main agent".to_owned())
-                    }
+                    (MessageDirection::Received, None) if main => (
+                        "Received".to_owned(),
+                        "message from the main agent".to_owned(),
+                    ),
                     (MessageDirection::Received, None) => {
-                        ("Message from session".to_owned(), session())
+                        ("Received".to_owned(), format!("message from {}", session()))
                     }
                 }
             }
@@ -322,17 +333,19 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
             } => {
                 let tasks: Vec<String> = targets.iter().filter_map(|id| agent(Some(id))).collect();
                 match action {
-                    AgentAction::List => (
-                        tense("Listed agents and sessions", "Listing agents and sessions"),
-                        String::new(),
-                    ),
+                    AgentAction::List => {
+                        (tense("Listed", "Listing"), "agents and sessions".to_owned())
+                    }
                     AgentAction::Wait => (
-                        tense("Waited for", "Waiting for"),
-                        if tasks.is_empty() {
-                            counted_agents(addresses.len())
-                        } else {
-                            tasks.join(", ")
-                        },
+                        tense("Waited", "Waiting"),
+                        format!(
+                            "for {}",
+                            if tasks.is_empty() {
+                                counted_agents(addresses.len())
+                            } else {
+                                tasks.join(", ")
+                            }
+                        ),
                     ),
                     AgentAction::Stop => (
                         tense("Stopped", "Stopping"),
@@ -344,30 +357,20 @@ pub(crate) fn line(item: &Item, agents: &HashMap<ItemId, String>) -> Line {
                     ),
                 }
             }
-            ToolKind::Workflow { name, input } => (
-                "Workflow".to_owned(),
+            ToolKind::Workflow { name, .. } => (
+                tense("Ran", "Running"),
                 title
-                    .clone()
-                    .or_else(|| name.clone())
-                    .or_else(|| {
-                        input
-                            .as_ref()
-                            .and_then(|input| first_field(input.inline()?))
-                    })
-                    .map(|text| first_line(&text))
-                    .unwrap_or_default(),
+                    .as_ref()
+                    .or(name.as_ref())
+                    .map_or_else(|| "a workflow".to_owned(), |name| first_line(name)),
             ),
             ToolKind::Other { name, input } => (
-                sentence(&words(name)),
-                title
-                    .clone()
-                    .or_else(|| {
-                        input
-                            .as_ref()
-                            .and_then(|input| first_field(input.inline()?))
-                    })
-                    .map(|text| first_line(&text))
-                    .unwrap_or_default(),
+                tense("Called", "Calling"),
+                other_label(
+                    name,
+                    title.as_deref(),
+                    input.as_ref().and_then(TextContent::inline),
+                ),
             ),
         },
         ItemKind::UserMessage { .. }
@@ -450,200 +453,88 @@ pub(crate) fn doing(items: &[&Item], agents: &HashMap<ItemId, String>) -> Option
             "Waiting on {}",
             editor_ui::locale::count(many.len(), "agent", "agents")
         )),
+        many if all(ActivityCategory::Tool) => Some(format!(
+            "Making {}",
+            editor_ui::locale::count(many.len(), "tool call", "tool calls")
+        )),
         many => Some(format!(
-            "Using {}",
-            editor_ui::locale::count(many.len(), "tool", "tools")
+            "Running {}",
+            editor_ui::locale::count(many.len(), "action", "actions")
         )),
     }
 }
 
-const ARTISAN: &str = "artisan";
-const THREAD_SEARCH: [&str; 4] = [
-    "threads_search",
-    "threads_grep",
-    "threads_touching",
-    "thread_list",
-];
+fn display_path(path: &str) -> String {
+    if path.chars().count() <= 56 {
+        return path.to_owned();
+    }
+    let path = path.trim_end_matches(['/', '\\']);
+    let mut separators = path.rmatch_indices(['/', '\\']);
+    let Some((last, _)) = separators.next() else {
+        return path.to_owned();
+    };
+    let start = separators.next().map_or(last, |(parent, _)| {
+        if path.split_at(parent).1.chars().count() <= 55 {
+            parent
+        } else {
+            last
+        }
+    });
+    format!("…{}", path.split_at(start).1)
+}
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm per Artisan tool keeps every verb and object side by side"
-)]
-fn artisan(
-    tool: &str,
-    input: &serde_json::Map<String, serde_json::Value>,
-    named: Option<&str>,
-    live: bool,
-) -> (String, String, bool) {
-    let field = |key: &str| match input.get(key) {
-        Some(serde_json::Value::String(text)) => text.clone(),
-        Some(serde_json::Value::Null) | None => String::new(),
-        Some(value) => value.to_string(),
-    };
-    let quoted = |fallback: &str| {
-        named.map_or_else(
-            || fallback.to_owned(),
-            |name| format!("\u{201c}{name}\u{201d}"),
-        )
-    };
-    let agents = || named.unwrap_or("an agent").to_owned();
-    let (done, running, object, code): (&str, &str, String, bool) = match tool {
-        "threads_search" => (
-            "Searched threads for",
-            "Searching threads for",
-            field("query"),
-            false,
-        ),
-        "threads_grep" => (
-            "Searched threads for",
-            "Searching threads for",
-            field("pattern"),
-            true,
-        ),
-        "threads_touching" => (
-            "Found threads that touched",
-            "Finding threads that touched",
-            field("path"),
-            true,
-        ),
-        "thread_list" => ("Listed threads", "Listing threads", field("title"), false),
-        "thread_read" => ("Read", "Reading", quoted("this thread"), false),
-        "thread_create" => (
-            "Started a thread",
-            "Starting a thread",
-            field("title"),
-            false,
-        ),
-        "thread_send" => ("Messaged", "Messaging", quoted("a thread"), false),
-        "thread_cancel" => ("Stopped", "Stopping", quoted("a thread"), false),
-        "thread_update" => ("Updated", "Updating", quoted("this thread"), false),
-        "requests_list" => (
-            "Checked what waits on you",
-            "Checking what waits on you",
-            String::new(),
-            false,
-        ),
-        "harnesses" => ("Listed engines", "Listing engines", String::new(), false),
-        "agent_spawn" => ("Delegated", "Delegating", field("task"), false),
-        "agent_wait" => ("Waited for", "Waiting for", agents(), false),
-        "agent_message" => ("Messaged", "Messaging", agents(), false),
-        "agent_read" => ("Read", "Reading", agents(), false),
-        "agent_cancel" => ("Stopped", "Stopping", agents(), false),
-        "agent_list" => ("Listed agents", "Listing agents", String::new(), false),
-        "settings_list" => ("Listed settings", "Listing settings", String::new(), false),
-        "settings_get" => (
-            "Read the setting",
-            "Reading the setting",
-            words(&field("key")),
-            false,
-        ),
-        "settings_set" => (
-            "Set",
-            "Setting",
-            format!("{} to {}", words(&field("key")), field("value")),
-            false,
-        ),
-        "hosts_list" => ("Listed Forges", "Listing Forges", String::new(), false),
-        "host_add" => (
-            "Added a Forge",
-            "Adding a Forge",
-            [field("distro"), field("address")]
-                .into_iter()
-                .find(|text| !text.is_empty())
-                .unwrap_or_else(|| words(&field("kind"))),
-            false,
-        ),
-        "host_remove" => (
-            "Removed the Forge",
-            "Removing the Forge",
-            field("host"),
-            false,
-        ),
-        "host_switch" => ("Switched to", "Switching to", field("host"), false),
-        "projects_list" => ("Listed projects", "Listing projects", String::new(), false),
-        "project_add" => (
-            "Added the project",
-            "Adding the project",
-            field("path"),
-            true,
-        ),
-        "project_remove" => (
-            "Removed a project",
-            "Removing a project",
-            String::new(),
-            false,
-        ),
-        "mcp_servers_list" => (
-            "Listed MCP servers",
-            "Listing MCP servers",
-            String::new(),
-            false,
-        ),
-        "mcp_server_add" => (
-            "Added the MCP server",
-            "Adding the MCP server",
-            field("name"),
-            false,
-        ),
-        "mcp_server_sign_in" => (
-            "Started signing in to",
-            "Starting to sign in to",
-            field("name"),
-            false,
-        ),
-        "mcp_server_remove" => (
-            "Removed the MCP server",
-            "Removing the MCP server",
-            field("name"),
-            false,
-        ),
-        "skills_list" => ("Listed skills", "Listing skills", String::new(), false),
-        "skill_set_enabled" => match input.get("enabled") {
-            Some(serde_json::Value::Bool(false)) => {
-                ("Turned off", "Turning off", field("id"), false)
-            }
-            _ => ("Turned on", "Turning on", field("id"), false),
-        },
-        "skill_install" => (
-            "Installed the skill",
-            "Installing the skill",
-            field("path"),
-            false,
-        ),
-        "global_prompt_get" => (
-            "Read the global prompt",
-            "Reading the global prompt",
-            String::new(),
-            false,
-        ),
-        "global_prompt_set" => (
-            "Replaced the global prompt",
-            "Replacing the global prompt",
-            String::new(),
-            false,
-        ),
-        "harness_set_default_model" => (
-            "Set the default model",
-            "Setting the default model",
-            format!("{} to {}", field("harness"), field("model")),
-            false,
-        ),
-        "harness_install" => ("Installed", "Installing", field("harness"), false),
-        "open_thread" => ("Opened", "Opening", quoted("a thread"), false),
-        "open_settings" => (
-            "Opened settings",
-            "Opening settings",
-            words(&field("page")),
-            false,
-        ),
-        other => (
-            "Used Artisan Editor",
-            "Using Artisan Editor",
-            words(other),
-            false,
-        ),
-    };
-    (if live { running } else { done }.to_owned(), object, code)
+fn call_label(server: &str, tool: &str) -> String {
+    let server = server.strip_prefix("claude_ai_").unwrap_or(server).trim();
+    let tool = tool.trim();
+    match (server, tool) {
+        ("", "") => "an MCP tool".to_owned(),
+        ("", tool) => tool.to_owned(),
+        (server, "") => server_label(server),
+        (server, tool) => format!("{} › {tool}", server_label(server)),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct McpCall {
+    #[serde(alias = "ServerName", alias = "serverName", alias = "server_name")]
+    server: Option<String>,
+    #[serde(alias = "ToolName", alias = "toolName", alias = "tool_name")]
+    tool: Option<String>,
+}
+
+fn other_label(name: &str, title: Option<&str>, input: Option<&str>) -> String {
+    let name = name.trim();
+    let title = title.map(str::trim).filter(|title| !title.is_empty());
+    if let Some((server, tool)) = name
+        .strip_prefix("mcp__")
+        .and_then(|name| name.split_once("__"))
+    {
+        return call_label(server, tool);
+    }
+    if matches!(
+        name,
+        "call_mcp_tool" | "CallMcpTool" | "CallMCPTool" | "callMcpTool"
+    ) || name.eq_ignore_ascii_case("call mcp tool")
+    {
+        let fallback = title
+            .and_then(|title| title.strip_prefix("MCP Tool "))
+            .unwrap_or("");
+        return match input.map(serde_json::from_str::<McpCall>) {
+            Some(Ok(call)) => call_label(
+                call.server.as_deref().unwrap_or(""),
+                call.tool.as_deref().unwrap_or(fallback),
+            ),
+            Some(Err(_)) | None => call_label("", fallback),
+        };
+    }
+    match (name, title) {
+        ("" | "tool", Some(title)) => first_line(title),
+        ("" | "tool", None) => "a tool".to_owned(),
+        (_, Some(title)) if !title.eq_ignore_ascii_case(name) => {
+            format!("{name} › {}", first_line(title))
+        }
+        _ => name.to_owned(),
+    }
 }
 
 fn counted_agents(count: usize) -> String {
@@ -665,49 +556,26 @@ fn first_line(text: &str) -> String {
 fn tool_names(names: &str) -> String {
     names
         .split(',')
-        .map(|name| {
-            let name = name.trim();
-            match name.rsplit_once("__") {
-                Some((_, tool)) => words(tool),
-                None => name.to_owned(),
-            }
-        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| name.rsplit_once("__").map_or(name, |(_, tool)| tool))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-fn words(name: &str) -> String {
-    let mut out = String::new();
-    let mut previous: Option<char> = None;
-    for c in name.chars() {
-        if matches!(c, '_' | '-') {
-            out.push(' ');
-        } else {
-            if c.is_uppercase() && previous.is_some_and(char::is_lowercase) {
-                out.push(' ');
-            }
-            out.extend(c.to_lowercase());
-        }
-        previous = Some(c);
+fn server_label(text: &str) -> String {
+    if text.eq_ignore_ascii_case("github") {
+        return "GitHub".to_owned();
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
 }
 
-fn first_field(input: &str) -> Option<String> {
-    let serde_json::Value::Object(map) = serde_json::from_str(input).ok()? else {
-        return None;
-    };
-    map.values()
-        .filter_map(serde_json::Value::as_str)
-        .find(|value| !value.trim().is_empty())
-        .map(str::to_owned)
+#[derive(serde::Deserialize)]
+struct ToolQuery {
+    query: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -715,7 +583,7 @@ pub struct AgentMessage {
     pub(crate) to: Option<ItemId>,
     pub(crate) direction: MessageDirection,
     pub(crate) summary: Option<String>,
-    pub(crate) text: artisan_api::TextContent,
+    pub(crate) text: TextContent,
 }
 
 pub(crate) fn agent_message(item: &Item) -> Option<AgentMessage> {
@@ -793,7 +661,7 @@ pub(crate) fn chain_icon(
     match first {
         ActivityCategory::Command => AssetId::TABLER_TERMINAL_2,
         ActivityCategory::FileRead | ActivityCategory::ImageView => AssetId::TABLER_FILE_TEXT,
-        ActivityCategory::FileEdit => AssetId::TABLER_FILE_PENCIL,
+        ActivityCategory::FileEdit | ActivityCategory::FileMove => AssetId::TABLER_FILE_PENCIL,
         ActivityCategory::FileCreate => AssetId::TABLER_FILE_SPARK,
         ActivityCategory::FileDelete => AssetId::TABLER_FILE_X,
         ActivityCategory::FileSearch => AssetId::TABLER_FILE_SEARCH,
@@ -802,11 +670,7 @@ pub(crate) fn chain_icon(
         ActivityCategory::WebPage => AssetId::TABLER_WORLD,
         ActivityCategory::Subagent => AssetId::TABLER_BOT_ID,
         ActivityCategory::Message => AssetId::TABLER_MESSAGES,
-        ActivityCategory::Integration
-        | ActivityCategory::Artisan
-        | ActivityCategory::ThreadSearch
-        | ActivityCategory::ThreadRead
-        | ActivityCategory::Tool => AssetId::TABLER_TOOL,
+        ActivityCategory::Workflow | ActivityCategory::Tool => AssetId::TABLER_TOOL,
     }
 }
 

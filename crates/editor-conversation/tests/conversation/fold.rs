@@ -180,7 +180,7 @@ fn the_status_line_names_what_runs_in_the_foreground() {
     assert_eq!(doing(&[&delegate]).as_deref(), Some("Waiting on Sunniva"));
     assert_eq!(
         doing(&[&delegate, &plain]).as_deref(),
-        Some("Using 2 tools")
+        Some("Running 2 actions")
     );
     assert_eq!(doing(&[&detached, &finished]), None);
 }

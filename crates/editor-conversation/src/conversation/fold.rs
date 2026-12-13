@@ -223,7 +223,10 @@ pub enum Slot {
 }
 impl Slot {
     pub(crate) const fn is_card(self) -> bool {
-        matches!(self, Self::Text(TextSection::Message | TextSection::Report))
+        matches!(
+            self,
+            Self::Text(TextSection::ToolImage | TextSection::Report)
+        )
     }
     pub(crate) const fn literal(self) -> bool {
         matches!(self, Self::Plain(_))
@@ -269,7 +272,7 @@ impl std::fmt::Display for Slot {
             Self::Text(TextSection::Proposal) => "plan-proposal",
             Self::Text(TextSection::AgentResult) => "result-view",
             Self::Text(TextSection::Report) => "report",
-            Self::Text(TextSection::Message) => "message",
+            Self::Text(TextSection::ToolImage) => "tool-image",
             Self::Text(TextSection::Note) => "note",
             Self::Text(TextSection::User) => "user",
             Self::Text(TextSection::AgentTask) => "agent-task",
@@ -482,7 +485,7 @@ pub enum TextSection {
     Proposal,
     AgentResult,
     Report,
-    Message,
+    ToolImage,
     Note,
     User,
     AgentTask,
@@ -490,6 +493,9 @@ pub enum TextSection {
 }
 impl TextSection {
     fn inline_text(self, item: &Item) -> Option<&str> {
+        if self == Self::ToolImage {
+            return activity::image_path(item);
+        }
         if self == Self::AgentTask
             && let ItemKind::Agent {
                 prompt: None,
@@ -534,7 +540,7 @@ impl TextSection {
             (Self::Proposal, ItemKind::Plan { proposal, .. }) => proposal.as_ref(),
             (Self::AgentResult | Self::Report, ItemKind::Agent { result, .. }) => result.as_ref(),
             (
-                Self::Message | Self::AgentMessage,
+                Self::AgentMessage,
                 ItemKind::Tool {
                     tool: artisan_api::ToolKind::AgentMessage { text, .. },
                     ..
@@ -551,14 +557,6 @@ impl TextSection {
                 Some(prompt) => Some(prompt),
                 None => Some(description),
             },
-            (
-                Self::Message,
-                ItemKind::UserMessage {
-                    text,
-                    from_agent: Some(_),
-                    ..
-                },
-            ) => Some(text),
             (Self::User, ItemKind::UserMessage { text, .. }) => Some(text),
             (
                 Self::Note,
@@ -1704,10 +1702,6 @@ fn expand_section(
     expand_entries(view, run, rest, &mut |row| rows.push(versioned(row)));
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one walk over a section's entries, emitting chains and loose entries in order"
-)]
 fn expand_entries(
     view: &ThreadView,
     run: Option<&RunId>,
@@ -1742,39 +1736,10 @@ fn expand_entries(
                         run: run.cloned(),
                     });
                     let expanded = view.ui.get(&id).and_then(|ui| ui.expanded).unwrap_or(false);
-                    let reported = view.item(&id).and_then(|item| match &item.kind {
-                        ItemKind::UserMessage {
-                            from_agent: Some(from),
-                            ..
-                        } => Some(from.clone()),
-                        ItemKind::UserMessage { .. }
-                        | ItemKind::AssistantMessage { .. }
-                        | ItemKind::Tool { .. }
-                        | ItemKind::Agent { .. }
-                        | ItemKind::Question { .. }
-                        | ItemKind::Plan { .. }
-                        | ItemKind::Image { .. }
-                        | ItemKind::Compaction { .. }
-                        | ItemKind::Notice { .. }
-                        | ItemKind::Error { .. } => None,
-                    });
-                    if let Some(agent) = reported.filter(|agent| {
-                        expanded && view.item(agent).and_then(agent_report).is_some()
-                    }) {
-                        emit(Row::Text {
-                            id: agent,
-                            slot: Slot::Text(TextSection::Report),
-                            block: 0,
-                            run: run.cloned(),
-                        });
-                    } else if expanded
-                        && view
-                            .item(&id)
-                            .is_some_and(|item| activity::agent_message(item).is_some())
-                    {
+                    if expanded && view.item(&id).and_then(activity::image_path).is_some() {
                         emit(Row::Text {
                             id,
-                            slot: Slot::Text(TextSection::Message),
+                            slot: Slot::Text(TextSection::ToolImage),
                             block: 0,
                             run: run.cloned(),
                         });
@@ -2077,7 +2042,7 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
                 Row::WorkEntry { id: previous, .. },
                 Row::Text {
                     id,
-                    slot: Slot::Text(TextSection::Message),
+                    slot: Slot::Text(TextSection::ToolImage),
                     block: 0,
                     ..
                 },

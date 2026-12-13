@@ -29,6 +29,10 @@ fn prepare_body(
     vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
 ) -> Result<PreparationProof, editor_ui::markdown::presenter::PresenterError> {
     match slot {
+        Slot::Text(super::fold::TextSection::ToolImage) => {
+            let image = serde_json::json!({"src": source});
+            presenter.prepare(engine, &format!("```artisan-image\n{image}\n```"))
+        }
         Slot::Text(super::fold::TextSection::User) => {
             presenter.prepare_message(engine, source, vocabulary)
         }
