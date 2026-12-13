@@ -899,21 +899,29 @@ impl Preview {
             &emit,
             viewport,
         );
+        let close_icon = editor_assets::AssetId::TABLER_X;
         let close_button = Container::new()
-            .style(Style::new().absolute_at(None, Some(15.0), Some(16.0), None))
+            .style(Style::new().absolute_at(
+                None,
+                Some(Space::S12.px()),
+                Some(Space::S24.px()),
+                None,
+            ))
             .child(
-                IconButton::corner_close(
+                IconButton::new(
                     "image-preview-close",
                     *theme,
-                    if video {
-                        "Close video preview"
-                    } else {
-                        "Close image preview"
-                    },
-                    FRAME.radius_px(),
+                    close_icon,
+                    "Close preview",
+                    IconButtonSize::Lg,
+                    Finish::Floating(crate::ui::kit::Underlay::Frame),
                 )
+                .within(FRAME)
                 .on_activate(move |_| close(Action::Close))
-                .build(),
+                .build_with_glyph(
+                    crate::ui::kit::IconSize::Lg
+                        .glyph(close_icon, theme.colors.text.to_reference_paint()),
+                ),
             )
             .build();
         let backdrop = Rc::clone(&emit);
@@ -1030,9 +1038,11 @@ impl Preview {
                     InputResponse::default()
                 })
                 .on_input(InputKind::Scroll, EventPhase::Bubble, move |event| {
-                    if let RoutedInput::Native(InputEvent::Scroll { at, delta }) = &event.input {
+                    if let RoutedInput::Native(InputEvent::Scroll { delta, .. }) = &event.input
+                        && let Some(at) = event.local_position
+                    {
                         zooming(Action::Zoom {
-                            at: *at,
+                            at,
                             delta: delta.y,
                             viewport,
                         });
