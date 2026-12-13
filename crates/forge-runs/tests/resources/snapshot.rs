@@ -454,3 +454,46 @@ fn svg_detection_requires_an_svg_root_element() {
     assert!(!is_svg(b"<svgfoo></svgfoo>"));
     assert!(!is_svg(b"not an image"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reply_keeps_external_video_but_rejects_text_disguised_as_video() {
+    let outside = tempfile::tempdir().unwrap();
+    let clip = outside.path().join("clip.mp4");
+    let fake = outside.path().join("fake.mp4");
+    let bytes = b"\0\0\0\x14ftypisom\0\0\0\0mp41";
+    std::fs::write(&clip, bytes).unwrap();
+    std::fs::write(&fake, b"private text").unwrap();
+    let path = |file: &Path| file.display().to_string().replace('\\', "/");
+    let clip = path(&clip);
+    let fake = path(&fake);
+    let markdown = format!("[clip](<{clip}>) [fake](<{fake}>)");
+    let fixture = fixture(Arc::new(move |_, io| {
+        let text = markdown.clone();
+        Box::pin(async move {
+            io.emit(reply("reply", &text)).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("show"))
+        .await
+        .unwrap();
+    fixture.settled().await;
+    let item = fixture.by_native("reply").await.id;
+    outside.close().unwrap();
+    assert_eq!(
+        kept(
+            &fixture,
+            &item,
+            &Written {
+                path: clip,
+                from_home: false
+            }
+        )
+        .await,
+        bytes
+    );
+    assert!(!kept_at(&fixture, &item, &fake).exists());
+}

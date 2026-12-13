@@ -81,6 +81,10 @@ impl Player {
         }
     }
 
+    pub fn set_volume(&self, percent: u8) {
+        self.owner.shared.lock().set_volume(percent);
+    }
+
     pub fn pause(&self) {
         self.owner.shared.lock().pause();
     }

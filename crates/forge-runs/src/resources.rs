@@ -39,7 +39,7 @@ pub enum ResourceError {
     TooLarge { path: PathBuf, bytes: u64 },
     #[error("{} is outside the thread's folder", path.display())]
     Outside { path: PathBuf },
-    #[error("{} isn't an image, and only images are shown from outside the thread's folder", path.display())]
+    #[error("{} isn't a supported image or video, and only those files are shown from outside the thread's folder", path.display())]
     NotAnImage { path: PathBuf },
     #[error("{} is reached through a symbolic link", path.display())]
     Linked {
@@ -519,13 +519,13 @@ impl Access {
     fn read_shown(&self, live: &Path) -> Result<Vec<u8>, ResourceError> {
         match self.read(live) {
             Err(ResourceError::Outside { .. } | ResourceError::Linked { .. }) => {
-                self.read_loose_image(live)
+                self.read_loose_media(live)
             }
             read => read,
         }
     }
 
-    fn read_loose_image(&self, live: &Path) -> Result<Vec<u8>, ResourceError> {
+    fn read_loose_media(&self, live: &Path) -> Result<Vec<u8>, ResourceError> {
         let resolved = std::fs::canonicalize(live)
             .map(|resolved| without_verbatim_prefix(&resolved))
             .map_err(|error| io_failure(live, error))?;
@@ -550,7 +550,7 @@ impl Access {
             self.may_read(&without_verbatim_prefix(&opened))?;
         }
         let bytes = read_regular(file, &resolved)?;
-        if is_image(&bytes) {
+        if is_image(&bytes) || is_video(&resolved, &bytes) {
             Ok(bytes)
         } else {
             Err(ResourceError::NotAnImage { path: resolved })
@@ -609,6 +609,37 @@ pub(crate) fn is_svg(bytes: &[u8]) -> bool {
         .as_bytes()
         .first()
         .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
+}
+
+fn is_video(path: &Path, bytes: &[u8]) -> bool {
+    let Some(extension) = path.extension().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    match extension.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" | "mov" => {
+            bytes.get(4..8) == Some(b"ftyp")
+                && matches!(
+                    bytes.get(8..12),
+                    Some(
+                        b"isom"
+                            | b"iso2"
+                            | b"iso4"
+                            | b"iso5"
+                            | b"iso6"
+                            | b"mp41"
+                            | b"mp42"
+                            | b"avc1"
+                            | b"M4V "
+                            | b"qt  "
+                            | b"dash"
+                    )
+                )
+        }
+        "webm" | "mkv" => bytes.starts_with(b"\x1a\x45\xdf\xa3"),
+        "avi" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI "),
+        "ogv" => bytes.starts_with(b"OggS\0"),
+        _ => false,
+    }
 }
 
 fn is_image(bytes: &[u8]) -> bool {
