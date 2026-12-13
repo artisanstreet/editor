@@ -1822,3 +1822,49 @@ async fn limited_subagents_add_a_separate_delegation_block_without_rewriting_the
             .contains("2 concurrent")
     );
 }
+
+#[test]
+fn background_notifications_never_stream_as_the_assistants_words() {
+    let notice = "USER_INTERVENTION: Wait for the build!\nuser\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-13T07:03:54Z sender=build/task-467 priority=MESSAGE_PRIORITY_HIGH content=Task finished\nCommand output:\nCompiling aqua\n</SYSTEM_MESSAGE>";
+    let reply = format!("Waiting for the build.\n{notice}\nBuild passed.");
+    let expected = "Waiting for the build.\n\nBuild passed.";
+    let mut saved = reply.clone();
+    super::clean_saved_reply(&mut saved);
+    assert_eq!(saved, expected);
+    for split in 0..=reply.len() {
+        let mut turn = Turn::prompt();
+        let (first, second) = reply.split_at(split);
+        turn.update(0, say(first));
+        turn.update(1, say(second));
+        turn.end_turn(2);
+        let live: String = turn
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::Live {
+                    target: crate::LiveKind::Text { .. },
+                    text,
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(live, expected, "split at {split}");
+        assert_eq!(
+            turn.messages(),
+            [(expected.to_owned(), artisan_api::Phase::Final)]
+        );
+    }
+}
+
+#[test]
+fn prose_that_resembles_a_notification_survives_message_boundaries() {
+    let mut turn = Turn::prompt();
+    let prose = "USER_INTERVENTION: example\nuser\nThe following is a different message.\nuser";
+    turn.update(0, say(prose));
+    turn.end_turn(1);
+    assert_eq!(
+        turn.messages(),
+        [(prose.to_owned(), artisan_api::Phase::Final)]
+    );
+}

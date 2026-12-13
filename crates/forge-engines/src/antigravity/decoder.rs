@@ -58,6 +58,7 @@ pub(super) struct Decoder {
     plans: u64,
     compactions: u64,
     text: Option<Text>,
+    reply: super::reply::Reply,
     thinking: bool,
     plan: Option<String>,
     compacting: Option<Compacting>,
@@ -182,6 +183,16 @@ struct Text {
     body: String,
 }
 
+impl Text {
+    fn new(count: &mut u64) -> Self {
+        *count += 1;
+        Self {
+            key: format!("text:{count}"),
+            body: String::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Tool {
     status: Status,
@@ -279,7 +290,10 @@ impl Decoder {
                         self.close_text(&mut out);
                     }
                     self.see(Seen::Output, now, &mut out);
-                    self.text(text, &mut out);
+                    let visible = self.reply.push(text);
+                    if !visible.is_empty() {
+                        self.text(visible, &mut out);
+                    }
                 }
             }
             Change::AgentThoughtChunk { content } => {
@@ -573,7 +587,7 @@ impl Decoder {
             self.finish_compaction(Status::Done, self.usage.context_used, &mut out);
         }
         let hold = self.hold();
-        if let Some(text) = self.text.take() {
+        if let Some(text) = self.take_text() {
             let (status, phase) = match (cancelled, hold) {
                 (true, _) => (Status::Cancelled, Phase::Commentary),
                 (false, Hold::Commands | Hold::Agents | Hold::Schedule) => {
@@ -902,7 +916,7 @@ impl Decoder {
             .map(|(_, pending)| pending.withdraw())
             .collect();
         let mut out = Vec::new();
-        if let Some(text) = self.text.take() {
+        if let Some(text) = self.take_text() {
             out.push(text_item(text, Status::Cancelled, Phase::Commentary));
         }
         out.extend(self.settle_open(Status::Cancelled));
@@ -912,7 +926,7 @@ impl Decoder {
 
     pub(super) fn finish(&mut self) -> Vec<EngineEvent> {
         let mut out = Vec::new();
-        if let Some(text) = self.text.take() {
+        if let Some(text) = self.take_text() {
             out.push(text_item(text, Status::Done, Phase::Final));
         }
         out.extend(self.settle_open(Status::Cancelled));
@@ -959,13 +973,12 @@ impl Decoder {
         }
     }
 
-    fn text(&mut self, chunk: &str, out: &mut Vec<EngineEvent>) {
+    fn text(&mut self, chunk: String, out: &mut Vec<EngineEvent>) {
         self.thinking = false;
         let text = self.text.get_or_insert_with(|| {
-            self.texts += 1;
-            let key = format!("text:{}", self.texts);
+            let text = Text::new(&mut self.texts);
             out.push(EngineEvent::Item {
-                key: key.clone(),
+                key: text.key.clone(),
                 parent: None,
                 status: Status::Running,
                 kind: ItemKind::AssistantMessage {
@@ -973,17 +986,14 @@ impl Decoder {
                     phase: Phase::Commentary,
                 },
             });
-            Text {
-                key,
-                body: String::new(),
-            }
+            text
         });
-        text.body.push_str(chunk);
+        text.body.push_str(&chunk);
         out.push(EngineEvent::Live {
             target: LiveKind::Text {
                 key: text.key.clone(),
             },
-            text: chunk.to_owned(),
+            text: chunk,
             append: true,
         });
     }
@@ -1005,8 +1015,18 @@ impl Decoder {
         });
     }
 
+    fn take_text(&mut self) -> Option<Text> {
+        if let Some(tail) = self.reply.finish() {
+            self.text
+                .get_or_insert_with(|| Text::new(&mut self.texts))
+                .body
+                .push_str(&tail);
+        }
+        self.text.take()
+    }
+
     fn close_text(&mut self, out: &mut Vec<EngineEvent>) {
-        if let Some(text) = self.text.take() {
+        if let Some(text) = self.take_text() {
             out.push(text_item(text, Status::Done, Phase::Commentary));
         }
     }
