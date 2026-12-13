@@ -86,7 +86,7 @@ pub struct Day {
 pub struct Report {
     pub days: Vec<Day>,
     pub accounts: BTreeMap<Account, Totals>,
-    pub models: BTreeMap<(EngineId, String), u64>,
+    pub models: BTreeMap<(EngineId, Option<String>), u64>,
     pub totals: Totals,
     pub hours: [u64; 24],
     pub weekdays: [u64; 7],
@@ -164,10 +164,14 @@ impl Report {
             report.hours[hour] += row.threads_started;
             report.weekdays[weekday] += row.runs;
             report.totals.add(row);
-            let model = row.model.as_deref().unwrap_or("Unspecified model");
+            let model = row
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty());
             *report
                 .models
-                .entry((row.engine, model.to_owned()))
+                .entry((row.engine, model.map(str::to_owned)))
                 .or_default() += tokens;
         }
         report
@@ -248,4 +252,44 @@ pub fn model_name<'a>(
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelMix<'a> {
+    Unknown,
+    Partial { count: usize },
+    Only(&'a str),
+    Tied { count: usize, leaders: usize },
+    Favorite { count: usize, name: &'a str },
+    Varied { count: usize, name: &'a str },
+    Leader { count: usize, name: &'a str },
+}
+
+pub fn model_mix<'a>(usage: impl IntoIterator<Item = (Option<&'a str>, u64)>) -> ModelMix<'a> {
+    let mut totals = BTreeMap::new();
+    let mut unknown = false;
+    for (name, tokens) in usage {
+        if tokens == 0 {
+            continue;
+        }
+        if let Some(name) = name {
+            *totals.entry(name).or_insert(0_u128) += u128::from(tokens);
+        } else {
+            unknown = true;
+        }
+    }
+    let Some((&name, &top)) = totals.iter().max_by_key(|(_, tokens)| *tokens) else {
+        return ModelMix::Unknown;
+    };
+    let count = totals.len();
+    let leaders = totals.values().filter(|&&tokens| tokens == top).count();
+    let total: u128 = totals.values().sum();
+    match count {
+        _ if unknown => ModelMix::Partial { count },
+        1 => ModelMix::Only(name),
+        _ if leaders > 1 => ModelMix::Tied { count, leaders },
+        _ if top * 2 > total => ModelMix::Favorite { count, name },
+        4.. if top * 5 < total * 2 => ModelMix::Varied { count, name },
+        _ => ModelMix::Leader { count, name },
+    }
 }

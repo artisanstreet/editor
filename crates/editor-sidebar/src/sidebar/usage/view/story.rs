@@ -1,5 +1,5 @@
 use super::{Action, History, UsagePage, text, token_count, truncated};
-use crate::sidebar::usage::history::{Account, Report};
+use crate::sidebar::usage::history::{Account, ModelMix, Report, model_mix};
 use aqua_core::{DisplayItem, Role};
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -25,6 +25,14 @@ fn muted(theme: &ArtisanTheme, words: impl Into<String>) -> Element {
         words,
         theme.colors.text_muted.to_reference_text_color(),
     )
+}
+
+fn muted_prose(theme: &ArtisanTheme, words: String) -> Element {
+    TextRole::Prose
+        .text(theme, words)
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+        .wrap(true)
+        .build()
 }
 
 fn heading(theme: &ArtisanTheme, words: impl Into<String>) -> Element {
@@ -521,13 +529,7 @@ fn rhythm(theme: &ArtisanTheme, report: &Report, compact: bool) -> Element {
         })
         .spaced(Space::S12)
         .child(display(theme, title.to_owned()))
-        .child(
-            TextRole::Prose
-                .text(theme, detail)
-                .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                .wrap(true)
-                .build(),
-        )
+        .child(muted_prose(theme, detail))
         .build();
     if compact {
         Container::column()
@@ -660,7 +662,7 @@ fn breakdown(theme: &ArtisanTheme, report: &Report) -> Element {
     let mut block = Container::column()
         .spaced(Space::S12)
         .child(display(theme, headline.into()))
-        .child(heading(theme, detail))
+        .child(muted_prose(theme, detail))
         .child(
             Container::row()
                 .style(Style::new().align(AlignItems::CENTER))
@@ -681,30 +683,70 @@ fn breakdown(theme: &ArtisanTheme, report: &Report) -> Element {
     block.build()
 }
 
+fn model_summary(mix: ModelMix<'_>) -> String {
+    match mix {
+        ModelMix::Unknown => "Your engines didn’t report any model names.".into(),
+        ModelMix::Partial { count } => format!(
+            "You’ve used at least {}. Some runs didn’t report a model.",
+            locale::count(count, "model", "models")
+        ),
+        ModelMix::Only(name) => format!("You’ve used one model. {name} got every token."),
+        ModelMix::Tied { count, leaders } if count == leaders => {
+            format!("You’ve split your tokens evenly across {count} models.")
+        }
+        ModelMix::Tied { count, leaders } => {
+            format!("You’ve used {count} models. {leaders} are tied for the most tokens.")
+        }
+        ModelMix::Favorite { count, name } => {
+            format!("You’ve used {count} models, but you keep coming back to {name}.")
+        }
+        ModelMix::Varied { count, name } => format!(
+            "You’ve spread your tokens across {count} models. Even {name} got less than 40%."
+        ),
+        ModelMix::Leader { count, name } => {
+            format!("You’ve used {count} models. {name} takes the lead by token count.")
+        }
+    }
+}
+
 fn models(theme: &ArtisanTheme, report: &Report, core: &Core) -> Element {
-    let mut models: Vec<_> = report.models.iter().collect();
-    models.sort_by_key(|(_, tokens)| std::cmp::Reverse(**tokens));
+    let mut models: Vec<_> = report
+        .models
+        .iter()
+        .map(|((engine, id), tokens)| {
+            let name = id.as_deref().map(|id| {
+                super::model_name(
+                    id,
+                    core.hosts()
+                        .filter_map(|(_, host)| host.engines.get(engine))
+                        .flat_map(|status| status.models.iter()),
+                )
+            });
+            (*engine, name, *tokens)
+        })
+        .collect();
+    models.sort_by_key(|(_, _, tokens)| std::cmp::Reverse(*tokens));
+    let mix = model_mix(
+        models
+            .iter()
+            .map(|(_, name, tokens)| (name.as_deref(), *tokens)),
+    );
     let mut column = Container::column()
         .spaced(Space::S12)
         .child(display(theme, "On repeat.".into()))
-        .child(muted(theme, "Your most used models by token count"));
-    for ((engine, model), tokens) in models {
+        .child(muted_prose(theme, model_summary(mix)));
+    for (engine, model, tokens) in models {
         let label = Container::row()
             .spaced(Space::S8)
             .style(flexible().align(AlignItems::CENTER))
             .child(IconSize::Sm.glyph(
-                engine_icon(theme, *engine),
+                engine_icon(theme, engine),
                 theme.colors.text.to_reference_paint(),
             ))
             .child(truncated(
                 theme,
                 TextRole::Label,
-                super::model_name(
-                    model,
-                    core.hosts()
-                        .filter_map(|(_, host)| host.engines.get(engine))
-                        .flat_map(|status| status.models.iter()),
-                ),
+                model.as_deref().unwrap_or("Unspecified model"),
                 theme.colors.text.to_reference_text_color(),
             ))
             .build();
@@ -712,7 +754,7 @@ fn models(theme: &ArtisanTheme, report: &Report, core: &Core) -> Element {
             .child(
                 spread()
                     .child(label)
-                    .child(muted(theme, token_count(*tokens)))
+                    .child(muted(theme, token_count(tokens)))
                     .build(),
             )
             .child(
@@ -720,8 +762,8 @@ fn models(theme: &ArtisanTheme, report: &Report, core: &Core) -> Element {
                     .height(progress::HEIGHT)
                     .child(progress::quota(
                         theme,
-                        *engine,
-                        f64::from(ratio(*tokens, report.totals.tokens())) * 100.0,
+                        engine,
+                        f64::from(ratio(tokens, report.totals.tokens())) * 100.0,
                     ))
                     .build(),
             );

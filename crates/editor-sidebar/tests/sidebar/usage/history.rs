@@ -141,3 +141,49 @@ fn cache_share_includes_writes_excludes_output_and_distinguishes_no_input_from_n
     totals.cached = 1599;
     assert_eq!(totals.cached_input_percent(), Some(80.0));
 }
+
+#[test]
+fn identifies_favorites_across_harnesses_without_picking_a_winner_for_ties_or_incomplete_data() {
+    use editor_sidebar::usage::history::{ModelMix, model_mix};
+    assert_eq!(
+        model_mix([(Some("Sol"), 30), (Some("Opus"), 40), (Some("Sol"), 30)]),
+        ModelMix::Favorite {
+            count: 2,
+            name: "Sol"
+        }
+    );
+    assert_eq!(
+        model_mix([(Some("Sol"), 20), (Some("Opus"), 20), (Some("Terra"), 5)]),
+        ModelMix::Tied {
+            count: 3,
+            leaders: 2
+        }
+    );
+    assert_eq!(
+        model_mix([
+            (Some("Sol"), 30),
+            (Some("Opus"), 25),
+            (Some("Terra"), 25),
+            (Some("Luna"), 20)
+        ]),
+        ModelMix::Varied {
+            count: 4,
+            name: "Sol"
+        }
+    );
+    assert_eq!(
+        model_mix([(Some("Sol"), 50), (Some("Opus"), 30), (Some("Terra"), 20)]),
+        ModelMix::Leader {
+            count: 3,
+            name: "Sol"
+        }
+    );
+    assert_eq!(
+        model_mix([(Some("Sol"), 1), (Some("Opus"), 0)]),
+        ModelMix::Only("Sol")
+    );
+    assert_eq!(
+        model_mix([(Some("Sol"), 1), (None, 3)]),
+        ModelMix::Partial { count: 1 }
+    );
+}
