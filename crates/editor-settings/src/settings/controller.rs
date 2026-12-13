@@ -230,6 +230,10 @@ impl SettingsController {
                 .streaming_select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
+            Menu::Shading => self
+                .shading_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
             Menu::Artwork => self
                 .artwork_select
                 .borrow()
