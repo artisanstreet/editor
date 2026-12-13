@@ -541,13 +541,7 @@ impl CompareState {
                     },
                 )
         });
-        image_layer(
-            &self.images[Self::index(side)],
-            theme,
-            width,
-            height,
-            retry,
-        )
+        image_layer(&self.images[Self::index(side)], theme, width, height, retry)
     }
 }
 

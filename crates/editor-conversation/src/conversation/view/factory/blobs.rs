@@ -168,7 +168,9 @@ impl RowFactory {
                         )
                         .child(retry)
                         .build(),
-                    Placement::Transcript { .. } => MediaFrame::unavailable(&self.theme, Some(retry)),
+                    Placement::Transcript { .. } => {
+                        MediaFrame::unavailable(&self.theme, Some(retry))
+                    }
                 }
             }
             _ if attachment.is_none() => MediaFrame::placeholder(&self.theme),
