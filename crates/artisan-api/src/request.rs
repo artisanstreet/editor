@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub struct State {
     pub head: Seq,
     pub forge_version: String,
+    #[serde(default)]
+    pub desktop: crate::desktop::Support,
     pub protocol: u32,
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,

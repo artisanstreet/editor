@@ -383,6 +383,7 @@ pub struct HostData {
     pub client: ForgeClient,
     pub status: ConnectionStatus,
     pub forge_version: Option<String>,
+    pub desktop: artisan_api::desktop::Support,
     cached_snapshot: bool,
     rollback_notice: RollbackNotice,
     forge_update: ForgeUpdate,
@@ -500,6 +501,7 @@ impl HostData {
             client,
             status: ConnectionStatus::Connecting,
             forge_version: None,
+            desktop: artisan_api::desktop::Support::Unreported,
             cached_snapshot: false,
             rollback_notice: RollbackNotice::Hidden,
             forge_update: ForgeUpdate::Idle,
@@ -1220,6 +1222,7 @@ impl HostData {
                 .is_some_and(|old| paths.get(id) == Some(&old.path))
         });
         self.forge_version = Some(state.forge_version);
+        self.desktop = state.desktop;
         self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
         self.projects = state
             .projects

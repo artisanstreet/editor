@@ -39,8 +39,8 @@ pub(crate) async fn handle(
 }
 
 #[cfg(not(any(test, target_os = "macos")))]
-async fn serve(_device: artisan_api::DeviceId, _request: Request) -> Reply {
-    Reply::Failed(Failure::Unsupported)
+fn serve(_device: artisan_api::DeviceId, _request: Request) -> std::future::Ready<Reply> {
+    std::future::ready(Reply::Failed(Failure::Unsupported))
 }
 
 #[cfg(any(test, target_os = "macos"))]

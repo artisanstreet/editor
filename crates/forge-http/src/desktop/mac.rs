@@ -36,11 +36,11 @@ impl Session {
         match timeout(Duration::from_secs(2), self.child.wait()).await {
             Ok(Ok(status)) if status.success() => {}
             Ok(Ok(status)) => {
-                tracing::warn!(%status,owner=%self.owner,"Artisan Screen exited unexpectedly")
+                tracing::warn!(%status, owner = %self.owner, "Artisan Screen exited unexpectedly");
             }
             Ok(Err(error)) => tracing::warn!(%error,owner=%self.owner,"wait for Artisan Screen"),
             Err(error) => {
-                tracing::warn!(%error,owner=%self.owner,"Artisan Screen did not release input in time")
+                tracing::warn!(%error, owner = %self.owner, "Artisan Screen did not release input in time");
             }
         }
     }
