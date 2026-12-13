@@ -1,11 +1,9 @@
-use crate::ui::kit::surface::tint;
-use crate::ui::kit::{IconSize, Space, Spaced, TextRole, Tone};
-use crate::ui::theme::{ArtisanTheme, Opacity};
-use aqua::style::BackgroundPaint;
+use crate::ui::kit::{IconSize, Space, Spaced, TextRole};
+use crate::ui::theme::ArtisanTheme;
 use aqua_core::LiveRegion;
+use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use aqua_ui::{AlignItems, JustifyContent};
 use artisan_api::{Run, RunId, RunState, ThreadId, Timestamp};
 use editor_assets::AssetId;
 use std::time::Duration;
@@ -139,33 +137,32 @@ pub fn body(context_tokens: u64) -> String {
 }
 
 pub(super) fn banner(theme: &ArtisanTheme, context_tokens: u64) -> Element {
-    let color = tint(theme, Tone::Warning);
-    Container::row()
-        .width(Length::Pct(100.0))
-        .spaced(Space::S6)
-        .padded(Space::S6)
+    let content = Container::row()
+        .spaced(Space::S8)
         .style(
             Style::new()
                 .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER)
-                .flex_shrink(0.0)
-                .background_paint(BackgroundPaint::Solid(
-                    color.at(Opacity::ToneTint).to_reference_paint(),
-                )),
+                .min_width(Length::Px(0.0)),
         )
-        .child(IconSize::Sm.glyph(
+        .child(IconSize::Md.glyph(
             AssetId::TABLER_ALERT_TRIANGLE,
-            color.at(Opacity::ToneIcon).to_reference_paint(),
+            theme.colors.amber.text.to_reference_paint(),
         ))
         .child(
             TextRole::Label
                 .text(theme, body(context_tokens))
-                .hsl_color(color.to_reference_text_color())
                 .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                 .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
                 .build(),
         )
-        .build()
+        .build();
+    let notice = crate::conversation::view::factory::compact_notice(theme, content)
         .with_key(BANNER_KEY)
-        .aria_live(LiveRegion::Polite)
+        .aria_live(LiveRegion::Polite);
+    Container::column()
+        .width(Length::Pct(100.0))
+        .padded(Space::S12)
+        .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
+        .child(notice)
+        .build()
 }

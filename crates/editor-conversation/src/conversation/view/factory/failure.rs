@@ -203,11 +203,23 @@ pub(in crate::conversation::view) fn approval_card(
     )
 }
 
+pub fn compact_notice(theme: &ArtisanTheme, content: Element) -> Element {
+    rimmed(theme, theme.colors.amber.text, Space::S8, content).style(
+        Style::new()
+            .max_width(Length::Pct(100.0))
+            .shadows(Surface::Card.shadows(theme)),
+    )
+}
+
 fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
+    rimmed(theme, color, Space::S16, content)
+}
+
+fn rimmed(theme: &ArtisanTheme, color: Oklch, padding: Space, content: Element) -> Element {
     let radius = Surface::Card.radius_px();
     Container::column()
         .radius(radius)
-        .padded(Space::S16)
+        .padded(padding)
         .style(frame(theme))
         .child(content)
         .child(Outline::of(theme).layer(radius))
