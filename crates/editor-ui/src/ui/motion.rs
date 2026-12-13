@@ -1,5 +1,53 @@
 use std::rc::Rc;
 use std::time::Duration;
+use unicode_segmentation::UnicodeSegmentation;
+use web_time::Instant;
+
+pub struct Typewriter {
+    started: Instant,
+    ends: Vec<usize>,
+    text: String,
+}
+
+impl Typewriter {
+    const DURATION: Duration = Duration::from_millis(500);
+
+    #[must_use]
+    pub fn new(text: String, started: Instant) -> Self {
+        let ends = text
+            .grapheme_indices(true)
+            .map(|(at, cluster)| at + cluster.len())
+            .collect();
+        Self {
+            started,
+            ends,
+            text,
+        }
+    }
+
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    #[must_use]
+    pub fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < Self::DURATION
+    }
+
+    pub fn reveal(&self, text: &mut String, now: Instant) {
+        if text != &self.text || !self.active(now) {
+            return;
+        }
+        let elapsed = now.saturating_duration_since(self.started);
+        let index = elapsed.as_nanos() * self.ends.len() as u128 / Self::DURATION.as_nanos();
+        if let Ok(index) = usize::try_from(index)
+            && let Some(end) = self.ends.get(index)
+        {
+            text.truncate(*end);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkingPulse {

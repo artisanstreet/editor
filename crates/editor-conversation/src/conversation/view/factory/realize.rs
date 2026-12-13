@@ -779,26 +779,18 @@ impl RowFactory {
             owner: row_owner,
             ..
         } = *cx;
-        status::run(&row.model, run, &self.theme, |text, live, theme| {
-            let label = match &text {
-                status::StatusText::Status(label) => Some(label.clone()),
+        status::run(&row.model, run, &self.theme, |mut text, live, theme| {
+            let label = match &mut text {
+                status::StatusText::Status(label) => Some(label),
                 status::StatusText::Reasoning(_) => None,
             };
-            let element =
-                self.statuses
-                    .borrow_mut()
-                    .render(key, text, live, self.reduced_motion, &theme);
-            let now = self.now;
-            let swap = row_owner.motion.borrow_mut().swap(
-                format!("status-{key:?}"),
-                label,
-                self.reduced_motion,
-                now,
-            );
-            match swap {
-                Some(progress) => super::super::motion::swapped(element, progress),
-                None => element,
-            }
+            row_owner
+                .motion
+                .borrow_mut()
+                .swap(label, self.reduced_motion, self.now);
+            self.statuses
+                .borrow()
+                .render(key, text, live, self.reduced_motion, &theme)
         })
     }
 
