@@ -9,6 +9,7 @@ use palette::{Hsla, IntoColor, Srgba};
 #[derive(Debug, Clone, Copy)]
 pub struct TerminalPalette {
     pub base: [[f32; 4]; 16],
+    pub link: [f32; 4],
     pub dim: [f32; 4],
 }
 
@@ -74,6 +75,7 @@ impl TerminalPalette {
     pub(crate) fn for_theme(theme: &ArtisanTheme) -> Self {
         Self {
             base: theme.colors.ansi.0.map(theme_color),
+            link: theme_color(theme.colors.link),
             dim: theme_color(theme.colors.text_muted),
         }
     }
@@ -111,7 +113,10 @@ impl TerminalPalette {
                 ));
             }
             let style = &run.style;
-            let mut fg = style.fg.map(|color| self.resolve(color));
+            let mut fg = style
+                .fg
+                .map(|color| self.resolve(color))
+                .or_else(|| style.link.as_ref().map(|_| self.link));
             let mut bg = style.bg.map(|color| self.resolve(color));
             if style.inverse {
                 (fg, bg) = (
@@ -143,7 +148,7 @@ impl TerminalPalette {
             if style.italic {
                 font.slant = FontSlant::Italic;
             }
-            font.underline = style.underline || style.link.is_some();
+            font.underline = style.underline && style.link.is_none();
             font.strikethrough = style.strikethrough;
             let mut span = StyledSpan::new(slice(&line.text, run.range.clone()), font);
             if let Some(color) = fg {

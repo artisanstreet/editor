@@ -20,11 +20,8 @@ impl RootViews {
             return;
         }
         let reduced = Self::reduced(ui);
-        let images = shell.images().clone();
         let sign_in = &mut shell.entry.sign_in;
         sign_in.reduced = reduced;
-        let painted = sign_in.art().is_some();
-        sign_in.ensure_art(&images);
         let height = |selector| {
             ui.find_debug_selector(selector)
                 .and_then(|node| ui.tree().rect(node))
@@ -36,8 +33,7 @@ impl RootViews {
             email_feedback: height(EMAIL_FEEDBACK),
             code_feedback: height(CODE_FEEDBACK),
         };
-        let measured = sign_in.measure(sizes, shell.core.clock().now(), reduced);
-        let dirty = measured || painted != sign_in.art().is_some();
+        let dirty = sign_in.measure(sizes, shell.core.clock().now(), reduced);
         if dirty || sign_in.animating() {
             self.sign_in_dirty |= dirty;
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
