@@ -4,10 +4,6 @@ expression: "editor.settle_part(\"the Codex tab\", Role::Menu, None, |view|\n{\n
 ---
 Menu
   ScrollView
-    Button "Claude Code"
-    Button "Codex" [selected, focused]
-    Button "OpenCode"
-    Button "Antigravity"
     ScrollView
       Label "Claude Code"
       Label "We couldn’t sign you in. Please try again."
@@ -25,3 +21,7 @@ Menu
       Label "Install this engine to see its models."
       Button "Open settings for Antigravity"
         Label "Open settings"
+    Button "Claude Code"
+    Button "Codex" [selected, focused]
+    Button "OpenCode"
+    Button "Antigravity"

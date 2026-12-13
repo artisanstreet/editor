@@ -4,10 +4,6 @@ expression: "editor.settle_part(\"the picker to open\", Role::Menu, None, |view|
 ---
 Menu
   ScrollView
-    Button "Claude Code" [selected]
-    Button "Codex"
-    Button "OpenCode"
-    Button "Antigravity"
     ScrollView
       Label "Claude Code"
       Label "We couldn’t sign you in. Please try again."
@@ -25,3 +21,7 @@ Menu
       Label "Install this engine to see its models."
       Button "Open settings for Antigravity"
         Label "Open settings"
+    Button "Claude Code" [selected]
+    Button "Codex"
+    Button "OpenCode"
+    Button "Antigravity"
