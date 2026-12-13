@@ -1,6 +1,7 @@
 mod catalog;
 pub mod inventory;
 pub mod panel;
+mod shimmer;
 
 use self::inventory::{ScreenTarget, Tab, Target};
 use self::panel::{Actions, SharedState};
@@ -54,6 +55,11 @@ impl GalleryViews {
         }
     }
 
+    fn showing_shimmers(&self) -> bool {
+        let state = self.panel.borrow();
+        state.catalog.or(state.stage) == Some("content-shimmer")
+    }
+
     fn apply(&self, shell: &mut Shell) -> bool {
         let pending: Vec<_> = self.actions.borrow_mut().drain(..).collect();
         let mut changed = false;
@@ -85,6 +91,8 @@ impl GalleryViews {
                         | Screen::NewThread { .. }
                         | Screen::Settings(_)
                         | Screen::Marketplace
+                        | Screen::Computers
+                        | Screen::RemoteDesktop { .. }
                         | Screen::Usage => match first_thread(shell) {
                             Some((host, thread)) => Screen::Thread { host, thread },
                             None => Screen::Home,
@@ -99,6 +107,7 @@ impl GalleryViews {
                     },
                     screen @ (ScreenTarget::Home
                     | ScreenTarget::Marketplace
+                    | ScreenTarget::Computers
                     | ScreenTarget::Usage
                     | ScreenTarget::Settings(_)) => inventory::screen(screen),
                 };
@@ -482,6 +491,7 @@ impl SectionViews for GalleryViews {
         let theme = shell.preferences.theme();
         let state = self.panel.borrow();
         let shown_stage = state.catalog.or(state.stage);
+        #[cfg(target_arch = "wasm32")]
         let tab = state.tab;
         drop(state);
         #[cfg(target_arch = "wasm32")]
@@ -491,7 +501,7 @@ impl SectionViews for GalleryViews {
             .height(aqua_ui::style::Length::Pct(100.0))
             .child(root);
         if let Some(id) = shown_stage {
-            layers = layers.child(catalog::stage(&theme, id, tab));
+            layers = layers.child(catalog::stage(&theme, id, shimmer::motion(ui)));
         }
         layers = layers.child(panel::panel(
             &theme,
@@ -520,6 +530,19 @@ impl SectionViews for GalleryViews {
         window: AquaWindowId,
         sequence: u64,
     ) -> bool {
+        if self.enabled
+            && self.showing_shimmers()
+            && let Some(seconds) = shimmer::motion(ui)
+        {
+            let rows = shimmer::variants(&shell.preferences.theme(), seconds);
+            match ui.refresh_subtree(shimmer::KEY, rows) {
+                Ok(true) => ctx.request_frame(window, FrameReason::ANIMATION),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not refresh shimmer previews")
+                }
+            }
+        }
         self.root.frame_completed(shell, ui, ctx, window, sequence)
     }
 

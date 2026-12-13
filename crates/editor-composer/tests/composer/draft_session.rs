@@ -1167,3 +1167,101 @@ fn a_save_forge_never_answered_is_not_blamed_on_the_draft_and_is_saved_again() {
     assert_eq!((revision, body), (1, typed("half a thought")));
     assert_eq!(state.error(), None);
 }
+
+#[test]
+fn a_refused_save_merges_separate_edits_including_typing_during_the_write() {
+    let mut state = loaded(1, &typed("Fix the café menu"));
+    type_in(&mut state, typed("Fix the café prices"));
+    write(&mut state);
+    type_in(&mut state, typed("Fix the café prices ☕"));
+    let epoch = state.epoch();
+    refused_write(&mut state, 2, &typed("Check the café menu"));
+    let merged = typed("Check the café prices ☕");
+    assert_ne!(state.epoch(), epoch);
+    assert_eq!(state.shown(), Some(&merged));
+    assert_eq!(write(&mut state), (2, merged.clone()));
+    refused_write(&mut state, 3, &typed("Check the bistro menu"));
+    let latest = typed("Check the bistro prices ☕");
+    assert_eq!(write(&mut state), (3, latest.clone()));
+    saved(&mut state, 4, &latest);
+    assert!(!state.pending(), "the displayed draft is already saved");
+}
+
+#[test]
+fn text_and_concurrent_image_additions_survive_in_server_order_without_duplicates() {
+    let mut state = loaded(1, &typed("Review"));
+    let image = |digit: &str| BlobHash(digit.repeat(64));
+    let mut local = typed("Review both");
+    local.images = vec![image("a"), image("b")];
+    type_in(&mut state, local);
+    write(&mut state);
+    let mut remote = typed("Review");
+    remote.images = vec![image("c"), image("a")];
+    refused_write(&mut state, 2, &remote);
+    let mut merged = typed("Review both");
+    merged.images = vec![image("c"), image("a"), image("b")];
+    assert_eq!(write(&mut state), (2, merged));
+}
+
+#[test]
+fn undoing_local_edits_during_save_accepts_the_other_version_without_writing_it_back() {
+    let base = typed("Original");
+    let mut state = loaded(1, &base);
+    type_in(&mut state, typed("Edited"));
+    write(&mut state);
+    type_in(&mut state, base);
+    refused_write(&mut state, 2, &typed("Other"));
+    assert_eq!(state.body(), &typed("Other"));
+    assert!(!state.pending(), "the displayed draft is already saved");
+    assert!(
+        state.next_operation().is_none(),
+        "no write should overwrite the other version"
+    );
+}
+
+#[test]
+fn edits_to_the_same_word_or_insertion_point_leave_both_versions_intact() {
+    for (base, local, remote) in [
+        ("cat", "bat", "car"),
+        ("A B", "A new B", "A different B"),
+        ("one two three", "one four", "one five three"),
+    ] {
+        let mut state = loaded(1, &typed(base));
+        type_in(&mut state, typed(local));
+        write(&mut state);
+        refused_write(&mut state, 2, &typed(remote));
+        assert!(state.conflict(), "the two versions still need a decision");
+        assert_eq!(state.body(), &typed(local));
+        assert!(
+            state.next_operation().is_none(),
+            "no write should overwrite the other version"
+        );
+        state.use_remote();
+        assert_eq!(state.body(), &typed(remote));
+    }
+}
+
+#[test]
+fn a_remote_image_joins_local_text_only_after_uploads_are_done() {
+    let mut remote = typed("Review");
+    remote.add_image(BlobHash("d".repeat(64)));
+    for uploading in [true, false] {
+        let mut state = loaded(1, &typed("Review"));
+        let local = typed("Review the layout");
+        state.queue(local.clone(), state.epoch(), uploading);
+        write(&mut state);
+        refused_write(&mut state, 2, &remote);
+        if uploading {
+            assert!(state.conflict(), "the two versions still need a decision");
+            assert_eq!(state.body(), &local);
+            assert!(
+                state.next_operation().is_none(),
+                "no write should overwrite the other version"
+            );
+        } else {
+            let mut merged = local;
+            merged.images.clone_from(&remote.images);
+            assert_eq!(write(&mut state), (2, merged));
+        }
+    }
+}

@@ -2,17 +2,23 @@ use editor_aqua::settings::display::DisplayRate;
 use std::time::Duration;
 
 #[test]
-fn refresh_intervals_name_the_rate_the_monitor_runs_at() {
+fn refresh_choices_omit_rates_that_round_to_the_limit() {
     let rates = [
-        Some(Duration::from_nanos(4_166_667)),
-        Some(Duration::from_nanos(6_060_606)),
+        Some(Duration::from_nanos(6_944_444)),
+        Some(Duration::from_nanos(16_666_667)),
         Some(Duration::from_nanos(16_683_350)),
         Some(Duration::ZERO),
         None,
     ]
     .map(DisplayRate::of);
     assert_eq!(
-        rates.map(DisplayRate::label),
-        ["240 Hz", "165 Hz", "60 Hz", "Native", "Native"]
+        rates.map(DisplayRate::choices),
+        [
+            Some(["60 Hz".into(), "144 Hz".into()]),
+            None,
+            None,
+            Some(["60 Hz".into(), "Native".into()]),
+            Some(["60 Hz".into(), "Native".into()]),
+        ]
     );
 }

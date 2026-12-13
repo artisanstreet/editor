@@ -2,10 +2,9 @@ pub mod engraving;
 
 use crate::ui::kit::Radius;
 use crate::ui::theme::ThemeMode;
-use aqua::images::{DecodedImage, ImageAssetError, ImageAssets, ImageHandle};
+use aqua::images::{DecodedImage, ImageAssetError, ImageAssets, ImageHandle, MonochromeImage};
 use aqua_core::{ImageRef, image::ImageFit};
-use aqua_ui::element::{Container, Element, Media};
-use aqua_ui::style::Length;
+use aqua_ui::element::{Element, Media};
 use editor_core::Artwork;
 use engraving::{Canvas, Picture};
 use std::sync::{Arc, mpsc};
@@ -19,8 +18,7 @@ pub struct Wanted {
 
 struct Rendered {
     wanted: Wanted,
-    picture: Arc<Picture>,
-    pixels: image::RgbaImage,
+    pixels: MonochromeImage,
 }
 
 enum Work {
@@ -63,7 +61,6 @@ pub struct Imprint {
     wanted: Option<Wanted>,
     work: Work,
     shown: Option<Shown>,
-    picture: Option<(Artwork, Arc<Picture>)>,
 }
 
 impl std::fmt::Debug for Imprint {
@@ -81,7 +78,6 @@ impl Default for Imprint {
             wanted: None,
             work: Work::Idle,
             shown: None,
-            picture: None,
         }
     }
 }
@@ -126,38 +122,32 @@ impl Imprint {
             }
         };
         self.work = Work::Idle;
-        self.picture = Some((rendered.wanted.artwork, rendered.picture));
-        let changed = if self.wanted == Some(rendered.wanted) {
-            self.show(rendered.wanted, rendered.pixels, assets)?;
-            true
-        } else {
-            false
+        let Some(wanted) = self.wanted else {
+            return Ok(false);
         };
-        match self.wanted {
-            Some(wanted)
-                if self
-                    .shown
-                    .as_ref()
-                    .is_none_or(|shown| shown.wanted != wanted) =>
-            {
-                self.start(wanted)?;
-            }
-            Some(_) | None => {}
+        if wanted == rendered.wanted {
+            self.show(rendered.wanted, rendered.pixels, assets)?;
+            return Ok(true);
         }
-        Ok(changed)
+        if self
+            .shown
+            .as_ref()
+            .is_none_or(|shown| shown.wanted != wanted)
+        {
+            self.start(wanted)?;
+        }
+        Ok(false)
     }
 
     fn show(
         &mut self,
         wanted: Wanted,
-        pixels: image::RgbaImage,
+        pixels: MonochromeImage,
         assets: &ImageAssets,
     ) -> Result<(), ImprintError> {
         let (width, height) = pixels.dimensions();
-        let decoded = DecodedImage::from_rgba(width, height, pixels.into_raw())
-            .expect("invariant: an engraving holds one RGBA pixel per canvas pixel");
         let image = assets
-            .insert(decoded)
+            .insert_monochrome(pixels)
             .map_err(|source| ImprintError::Upload {
                 artwork: wanted.artwork,
                 width,
@@ -172,26 +162,16 @@ impl Imprint {
     }
 
     fn start(&mut self, wanted: Wanted) -> Result<(), ImprintError> {
-        let cached = self
-            .picture
-            .as_ref()
-            .filter(|(artwork, _)| *artwork == wanted.artwork)
-            .map(|(_, picture)| Arc::clone(picture));
         let (send, done) = mpsc::channel();
         std::thread::Builder::new()
             .name("artisan-imprint".to_owned())
             .spawn(move || {
-                let picture = cached.unwrap_or_else(|| Arc::new(Picture::of(wanted.artwork)));
-                let dots = engraving::dots(&picture, wanted.canvas, wanted.mode);
-                let pixels = engraving::paint(&dots, wanted.canvas, wanted.mode);
-                if send
-                    .send(Rendered {
-                        wanted,
-                        picture,
-                        pixels,
-                    })
-                    .is_err()
-                {
+                let pixels = {
+                    let dots =
+                        engraving::dots(&Picture::of(wanted.artwork), wanted.canvas, wanted.mode);
+                    engraving::paint(&dots, wanted.canvas, wanted.mode)
+                };
+                if send.send(Rendered { wanted, pixels }).is_err() {
                     tracing::debug!(
                         artwork = ?wanted.artwork,
                         width = wanted.canvas.width,
@@ -212,68 +192,33 @@ impl Imprint {
 }
 
 #[must_use]
-pub(crate) fn layer(image: &Arc<ImageHandle>) -> Element {
+pub fn layer(image: &Arc<ImageHandle>) -> Element {
     let lease: Arc<dyn std::any::Any + Send + Sync> = Arc::<ImageHandle>::clone(image);
-    Container::new()
+    Media::new(ImageRef::with_lease(image.id(), lease))
         .style(
             Radius::Shell
                 .style()
                 .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
         )
-        .clip(true)
-        .child(
-            Media::new(ImageRef::with_lease(image.id(), lease))
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .fit(ImageFit::Fill)
-                .build(),
-        )
+        .fit(ImageFit::Cover)
+        .position(aqua_core::Point::new(1.0, 0.5))
         .build()
         .with_key("artisan-displayed-artwork")
         .exclude_from_hit_testing()
         .aria_hidden()
 }
 
-pub struct Thumbnails(Vec<(Artwork, Arc<ImageHandle>)>);
-
-impl std::fmt::Debug for Thumbnails {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Thumbnails").field(&self.0.len()).finish()
-    }
-}
-
-impl Thumbnails {
-    pub(crate) fn load(assets: &ImageAssets) -> Result<Self, ImprintError> {
-        Artwork::ALL
-            .into_iter()
-            .map(|artwork| {
-                let pixels = image::load_from_memory(crate::ui::artwork::files(artwork).thumbnail)
-                    .unwrap_or_else(|error| {
-                        unreachable!(
-                            "invariant: the bundled {artwork:?} thumbnail decodes: {error}"
-                        )
-                    })
-                    .to_rgba8();
-                let (width, height) = pixels.dimensions();
-                let decoded = DecodedImage::from_rgba(width, height, pixels.into_raw())
-                    .expect("invariant: a decoded thumbnail holds one RGBA pixel per pixel");
-                assets
-                    .insert(decoded)
-                    .map(|image| (artwork, Arc::new(image)))
-                    .map_err(|source| ImprintError::Thumbnail { artwork, source })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Self)
-    }
-
-    #[must_use]
-    pub(crate) fn picture(&self, artwork: Artwork) -> Option<ImageRef> {
-        self.0
-            .iter()
-            .find(|(shown, _)| *shown == artwork)
-            .map(|(_, image)| {
-                let lease: Arc<dyn std::any::Any + Send + Sync> = Arc::<ImageHandle>::clone(image);
-                ImageRef::with_lease(image.id(), lease)
-            })
-    }
+pub(crate) fn thumbnail(assets: &ImageAssets, artwork: Artwork) -> Result<ImageRef, ImprintError> {
+    let pixels = image::load_from_memory(crate::ui::artwork::files(artwork).thumbnail)
+        .unwrap_or_else(|error| {
+            unreachable!("invariant: the bundled {artwork:?} thumbnail decodes: {error}")
+        })
+        .to_rgba8();
+    let (width, height) = pixels.dimensions();
+    let decoded = DecodedImage::from_rgba(width, height, pixels.into_raw())
+        .expect("invariant: a decoded thumbnail holds one RGBA pixel per pixel");
+    assets
+        .insert(decoded)
+        .map(ImageRef::from)
+        .map_err(|source| ImprintError::Thumbnail { artwork, source })
 }

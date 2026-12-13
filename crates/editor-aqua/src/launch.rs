@@ -308,7 +308,11 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         )
         .appearance(aqua::theme::Theme::appearance(&theme))
         .titlebar(aqua::window::Titlebar::Overlay {
-            height: aqua::style::px(crate::shell::layout::TITLEBAR_HEIGHT),
+            height: aqua::style::px(if cfg!(target_os = "macos") {
+                32.0
+            } else {
+                crate::shell::layout::TITLEBAR_HEIGHT
+            }),
         });
     let config = aqua::Config::new("com.artisanstreet.editor").window(window);
     #[cfg(windows)]

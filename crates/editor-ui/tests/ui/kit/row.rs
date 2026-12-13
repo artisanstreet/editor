@@ -111,15 +111,32 @@ fn hover_lights(item: RowItem) -> bool {
         !editor_ui::kit::live::advance(&mut app, std::time::Instant::now(), true).changed,
         "nothing lights before the pointer arrives"
     );
-    app.handle_input(&aqua_core::InputEvent::PointerMove(
-        aqua_core::PointerEvent {
-            contact: 0,
-            kind: aqua_core::PointerKind::Mouse,
-            position: Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
-            buttons: 0,
-        },
-    ));
-    editor_ui::kit::live::advance(&mut app, std::time::Instant::now(), true).changed
+    let mut move_to = |position| {
+        app.handle_input(&aqua_core::InputEvent::PointerMove(
+            aqua_core::PointerEvent {
+                contact: 0,
+                kind: aqua_core::PointerKind::Mouse,
+                position,
+                buttons: 0,
+            },
+        ));
+        editor_ui::kit::live::advance(&mut app, std::time::Instant::now(), true).changed
+    };
+    let entered = move_to(Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+    let left = move_to(Point::new(rect.x + rect.w + 1.0, rect.y));
+    entered && left
+}
+
+#[test]
+fn menu_hover_lights_and_notifies_on_enter_and_leave() {
+    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = std::rc::Rc::clone(&events);
+    let row = RowItem::new("row", *theme, Row::MenuItem, Surface::Menu, "Unlimited")
+        .on_activate(|| {})
+        .on_hover(move |inside| observed.borrow_mut().push(inside));
+    assert!(hover_lights(row), "the highlight follows the pointer");
+    assert_eq!(*events.borrow(), [true, false]);
 }
 
 #[test]

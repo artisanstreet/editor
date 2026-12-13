@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 #[path = "sidebar/mod.rs"]
 mod sidebar;
 

@@ -32,6 +32,7 @@ pub enum ScreenTarget {
     Thread,
     NewThread,
     Marketplace,
+    Computers,
     Usage,
     Settings(SettingsPage),
 }
@@ -210,6 +211,15 @@ fn entries() -> Vec<Entry> {
             coverage: Coverage::Mounted,
         },
         Entry {
+            id: "view-computers",
+            label: "Computers",
+            group: "Workspace",
+            detail: "Paired computers and remote desktop",
+            tab: Tab::Views,
+            target: Target::Screen(ScreenTarget::Computers),
+            coverage: Coverage::Mounted,
+        },
+        Entry {
             id: "view-usage",
             label: "Usage",
             group: "Workspace",
@@ -357,7 +367,7 @@ fn entries() -> Vec<Entry> {
             id: "content-shimmer",
             label: "Shimmer text",
             group: "Components",
-            detail: "Working-status text with its sweep",
+            detail: "Compare Glint with five other status animations.",
             tab: Tab::Components,
             target: Target::Component("content-shimmer"),
             coverage: Coverage::Mounted,
@@ -472,6 +482,7 @@ pub(crate) fn screen(target: ScreenTarget) -> Screen {
     match target {
         ScreenTarget::Home | ScreenTarget::Thread | ScreenTarget::NewThread => Screen::Home,
         ScreenTarget::Marketplace => Screen::Marketplace,
+        ScreenTarget::Computers => Screen::Computers,
         ScreenTarget::Usage => Screen::Usage,
         ScreenTarget::Settings(page) => Screen::Settings(page),
     }

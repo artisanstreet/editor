@@ -2,6 +2,11 @@ use std::time::Duration;
 use web_time::Instant;
 
 use super::picker_motion::MenuMotion;
+use super::scroll_edge::{Edge, EdgePaint, EdgeSurface, ScrollEdges, inset_shadow_color};
+
+const SCROLLER: &str = "select-options";
+const TOP: &str = "select-options-top";
+const BOTTOM: &str = "select-options-bottom";
 
 const MENU: super::kit::Surface = super::kit::Surface::Menu;
 
@@ -40,6 +45,7 @@ pub struct SelectState<V> {
     query: String,
     typed_at: Instant,
     scroll: MenuScroll,
+    edges: ScrollEdges,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +70,26 @@ pub struct SelectKeyResult<V> {
 }
 
 impl<V: Clone + Eq> SelectState<V> {
+    pub fn advance_edges(
+        &self,
+        ui: &mut aqua::UiApp,
+        theme: &ArtisanTheme,
+        reduced: bool,
+        now: Instant,
+    ) -> bool {
+        let color = inset_shadow_color(theme);
+        EdgeSurface {
+            edges: &self.edges,
+            scroller: SCROLLER,
+            top: TOP,
+            bottom: BOTTOM,
+            top_color: color,
+            bottom_color: color,
+            paint: EdgePaint::InsetShadow,
+        }
+        .advance(ui, reduced, now)
+    }
+
     pub const fn is_open(&self) -> bool {
         self.open
     }
@@ -86,6 +112,7 @@ impl<V: Clone + Eq> SelectState<V> {
             query: String::new(),
             typed_at: now,
             scroll: MenuScroll::Shown(0.0),
+            edges: ScrollEdges::default(),
         }
     }
 
@@ -117,6 +144,7 @@ impl<V: Clone + Eq> SelectState<V> {
         }
         self.open = open;
         let generation = if open {
+            self.edges.reset();
             self.motion.begin_open()
         } else {
             self.motion.begin_close()
@@ -326,12 +354,7 @@ fn thumbnail_edge(theme: &ArtisanTheme) -> f32 {
 
 fn thumbnail(theme: &ArtisanTheme, picture: aqua_core::ImageRef, index: usize) -> Element {
     let edge = thumbnail_edge(theme);
-    let content = aqua_ui::element::Media::new(picture)
-        .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
-        .fit(aqua_core::image::ImageFit::Cover)
-        .style(MediaFrame::sent_attachment_content_style())
-        .build();
+    let content = MediaFrame::thumbnail(picture);
     MediaFrame::sent_attachment(*theme, content)
         .sent_attachment_width(edge)
         .build()
@@ -444,15 +467,17 @@ impl<V: Clone + Eq + 'static> Select<V> {
             .borrow_mut()
             .reconcile(&self.entries, self.selected.as_ref(), disabled);
         let open = self.state.borrow().open;
-        let display = self
+        let selected = self
             .entries
             .iter()
-            .find(|entry| self.selected.as_ref() == Some(&entry.value))
-            .map_or_else(|| self.label.clone(), |entry| entry.label.clone());
+            .enumerate()
+            .find(|(_, entry)| self.selected.as_ref() == Some(&entry.value));
+        let display = selected.map_or_else(|| self.label.clone(), |(_, entry)| entry.label.clone());
         let theme = self.theme;
         let carve = super::carved::Carve::of(&theme);
         let label = super::carved::Type::sans(14.0, 21.0, 500)
             .text(&theme, carve.ink, display.clone())
+            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
             .style(
                 Style::new()
                     .flex_grow(1.0)
@@ -482,7 +507,13 @@ impl<V: Clone + Eq + 'static> Select<V> {
                     .shadows(carve.inset())
                     .align(aqua_ui::AlignItems::CENTER)
                     .justify(aqua_ui::JustifyContent::SPACE_BETWEEN),
-            )
+            );
+        if let Some((index, entry)) = selected
+            && let Some(picture) = &entry.picture
+        {
+            button = button.child(thumbnail(&theme, picture.clone(), index).aria_hidden());
+        }
+        button = button
             .child(label)
             .child(icon)
             .child(super::carved::face::outline_layer(
@@ -730,7 +761,8 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
             .offset(aqua_core::Point::new(0.0, scroll.offset()))
             .preserve_offset(matches!(scroll, MenuScroll::Shown(_)))
             .child(rows.build())
-            .build();
+            .build()
+            .with_key(SCROLLER);
         let shown = Rc::clone(&self.state);
         let reader = aqua_ui::element::Canvas::new()
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
@@ -752,7 +784,15 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
             })
             .build()
             .exclude_from_hit_testing();
-        MENU.build(&theme, vec![scroll, reader])
+        let state = self.state.borrow();
+        let color = inset_shadow_color(&theme);
+        let top = state
+            .edges
+            .inset_band(TOP, Edge::Top, color, MENU.radius_px());
+        let bottom = state
+            .edges
+            .inset_band(BOTTOM, Edge::Bottom, color, MENU.radius_px());
+        MENU.build(&theme, vec![scroll, reader, top, bottom])
             .style(Style::new().min_width(Length::Px(self.trigger_width)))
             .role(Role::ListBox)
     }

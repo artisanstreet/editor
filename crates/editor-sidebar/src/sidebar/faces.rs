@@ -1,8 +1,11 @@
 use aqua_core::{InputEvent, PointerButton, Rect, Transform2D};
 use web_time::Instant;
 
-const GRAB_DECISION_DISTANCE: f32 = 8.0;
-const FLIP_MAX_SLOPE: f32 = 0.35;
+const CLICK_SLOP: f32 = 5.0;
+const VERTICAL_SLOP: f32 = 10.0;
+const SWIPE_MAX_SLOPE: f32 = 0.7;
+const SWIPE_DISTANCE: f32 = 44.0;
+const FLICK_DISTANCE: f32 = 18.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gesture {
@@ -24,10 +27,8 @@ pub enum Gesture {
 pub enum GestureStep {
     Pass,
     Hold,
-    Track {
-        progress: f32,
-        interrupt: Option<u64>,
-    },
+    Track(f32),
+    PickUp,
     Settle(f32),
 }
 
@@ -35,25 +36,52 @@ pub enum GestureStep {
 pub enum GestureHandling {
     Pass,
     Handled,
-    CancelPress(u64),
+    Track(u64),
+    PickUp(u64),
+    Finish,
+}
+
+fn swipe_speed(sample: Option<(Instant, f32, f32)>, progress: f32, now: Instant) -> f32 {
+    let Some((last, old, previous)) = sample else {
+        return 0.0;
+    };
+    let elapsed = now.saturating_duration_since(last).as_secs_f32();
+    if elapsed > 0.11 {
+        0.0
+    } else if elapsed > 0.0 && (progress - old).abs() > f32::EPSILON {
+        (progress - old) / elapsed
+    } else {
+        previous
+    }
 }
 
 impl Gesture {
+    pub(super) const fn contact(self) -> Option<u64> {
+        match self {
+            Self::Idle => None,
+            Self::Pending { contact, .. } | Self::Dragging { contact, .. } => Some(contact),
+        }
+    }
+
     pub fn offer(
         &mut self,
         input: &InputEvent,
         bounds: Rect,
         now: Instant,
         at_rest: bool,
+        draggable: bool,
     ) -> GestureStep {
         let (pointer, released) = match input {
             InputEvent::PointerDown(pointer, PointerButton::Primary) => {
-                if at_rest && bounds.contains(pointer.position) {
+                if at_rest && matches!(self, Self::Idle) && bounds.contains(pointer.position) {
                     *self = Self::Pending {
                         contact: pointer.contact,
                         origin: pointer.position,
                     };
                 }
+                return GestureStep::Pass;
+            }
+            InputEvent::PointerCancel { contact } if self.contact() != Some(*contact) => {
                 return GestureStep::Pass;
             }
             InputEvent::Focused(false) | InputEvent::PointerCancel { .. } => {
@@ -85,16 +113,7 @@ impl Gesture {
                 contact: owner,
                 origin,
             } if owner == contact => {
-                let dx = (pointer.position.x - origin.x).abs();
-                let dy = (pointer.position.y - origin.y).abs();
                 if released {
-                    *self = Self::Idle;
-                    return GestureStep::Pass;
-                }
-                if dx.hypot(dy) < GRAB_DECISION_DISTANCE {
-                    return GestureStep::Hold;
-                }
-                if dy > dx * FLIP_MAX_SLOPE {
                     *self = Self::Idle;
                     return GestureStep::Pass;
                 }
@@ -109,20 +128,29 @@ impl Gesture {
             } if owner == contact => (origin, Some((last, progressed, speed))),
             Self::Idle | Self::Pending { .. } | Self::Dragging { .. } => return GestureStep::Pass,
         };
-        let progress = ((pointer.position.x - origin.x) / bounds.w.max(1.0)).clamp(-1.0, 1.0);
-        let speed = sample.map_or(0.0, |(last, old, previous)| {
-            let elapsed = now.saturating_duration_since(last).as_secs_f32();
-            if elapsed > 0.11 {
-                0.0
-            } else if elapsed > 0.004 && (progress - old).abs() > f32::EPSILON {
-                (progress - old) / elapsed
-            } else {
-                previous
+        let dx = pointer.position.x - origin.x;
+        let dy = (pointer.position.y - origin.y).abs();
+        if sample.is_none() && dx.hypot(dy) < CLICK_SLOP {
+            return GestureStep::Hold;
+        }
+        if draggable && !released {
+            let outside = pointer.position.x >= bounds.right();
+            let vertical = dy >= VERTICAL_SLOP && dy > dx.abs() * SWIPE_MAX_SLOPE;
+            if outside || vertical {
+                *self = Self::Idle;
+                return GestureStep::PickUp;
             }
-        });
+        }
+        if sample.is_none() && dx.abs() < CLICK_SLOP {
+            return GestureStep::Hold;
+        }
+        let width = bounds.w.max(1.0);
+        let progress = (dx / width).clamp(-1.0, 1.0);
+        let speed = swipe_speed(sample, progress, now);
         if released {
             *self = Self::Idle;
-            let target = if progress.abs() >= 0.25 || (progress.abs() >= 0.07 && speed.abs() > 0.9)
+            let target = if dx.abs() >= SWIPE_DISTANCE
+                || (dx.abs() >= FLICK_DISTANCE && speed * dx.signum() > 0.9)
             {
                 progress.signum()
             } else {
@@ -137,10 +165,7 @@ impl Gesture {
             progressed: progress,
             speed,
         };
-        GestureStep::Track {
-            progress,
-            interrupt: sample.is_none().then_some(contact),
-        }
+        GestureStep::Track(progress)
     }
 }
 

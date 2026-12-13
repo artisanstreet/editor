@@ -224,6 +224,7 @@ pub fn empty_state() -> State {
     State {
         head: 0,
         forge_version: "test".into(),
+        desktop: artisan_api::desktop::Support::Unreported,
         protocol: artisan_api::PROTOCOL_VERSION,
         projects: Vec::new(),
         threads: Vec::new(),

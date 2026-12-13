@@ -346,6 +346,17 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "surface_shading",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Options {
+            values: &["original", "edge", "wash", "relief"],
+        },
+        default: "\"edge\"",
+        label: "Surface shading",
+        description: "Choose how light falls across cards, menus and the composer in Artisan Editor.",
+        needs_approval: false,
+    },
+    SettingDecl {
         key: "artisan_system_prompt",
         owner: SettingOwner::Forge,
         kind: SettingKind::Bool,
@@ -450,10 +461,10 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "high_contrast",
         owner: SettingOwner::Editor,
-        kind: SettingKind::SystemSwitch,
-        default: "null",
-        label: "High contrast",
-        description: "Draw text, borders and focus rings with stronger contrast; null follows the system's contrast setting.",
+        kind: SettingKind::Bool,
+        default: "false",
+        label: "Higher contrast",
+        description: "Draw text, borders and focus rings with stronger contrast.",
         needs_approval: false,
     },
     SettingDecl {

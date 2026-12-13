@@ -43,11 +43,16 @@ pub(crate) enum Action {
         image: ImageHandle,
     },
     Retry(usize),
-    AllowRemote,
     CopyPath {
         index: usize,
         position: aqua_core::Point,
     },
+}
+
+#[derive(Default)]
+struct Interaction {
+    anchor: Cell<Option<aqua_core::Point>>,
+    pressed: Cell<Option<u64>>,
 }
 
 pub(crate) struct ImageState {
@@ -56,7 +61,7 @@ pub(crate) struct ImageState {
     sources: Vec<MediaSource>,
     size: ImageSize,
     loaded: Vec<Loaded>,
-    anchors: Vec<Rc<Cell<Option<aqua_core::Point>>>>,
+    interactions: Vec<Rc<Interaction>>,
     waiters: Vec<u64>,
     wake: aqua::mailbox::Mailbox<()>,
 }
@@ -70,7 +75,10 @@ impl ImageState {
     ) -> Self {
         let sources: Vec<_> = block.images.iter().map(|image| image.src.clone()).collect();
         let loading = sources.iter().map(|_| Loaded::Loading).collect();
-        let anchors = sources.iter().map(|_| Rc::new(Cell::new(None))).collect();
+        let interactions = sources
+            .iter()
+            .map(|_| Rc::new(Interaction::default()))
+            .collect();
         let waiters = sources
             .iter()
             .map(|_| NEXT_WAITER.fetch_add(1, Ordering::Relaxed))
@@ -81,7 +89,7 @@ impl ImageState {
             sources,
             size,
             loaded: loading,
-            anchors,
+            interactions,
             waiters,
             wake: aqua::mailbox::Mailbox::new(NonZeroUsize::MIN),
         };
@@ -111,8 +119,8 @@ impl ImageState {
         for (index, source) in self.sources.iter().enumerate() {
             match &self.loaded[index] {
                 Loaded::Ready(_, asked) if asked.covers(self.size) => continue,
-                Loaded::Failed(ImageError::Load(_) | ImageError::Decode) => continue,
-                Loaded::Ready(..) | Loaded::Loading | Loaded::Failed(ImageError::NeedsConsent) => {}
+                Loaded::Failed(_) => continue,
+                Loaded::Ready(..) | Loaded::Loading => {}
             }
             let wake = crate::ui::media::wake_on(&self.wake);
             let answer = self.loader.preview(
@@ -140,11 +148,6 @@ impl ImageState {
             self.loaded[index] = next;
         }
         changed
-    }
-
-    pub(crate) fn allow_remote(&mut self) -> bool {
-        self.fetcher.allow_remote();
-        self.refresh()
     }
 
     pub(crate) fn retry(&mut self, index: usize) -> bool {
@@ -195,8 +198,10 @@ impl ImageState {
                     .alt
                     .as_deref()
                     .filter(|alt| !alt.trim().is_empty())
-                    .unwrap_or_else(|| picture.src.raw());
-                let path = picture.src.raw().to_owned();
+                    .unwrap_or_else(|| match loaded {
+                        Loaded::Failed(error) => error.summary(),
+                        Loaded::Ready(..) | Loaded::Loading => picture.src.raw(),
+                    });
                 let slot = index;
                 let retry =
                     matches!(loaded, Loaded::Failed(error) if error.retryable()).then(|| {
@@ -220,7 +225,7 @@ impl ImageState {
                     surface,
                     shown_width,
                     height,
-                    content(loaded, theme, &path, shown_width, height, retry),
+                    content(loaded, theme, shown_width, height, retry),
                 )
                 .with_key(format!("{id}-image-{index}"))
                 .role(aqua_core::Role::Image)
@@ -230,27 +235,26 @@ impl ImageState {
                         index: slot,
                         image: image.handle.clone(),
                     }),
-                    Loaded::Failed(ImageError::NeedsConsent) => Some(Action::AllowRemote),
                     Loaded::Loading | Loaded::Failed(_) => None,
                 };
                 let opens_on_press = matches!(loaded, Loaded::Ready(..));
-                let pressed = Rc::new(Cell::new(None));
-                let down = Rc::clone(&pressed);
-                let anchor = Rc::clone(&self.anchors[index]);
-                let key_anchor = Rc::clone(&anchor);
-                let entered = Rc::clone(&anchor);
+                let interaction = &self.interactions[index];
+                let down = Rc::clone(interaction);
+                let menu = Rc::clone(interaction);
+                let key_anchor = Rc::clone(interaction);
+                let entered = Rc::clone(interaction);
                 let keyed = Rc::clone(emit);
                 let requested = Rc::clone(emit);
                 let copied = Rc::clone(emit);
                 frame =
                     frame
                         .on_input(InputKind::PointerEnter, EventPhase::Bubble, move |event| {
-                            entered.set(Some(menu_anchor(event.bounds)));
+                            entered.anchor.set(Some(menu_anchor(event.bounds)));
                             InputResponse::default()
                         })
                         .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
                             let position = menu_anchor(event.bounds);
-                            key_anchor.set(Some(position));
+                            key_anchor.anchor.set(Some(position));
                             let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
                                 return InputResponse::default();
                             };
@@ -281,7 +285,7 @@ impl ImageState {
                             if request == AccessibilityRequest::ShowContextMenu {
                                 requested(Action::CopyPath {
                                     index: slot,
-                                    position: anchor.get().unwrap_or(aqua_core::Point::ZERO),
+                                    position: menu.anchor.get().unwrap_or(aqua_core::Point::ZERO),
                                 });
                             }
                         })
@@ -304,10 +308,11 @@ impl ImageState {
                                     pointer,
                                     PointerButton::Primary,
                                 )) if opens_on_press => {
-                                    down.set(Some(pointer.contact));
+                                    down.pressed.set(Some(pointer.contact));
                                     InputResponse {
                                         focus: aqua_ui::input::FocusRequest::Focus,
-                                        ..InputResponse::capture()
+                                        stop_propagation: true,
+                                        ..InputResponse::handled()
                                     }
                                 }
                                 RoutedInput::ClipboardPaste(_)
@@ -331,7 +336,9 @@ impl ImageState {
                 match loaded {
                     Loaded::Ready(image, _) => {
                         let image = image.handle.clone();
-                        let cancelled = Rc::clone(&pressed);
+                        let cancelled = Rc::clone(interaction);
+                        let left = Rc::clone(interaction);
+                        let released = Rc::clone(interaction);
                         let activate = Rc::clone(emit);
                         let access = Rc::clone(emit);
                         let accessible_image = image.clone();
@@ -346,15 +353,16 @@ impl ImageState {
                                     image: accessible_image.clone(),
                                 });
                             })
+                            .on_input(InputKind::PointerLeave, EventPhase::Bubble, move |_| {
+                                left.pressed.set(None);
+                                InputResponse::default()
+                            })
                             .on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
-                                cancelled.set(None);
-                                InputResponse {
-                                    pointer_capture: aqua_ui::input::CaptureRequest::Release,
-                                    ..InputResponse::default()
-                                }
+                                cancelled.pressed.set(None);
+                                InputResponse::default()
                             })
                             .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
-                                let pressed = pressed.take();
+                                let pressed = released.pressed.take();
                                 if let RoutedInput::Native(InputEvent::PointerUp(
                                     pointer,
                                     PointerButton::Primary,
@@ -366,35 +374,9 @@ impl ImageState {
                                         index: slot,
                                         image: image.clone(),
                                     });
+                                    return InputResponse::handled();
                                 }
-                                InputResponse {
-                                    pointer_capture: aqua_ui::input::CaptureRequest::Release,
-                                    ..InputResponse::default()
-                                }
-                            });
-                    }
-                    Loaded::Failed(ImageError::NeedsConsent) => {
-                        let click = Rc::clone(emit);
-                        let access = Rc::clone(emit);
-                        frame = frame
-                            .role(aqua_core::Role::Button)
-                            .aria_label(format!("{alt}. Load remote images"))
-                            .focusable(true)
-                            .cursor(aqua_core::CursorIcon::Pointer)
-                            .on_accessibility_activate(move || access(Action::AllowRemote))
-                            .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
-                                if matches!(
-                                    &event.input,
-                                    RoutedInput::Native(InputEvent::PointerUp(
-                                        _,
-                                        PointerButton::Primary
-                                    ))
-                                ) {
-                                    click(Action::AllowRemote);
-                                    InputResponse::handled()
-                                } else {
-                                    InputResponse::default()
-                                }
+                                InputResponse::default()
                             });
                     }
                     Loaded::Failed(
@@ -451,7 +433,6 @@ fn image_aspect(image: &Loaded, hint: super::super::SizeHint) -> f32 {
 fn content(
     image: &Loaded,
     theme: &ArtisanTheme,
-    source: &str,
     width: f32,
     height: f32,
     retry: Option<aqua_ui::element::Element>,
@@ -481,25 +462,12 @@ fn content(
             };
             if let Loaded::Failed(error) = image {
                 let title = error.summary();
-                let (icon, hint) = match error {
-                    ImageError::NeedsConsent => (
-                        editor_assets::AssetId::TABLER_WORLD,
-                        Some("Load remote images"),
-                    ),
-                    ImageError::Load(
-                        MediaLoadError::Invalid
-                        | MediaLoadError::TooLarge
-                        | MediaLoadError::Fetch(_),
-                    )
-                    | ImageError::Decode => (editor_assets::AssetId::TABLER_FILE_OFF, None),
-                };
                 panel = panel
-                    .child(IconSize::Lg.glyph(icon, theme.colors.text_muted.to_reference_paint()))
-                    .child(text(title.to_owned(), theme.colors.text))
-                    .child(text(source.trim().to_owned(), theme.colors.text_muted));
-                if let Some(hint) = hint {
-                    panel = panel.child(text(hint.to_owned(), theme.colors.text_muted));
-                }
+                    .child(IconSize::Lg.glyph(
+                        editor_assets::AssetId::TABLER_FILE_OFF,
+                        theme.colors.text_muted.to_reference_paint(),
+                    ))
+                    .child(text(title.to_owned(), theme.colors.text));
                 panel = panel.children(retry);
             } else {
                 panel = panel.child(text("Loading image…".to_owned(), theme.colors.text_muted));

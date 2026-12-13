@@ -92,7 +92,7 @@ impl Switch {
         let mut root = Button::builder()
             .width(2.0f32.mul_add(reach, width))
             .height(outer)
-            .radius(super::carved::RADIUS_MD + reach)
+            .radius(super::carved::well::SWITCH_RADIUS + reach)
             .style(style)
             .child(track);
         if self.disabled {

@@ -179,9 +179,9 @@ pub struct ShellApplication<V> {
     pub initial: Option<ShellUpdates>,
     pub mounted: bool,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub shading_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub artwork_thumbnails: Option<crate::frame::imprint::Thumbnails>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -322,6 +322,7 @@ impl<V: SectionViews> ShellApplication<V> {
     fn advance_hover_animations(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         for popup in [
             &mut self.font_popup,
+            &mut self.shading_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
@@ -450,9 +451,9 @@ impl<V: SectionViews> ShellApplication<V> {
             initial: Some(initial),
             mounted: false,
             font_popup: None,
+            shading_popup: None,
             streaming_popup: None,
             artwork_popup: None,
-            artwork_thumbnails: None,
             zoom_popup: None,
             subagent_popup: None,
             retention_popup: None,
@@ -839,6 +840,7 @@ impl<V: SectionViews> ShellApplication<V> {
     fn sync_settings_popups(&mut self, now: f64) {
         let Some(workspace) = self.shell.entry.workspace() else {
             close_popup(self.ui.ui_mut(), &mut self.font_popup);
+            close_popup(self.ui.ui_mut(), &mut self.shading_popup);
             close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
             close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
             close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
@@ -851,6 +853,7 @@ impl<V: SectionViews> ShellApplication<V> {
         };
         let settings_open = matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
         let font_open = settings_open && workspace.settings.font_select.borrow().is_open();
+        let shading_open = settings_open && workspace.settings.shading_select.borrow().is_open();
         let streaming_open =
             settings_open && workspace.settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
@@ -860,6 +863,15 @@ impl<V: SectionViews> ShellApplication<V> {
         let theme = self.shell.preferences.theme();
         let font = font_open.then(|| {
             crate::settings::view::font_menu(
+                &workspace.settings,
+                &self.shell.core,
+                &theme,
+                workspace.settings_emit(),
+            )
+            .into_parts()
+        });
+        let shading = shading_open.then(|| {
+            crate::settings::view::shading_menu(
                 &workspace.settings,
                 &self.shell.core,
                 &theme,
@@ -903,6 +915,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let ui = self.ui.ui_mut();
         for (popup, key, content) in [
             (&mut self.font_popup, "settings-font-set", font),
+            (&mut self.shading_popup, "settings-surface-shading", shading),
             (
                 &mut self.streaming_popup,
                 "settings-streaming-mode",
@@ -923,32 +936,17 @@ impl<V: SectionViews> ShellApplication<V> {
     }
 
     fn sync_artwork_popup(&mut self, settings_open: bool, now: f64) {
-        let open = settings_open
-            && self
-                .shell
-                .entry
-                .workspace()
-                .is_some_and(|workspace| workspace.settings.artwork_select.borrow().is_open());
-        if open && self.artwork_thumbnails.is_none() {
-            match crate::frame::imprint::Thumbnails::load(self.shell.images()) {
-                Ok(thumbnails) => self.artwork_thumbnails = Some(thumbnails),
-                Err(error) => {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not show the artwork thumbnails");
-                }
-            }
-        }
         let Some(workspace) = self.shell.entry.workspace() else {
             return;
         };
+        let open = settings_open && workspace.settings.artwork_select.borrow().is_open();
         let theme = self.shell.preferences.theme();
-        let thumbnails = self.artwork_thumbnails.as_ref();
         let content = open.then(|| {
             crate::settings::view::artwork_menu(
                 &workspace.settings,
                 &self.shell.core,
                 &theme,
                 workspace.settings_emit(),
-                &|artwork| thumbnails.and_then(|thumbnails| thumbnails.picture(artwork)),
             )
             .into_parts()
         });
@@ -1533,6 +1531,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.drain_browser_input(ctx, id);
         for popup in [
             &mut self.font_popup,
+            &mut self.shading_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
@@ -1652,10 +1651,21 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.ui.ui().a11y_revision_for(id)
     }
     fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {
-        self.shell
+        let mut regions = self
+            .shell
             .titlebar
             .regions()
-            .or_else(|| self.ui.chrome_regions(window))
+            .or_else(|| self.ui.chrome_regions(window));
+        if cfg!(target_os = "macos") {
+            let regions = regions.get_or_insert_with(DragRegions::default);
+            regions.draggable.push((
+                0.0,
+                0.0,
+                window.inner_size.width,
+                f64::from(crate::shell::layout::TITLEBAR_HEIGHT) / window.zoom,
+            ));
+        }
+        regions
     }
     fn externals(&mut self, frame: &mut ExternalFrame<'_>) {
         let _tm = Tm::new("ext");
@@ -1852,18 +1862,18 @@ pub(crate) struct Tm {
 const DEFAULT_THRESHOLD_MS: f64 = 3.0;
 
 impl Tm {
-    fn threshold_ms() -> f64 {
-        static VALUE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    fn threshold_ms() -> Option<f64> {
+        static VALUE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
         *VALUE.get_or_init(|| match std::env::var("AQUA_TM_MS") {
-            Err(std::env::VarError::NotPresent) => DEFAULT_THRESHOLD_MS,
+            Err(std::env::VarError::NotPresent) => None,
             Err(error) => {
                 tracing::warn!(%error, "AQUA_TM_MS is unreadable; timing spans over 3 ms");
-                DEFAULT_THRESHOLD_MS
+                Some(DEFAULT_THRESHOLD_MS)
             }
-            Ok(value) => value.parse().unwrap_or_else(|error| {
+            Ok(value) => Some(value.parse().unwrap_or_else(|error| {
                 tracing::warn!(%error, value, "AQUA_TM_MS is not a number; timing spans over 3 ms");
                 DEFAULT_THRESHOLD_MS
-            }),
+            })),
         })
     }
 
@@ -1887,7 +1897,7 @@ impl Drop for Tm {
                 aqua::profile::note(|| format!("{name}={ms:.2}ms/a{}", heap.allocs));
             }
         }
-        if ms > Self::threshold_ms() {
+        if Self::threshold_ms().is_some_and(|threshold| ms > threshold) {
             tracing::info!(target: "tm", what = self.name, ms);
         }
     }

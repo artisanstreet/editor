@@ -111,7 +111,7 @@ fn a_remote_track_is_refused_without_fetching() {
 }
 
 #[test]
-fn an_embedded_track_at_the_size_limit_stays_cached_once_loaded() {
+fn an_embedded_track_at_the_size_limit_plays_without_pinning_it_in_the_cache() {
     use base64::Engine as _;
     let fixture = Fixture::new();
     let payload = vec![7_u8; 32 * 1024 * 1024];
@@ -124,18 +124,17 @@ fn an_embedded_track_at_the_size_limit_stays_cached_once_loaded() {
             .assets
             .request(Some(&fixture.fetcher), &source, "audio", 1, Arc::new(|| {}))
     };
-    assert!(request().is_none());
-    fixture
-        .wake
-        .recv_timeout(LIMIT)
-        .expect("the embedded track decoded");
-    assert!(fixture.assets.drain());
     let first = request()
-        .expect("the track is cached")
+        .expect("the track is embedded")
         .expect("the track plays");
     let second = request()
-        .expect("the track is still cached")
+        .expect("the track is available")
         .expect("the track plays");
     assert!(Arc::ptr_eq(&first, &second));
-    assert_eq!(first.len(), payload.len());
+    assert_eq!(&*first, payload);
+    let held = Arc::downgrade(&first);
+    drop(first);
+    drop(second);
+    drop(source);
+    assert!(held.upgrade().is_none());
 }

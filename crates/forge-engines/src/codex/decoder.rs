@@ -458,7 +458,7 @@ impl Decoder {
                 self.notice(&key, scope, NoticeKind::Goal { state }, text, out);
             }
             Notification::Error(notice) => {
-                let refused = notice.error.is_refusal();
+                let policy = notice.error.refusal_policy();
                 let retry = notice.error.retry();
                 let message = notice
                     .error
@@ -467,7 +467,7 @@ impl Decoder {
                 if notice.will_retry {
                     out.push(EngineEvent::Live {
                         target: LiveKind::Status,
-                        text: format!("{message} Retrying…"),
+                        text: "Retrying the request".to_owned(),
                         append: false,
                     });
                     return;
@@ -476,13 +476,13 @@ impl Decoder {
                     self.last_error = Some(message.clone());
                     self.last_retry = retry;
                 }
-                self.failure_item(scope, refused, &message, out);
+                self.failure_item(scope, policy, retry, &message, out);
             }
             Notification::Warning(warning) => {
-                if let Some(message) = warning.message {
+                if let Some(message) = warning.message.filter(|text| !text.trim().is_empty()) {
                     self.notices += 1;
                     let key = format!("warning-{}", self.notices);
-                    self.notice(&key, scope, NoticeKind::Info, message, out);
+                    self.notice(&key, scope, NoticeKind::ProviderWarning, message, out);
                 }
             }
             Notification::RequestResolved(resolved) => self.resolved(&resolved.request_id, out),
@@ -572,16 +572,16 @@ impl Decoder {
             let outcome = match turn.status {
                 TurnStatus::Interrupted => Outcome::cancelled(),
                 TurnStatus::Failed => {
-                    let refused = turn.error.as_ref().is_some_and(CodexError::is_refusal);
+                    let policy = turn.error.as_ref().and_then(CodexError::refusal_policy);
                     let message = message.unwrap_or_else(|| "Codex failed this turn".to_owned());
-                    if self.last_error.as_deref() != Some(message.as_str()) {
-                        self.failure_item(None, refused, &message, out);
-                    }
                     let retry = match turn.error.as_ref() {
                         Some(error) if error.codex_error_info.is_some() => error.retry(),
                         _ => self.last_retry,
                     };
-                    match (refused, retry) {
+                    if self.last_error.as_deref() != Some(message.as_str()) {
+                        self.failure_item(None, policy, retry, &message, out);
+                    }
+                    match (policy.is_some(), retry) {
                         (true, _) => Outcome::Refused,
                         (false, Some(retry)) => Outcome::retryable(message, retry),
                         (false, None) => Outcome::failed(message),
@@ -1289,15 +1289,20 @@ impl Decoder {
     fn failure_item(
         &mut self,
         scope: Scope,
-        refused: bool,
+        policy: Option<crate::safety::Policy>,
+        retry: Option<crate::Retry>,
         message: &str,
         out: &mut Vec<EngineEvent>,
     ) {
-        if refused {
-            let declined = crate::safety::declined("Codex", Some(message));
+        if let Some(policy) = policy {
+            let declined = policy.refusal(Some(message));
             self.error_item(scope, ErrorKind::Refusal, &declined, out);
         } else {
-            self.error_item(scope, ErrorKind::Api, message, out);
+            let kind = match retry {
+                Some(crate::Retry::UsageLimit { resets_at }) => ErrorKind::UsageLimit { resets_at },
+                Some(crate::Retry::Overloaded) | None => ErrorKind::Api,
+            };
+            self.error_item(scope, kind, message, out);
         }
     }
 

@@ -142,6 +142,10 @@ impl RootViews {
                 .row_cache
                 .borrow_mut()
                 .retain_rows(&row_keys);
+            self.transcript
+                .row_settled
+                .borrow_mut()
+                .retain(|key, _| row_keys.contains(key));
             self.retained_rows = Some(rows_epoch);
         }
         let items_revision = workspace
@@ -329,7 +333,6 @@ impl RootViews {
         let viewport = factory.viewport_callback().map_err(BuildError::Rows)?;
         self.navigation_views.transcript_landing = Some(workspace.conversation.is_landing());
         if transcript_only {
-            let heights = workspace.conversation.row_heights.clone();
             let revisions = Rc::clone(&factory);
             let list = crate::conversation::view::transcript::layout_batched_list(
                 &workspace.conversation,
@@ -337,7 +340,7 @@ impl RootViews {
                 factory.layout_callback(),
                 Rc::new(move |index, key| revisions.revision(index, key)),
                 viewport,
-                Rc::new(move |_, key| heights.get(key).copied().unwrap_or(24.0)),
+                factory.initial_heights(&workspace.conversation),
             );
             self.transcript.replace_rows(Some(factory));
             return Ok(list);
@@ -450,25 +453,6 @@ impl RootViews {
             }
             controls.push(notice.build());
         }
-        if workspace.conversation.agent.is_none()
-            && unavailable.is_none()
-            && let Some(crate::shell::cache_banner::CacheState::Cold { context_tokens }) = core
-                .host_if_instance(&scope.host, scope.instance)
-                .and_then(|host| host.runs.get(&scope.thread))
-                .map(|run| crate::shell::cache_banner::state(run, core.clock().timestamp()))
-        {
-            let actions = Rc::clone(&self.transcript.conversation_actions);
-            let scope = scope.clone();
-            controls.push(crate::shell::cache_banner::banner(
-                theme,
-                context_tokens,
-                move || {
-                    actions
-                        .borrow_mut()
-                        .push_back(ConversationAction::StartNewThread(scope.clone()));
-                },
-            ));
-        }
         let above_composer = if controls.is_empty() {
             None
         } else {
@@ -481,7 +465,6 @@ impl RootViews {
             }
             Some(column.build())
         };
-        let heights = workspace.conversation.row_heights.clone();
         let (questionnaires, attachments) =
             workspace.composer_content(ui, theme, reduced_motion)?;
         let parts = view::ComposerParts {
@@ -498,28 +481,27 @@ impl RootViews {
                 let window = view.window();
                 window.in_flight || window.oldest.is_none() && !window.exhausted
             });
-            let body = match &workspace.conversation.load_error {
-                Some(_) => {
-                    self.thread_loading.reset();
-                    view::centered_body(aqua_ui::element::Container::new().build())
-                }
-                None if loading => view::centered_body(self.thread_loading.build(
+            let body = if loading && workspace.conversation.load_error.is_none() {
+                self.thread_loading.build(
                     theme,
                     core.clock(),
                     reduced_motion,
                     "conversation-loading",
-                )),
-                None if unavailable.is_some() => {
-                    self.thread_loading.reset();
-                    view::centered_body(aqua_ui::element::Container::new().build())
-                }
-                None => {
-                    self.thread_loading.reset();
-                    view::conversation_notice(theme, "No messages yet.".to_owned())
-                }
+                )
+            } else {
+                self.thread_loading.reset();
+                aqua_ui::element::Container::new().build()
             };
+            let body = view::centered_body(body);
             view::conversation_body(workspace, core, theme, width, body, Vec::new(), parts)?
         } else {
+            let top_color = match theme.colors.mode {
+                crate::ui::theme::ThemeMode::Light => theme
+                    .colors
+                    .white
+                    .at(crate::ui::theme::Opacity::ScrollEdgeTint),
+                crate::ui::theme::ThemeMode::Dark => theme.colors.background,
+            };
             let mut overlays = vec![
                 self.scroll
                     .transcript_edges
@@ -528,7 +510,7 @@ impl RootViews {
                         crate::frame::seam::outline::LIFT,
                         crate::frame::seam::fade(
                             Rc::clone(&self.sidebar_views.seam),
-                            theme.colors.background.to_reference_paint(),
+                            top_color.to_reference_paint(),
                             reduced_motion,
                         ),
                     )
@@ -591,9 +573,7 @@ impl RootViews {
                         Rc::new(move |index, key| revisions.revision(index, key))
                     },
                     viewport,
-                    initial_height: Rc::new(move |_, key| {
-                        heights.get(key).copied().unwrap_or(24.0)
-                    }),
+                    initial_height: factory.initial_heights(&workspace.conversation),
                     contour: crate::frame::seam::contour(Rc::clone(&self.sidebar_views.seam)),
                     overlays,
                     drawer,
@@ -602,6 +582,30 @@ impl RootViews {
             )?
         };
         self.transcript.replace_rows(Some(factory));
+        if workspace.conversation.agent.is_none()
+            && unavailable.is_none()
+            && let Some(crate::shell::cache_banner::CacheState::Cold { context_tokens }) = core
+                .host_if_instance(&scope.host, scope.instance)
+                .and_then(|host| host.runs.get(&scope.thread))
+                .map(|run| crate::shell::cache_banner::state(run, core.clock().timestamp()))
+        {
+            use aqua_ui::{
+                element::Container,
+                style::{Length, Style},
+            };
+            return Ok(Container::column()
+                .width(Length::Pct(100.0))
+                .height(Length::Pct(100.0))
+                .child(crate::shell::cache_banner::banner(theme, context_tokens))
+                .child(
+                    Container::new()
+                        .width(Length::Pct(100.0))
+                        .style(Style::new().flex_grow(1.0).min_height(Length::Px(0.0)))
+                        .child(center)
+                        .build(),
+                )
+                .build());
+        }
         Ok(center)
     }
 

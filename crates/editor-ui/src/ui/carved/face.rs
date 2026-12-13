@@ -169,38 +169,25 @@ impl Face {
 
     #[must_use]
     pub(crate) fn thumb(carve: &Carve, radius: f32) -> Self {
-        if carve.dark {
-            Self {
-                fill: Fill::Radial {
-                    rx: 0.7,
-                    ry: 1.1,
-                    cx: 0.5,
-                    cy: 1.15,
-                    stops: vec![
-                        stop(0.0, carve.toward_ink(carve.bg, 0.14)),
-                        stop(0.7, carve.toward_ink(carve.bg, 0.04)),
-                    ],
-                },
-                inset: 1.0,
-                radius,
-                lines: Vec::new(),
-            }
+        let (top, bottom) = if carve.dark {
+            (
+                carve.toward_ink(carve.bg, 0.33),
+                carve.toward_ink(carve.bg, 0.48),
+            )
         } else {
-            Self {
-                fill: Fill::Radial {
-                    rx: 100.0,
-                    ry: 1.0,
-                    cx: 0.5,
-                    cy: 0.0,
-                    stops: vec![
-                        stop(0.0, super::white(1.0)),
-                        stop(1.0, Oklch::new(0.95, 0.0, 0.0)),
-                    ],
-                },
-                inset: 1.0,
-                radius,
-                lines: Vec::new(),
-            }
+            (super::white(1.0), Oklch::new(0.95, 0.0, 0.0))
+        };
+        Self {
+            fill: Fill::Radial {
+                rx: 100.0,
+                ry: 1.0,
+                cx: 0.5,
+                cy: 0.0,
+                stops: vec![stop(0.0, top), stop(1.0, bottom)],
+            },
+            inset: 1.0,
+            radius,
+            lines: Vec::new(),
         }
     }
 
@@ -292,7 +279,7 @@ impl Face {
     }
 
     #[must_use]
-    fn item(&self, bounds: Rect) -> DisplayItem {
+    pub(crate) fn item(&self, bounds: Rect) -> DisplayItem {
         DisplayItem::SvgMask {
             bounds,
             source: Arc::<str>::from(self.svg(bounds.w, bounds.h)),

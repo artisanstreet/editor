@@ -111,17 +111,35 @@ fn pasting_an_image_again_after_its_upload_failed_uploads_it_again() {
     let assets = aqua::images::ImageAssets::default();
     let png = noisy_png(256);
     assert!(attachments.add(Source::Bytes(png.clone()), "pasted.png".into()));
-    upload_request(&forge, &mut attachments, &assets)
-        .expect("the first paste uploads")
-        .fail(StatusCode::SERVICE_UNAVAILABLE, "busy", "Forge is busy");
+    let first = upload_request(&forge, &mut attachments, &assets).expect("the first paste uploads");
+    let during_upload = attachments.items[0].added + Duration::from_secs(2);
+    assert!(
+        attachments.items[0].waiting(during_upload),
+        "a slow upload shimmers"
+    );
+    first.fail(StatusCode::SERVICE_UNAVAILABLE, "busy", "Forge is busy");
     settle(&mut attachments, &assets, |attachments| {
         matches!(attachments.items[0].state, State::Failed(_))
     });
+    assert!(
+        !attachments.items[0].waiting(during_upload),
+        "failure stops the shimmer"
+    );
 
     assert!(attachments.add(Source::Bytes(png), "pasted.png".into()));
-    upload_request(&forge, &mut attachments, &assets)
-        .expect("pasting the image again tries the upload again")
-        .respond(stored("cd"));
+    let retry = upload_request(&forge, &mut attachments, &assets)
+        .expect("pasting the image again tries the upload again");
+    let restarted = attachments.items[0].added;
+    assert!(
+        !attachments.items[0].waiting(restarted),
+        "the new paste starts with a fresh delay"
+    );
+    let during_retry = restarted + Duration::from_secs(2);
+    assert!(
+        attachments.items[0].waiting(during_retry),
+        "a slow retry shimmers"
+    );
+    retry.respond(stored("cd"));
     settle(&mut attachments, &assets, |attachments| {
         attachments
             .items
@@ -133,28 +151,32 @@ fn pasting_an_image_again_after_its_upload_failed_uploads_it_again() {
         Some(vec![BlobHash("cd".into())]),
         "the retried image replaces the failed one"
     );
+    assert!(
+        !attachments.items[0].waiting(during_retry),
+        "success stops the shimmer"
+    );
 }
 
 #[test]
 fn an_image_still_converting_after_a_second_shows_it_is_waiting() {
     let (_forge, mut attachments) = stub_forge();
-    let pasted = Instant::now();
     assert!(attachments.add(Source::Bytes(noisy_png(64)), "pasted.png".into()));
+    let pasted = attachments.items[0].added;
     let deadline = attachments
-        .waiting_deadline(Instant::now())
-        .expect("a frame is asked for when the spinner is due");
+        .waiting_deadline(pasted)
+        .expect("the composer wakes when the shimmer is due");
     assert!(
-        !attachments.items[0].waiting(pasted),
-        "a fresh image is only blurred"
+        !attachments.items[0].waiting(pasted + Duration::from_millis(999)),
+        "the image stays blurred without a shimmer before the deadline"
     );
     assert!(
         attachments.items[0].waiting(deadline),
-        "the spinner shows once the image has waited a second"
+        "the shimmer starts when the image has waited a second"
     );
-    assert!(deadline >= pasted + Duration::from_secs(1));
+    assert_eq!(deadline, pasted + Duration::from_secs(1));
     assert_eq!(
         attachments.waiting_deadline(deadline),
         None,
-        "no frame is asked for once the spinner shows"
+        "the render clock takes over without another composer wakeup"
     );
 }

@@ -57,6 +57,7 @@ impl SettingsPlatformEffect {
             | ViewAction::OpenApiKey
             | ViewAction::CancelApiKey
             | ViewAction::SaveApiKey
+            | ViewAction::Manage(_)
             | ViewAction::AccountEdited
             | ViewAction::AccountPresentationChanged
             | ViewAction::AccountRequestLink
@@ -100,9 +101,11 @@ impl SettingsPlatformEffect {
             | ViewAction::RetryPrompt
             | ViewAction::ResolvePrompt(_)
             | ViewAction::FontMenu(_)
+            | ViewAction::ShadingMenu(_)
             | ViewAction::SetFont(_)
             | ViewAction::SetDarkMode(_)
             | ViewAction::SetTheme(_)
+            | ViewAction::SetSurfaceShading(_)
             | ViewAction::SetCuratedModels(_)
             | ViewAction::SetShowAllModels(_)
             | ViewAction::SetHideBadModelOptions(_)
@@ -450,6 +453,8 @@ impl Workspace {
                                 | Screen::NewThread { .. }
                                 | Screen::Settings(_)
                                 | Screen::Marketplace
+                                | Screen::Computers
+                                | Screen::RemoteDesktop { .. }
                                 | Screen::Usage => None,
                             };
                             let enabled = core.settings().preferences().notifications.on();
@@ -549,6 +554,8 @@ impl Workspace {
                 | Screen::NewThread { .. }
                 | Screen::Settings(_)
                 | Screen::Marketplace
+                | Screen::Computers
+                | Screen::RemoteDesktop { .. }
                 | Screen::Usage => self.start_pending = false,
             }
         }
@@ -1076,7 +1083,12 @@ impl Workspace {
                     project: project.clone(),
                 })
             }
-            Screen::Home | Screen::Settings(_) | Screen::Marketplace | Screen::Usage => return,
+            Screen::Home
+            | Screen::Settings(_)
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => return,
         };
         let identity = target.map(|target| {
             let instance = core
@@ -1792,7 +1804,12 @@ impl Workspace {
                 host: shown,
                 thread: open,
             } => shown == host && replaced.contains(open),
-            Screen::Home | Screen::Settings(_) | Screen::Marketplace | Screen::Usage => false,
+            Screen::Home
+            | Screen::Settings(_)
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => false,
         };
         let sent = Screen::Thread {
             host: host.clone(),
@@ -1925,6 +1942,31 @@ impl Workspace {
         theme: &crate::ui::theme::ArtisanTheme,
     ) -> aqua_ui::element::Element {
         crate::marketplace::view::build(&self.marketplace, core, theme, self.marketplace_emit())
+    }
+
+    pub(crate) fn load_artwork_thumbnails(
+        &mut self,
+        assets: &aqua::images::ImageAssets,
+        selected: editor_core::DisplayedArtwork,
+    ) {
+        let open = self.settings.artwork_select.borrow().is_open();
+        for artwork in editor_core::Artwork::ALL {
+            if !open && selected != editor_core::DisplayedArtwork::Shown(artwork) {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.settings.artwork_thumbnails.entry(artwork)
+            {
+                match crate::frame::imprint::thumbnail(assets, artwork) {
+                    Ok(image) => {
+                        slot.insert(image);
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %diagnostics::chain(&error), "could not show the artwork thumbnail");
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn settings_view(

@@ -81,7 +81,7 @@ impl RowFactory {
             .text(item)
             .ok_or(RealizeRowError::Unavailable(Part::SourceField))?;
         if let TextContent::Inline(text) = source {
-            if field == crate::conversation::content::SourceField::AnswerText {
+            if field == SourceField::AnswerText {
                 let services = &self.source_resources;
                 let key = ResourceKey::Source(item.id.clone(), field);
                 used.borrow_mut().insert(key.clone());
@@ -125,12 +125,21 @@ impl RowFactory {
                 batches.borrow_mut().extend(row.batches);
                 return Ok(row.element);
             }
-            return Ok(super::super::wrapped(
-                super::super::request::field_role(
-                    field == crate::conversation::content::SourceField::ApprovalCommand,
-                )
-                .text(&theme, text.clone()),
-            ));
+            use crate::conversation::content::SourceField;
+            let words = super::super::request::field_role(field == SourceField::ApprovalCommand)
+                .text(&theme, text.clone());
+            return Ok(
+                if matches!(
+                    field,
+                    SourceField::ApprovalCommand
+                        | SourceField::ApprovalDescription
+                        | SourceField::ApprovalReason
+                ) {
+                    super::super::request::approval_text(words)
+                } else {
+                    super::super::wrapped(words)
+                },
+            );
         }
         let services = &self.source_resources;
         if !services.provider.is_available() {

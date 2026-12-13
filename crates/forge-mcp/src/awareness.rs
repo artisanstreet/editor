@@ -1,16 +1,12 @@
-use crate::forge::{self, ForgeError};
+use crate::forge::ForgeError;
 use crate::server::Failure;
 use crate::transcript::RenderError;
 use crate::{Tool, names};
 use artisan_api::{EngineId, ItemId, ProjectId, ThreadId};
 use forge_runs::Hub;
-use forge_store::coordination::{
-    Content, CoordinationFailure, Query as CoordinationQuery, Record, Resource,
-};
-use forge_store::{coordination::normalize_path, discovery};
+use forge_store::discovery;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AwarenessError {
@@ -58,32 +54,18 @@ pub enum AwarenessError {
     Offset { offset: u64 },
     #[error("read the cursor")]
     Cursor(#[source] serde_json::Error),
-    #[error("write the next cursor")]
-    NextCursor(#[source] serde_json::Error),
     #[error("unknown legacy state filter {state}")]
     LegacyState { state: String },
     #[error("provide 1..32 file paths, not {count}")]
     Paths { count: usize },
     #[error("normalize the path {path}")]
-    Path {
-        path: String,
-        #[source]
-        source: CoordinationFailure,
-    },
-    #[error("{count} relevance resources are too many; use a narrower explicit scope")]
-    TooManyResources { count: usize },
-    #[error("normalize a resource")]
-    Resource(#[source] CoordinationFailure),
-    #[error("list the coordination records")]
-    Records(#[source] crate::coordination::ListRecordsError),
+    Path { path: String },
 }
 
 impl AwarenessError {
-    pub(crate) fn failure(&self) -> Failure<'_> {
+    pub(crate) fn failure(&self) -> Failure {
         match self {
             Self::Forge { source, .. } => source.failure(),
-            Self::Path { source, .. } | Self::Resource(source) => forge::coordination(source, self),
-            Self::Records(error) => error.failure(),
             Self::Arguments(_)
             | Self::Argument { .. }
             | Self::Missing { .. }
@@ -96,10 +78,9 @@ impl AwarenessError {
             | Self::Render { .. }
             | Self::Offset { .. }
             | Self::Cursor(_)
-            | Self::NextCursor(_)
             | Self::LegacyState { .. }
-            | Self::Paths { .. }
-            | Self::TooManyResources { .. } => Failure::Broken,
+            | Self::Paths { .. } => Failure::Broken,
+            Self::Path { .. } => Failure::Refused(self.to_string()),
         }
     }
 }
@@ -126,9 +107,44 @@ fn required(args: &Value, field: &'static str) -> Result<String, AwarenessError>
 }
 
 fn normalized(path: &str) -> Result<String, AwarenessError> {
-    normalize_path(path).map_err(|source| AwarenessError::Path {
+    let invalid = || AwarenessError::Path {
         path: path.to_owned(),
-        source,
+    };
+    let path = path.trim().replace('\\', "/");
+    if path.len() > 4096 || path.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let drive = path.as_bytes().get(1..3) == Some(b":/");
+    let network = path.starts_with("//");
+    let prefix = if network {
+        "//"
+    } else if drive {
+        ""
+    } else if path.starts_with('/') {
+        "/"
+    } else {
+        return Err(invalid());
+    };
+    let depth = if network { 2 } else { usize::from(drive) };
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.len() <= depth => return Err(invalid()),
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let mut normalized = format!("{prefix}{}", parts.join("/"));
+    if drive && parts.len() == 1 {
+        normalized.push('/');
+    }
+    Ok(if drive || network {
+        normalized.to_lowercase()
+    } else {
+        normalized
     })
 }
 
@@ -151,24 +167,6 @@ fn project_schema() -> Value {
     )
 }
 
-pub(crate) fn record_schema() -> Value {
-    object(
-        &[
-            "id",
-            "owner",
-            "project",
-            "revision",
-            "updated_at",
-            "content",
-        ],
-        json!({"id":{"type":"string"},"owner":{"type":"string"},"project":{"type":"string"},"revision":{"type":"integer","minimum":1},"updated_at":{"type":"integer"},"content":object(&["kind"], json!({"kind":{"enum":["work","message","watch"]}}))}),
-    )
-}
-
-pub(crate) fn optional_record_schema() -> Value {
-    json!({"oneOf":[record_schema(),{"type":"null"}]})
-}
-
 fn worker_properties() -> Value {
     json!({
         "agent":{"type":"string"},
@@ -183,12 +181,11 @@ fn worker_properties() -> Value {
         "archived":{"type":"boolean"},
         "unread":{"type":"boolean"},
         "project":project_schema(),
-        "work":optional_record_schema(),
-        "follow_up":object(&["inspect","read","coordinate"], json!({"inspect":{"type":"string"},"read":{"type":"string"},"coordinate":{"type":"string"}})),
+        "follow_up":object(&["inspect","read"], json!({"inspect":{"type":"string"},"read":{"type":"string"}})),
     })
 }
 
-const WORKER_FIELDS: [&str; 14] = [
+const WORKER_FIELDS: [&str; 13] = [
     "agent",
     "thread",
     "title",
@@ -201,23 +198,11 @@ const WORKER_FIELDS: [&str; 14] = [
     "archived",
     "unread",
     "project",
-    "work",
     "follow_up",
 ];
 
 fn worker_schema() -> Value {
     object(&WORKER_FIELDS, worker_properties())
-}
-
-fn ranked_worker_schema() -> Value {
-    let mut properties = worker_properties();
-    properties["relevance"] = object(
-        &["score", "reasons"],
-        json!({"score":{"type":"integer","minimum":1},"reasons":{"type":"array","minItems":1,"items":object(&["kind"], json!({"kind":{"enum":["work_dependency","overlapping_declared_scope","same_project"]}}))}}),
-    );
-    let mut required = WORKER_FIELDS.to_vec();
-    required.push("relevance");
-    object(&required, properties)
 }
 
 fn read_item_output() -> Value {
@@ -231,19 +216,6 @@ fn read_item_output() -> Value {
             "total_bytes",
         ],
         json!({"thread":{"type":"string"},"item":{"type":"string"},"offset":{"type":"integer","minimum":0},"text":{"type":"string"},"next_offset":nullable("integer"),"total_bytes":{"type":"integer","minimum":0}}),
-    )
-}
-
-fn relevant_output() -> Value {
-    object(
-        &["observed_at", "scope", "ranking", "workers", "next_cursor"],
-        json!({
-            "observed_at":{"type":"integer"},
-            "scope":object(&["host","project","resources"], json!({"host":{"const":"current_forge"},"project":nullable("string"),"resources":{"type":"array","items":{"type":"object"}}})),
-            "ranking":{"type":"string"},
-            "workers":{"type":"array","items":ranked_worker_schema()},
-            "next_cursor":nullable("string"),
-        }),
     )
 }
 
@@ -315,7 +287,7 @@ fn list_properties() -> Value {
     json!({
         "scope":{"type":"string","enum":["project","host"],"description":"Default current project on this Forge. host includes all accessible projects; resolved scope is returned."},
         "project":{"type":"string","description":"Explicit project ID; otherwise caller's project."},
-        "worktree":{"type":"string","description":"Exact absolute declared worktree, falling back to project path only when work is unpublished."},
+        "worktree":{"type":"string","description":"Exact absolute project path."},
         "parent":{"type":"string","description":"Only children of this thread. Omit to discover peer workers too."},
         "include_agents":{"type":"boolean","description":"Include spawned threads; default true for agents, false for threads."},
         "archived":{"type":"boolean","description":"Default false. Independent of execution status and unread state."},
@@ -337,24 +309,8 @@ pub(crate) fn tools() -> Vec<Tool> {
             true,
         ),
         tool(
-            "list_relevant_agents",
-            "Find peer workers relevant to your task, ranked by dependencies, overlapping declared scope, then project activity. Use first for unexpected changes or before overlapping edits. Defaults to your project and infers resources from your published work; paths/resources can be explicit. Every result explains its relevance.",
-            relevant_properties,
-            &[],
-            relevant_output,
-            true,
-        ),
-        tool(
-            "list_relevant_threads",
-            "Find conversations relevant to your work, ranked by dependencies, declared resources, and project activity. Use to find who is changing related files even when their conversation title is unrelated. Returns reasons, current execution state, and coordination targets.",
-            relevant_properties,
-            &[],
-            relevant_output,
-            true,
-        ),
-        tool(
             "list_active_agents",
-            "Find workers doing ongoing work, including peers and other threads' children. Use before overlapping edits or when unexplained changes may come from another agent. Default current project; includes running workers, user waits, and declared blocked/waiting work.",
+            "List running workers and workers waiting for user input in the current project.",
             list_properties,
             &[],
             list_output,
@@ -362,7 +318,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_active_threads",
-            "Find conversations with ongoing work in the current project. Use to understand concurrent activity and dependencies; execution status is separate from unread and archive state. Set include_agents=true to include child conversations.",
+            "Find conversations with ongoing work in the current project. Set include_agents=true to include child conversations.",
             list_properties,
             &[],
             list_output,
@@ -378,7 +334,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_threads",
-            "List conversations in the current project, newest activity first, with current worker state and published work. Pagination applies after filters. Use scope=host for other projects and include_agents=true for child conversations.",
+            "List conversations in the current project, newest activity first, with current worker state. Pagination applies after filters. Use scope=host for other projects and include_agents=true for child conversations.",
             list_properties,
             &[],
             list_output,
@@ -386,7 +342,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_agent",
-            "Inspect one worker's execution state, project, declared worktree, objective, dependencies, and available follow-ups. Accepts the thread ID or spawned agent ID from discovery.",
+            "Inspect one worker's execution state, project, and conversation history. Accepts the thread ID or spawned agent ID from discovery.",
             || json!({"agent":{"type":"string"}}),
             &["agent"],
             get_output,
@@ -441,112 +397,6 @@ struct List {
     cursor: Option<String>,
     limit: Option<u32>,
     state: Option<String>,
-    paths: Option<Vec<String>>,
-    resources: Option<Vec<Resource>>,
-}
-
-fn relevant_properties() -> Value {
-    let mut properties = list_properties();
-    properties["paths"] = json!({"type":"array","items":{"type":"string"},"maxItems":64,"description":"Paths inside worktree; otherwise use the caller's published work."});
-    properties["resources"] = crate::coordination::resource_schema();
-    properties
-}
-
-async fn relevant(hub: &Hub, caller: &ThreadId, name: &str, args: Value) -> Result<Value> {
-    let list: List = serde_json::from_value(args).map_err(AwarenessError::Arguments)?;
-    let caller_info = hub
-        .store()
-        .discover_workers(discovery::Query {
-            target: Some(caller.to_string()),
-            include_agents: true,
-            limit: 1,
-            ..Default::default()
-        })
-        .await
-        .map_err(forge("find the calling worker"))?
-        .workers
-        .into_iter()
-        .next()
-        .ok_or_else(|| AwarenessError::CallerMissing {
-            thread: caller.clone(),
-        })?;
-    let project = project_scope(hub, caller, list.scope.as_deref(), list.project.clone()).await?;
-    let (resources, dependencies, records) = relevant_context(
-        hub,
-        caller,
-        &list,
-        &caller_info.project.path,
-        project.clone(),
-    )
-    .await?;
-    let mut matches = rank_records(records, &resources, &dependencies, caller);
-    let mut query = discovery::Query {
-        project: project.clone(),
-        parent: list.parent.map(ThreadId::from),
-        include_agents: list
-            .include_agents
-            .unwrap_or_else(|| name.ends_with("agents")),
-        archived: Some(list.archived.unwrap_or(false)),
-        unread: list.unread,
-        title: list.title.unwrap_or_default(),
-        worktree: list.worktree.as_deref().map(normalized).transpose()?,
-        limit: 200,
-        ..Default::default()
-    };
-    let mut ranked = Vec::new();
-    loop {
-        let page = hub
-            .store()
-            .discover_workers(query.clone())
-            .await
-            .map_err(forge("list the workers to rank"))?;
-        for item in page.workers {
-            if item.thread.id == *caller {
-                continue;
-            }
-            let (mut score, mut reasons) = matches.remove(&item.thread.id).unwrap_or_default();
-            if item.project.id == caller_info.project.id {
-                score = score.max(10);
-                reasons.push(json!({"kind":"same_project","project":item.project.id}));
-            }
-            if score > 0 {
-                ranked.push((
-                    score,
-                    item.thread.activity_seq,
-                    item.thread.id.clone(),
-                    reasons,
-                    item,
-                ));
-            }
-        }
-        match page.next_cursor {
-            Some(cursor) => {
-                query.cursor = Some(serde_json::from_str(&cursor).map_err(AwarenessError::Cursor)?);
-            }
-            None => break,
-        }
-    }
-    ranked.sort_by(|a, b| (b.0, b.1, &b.2).cmp(&(a.0, a.1, &a.2)));
-    if let Some(cursor) = list.cursor {
-        let cursor: (u32, u64, ThreadId) =
-            serde_json::from_str(&cursor).map_err(AwarenessError::Cursor)?;
-        ranked.retain(|entry| (entry.0, entry.1, &entry.2) < (cursor.0, cursor.1, &cursor.2));
-    }
-    let limit = list.limit.unwrap_or(30).clamp(1, 200) as usize;
-    let has_more = ranked.len() > limit;
-    ranked.truncate(limit);
-    let next_cursor = if has_more {
-        ranked
-            .last()
-            .map(|entry| serde_json::to_string(&(entry.0, entry.1, &entry.2)))
-            .transpose()
-            .map_err(AwarenessError::NextCursor)?
-    } else {
-        None
-    };
-    Ok(
-        json!({"observed_at":hub.store().now(),"scope":{"host":"current_forge","project":project,"resources":resources},"ranking":"work_dependency, overlapping_declared_scope, same_project; then newest activity","workers":ranked.into_iter().map(|entry|{ let mut result=worker(hub,&entry.4); result["relevance"]=json!({"score":entry.0,"reasons":entry.3}); result }).collect::<Vec<_>>(),"next_cursor":next_cursor}),
-    )
 }
 
 pub(crate) async fn project_scope(
@@ -580,7 +430,7 @@ fn worker(hub: &Hub, worker: &discovery::Worker) -> Value {
         (_, true) => "running",
         _ => "idle",
     };
-    json!({"agent":worker.thread.spawned_by.as_ref().map_or_else(||worker.thread.id.to_string(),ToString::to_string),"thread":worker.thread.id,"title":worker.thread.title,"parent_thread":worker.thread.parent_thread_id,"harness":worker.thread.config.engine,"model":worker.thread.config.model,"execution_state":state,"latest_run":worker.latest_run,"last_activity_at":worker.thread.activity_at,"archived":worker.thread.archived,"unread":worker.thread.is_unread(),"project":worker.project,"work":worker.work,"follow_up":{"inspect":"get_agent","read":"read_thread","coordinate":"send_coordination_message"}})
+    json!({"agent":worker.thread.spawned_by.as_ref().map_or_else(||worker.thread.id.to_string(),ToString::to_string),"thread":worker.thread.id,"title":worker.thread.title,"parent_thread":worker.thread.parent_thread_id,"harness":worker.thread.config.engine,"model":worker.thread.config.model,"execution_state":state,"latest_run":worker.latest_run,"last_activity_at":worker.thread.activity_at,"archived":worker.thread.archived,"unread":worker.thread.is_unread(),"project":worker.project,"follow_up":{"inspect":"get_agent","read":"read_thread"}})
 }
 
 pub(crate) async fn resolve_agent(hub: &Hub, target: &str) -> Result<ThreadId> {
@@ -612,9 +462,6 @@ pub(crate) async fn call(
     let name = names::canonical(raw_name);
     match name {
         "read_thread_item" => read_item(hub, caller, name, raw_name, arguments).await,
-        "list_relevant_agents" | "list_relevant_threads" => {
-            Ok(Some(relevant(hub, caller, name, arguments).await?))
-        }
         "list_active_agents" | "list_active_threads" | "list_agents" | "list_threads" => {
             list_workers(hub, caller, name, raw_name, arguments).await
         }
@@ -734,7 +581,7 @@ async fn list_workers(
         .await
         .map_err(forge("list the workers"))?;
     Ok(Some(
-        json!({"observed_at":hub.store().now(),"scope":{"host":"current_forge","project":project,"worktree":worktree,"default":"caller_project","worktree_source":"published_work_or_project_path"},"workers":page.workers.into_iter().map(|w|worker(hub,&w)).collect::<Vec<_>>(),"next_cursor":page.next_cursor}),
+        json!({"observed_at":hub.store().now(),"scope":{"host":"current_forge","project":project,"worktree":worktree,"default":"caller_project","worktree_source":"project_path"},"workers":page.workers.into_iter().map(|w|worker(hub,&w)).collect::<Vec<_>>(),"next_cursor":page.next_cursor}),
     ))
 }
 
@@ -873,108 +720,6 @@ async fn find_files(
     Ok(Some(
         json!({"scope":{"project":project,"host":"current_forge"},"activity":activity,"next_cursor":page.next_cursor,"coverage":"indexed tool-reported paths; historical activity is not ownership"}),
     ))
-}
-
-fn rank_records(
-    records: Vec<Record>,
-    resources: &[Resource],
-    dependencies: &[ThreadId],
-    caller: &ThreadId,
-) -> BTreeMap<ThreadId, (u32, Vec<Value>)> {
-    let mut matches: BTreeMap<ThreadId, (u32, Vec<Value>)> = BTreeMap::new();
-    for record in records {
-        let reason = match &record.content {
-            Content::Work {
-                dependencies: depends,
-                ..
-            } if dependencies.contains(&record.owner) || depends.contains(caller) => {
-                Some((80, json!({"kind":"work_dependency","record":record.id})))
-            }
-            Content::Work {
-                resources: other, ..
-            } if other
-                .iter()
-                .any(|a| resources.iter().any(|b| a.overlaps(b))) =>
-            {
-                Some((
-                    60,
-                    json!({"kind":"overlapping_declared_scope","record":record.id}),
-                ))
-            }
-            Content::Work { .. } | Content::Message { .. } | Content::Watch { .. } => None,
-        };
-        if let Some((score, reason)) = reason {
-            let entry = matches.entry(record.owner).or_default();
-            entry.0 = entry.0.max(score);
-            entry.1.push(reason);
-        }
-    }
-    matches
-}
-
-async fn relevant_context(
-    hub: &Hub,
-    caller: &ThreadId,
-    list: &List,
-    project_path: &str,
-    project: Option<ProjectId>,
-) -> Result<(Vec<Resource>, Vec<ThreadId>, Vec<Record>)> {
-    let mut resources = list.resources.clone().unwrap_or_default();
-    let mut dependencies = Vec::new();
-    let own_work = hub
-        .store()
-        .coordination_get(format!("work:{caller}"))
-        .await
-        .map_err(forge("load the caller's published work"))?;
-    let declared_worktree = match &own_work {
-        Some(Record {
-            content:
-                Content::Work {
-                    worktree,
-                    resources: declared,
-                    dependencies: depends,
-                    ..
-                },
-            ..
-        }) => {
-            resources.extend(declared.clone());
-            dependencies = depends.clone();
-            Some(worktree.clone())
-        }
-        _ => None,
-    };
-    let worktree = list
-        .worktree
-        .clone()
-        .or(declared_worktree)
-        .unwrap_or_else(|| project_path.to_owned());
-    for path in list.paths.clone().unwrap_or_default() {
-        resources.push(Resource::Path {
-            worktree: worktree.clone(),
-            path,
-            recursive: false,
-        });
-    }
-    let records = crate::coordination::all_records(
-        hub,
-        CoordinationQuery {
-            project: project.clone(),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(AwarenessError::Records)?;
-    if resources.len() > 256 {
-        return Err(AwarenessError::TooManyResources {
-            count: resources.len(),
-        });
-    }
-    let resources = resources
-        .into_iter()
-        .map(Resource::normalize)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(AwarenessError::Resource)?;
-    Ok((resources, dependencies, records))
 }
 
 #[cfg(test)]

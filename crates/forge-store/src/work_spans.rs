@@ -413,38 +413,28 @@ fn replace(conn: &Connection, thread: &ThreadId, first: Seq, span: &Span) -> Res
     insert(conn, thread, span)
 }
 
-pub(crate) fn between(
+pub(crate) fn read(row: &Row<'_>) -> rusqlite::Result<WorkSpan> {
+    Span::from_row(row).map(Span::shown)
+}
+
+pub(crate) fn clip(
     conn: &Connection,
     thread: &ThreadId,
-    after: i64,
-    before: i64,
-) -> Result<Vec<WorkSpan>> {
-    let spans: Vec<Span> = conn
-        .prepare_cached(include_str!("sql/work_spans/between.sql"))
-        .at("work_spans/between.sql")?
-        .query_map(params![thread.as_str(), after, before], Span::from_row)
-        .at("work_spans/between.sql")?
-        .collect::<rusqlite::Result<_>>()
-        .at("work_spans/between.sql")?;
-    let low = after.saturating_add(1).max(0).unsigned_abs();
-    let high = before.saturating_sub(1).max(0).unsigned_abs();
-    spans
-        .into_iter()
-        .map(|span| {
-            if span.first >= low && span.last <= high {
-                return Ok(Some(span));
-            }
-            members(
-                conn,
-                thread,
-                span.first.max(low),
-                span.last.min(high),
-                span.run,
-            )
-        })
-        .filter_map(Result::transpose)
-        .map(|span| span.map(Span::shown))
-        .collect()
+    span: WorkSpan,
+    low: Seq,
+    high: Seq,
+) -> Result<Option<WorkSpan>> {
+    if span.first >= low && span.last <= high {
+        return Ok(Some(span));
+    }
+    members(
+        conn,
+        thread,
+        span.first.max(low),
+        span.last.min(high),
+        span.run_id,
+    )
+    .map(|part| part.map(Span::shown))
 }
 
 pub(crate) fn backfill(conn: &Connection) -> Result<()> {

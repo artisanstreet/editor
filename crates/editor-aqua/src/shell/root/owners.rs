@@ -64,6 +64,7 @@ pub(super) struct SidebarViews {
 
 #[derive(Default)]
 pub(super) struct ScrollState {
+    pub(super) frame_time: aqua::Instant,
     pub(super) smooth_scroll: crate::conversation::scroll::SmoothScroll,
     pub(super) wheel: crate::shell::wheel::WheelGlides,
     pub(super) transcript_edges: crate::ui::scroll_edge::ScrollEdges,

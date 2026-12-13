@@ -4,7 +4,7 @@ use super::{
     message_author, plain_block, row_settles_statically, truncate, user_bubble,
 };
 use crate::conversation::disclosure::RowDisclosure;
-use crate::conversation::fold::{self, NonEmpty, PlainSection, Row, RowKey, Slot};
+use crate::conversation::fold::{self, ActivityChain, PlainSection, Row, RowKey, Slot};
 use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::StoredProof;
 use crate::conversation::view::reveal::{MountedReveal, RevealHandle};
@@ -78,7 +78,7 @@ impl RowFactory {
                 "row_realized"
             },
         );
-        self.unsettled.set(false);
+        self.preparation.set(super::Preparation::Ready);
         self.content_keyed.set(false);
         self.settled.borrow_mut().remove(key);
         let row_owner = self.row_cache.borrow().candidate(key);
@@ -176,6 +176,8 @@ impl RowFactory {
                 | Row::Text { .. }
                 | Row::Prompt(_)
                 | Row::Compaction(_)
+                | Row::Failure(..)
+                | Row::Notice(..)
                 | Row::Image(_)
                 | Row::Unread
                 | Row::Status(_)
@@ -186,7 +188,7 @@ impl RowFactory {
             let enabled = !admitted
                 && !crate::conversation::admission::immediate(semantic)
                 && !queue.rushed(position)
-                && !self.reduced_motion;
+                && !self.instant_reveal();
             queue.begin(key.clone(), (position, part, ordinal), enabled, self.now)
         })
     }
@@ -204,7 +206,7 @@ impl RowFactory {
                 members,
             } => self.work_header(cx, run.as_ref(), *segment, members.has_work()),
             Row::WorkHeader(run) => self.work_header(cx, Some(run), 0, false),
-            Row::Chain { ids, .. } => Ok(self.chain_row(cx, ids)),
+            Row::Chain { ids, .. } => Ok(Some(self.chain_row(cx, ids))),
             Row::WorkEntry { id, .. } => self.work_entry_row(cx, out, id),
             Row::Text {
                 id,
@@ -233,6 +235,32 @@ impl RowFactory {
                 ..
             } => self.prose_row(cx, out, id, *slot, *block),
             Row::Prompt(id) => self.prompt_row(cx, out, id),
+            Row::Notice(id, notice) => {
+                let item = row
+                    .model
+                    .items
+                    .get(id)
+                    .ok_or(RealizeRowError::Unavailable(Part::Item))?;
+                let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
+                let width = super::super::reading_width(
+                    cx.content_width.ok_or(RealizeRowError::Unmeasured)?,
+                );
+                Ok(Some(self.system_card(item, notice, width, expanded)))
+            }
+            Row::Failure(id, state) => {
+                let item = row
+                    .model
+                    .items
+                    .get(id)
+                    .ok_or(RealizeRowError::Unavailable(Part::Item))?;
+                let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
+                Ok(Some(self.failure_card(
+                    item,
+                    row.model.author,
+                    *state,
+                    expanded,
+                )))
+            }
             Row::Image(id) => self.image_row(cx, id),
             Row::Compaction(id) => self.compaction_row(cx, id),
             Row::Unread => Ok(Some(super::super::unread::divider(&self.theme))),
@@ -256,6 +284,15 @@ impl RowFactory {
             Row::Projected { .. } | Row::Text { .. } => Err(RealizeRowError::Unrenderable {
                 key: cx.key.clone(),
             }),
+        }
+    }
+
+    fn phrase_frame(&self) -> editor_ui::phrase::PhraseFrame {
+        use editor_ui::phrase::PhraseFrame;
+        match (self.reduced_motion, self.instant_reveal()) {
+            (true, _) => PhraseFrame::Reduced,
+            (false, true) => PhraseFrame::Settled,
+            (false, false) => PhraseFrame::Animated(self.work.seconds),
         }
     }
 
@@ -288,8 +325,7 @@ impl RowFactory {
                     work::section_title(summary, work.timestamp),
                     self.theme.colors.text_muted.to_reference_text_color(),
                     &self.theme,
-                    work.seconds,
-                    self.reduced_motion,
+                    self.phrase_frame(),
                 );
                 work::header(
                     &self.theme,
@@ -315,24 +351,22 @@ impl RowFactory {
         })
     }
 
-    fn chain_row(&self, cx: &RowContext<'_>, ids: &NonEmpty<ItemId>) -> Option<Element> {
+    fn chain_row(&self, cx: &RowContext<'_>, ids: &ActivityChain) -> Element {
         let RowContext {
             row,
             owner: row_owner,
             ..
         } = *cx;
-        let work = &self.work;
         let dispatch = &self.dispatch;
         let open = row
             .model
             .ui
-            .get(ids.first())
+            .get(ids.key())
             .and_then(|ui| ui.chain_open)
             .unwrap_or(false);
-        let key = format!("chain-{}", ids.first());
+        let key = format!("chain-{}", ids.key());
         work::chain(
-            ids.as_slice(),
-            &row.model.items,
+            ids,
             open,
             &self.theme,
             |text, color| {
@@ -341,8 +375,7 @@ impl RowFactory {
                     text,
                     color,
                     &self.theme,
-                    work.seconds,
-                    self.reduced_motion,
+                    self.phrase_frame(),
                 )
             },
             |open, color| {
@@ -397,15 +430,15 @@ impl RowFactory {
                 | ItemKind::UserMessage {
                     from_agent: Some(_),
                     ..
-                } => self.activity_row(
-                    row_owner,
+                } => work::activity_row(
                     item,
                     expanded,
                     &work.names,
+                    &self.theme,
+                    |text, color, mono| truncate(text, color, mono, &self.theme),
                     Rc::clone(dispatch),
-                    &mut out.batches,
-                )?,
-                ItemKind::Plan { .. } => work::plan_entry(item, &self.theme),
+                ),
+                ItemKind::Plan { .. } => None,
                 ItemKind::Notice { .. } => self.notice_row(row_owner, item, &mut out.batches)?,
                 ItemKind::Question { .. } => {
                     self.question_card(row_owner, item, &mut out.batches)?
@@ -584,8 +617,7 @@ impl RowFactory {
                         | ItemKind::UserMessage {
                             from_agent: Some(_),
                             ..
-                        } => self.activity_row(
-                            row_owner,
+                        } => work::activity_row(
                             item,
                             row.model
                                 .ui
@@ -593,22 +625,23 @@ impl RowFactory {
                                 .and_then(|ui| ui.expanded)
                                 .unwrap_or(false),
                             &work.names,
+                            &self.theme,
+                            |text, color, mono| truncate(text, color, mono, &self.theme),
                             Rc::clone(dispatch),
-                            &mut out.batches,
-                        )?,
+                        ),
                         ItemKind::Agent { .. } => work::agent(
                             item,
                             &self.theme,
                             |text, color| truncate(text, color, false, &self.theme),
                             Rc::clone(dispatch),
                         ),
-                        ItemKind::Plan { .. } => work::plan_entry(item, &self.theme),
                         ItemKind::Notice { .. } => {
                             self.notice_row(row_owner, item, &mut out.batches)?
                         }
                         ItemKind::UserMessage { .. }
                         | ItemKind::AssistantMessage { .. }
                         | ItemKind::Question { .. }
+                        | ItemKind::Plan { .. }
                         | ItemKind::Image { .. }
                         | ItemKind::Compaction { .. }
                         | ItemKind::Error { .. } => None,
@@ -680,9 +713,10 @@ impl RowFactory {
                 return Err(RealizeRowError::Changed(Part::Item));
             };
             let phase = match item.status {
+                Status::Failed => return Ok(Some(self.compaction_warning())),
                 Status::Running => CompactionPhase::Running,
                 Status::Done => CompactionPhase::Done,
-                Status::AwaitingUser | Status::Failed | Status::Declined | Status::Cancelled => {
+                Status::AwaitingUser | Status::Declined | Status::Cancelled => {
                     CompactionPhase::Stopped
                 }
             };
@@ -729,8 +763,9 @@ impl RowFactory {
             };
             Some(match section {
                 PlainSection::Error => super::super::wrapped(
-                    editor_ui::kit::TextRole::Label
+                    editor_ui::kit::TextRole::Code
                         .text(&self.theme, text.to_owned())
+                        .selectable(true)
                         .hsl_color(self.theme.colors.text.to_reference_text_color()),
                 ),
             })
@@ -744,26 +779,18 @@ impl RowFactory {
             owner: row_owner,
             ..
         } = *cx;
-        status::run(&row.model, run, &self.theme, |text, live, theme| {
-            let label = match &text {
-                status::StatusText::Status(label) => Some(label.clone()),
+        status::run(&row.model, run, &self.theme, |mut text, live, theme| {
+            let label = match &mut text {
+                status::StatusText::Status(label) => Some(label),
                 status::StatusText::Reasoning(_) => None,
             };
-            let element =
-                self.statuses
-                    .borrow_mut()
-                    .render(key, text, live, self.reduced_motion, &theme);
-            let now = self.now;
-            let swap = row_owner.motion.borrow_mut().swap(
-                format!("status-{key:?}"),
-                label,
-                self.reduced_motion,
-                now,
-            );
-            match swap {
-                Some(progress) => super::super::motion::swapped(element, progress),
-                None => element,
-            }
+            row_owner
+                .motion
+                .borrow_mut()
+                .swap(label, self.reduced_motion, self.now);
+            self.statuses
+                .borrow()
+                .render(key, text, live, self.reduced_motion, &theme)
         })
     }
 
@@ -792,8 +819,12 @@ impl RowFactory {
             Some(element) => {
                 let (id, standalone) = match row.model.row.semantic() {
                     Row::WorkEntry { id, .. } => (Some(id), false),
-                    Row::Chain { ids, .. } => (Some(ids.first()), false),
-                    Row::Prompt(id) | Row::Image(id) | Row::AgentResult(id) => (Some(id), true),
+                    Row::Chain { ids, .. } => (Some(ids.key()), false),
+                    Row::Prompt(id)
+                    | Row::Failure(id, _)
+                    | Row::Notice(id, _)
+                    | Row::Image(id)
+                    | Row::AgentResult(id) => (Some(id), true),
                     Row::Text {
                         id, slot, block: 0, ..
                     } if slot.is_card() => (Some(id), true),
@@ -815,7 +846,7 @@ impl RowFactory {
                         key.clone(),
                         fresh,
                         live,
-                        self.reduced_motion,
+                        self.instant_reveal(),
                         self.now,
                     );
                     if row.disclosure.clip.is_some() {
@@ -867,7 +898,7 @@ impl RowFactory {
         let quiescent = self.content_keyed.get() || row_settles_statically(&row.model, self.now);
         let motionless = !row_owner.motion.borrow().animating();
         let disclosure_rest = row.disclosure == RowDisclosure::default();
-        let settled = !self.unsettled.get()
+        let settled = self.preparation.get() == super::Preparation::Ready
             && !work_settling
             && !row.held
             && disclosure_rest
@@ -882,6 +913,8 @@ impl RowFactory {
             Row::Projected { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Unread
             | Row::AgentResult(_)
@@ -889,7 +922,7 @@ impl RowFactory {
         });
         editor_core::diagnostics::rebuild_stats::record_event(match () {
             () if settled => "rz_settled",
-            () if self.unsettled.get() => "rz_why_pending",
+            () if self.preparation.get() != super::Preparation::Ready => "rz_why_pending",
             () if work_settling => "rz_why_entrance",
             () if row.held => "rz_why_held",
             () if !disclosure_rest => "rz_why_disclosure",
@@ -948,7 +981,7 @@ impl RowFactory {
                     }),
                 active: Rc::clone(&self.active),
                 revealed: !row.held && !row.disclosure.hidden,
-                preparing: self.unsettled.get(),
+                preparing: self.preparation.get() == super::Preparation::Layout,
                 reveal_ready: reveal.map(|(_, _, ready)| Rc::clone(ready)),
                 live: snapshot_live,
                 stored: stored_proof.map(|proof| (Rc::downgrade(&self.stored.owner), proof)),

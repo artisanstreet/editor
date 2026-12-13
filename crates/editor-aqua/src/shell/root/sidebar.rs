@@ -54,7 +54,7 @@ impl RootViews {
         let mut preview_changed = false;
         for effect in workspace.sidebar.drain_effects() {
             match effect {
-                crate::sidebar::controller::SidebarEffect::ShowDragPreview { payload, .. } => {
+                crate::sidebar::controller::SidebarEffect::ShowDragPreview { payload, offset } => {
                     if let Some(preview) = self.sidebar_views.sidebar_drag.take() {
                         preview.dispose(ui);
                     }
@@ -68,6 +68,7 @@ impl RootViews {
                             owner,
                             instance,
                             snapshot,
+                            offset,
                             &shell.preferences.theme(),
                         ) {
                             Ok(preview) => self.sidebar_views.sidebar_drag = preview,

@@ -69,10 +69,9 @@ impl RowFactory {
         hash: &artisan_api::BlobHash,
         placement: Placement,
     ) -> aqua_ui::element::Element {
-        use aqua_core::image::ImageFit;
-        use aqua_ui::element::{Container, Media};
+        use aqua_ui::element::Container;
         use aqua_ui::style::{Length, Style};
-        use editor_core::host::BlobImage;
+        use editor_core::host::{BlobImage, ImageSurface};
         use editor_ui::media_frame::MediaFrame;
         let attachment = placement.sent();
         let resources = &self.blob_images;
@@ -86,9 +85,20 @@ impl RowFactory {
             ),
         };
         let state = resources.images.lookup(hash, edge);
-        if !matches!(&state, Some(BlobImage::Ready(_))) {
-            self.unsettled.set(true);
-        }
+        let preparation = match &state {
+            Some(BlobImage::Failed(_)) => super::Preparation::Paint,
+            Some(BlobImage::Ready(image))
+                if !matches!(image.status(), aqua::images::ImageStatus::Pending) =>
+            {
+                super::Preparation::Ready
+            }
+            None | Some(BlobImage::Loading | BlobImage::Ready(_)) => match placement {
+                Placement::Attached { .. } => super::Preparation::Paint,
+                Placement::Message | Placement::Transcript { .. } => super::Preparation::Layout,
+            },
+        };
+        self.preparation
+            .set(self.preparation.get().max(preparation));
         let image = match &state {
             Some(BlobImage::Ready(image)) => Some((**image).clone()),
             _ => None,
@@ -97,25 +107,15 @@ impl RowFactory {
         let arrival = owner.motion.borrow_mut().arrival(
             format!("image-{hash}-{attachment:?}"),
             image.is_some(),
-            self.reduced_motion,
+            self.instant_reveal(),
             now,
         );
         let content = match (&state, &image) {
-            (_, Some(image)) if matches!(placement, Placement::Message) => {
-                Media::new(image.clone())
-                    .width(Length::Pct(100.0))
-                    .height(Length::Pct(100.0))
-                    .fit(ImageFit::Contain)
-                    .build()
+            (_, Some(image)) if matches!(placement, Placement::Attached { .. }) => {
+                MediaFrame::thumbnail(image.clone())
             }
-            (_, Some(image)) if attachment.is_some() => Media::new(image.clone())
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .fit(ImageFit::Cover)
-                .style(MediaFrame::sent_attachment_content_style())
-                .build(),
             (_, Some(image)) => MediaFrame::image_content(image.clone()),
-            (Some(BlobImage::Failed(error)), _) => {
+            (Some(BlobImage::Failed(_)), _) => {
                 let emit = Rc::clone(&resources.emit);
                 let active = Rc::clone(&self.active);
                 let id = item.id.clone();
@@ -125,21 +125,29 @@ impl RowFactory {
                     || format!("retry-image-{hash}"),
                     |index| format!("retry-sent-{}-{index}", item.id),
                 );
-                let retry = Button::text(retry_id, self.theme, ButtonTone::Neutral, "Try again")
-                    .on_activate(move |_| {
-                        if active.get() {
-                            emit(
-                                id.clone(),
-                                seq,
-                                BlobAction::Load {
-                                    hash: retry_hash.clone(),
-                                    edge,
-                                    retry: true,
-                                },
-                            );
-                        }
-                    })
-                    .build();
+                let load = move |_| {
+                    if active.get() {
+                        emit(
+                            id.clone(),
+                            seq,
+                            BlobAction::Load {
+                                hash: retry_hash.clone(),
+                                edge,
+                                retry: true,
+                            },
+                        );
+                    }
+                };
+                let retry = match placement {
+                    Placement::Attached { edge, .. } => {
+                        MediaFrame::sent_attachment_retry(&self.theme, retry_id, edge, load)
+                    }
+                    Placement::Message | Placement::Transcript { .. } => {
+                        Button::text(retry_id, self.theme, ButtonTone::Neutral, "Try again")
+                            .on_activate(load)
+                            .build()
+                    }
+                };
                 let column = Container::column()
                     .width(Length::Pct(100.0))
                     .height(Length::Pct(100.0))
@@ -148,8 +156,9 @@ impl RowFactory {
                             .align(aqua_ui::AlignItems::CENTER)
                             .justify(aqua_ui::JustifyContent::CENTER),
                     );
-                match attachment {
-                    Some(_) => column
+                match placement {
+                    Placement::Attached { .. } => column.child(retry).build(),
+                    Placement::Message => column
                         .padded(Space::S8)
                         .child(
                             TextRole::Caption
@@ -159,21 +168,9 @@ impl RowFactory {
                         )
                         .child(retry)
                         .build(),
-                    None => column
-                        .padded(Space::S16)
-                        .child(
-                            editor_ui::kit::ProblemNotice::new(
-                                format!("image-problem-{hash}"),
-                                self.theme,
-                                &editor_core::Problem::detailed(
-                                    "Couldn't load this image.",
-                                    error.to_string(),
-                                ),
-                            )
-                            .action(retry)
-                            .build(),
-                        )
-                        .build(),
+                    Placement::Transcript { .. } => {
+                        MediaFrame::unavailable(&self.theme, Some(retry))
+                    }
                 }
             }
             _ if attachment.is_none() => MediaFrame::placeholder(&self.theme),
@@ -198,14 +195,17 @@ impl RowFactory {
                 | aqua::images::ImageStatus::Cancelled => None,
             })
             .unwrap_or(16.0 / 9.0);
-        let surface = resources.images.surface(hash, edge);
+        let surface = match state {
+            Some(BlobImage::Failed(_)) => ImageSurface::Opaque,
+            _ => ImageSurface::for_preview(image.as_ref()),
+        };
         let mut frame = match placement {
             Placement::Transcript { width } => {
                 MediaFrame::transcript_image(self.theme, aspect, width, content).surface(surface)
             }
-            Placement::Attached { edge, .. } => {
-                MediaFrame::sent_attachment(self.theme, content).sent_attachment_width(edge)
-            }
+            Placement::Attached { edge, .. } => MediaFrame::sent_attachment(self.theme, content)
+                .sent_attachment_width(edge)
+                .error(matches!(state, Some(BlobImage::Failed(_)))),
             Placement::Message => MediaFrame::message_image(
                 self.theme,
                 image.as_ref().map_or(1.0, |_| aspect),

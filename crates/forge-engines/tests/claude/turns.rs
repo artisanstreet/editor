@@ -160,7 +160,9 @@ fn a_refusal_by_the_fallback_model_still_refuses_the_turn() {
     };
     assert_eq!(
         message.inline(),
-        Some("Claude declined this request. Cyber safeguards flagged this message.")
+        Some(
+            "The model’s safeguards flagged this request because it could help someone carry out a cyberattack.\n\nCyber safeguards flagged this message."
+        )
     );
     assert_eq!(outcome, Outcome::Refused);
 }

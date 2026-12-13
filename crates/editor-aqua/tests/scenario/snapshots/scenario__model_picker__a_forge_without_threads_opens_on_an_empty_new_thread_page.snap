@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/model_picker.rs
-expression: "editor.settle(\"the new thread page\", |view|\n{\n    view.shows(\"No threads yet.\") &&\n    view.find(Role::ComboBox, \"Project\").is_some()\n})"
+expression: "editor.settle(\"the new thread page\", |view|\n{ view.find(Role::ComboBox, \"Project\").is_some() })"
 ---
 Group "Artisan Editor" [focused]
   Button "Hide sidebar"
@@ -9,12 +9,11 @@ Group "Artisan Editor" [focused]
     Label "New thread"
   Button "Marketplace"
     Label "Marketplace"
+  Button "Computers"
+    Label "Computers"
   Button "Usage"
     Label "Usage"
   Group "Working threads"
-    Label "No threads yet."
-    Button "New thread"
-      Label "New thread"
   Button "Test" [collapsed]
     Label "Test"
   Button "Minimize window"

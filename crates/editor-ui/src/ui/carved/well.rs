@@ -1,14 +1,15 @@
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 
+use super::Carve;
 use super::face::{Face, outline_layer};
-use super::{Carve, RADIUS_MD};
 
 pub(crate) const SWITCH_WIDTH: f32 = 62.0;
 pub(crate) const SWITCH_HEIGHT: f32 = 36.0;
-const THUMB: f32 = 30.0;
+pub(crate) const SWITCH_RADIUS: f32 = SWITCH_HEIGHT * 0.5;
 const THUMB_INSET: f32 = 3.0;
-const TRAVEL: f32 = 26.0;
+const THUMB: f32 = SWITCH_HEIGHT - 2.0 * THUMB_INSET;
+const TRAVEL: f32 = SWITCH_WIDTH - SWITCH_HEIGHT;
 
 #[must_use]
 pub fn sunken(carve: &Carve, radius: f32) -> Style {
@@ -20,7 +21,7 @@ pub fn sunken(carve: &Carve, radius: f32) -> Style {
 
 #[must_use]
 pub(crate) fn switch_track(carve: &Carve, checked: bool) -> Element {
-    let radius = RADIUS_MD - THUMB_INSET;
+    let radius = THUMB * 0.5;
     let (face, shadows) = if checked {
         let mut shadows = carve.rest();
         shadows.extend(carve.press());
@@ -45,8 +46,8 @@ pub(crate) fn switch_track(carve: &Carve, checked: bool) -> Element {
     Container::new()
         .width(SWITCH_WIDTH)
         .height(SWITCH_HEIGHT)
-        .style(sunken(carve, RADIUS_MD).flex_shrink(0.0))
+        .style(sunken(carve, SWITCH_RADIUS).flex_shrink(0.0))
         .child(thumb)
-        .child(outline_layer(carve, RADIUS_MD))
+        .child(outline_layer(carve, SWITCH_RADIUS))
         .build()
 }

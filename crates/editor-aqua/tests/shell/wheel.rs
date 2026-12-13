@@ -84,7 +84,7 @@ fn frames_after_the_glide_never_snap_the_transcript_back_to_the_tail() {
             following_tail(&app),
             -rested,
             300.0,
-            std::time::Instant::now(),
+            start,
         );
         assert_eq!(step, Step::Idle);
         apply_step(&mut app, step, 0.0);

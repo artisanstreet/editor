@@ -48,6 +48,7 @@ pub enum ViewAction {
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
+    Manage(super::management::Action),
     AccountEdited,
     AccountPresentationChanged,
     AccountRequestLink,
@@ -100,13 +101,15 @@ pub enum ViewAction {
     RetryPrompt,
     ResolvePrompt(artisan_api::ResolvePrompt),
     FontMenu(bool),
+    ShadingMenu(bool),
     SetFont(&'static str),
     SetDarkMode(bool),
     SetTheme(editor_core::ThemePreference),
+    SetSurfaceShading(editor_core::SurfaceShading),
     SetShowAllModels(bool),
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
-    SetHighContrast(Option<bool>),
+    SetHighContrast(bool),
     ZoomMenu(bool),
     SetZoom(u32),
     StreamingMenu(bool),
@@ -242,6 +245,10 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             );
             controller.engine_action(core, engine, command);
         }
+        ViewAction::Manage(action) => {
+            controller.management.act(core, action);
+            return true;
+        }
         ViewAction::AccountRequestLink => controller.sign_in.request_link(core),
         ViewAction::AccountFinish => controller.sign_in.finish_sign_in(core),
         ViewAction::AccountDismiss => core.account_mut().dismiss_error(),
@@ -345,6 +352,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             }
         }
         ViewAction::FontMenu(open) => controller.reported_menus.report(Menu::Font, open),
+        ViewAction::ShadingMenu(open) => controller.reported_menus.report(Menu::Shading, open),
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
         ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
         ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
@@ -365,15 +373,14 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::SetTheme(choice) => {
             controller.set_editor_setting(core, "theme", choice.as_str().into());
         }
+        ViewAction::SetSurfaceShading(shading) => {
+            controller.set_editor_setting(core, "surface_shading", shading.as_str().into());
+        }
         ViewAction::SetCuratedModels(curated) => {
             controller.set_editor_setting(core, "curated_models", curated.into());
         }
         ViewAction::SetHighContrast(choice) => {
-            controller.set_editor_setting(
-                core,
-                "high_contrast",
-                choice.map_or(serde_json::Value::Null, serde_json::Value::Bool),
-            );
+            controller.set_editor_setting(core, "high_contrast", choice.into());
         }
         ViewAction::SetZoom(percent) => {
             controller.set_editor_setting(core, artisan_api::ZOOM_KEY, percent.into());
@@ -457,6 +464,8 @@ pub fn build_with_account(
         | Screen::Thread { .. }
         | Screen::NewThread { .. }
         | Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
         | Screen::Usage => SettingsPage::General,
     };
     let search = controller
@@ -767,7 +776,7 @@ fn settings_search(
         ),
         (
             "Performance",
-            Vec::from(performance_rows(controller, theme, core, Rc::clone(emit))),
+            performance_rows(controller, theme, core, Rc::clone(emit)),
         ),
     ] {
         let rows: Vec<_> = rows
@@ -1897,20 +1906,27 @@ fn performance_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 2] {
+) -> Vec<(&'static str, Element)> {
     let preferences = core.settings().preferences();
-    let refresh = Rc::clone(&emit);
-    let rates = SegmentedControl::new(
-        "settings-refresh-rate",
-        *theme,
-        "Refresh rate",
-        preferences.lower_refresh_rate.on(),
-        Segment::new(false, controller.display_rate.label()),
-    )
-    .options([Segment::new(true, "60 Hz")])
-    .carved()
-    .on_change(move |limited| refresh(ViewAction::SetFrameRate(limited)))
-    .build();
+    let mut rows = Vec::with_capacity(2);
+    if let Some([limit, native]) = controller.display_rate.choices() {
+        let refresh = Rc::clone(&emit);
+        let rates = SegmentedControl::new(
+            "settings-refresh-rate",
+            *theme,
+            "Refresh rate",
+            preferences.lower_refresh_rate.on(),
+            Segment::new(false, native),
+        )
+        .options([Segment::new(true, limit)])
+        .carved()
+        .on_change(move |limited| refresh(ViewAction::SetFrameRate(limited)))
+        .build();
+        rows.push((
+            "refresh rate display monitor fps 60 hz",
+            ui::row(theme, "Refresh rate", "", Some(rates)),
+        ));
+    }
     let vsync = Switch::new(
         "settings-switch-vsync",
         *theme,
@@ -1919,16 +1935,11 @@ fn performance_rows(
     )
     .on_change(move |on| emit(ViewAction::SetVsync(on)))
     .build();
-    [
-        (
-            "refresh rate display monitor fps 60 hz",
-            ui::row(theme, "Refresh rate", "", Some(rates)),
-        ),
-        (
-            "vsync v-sync vertical sync gpu",
-            ui::row(theme, "V-Sync", "", Some(vsync)),
-        ),
-    ]
+    rows.push((
+        "vsync v-sync vertical sync gpu",
+        ui::row(theme, "V-Sync", "", Some(vsync)),
+    ));
+    rows
 }
 
 fn streaming_entries() -> Vec<SelectEntry<&'static str>> {
@@ -1998,10 +2009,8 @@ fn streaming_row(
     ui::row(theme, "Text streaming", "", Some(ui::fixed(select)))
 }
 
-pub type ArtworkPictures<'a> = &'a dyn Fn(editor_core::Artwork) -> Option<aqua_core::ImageRef>;
-
 fn artwork_entries(
-    pictures: ArtworkPictures<'_>,
+    controller: &SettingsController,
 ) -> Vec<SelectEntry<editor_core::DisplayedArtwork>> {
     std::iter::once(SelectEntry::item(
         editor_core::DisplayedArtwork::None,
@@ -2012,8 +2021,8 @@ fn artwork_entries(
             editor_core::DisplayedArtwork::Shown(artwork),
             artwork.title(),
         );
-        match pictures(artwork) {
-            Some(picture) => entry.with_picture(picture),
+        match controller.artwork_thumbnails.get(&artwork) {
+            Some(picture) => entry.with_picture(picture.clone()),
             None => entry,
         }
     }))
@@ -2025,13 +2034,12 @@ pub fn artwork_menu(
     core: &Core,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
-    pictures: ArtworkPictures<'_>,
 ) -> SelectMenu<editor_core::DisplayedArtwork> {
     let change = Rc::clone(&emit);
     SelectMenu::new(
         *theme,
         Some(core.settings().preferences().displayed_artwork),
-        artwork_entries(pictures),
+        artwork_entries(controller),
         Rc::clone(&controller.artwork_select),
         ui::CONTROL_WIDTH,
     )
@@ -2051,7 +2059,7 @@ fn artwork_row(
         "settings-displayed-artwork",
         *theme,
         Some(chosen),
-        artwork_entries(&|_| None),
+        artwork_entries(controller),
         Rc::clone(&controller.artwork_select),
     )
     .label("Displayed artwork")
@@ -2170,12 +2178,65 @@ fn appearance(
     )
 }
 
+fn shading_entries() -> Vec<SelectEntry<editor_core::SurfaceShading>> {
+    use editor_core::SurfaceShading;
+    vec![
+        SelectEntry::item(SurfaceShading::Original, "Original"),
+        SelectEntry::item(SurfaceShading::Edge, "Soft edge"),
+        SelectEntry::item(SurfaceShading::Wash, "Diagonal wash"),
+        SelectEntry::item(SurfaceShading::Relief, "Relief"),
+    ]
+}
+
+pub fn shading_menu(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> SelectMenu<editor_core::SurfaceShading> {
+    let change = Rc::clone(&emit);
+    SelectMenu::new(
+        *theme,
+        Some(core.settings().preferences().surface_shading),
+        shading_entries(),
+        Rc::clone(&controller.shading_select),
+        ui::CONTROL_WIDTH,
+    )
+    .on_change(move |value| change(ViewAction::SetSurfaceShading(value)))
+    .on_open_change(move |open| emit(ViewAction::ShadingMenu(open)))
+}
+
+fn shading_row(
+    controller: &SettingsController,
+    theme: &ArtisanTheme,
+    selected: editor_core::SurfaceShading,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let change = Rc::clone(&emit);
+    let shading = Select::new(
+        "settings-surface-shading",
+        *theme,
+        Some(selected),
+        shading_entries(),
+        Rc::clone(&controller.shading_select),
+    )
+    .label("Surface shading")
+    .on_change(move |value| change(ViewAction::SetSurfaceShading(value)))
+    .on_open_change(move |open| emit(ViewAction::ShadingMenu(open)))
+    .build();
+    let detail = match theme.colors.contrast {
+        editor_ui::theme::Contrast::High => "Higher contrast keeps the original fills.",
+        editor_ui::theme::Contrast::Standard => "",
+    };
+    ui::row(theme, "Surface shading", detail, Some(ui::fixed(shading)))
+}
+
 fn appearance_rows(
     controller: &SettingsController,
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 4] {
+) -> [(&'static str, Element); 5] {
     let preferences = core.settings().preferences();
     let send = Rc::clone(&emit);
     let appearance = SegmentedControl::new(
@@ -2205,11 +2266,28 @@ fn appearance_rows(
     .on_change(move |font| font_send(ViewAction::SetFont(font)))
     .on_open_change(move |open| font_open(ViewAction::FontMenu(open)))
     .build();
-    let contrast_controls = contrast_switch(theme, preferences.high_contrast, &emit);
+    let contrast_emit = Rc::clone(&emit);
+    let contrast = Switch::new(
+        "settings-higher-contrast",
+        *theme,
+        preferences.high_contrast.on(),
+        "Higher contrast",
+    )
+    .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(enabled)))
+    .build();
     [
         (
             "theme dark light color",
             ui::row(theme, "Theme", "", Some(appearance)),
+        ),
+        (
+            "surfaces shading gradients fills original soft edge diagonal wash relief",
+            shading_row(
+                controller,
+                theme,
+                preferences.surface_shading,
+                Rc::clone(&emit),
+            ),
         ),
         (
             "fonts font family spline typography",
@@ -2231,41 +2309,9 @@ fn appearance_rows(
         ),
         (
             "higher contrast borders accessibility",
-            ui::row(theme, "Higher contrast", "", Some(contrast_controls)),
+            ui::row(theme, "Higher contrast", "", Some(contrast)),
         ),
     ]
-}
-
-fn contrast_switch(
-    theme: &ArtisanTheme,
-    chosen: Option<bool>,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let contrast_emit = Rc::clone(emit);
-    let higher = Switch::new(
-        "settings-higher-contrast",
-        *theme,
-        chosen.unwrap_or(theme.colors.contrast == editor_ui::theme::Contrast::High),
-        "Higher contrast",
-    )
-    .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(Some(enabled))))
-    .build();
-    if chosen.is_some() {
-        let follow_system = Rc::clone(emit);
-        ui::actions()
-            .child(ui::button(
-                theme,
-                "settings-contrast-follow-system",
-                "Match system",
-                ButtonTone::Quiet,
-                false,
-                move || follow_system(ViewAction::SetHighContrast(None)),
-            ))
-            .child(higher)
-            .build()
-    } else {
-        higher
-    }
 }
 
 fn zoom_entries() -> Vec<SelectEntry<u32>> {
@@ -2356,9 +2402,10 @@ type BrowserSnapshot = (
 );
 
 type ShownPreferences = (
-    [bool; 5],
-    [Option<bool>; 2],
+    [bool; 6],
+    Option<bool>,
     editor_core::ThemePreference,
+    editor_core::SurfaceShading,
     u32,
     editor_core::Fonts,
     editor_core::Streaming,
@@ -2373,9 +2420,11 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
             preferences.graphics_vsync.on(),
             preferences.hide_bad_model_options.on(),
             preferences.show_all_models.on(),
+            preferences.high_contrast.on(),
         ],
-        [preferences.reduced_motion, preferences.high_contrast],
+        preferences.reduced_motion,
         preferences.theme,
+        preferences.surface_shading,
         preferences.zoom_percent,
         preferences.fonts,
         preferences.streaming,

@@ -5,11 +5,8 @@ use test_support::editor::ui::twenty_row_transcript as transcript;
 
 #[test]
 fn scroll_easing_uses_elapsed_time_and_preserves_tail_following() {
-    let now = Instant::now();
-    let mut scroll = SmoothScroll {
-        destination: None,
-        frame: Some(now),
-    };
+    let now = aqua::Instant::ZERO;
+    let mut scroll = SmoothScroll::Tail { frame: now };
     let first = scroll.step(
         true,
         false,
@@ -33,6 +30,151 @@ fn scroll_easing_uses_elapsed_time_and_preserves_tail_following() {
         scroll.step(true, true, false, false, false, offset, 100.0, now),
         Step::FollowTail
     );
+}
+
+#[test]
+fn a_settled_transcript_glides_as_the_tail_grows_and_yields_to_the_reader() {
+    use editor_aqua::conversation::scroll::{apply_step, enter_tail, following_tail};
+
+    let mut app = transcript();
+    let mut scroll = SmoothScroll::default();
+    let start = aqua::Instant::ZERO;
+    assert!(enter_tail(&mut app));
+    app.build_frame().unwrap();
+    let root = app.tree().root().unwrap();
+    let bottom = app.tree().scroll_offset(root).unwrap().y;
+    let settled = scroll.step(
+        true,
+        false,
+        false,
+        false,
+        following_tail(&app),
+        -bottom,
+        bottom,
+        start,
+    );
+    assert!(apply_step(&mut app, settled, 0.0));
+    app.build_frame().unwrap();
+    assert!(!following_tail(&app));
+    test_support::assert_near!(app.tree().scroll_offset(root).unwrap().y, bottom);
+
+    let mut current = -bottom;
+    for (ms, growth) in [(1000, 24.0), (1016, 48.0), (1032, 72.0)] {
+        let now = start + Duration::from_millis(ms);
+        let Step::Scroll {
+            offset,
+            continue_animation: true,
+        } = scroll.step(
+            true,
+            false,
+            false,
+            false,
+            false,
+            current,
+            bottom + growth,
+            now,
+        )
+        else {
+            panic!("the transcript must keep chasing the moving tail")
+        };
+        assert!(offset > -bottom - growth);
+        if ms == 1000 {
+            test_support::assert_near!(offset, current);
+        } else {
+            assert!(offset < current);
+        }
+        current = offset;
+    }
+    assert_eq!(
+        scroll.step(
+            false,
+            false,
+            false,
+            false,
+            false,
+            current,
+            bottom + 96.0,
+            start + Duration::from_millis(1048)
+        ),
+        Step::Idle
+    );
+}
+
+#[test]
+fn automatic_following_stops_requesting_frames_and_restarts_after_rest() {
+    let mut scroll = SmoothScroll::default();
+    let mut current = -100.0;
+    for tick in 0..60 {
+        let now = aqua::Instant::ZERO + Duration::from_millis(tick * 16);
+        match scroll.step(true, false, false, false, false, current, 140.0, now) {
+            Step::Scroll { offset, .. } => current = offset,
+            Step::Idle => {
+                test_support::assert_near!(current, -140.0);
+                assert!(matches!(
+                    scroll.step(
+                        true,
+                        false,
+                        false,
+                        false,
+                        false,
+                        current,
+                        160.0,
+                        now + Duration::from_secs(2)
+                    ),
+                    Step::Scroll {
+                        continue_animation: true,
+                        ..
+                    }
+                ));
+                return;
+            }
+            Step::FollowTail | Step::ReleaseTail => panic!("unexpected native pin"),
+        }
+    }
+    panic!("automatic scrolling never settled");
+}
+
+#[test]
+fn sending_during_a_glide_keeps_moving_even_with_a_new_target_each_frame() {
+    use editor_aqua::conversation::adapter::{ScrollResolution, resolve_scroll};
+    use editor_aqua::conversation::controller::ScrollAction;
+    use editor_aqua::conversation::scroll::{apply_directive, apply_step, following_tail};
+    use test_support::editor::shell::{Motion, ThreadShell};
+
+    let mut opened = ThreadShell::open("send-host", "send-thread", Motion::Full);
+    let conversation = opened.workspace().conversation_mut();
+    conversation.landing = None;
+    let mut app = transcript();
+    let mut scroll = SmoothScroll::default();
+    let root = app.tree().root().unwrap();
+    let mut previous = 0.0;
+    for tick in 0..4 {
+        let now = aqua::Instant::ZERO + Duration::from_millis(tick * 16);
+        let ScrollResolution::Ready(directive) =
+            resolve_scroll(conversation, &ScrollAction::Tail, false)
+        else {
+            panic!("a sent message should be reachable")
+        };
+        apply_directive(&mut app, &mut scroll, &directive, now, 0.0).unwrap();
+        let step = scroll.step(
+            true,
+            false,
+            false,
+            false,
+            following_tail(&app),
+            -previous,
+            300.0,
+            now,
+        );
+        apply_step(&mut app, step, 0.0);
+        app.build_frame().unwrap();
+        let offset = app.tree().scroll_offset(root).unwrap().y;
+        assert!(offset < 300.0);
+        if tick > 0 {
+            assert!(offset > previous);
+        }
+        previous = offset;
+    }
 }
 
 #[test]
@@ -270,7 +412,7 @@ fn transcript_follows_the_native_tail_and_yields_to_glides_and_the_reader() {
     };
 
     let mut app = transcript();
-    let now = Instant::now();
+    let now = aqua::Instant::ZERO;
     let mut scroll = SmoothScroll::default();
     assert!(!following_tail(&app));
 
@@ -289,8 +431,7 @@ fn transcript_follows_the_native_tail_and_yields_to_glides_and_the_reader() {
         app.collection_follow_state("conversation-transcript"),
         Some(FollowState::Normal)
     );
-    assert_eq!(scroll.destination, None);
-    assert_eq!(scroll.frame, Some(now));
+    assert!(matches!(scroll, SmoothScroll::Tail { frame } if frame == now));
 
     assert!(apply_step(
         &mut app,
@@ -328,7 +469,7 @@ fn row_directives_move_the_transcript_off_the_tail() {
     use editor_aqua::conversation::scroll::{apply_directive, enter_tail, following_tail};
 
     let mut app = transcript();
-    let now = Instant::now();
+    let now = aqua::Instant::ZERO;
     let mut scroll = SmoothScroll::default();
     assert!(enter_tail(&mut app));
     app.build_frame().unwrap();
@@ -346,7 +487,10 @@ fn row_directives_move_the_transcript_off_the_tail() {
         Some(true)
     );
     assert!(!following_tail(&app));
-    assert_eq!(scroll.destination, Some(-40.0));
+    let SmoothScroll::Row { destination, .. } = scroll else {
+        panic!("expected the selected row as the target")
+    };
+    test_support::assert_near!(destination, -40.0);
     assert_eq!(
         apply_directive(
             &mut app,
@@ -363,75 +507,37 @@ fn row_directives_move_the_transcript_off_the_tail() {
 }
 
 #[test]
-fn details_animate_in_both_directions_and_settle_on_reduced_motion() {
+fn status_labels_type_only_replacements_and_cancel_interrupted_reveals() {
     use editor_aqua::conversation::view::motion::RowMotion;
     let now = Instant::now();
     let mut motion = RowMotion::default();
-    assert!(
-        motion.disclosed("tool".into(), true, false, now).is_none(),
-        "already open on first sight"
-    );
-    assert!(motion.disclosed("tool".into(), false, false, now).is_some());
-    let now = now + Duration::from_millis(125);
-    assert!(motion.disclosed("tool".into(), false, false, now).is_some());
-    assert!(motion.disclosed("tool".into(), true, false, now).is_some());
-    assert!(motion.animating());
-    assert!(
-        motion
-            .disclosed("tool".into(), true, false, now + Duration::from_millis(400))
-            .is_none()
-    );
-    motion.disclosed("tool".into(), false, false, now);
-    assert!(
-        motion.disclosed("tool".into(), true, true, now).is_none(),
-        "reduced motion"
-    );
-}
-
-#[test]
-fn status_labels_swap_only_between_labels() {
-    use editor_aqua::conversation::view::motion::RowMotion;
-    let now = Instant::now();
-    let mut motion = RowMotion::default();
+    let mut show = |label: Option<&str>, ms, reduced| {
+        let mut text = label.map(str::to_owned);
+        motion.swap(text.as_mut(), reduced, now + Duration::from_millis(ms));
+        text
+    };
     assert_eq!(
-        motion.swap("status".into(), Some("Thinking".into()), false, now),
-        None
+        show(Some("Thinking"), 0, false).as_deref(),
+        Some("Thinking")
     );
+    assert_eq!(show(Some("👩‍💻 Read"), 10, false).as_deref(), Some("👩‍💻"));
+    assert_eq!(show(Some("👩‍💻 Read"), 260, false).as_deref(), Some("👩‍💻 Re"));
+    assert_eq!(show(Some("Working"), 280, false).as_deref(), Some("W"));
     assert_eq!(
-        motion.swap("status".into(), Some("Thinking".into()), false, now),
-        None
+        show(Some("Working"), 780, false).as_deref(),
+        Some("Working")
     );
+    assert_eq!(show(Some("Reading"), 810, false).as_deref(), Some("R"));
+    assert_eq!(show(Some("Reading"), 820, true).as_deref(), Some("Reading"));
     assert_eq!(
-        motion.swap("status".into(), Some("Reading".into()), false, now),
-        Some(0.0)
+        show(Some("Reading"), 830, false).as_deref(),
+        Some("Reading")
     );
-    assert!(
-        motion
-            .swap(
-                "status".into(),
-                Some("Reading".into()),
-                false,
-                now + Duration::from_millis(75)
-            )
-            .is_some_and(|progress| progress > 0.0 && progress < 1.0)
-    );
+    assert_eq!(show(Some("Thinking"), 840, false).as_deref(), Some("T"));
+    assert_eq!(show(None, 850, false), None);
     assert_eq!(
-        motion.swap(
-            "status".into(),
-            Some("Reading".into()),
-            false,
-            now + Duration::from_millis(150)
-        ),
-        None
-    );
-    assert_eq!(
-        motion.swap("status".into(), None, false, now),
-        None,
-        "streamed reasoning"
-    );
-    assert_eq!(
-        motion.swap("status".into(), Some("Writing".into()), false, now),
-        None
+        show(Some("Writing"), 860, false).as_deref(),
+        Some("Writing")
     );
 }
 

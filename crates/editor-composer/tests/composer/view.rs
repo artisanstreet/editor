@@ -367,14 +367,15 @@ fn a_gated_engine_explains_itself_on_keyboard_focus_and_to_assistive_tech() {
 fn largest_text() -> ArtisanTheme {
     editor_ui::preferences::Preferences {
         theme: editor_ui::theme::ThemeMode::Dark,
+        surface_shading: editor_core::SurfaceShading::default(),
         fonts: editor_ui::theme::FontSet::Spline,
         reduced_motion: None,
-        high_contrast: None,
+        high_contrast: false,
         zoom: editor_ui::preferences::Zoom::ACTUAL,
         streaming: editor_ui::preferences::StreamingMode::Smooth,
+        artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
-        artwork: editor_core::DisplayedArtwork::None,
         system: editor_ui::preferences::SystemAccess {
             text_scale: 2.25,
             ..editor_ui::preferences::SystemAccess::default()
@@ -526,21 +527,25 @@ fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
     );
 }
 
+fn speed_tiers() -> Vec<artisan_api::Speed> {
+    ["ultrafast", "standard", "priority"]
+        .map(|id| artisan_api::Speed {
+            id: id.into(),
+            label: id.into(),
+            description: None,
+            default: id == "standard",
+        })
+        .into()
+}
+
 #[test]
 fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     use crate::composer::picker::{Axis, PickerState};
-    use artisan_api::{EngineConfig, EngineId, Model, Speed};
+    use artisan_api::{EngineConfig, EngineId, Model};
 
     let model = Model {
         id: "gpt-6.2-sol".into(),
-        speeds: ["ultrafast", "standard", "priority"]
-            .map(|id| Speed {
-                id: id.into(),
-                label: id.into(),
-                description: None,
-                default: id == "standard",
-            })
-            .into(),
+        speeds: speed_tiers(),
         ..Model::default()
     };
     let mut picker = PickerState::default();
@@ -709,6 +714,68 @@ fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
 }
 
 #[test]
+fn models_scroll_to_the_card_edge_behind_the_engine_bar() {
+    use crate::composer::picker::{Menu, PickerState};
+    use aqua_core::{PointerButton, PointerEvent, PointerKind, ScrollDelta};
+    use editor_ui::scroll_edge::keyed;
+
+    let mut fixture = ProjectsHost::with_projects(0);
+    let mut status = antigravity_with_two_models();
+    status.models = (0..12)
+        .map(|index| artisan_api::Model {
+            id: format!("m{index}"),
+            name: format!("Model {index}"),
+            ..artisan_api::Model::default()
+        })
+        .collect();
+    let current = artisan_api::EngineConfig {
+        model: Some(status.models[0].id.clone()),
+        ..artisan_api::EngineConfig::new(status.engine)
+    };
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    host.engines.insert(status.engine, status);
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Model);
+    picker.refresh(host, Some(&current));
+    let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
+    let app = &mut mounted.app;
+    let rect =
+        |app: &aqua::UiApp, key: &str| app.tree().visual_rect(keyed(app, key).unwrap()).unwrap();
+    let menu = rect(app, "composer-model-menu");
+    let tab = rect(app, "composer-engine-antigravity");
+    let first = "composer-model-antigravity-m0";
+    let row = rect(app, first);
+    assert!(row.y >= tab.bottom());
+    app.handle_input(&InputEvent::Scroll {
+        at: row.center(),
+        delta: ScrollDelta {
+            x: 0.0,
+            y: row.center().y - tab.center().y,
+        },
+    });
+    app.build_frame().unwrap();
+    test_support::assert_near!(rect(app, editor_ui::scroll::MODEL_MENU).y, menu.y);
+    test_support::assert_near!(rect(app, super::MODEL_EDGE_TOP).y, menu.y);
+    assert_eq!(rect(app, "composer-engine-antigravity"), tab);
+    assert!(rect(app, first).contains(tab.center()));
+
+    let pointer = |buttons| PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: tab.center(),
+        buttons,
+    };
+    app.handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
+    app.handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
+    assert!(matches!(
+        mounted.actions.borrow().as_slice(),
+        [ComposerAction::JumpEngine(
+            artisan_api::EngineId::Antigravity
+        )]
+    ));
+}
+
+#[test]
 fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
     use crate::composer::picker::{Menu, PickerState};
 
@@ -748,6 +815,79 @@ fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
     let small_tree = small.app.tree();
     let node = small_tree.find_by_key(page).unwrap();
     assert!(small_tree.scroll_limit(node).y > 0.0);
+}
+
+#[test]
+fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
+    use crate::composer::picker::{Axis, Menu, PickerState};
+    use aqua_core::{PointerEvent, PointerKind};
+    use artisan_api::EngineConfig;
+    use editor_ui::scroll_edge::keyed;
+
+    let mut fixture = ProjectsHost::with_projects(0);
+    let mut status = antigravity_with_two_models();
+    std::sync::Arc::make_mut(&mut status.models)[1].speeds = speed_tiers();
+    let current = EngineConfig {
+        model: Some(status.models[1].id.clone()),
+        effort: Some("medium".into()),
+        speed: Some("priority".into()),
+        ..EngineConfig::new(status.engine)
+    };
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    host.engines.insert(status.engine, status);
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Model);
+    picker.refresh(host, Some(&current));
+    let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
+    let app = &mut mounted.app;
+    for (axis, index, tooltip) in [
+        (Axis::Thinking, 2, None),
+        (Axis::Thinking, 0, None),
+        (Axis::Speed, 0, Some("Normal")),
+        (Axis::Speed, 2, Some("Superfast")),
+    ] {
+        let anchor = format!("composer-tuning-{axis:?}-{index}");
+        let button = keyed(app, &anchor).unwrap();
+        let thumb = keyed(app, &format!("composer-tuning-{axis:?}-thumb")).unwrap();
+        let target = app.tree().visual_rect(button).unwrap();
+        app.handle_input(&InputEvent::PointerMove(PointerEvent {
+            contact: 0,
+            kind: PointerKind::Mouse,
+            position: target.center(),
+            buttons: 0,
+        }));
+        editor_ui::kit::live::advance(app, web_time::Instant::now(), true);
+        app.build_frame().unwrap();
+        let tree = app.tree();
+        let hovered = tree
+            .get(button)
+            .unwrap()
+            .children
+            .iter()
+            .copied()
+            .find(|child| tree.paint(*child).unwrap().opacity == Some(1.0))
+            .unwrap_or_else(|| panic!("no hover on {axis:?} option {index}"));
+        let hover = tree.visual_rect(hovered).unwrap();
+        let chosen = tree.visual_rect(thumb).unwrap();
+        let gap = (hover.y - chosen.bottom())
+            .max(chosen.y - hover.bottom())
+            .max(hover.x - chosen.right())
+            .max(chosen.x - hover.right());
+        assert!(
+            gap >= 1.0,
+            "{axis:?} hover {hover:?} touches selection {chosen:?}"
+        );
+        if let Some(label) = tooltip {
+            assert!(
+                mounted.actions.take().iter().any(|action| matches!(
+                    action,
+                    ComposerAction::TooltipHover { content: Some(content), hovered: true, .. }
+                        if content.anchor == anchor && content.text == label
+                )),
+                "hovering {anchor} should also show the {label} tooltip"
+            );
+        }
+    }
 }
 
 fn mount_model_picker(
@@ -870,7 +1010,7 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
 }
 
 #[test]
-fn project_picker_scroll_edges_shade_the_list_without_hiding_it() {
+fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
     use crate::composer::{
         controller::ComposerTarget,
         persistence::DraftSessions,
@@ -916,45 +1056,50 @@ fn project_picker_scroll_edges_shade_the_list_without_hiding_it() {
                 &dispatch,
             )
         });
-        let shade = |app: &aqua::UiApp, edge: Edge| {
+        let surface = editor_ui::chrome::card::Surfaces::of(theme)
+            .inner
+            .to_reference_paint();
+        let check_edge = |app: &aqua::UiApp, edge: Edge, visible: bool| {
             let key = match edge {
                 Edge::Top => super::PROJECT_EDGE_TOP,
                 Edge::Bottom => super::PROJECT_EDGE_BOTTOM,
             };
             let node = keyed(app, key).unwrap();
-            let shadow = app.tree().paint(node).unwrap().hsla_shadows[0];
+            let layer = app.tree().paint(node).unwrap().hsla_shadows[0];
+            let color = layer.color;
+            if !visible {
+                test_support::assert_near!(color.a, 0.0);
+                return;
+            }
+            let blends_toward_edge = match mode {
+                ThemeMode::Light => color.l > surface.l,
+                ThemeMode::Dark => color.l < surface.l,
+            };
             assert!(
-                shadow.inset,
-                "{mode:?}: the {edge:?} edge is an inset shadow"
-            );
-            shadow.color
-        };
-        let assert_scroll_shade = |color: aqua::style::Hsla, edge: Edge, when: &str| {
-            assert!(
-                color.a > 0.0 && color.a < 0.5 && color.l < 0.1,
-                "{mode:?}: {when}, the {edge:?} scroll edge must darken the list translucently, not paint an opaque band over it, got {color:?}"
+                layer.inset && color.a > 0.0 && color.a < 1.0 && blends_toward_edge,
+                "{mode:?} menu has the wrong {edge:?} scroll tint {color:?} over {surface:?}"
             );
         };
-        assert_scroll_shade(shade(&mounted.app, Edge::Bottom), Edge::Bottom, "on open");
+        check_edge(&mounted.app, Edge::Top, false);
+        check_edge(&mounted.app, Edge::Bottom, true);
         owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        assert_scroll_shade(
-            shade(&mounted.app, Edge::Bottom),
-            Edge::Bottom,
-            "once settled",
-        );
+        check_edge(&mounted.app, Edge::Bottom, true);
         let scroller = keyed(&mounted.app, super::PROJECT_SCROLL).unwrap();
         let bounds = mounted.app.tree().rect(scroller).unwrap();
-        mounted.app.handle_input(&InputEvent::Scroll {
-            at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-            delta: aqua_core::ScrollDelta { x: 0.0, y: 120.0 },
-        });
-        mounted.app.build_frame().unwrap();
-        owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        assert_scroll_shade(
-            shade(&mounted.app, Edge::Top),
-            Edge::Top,
-            "after scrolling down",
-        );
+        for (y, above, below) in [
+            (120.0, true, true),
+            (1000.0, true, false),
+            (-1000.0, false, true),
+        ] {
+            mounted.app.handle_input(&InputEvent::Scroll {
+                at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
+                delta: aqua_core::ScrollDelta { x: 0.0, y },
+            });
+            mounted.app.build_frame().unwrap();
+            owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
+            check_edge(&mounted.app, Edge::Top, above);
+            check_edge(&mounted.app, Edge::Bottom, below);
+        }
     }
 }
 

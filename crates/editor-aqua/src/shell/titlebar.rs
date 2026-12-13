@@ -30,6 +30,7 @@ const CLOSE: &str = "artisan-desktop-titlebar-close";
 pub struct Titlebar {
     regions: Rc<RefCell<Option<DragRegions>>>,
     actions: Rc<RefCell<VecDeque<CaptionControl>>>,
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
     hovered: Rc<Cell<Option<CaptionControl>>>,
     changed: Rc<Cell<bool>>,
 }
@@ -48,10 +49,20 @@ impl Titlebar {
     }
 
     pub(crate) fn entry(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Element {
+        self.with_tools(theme, window, None)
+    }
+
+    pub(crate) fn with_tools(
+        &self,
+        theme: &ArtisanTheme,
+        window: &ObservedWindowState,
+        tools: Option<Element>,
+    ) -> Element {
         let content = Container::row()
             .width(Length::Pct(100.0))
             .height(TITLEBAR_HEIGHT)
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
+            .children(tools)
             .child(drag(DRAG))
             .children(self.controls(theme, window))
             .build();
@@ -284,4 +295,23 @@ fn drag(selector: &'static str) -> Element {
 #[must_use]
 pub(crate) fn pinned_height(height: f32, zoom: f64) -> f32 {
     height / crate::measure::narrow(zoom)
+}
+
+pub fn below_workspace_bar(
+    theme: &ArtisanTheme,
+    window: &ObservedWindowState,
+    content: impl FnOnce(aqua_core::Size) -> Element,
+) -> Element {
+    let top = pinned_height(crate::frame::strip::bar_height(theme), window.zoom);
+    let size = aqua_core::Size::new(
+        crate::measure::narrow(window.inner_size.width),
+        crate::measure::narrow(window.inner_size.height) - top,
+    );
+    Container::new()
+        .width(size.w)
+        .height(size.h)
+        .clip(true)
+        .style(Style::new().absolute_at(Some(0.0), Some(top), None, None))
+        .child(content(size))
+        .build()
 }

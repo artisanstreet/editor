@@ -5,20 +5,22 @@
 )]
 
 use super::{ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, ModelMenuFrame};
-use aqua_core::Transform2D;
-use aqua_core::{CursorIcon, DisplayItem, Insets, Oklch, Point, Role};
+use aqua_core::{CursorIcon, DisplayItem, Insets, Oklch, Point, Role, Transform2D};
 use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Button, Canvas, Container, Element, Scroll, Text},
-    style::{Length, Style},
+    style::{Axis as LayoutAxis, Length, Style},
 };
 use editor_assets::{AssetId, Presentation};
 use editor_ui::{
-    carved::{Carve, lamp::Lamp, tabs::selection},
+    carved::{Carve, lamp::Lamp, tabs::selection, well::sunken},
     chrome::glide::{CubicBezier, Glide, Transition},
-    kit::{Divider, Hover, IconSize, Link, LinkTone, Picker, Spaced, Surface, Underlay, live},
-    theme::{ArtisanTheme, Opacity},
+    kit::{
+        Divider, Hover, IconSize, Link, LinkTone, Picker, Spaced, Surface, Underlay, live,
+        surface::Depth,
+    },
+    theme::{self, ArtisanTheme, Opacity},
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,9 +33,8 @@ const SHELL_PADDING: f32 = 6.0;
 const SHELL_GAP: f32 = 6.0;
 const SHELL_RADIUS: f32 = 14.0;
 
-const ENG_BAR_MARGIN_TOP: f32 = 8.0;
-const ENG_BAR_MARGIN_X: f32 = 8.0;
-const ENG_BAR_MARGIN_BOTTOM: f32 = 4.0;
+const ENG_BAR_INSET: f32 = 8.0;
+const ENG_BAR_GAP: f32 = 4.0;
 const ENG_BAR_PADDING: f32 = 3.0;
 const ENG_BAR_RADIUS: f32 = 9.0;
 const ENG_BTN_WIDTH: f32 = 36.0;
@@ -41,9 +42,10 @@ const ENG_BTN_HEIGHT: f32 = 32.0;
 const ENG_BTN_RADIUS: f32 = 6.5;
 const ENG_BAR_HEIGHT: f32 = ENG_BTN_HEIGHT + 2.0 * ENG_BAR_PADDING;
 
+const ENG_BAR_SPACE: f32 = ENG_BAR_INSET + ENG_BAR_HEIGHT + ENG_BAR_GAP;
 const MODEL_LIST_HEIGHT: f32 = 286.0;
-const LEFT_HEIGHT: f32 =
-    ENG_BAR_MARGIN_TOP + ENG_BAR_HEIGHT + ENG_BAR_MARGIN_BOTTOM + MODEL_LIST_HEIGHT;
+const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
+const SHELL_MIN_HEIGHT: f32 = LEFT_HEIGHT + 2.0 * SHELL_PADDING;
 
 const RIGHT_WIDTH: f32 = 170.0;
 const RIGHT_PADDING: f32 = 10.0;
@@ -54,6 +56,7 @@ const TRACK_PADDING: f32 = 4.0;
 const TRACK_RADIUS: f32 = THUMB_RADIUS + TRACK_PADDING;
 const THUMB_RADIUS: f32 = 6.0;
 const OPT_HEIGHT: f32 = 28.0;
+const OPT_INSET: f32 = 1.0;
 const TRACK_INNER_WIDTH: f32 = RIGHT_WIDTH - 2.0 * RIGHT_PADDING - 2.0 * TRACK_PADDING;
 const CTRL_LABEL_HEIGHT: f32 = 15.0;
 const CTRL_GAP: f32 = 5.0;
@@ -115,6 +118,26 @@ impl Track {
 
 fn column_width(count: usize) -> f32 {
     TRACK_INNER_WIDTH / super::rows(count.max(1))
+}
+
+fn thumb_span(count: usize, size: f32) -> (f32, f32) {
+    let inset = if count > 1 { OPT_INSET } else { 0.0 };
+    (TRACK_PADDING + inset, 2.0f32.mul_add(-inset, size))
+}
+
+fn option_hover(theme: &ArtisanTheme, axis: LayoutAxis, selected: bool) -> Option<Element> {
+    (!selected).then(|| {
+        let (x, y) = match axis {
+            LayoutAxis::Row => (OPT_INSET, 0.0),
+            LayoutAxis::Column => (0.0, OPT_INSET),
+        };
+        live::layer(Hover::Neutral, theme, THUMB_RADIUS, false).style(Style::new().absolute_at(
+            Some(x),
+            Some(y),
+            Some(x),
+            Some(y),
+        ))
+    })
 }
 
 fn move_layer(app: &mut aqua::UiApp, key: &str, transform: Transform2D) -> bool {
@@ -255,9 +278,8 @@ impl PickerMotion {
 
 #[derive(Clone, Copy)]
 struct PickerPalette {
-    shell: Oklch,
-    pane: Oklch,
-    well: Oklch,
+    shell: theme::Oklch,
+    pane: theme::Oklch,
     ink: Oklch,
     ink_dim: Oklch,
     ink_faint: Oklch,
@@ -267,9 +289,8 @@ impl PickerPalette {
     fn of(theme: &ArtisanTheme) -> Self {
         let surfaces = editor_ui::chrome::card::Surfaces::of(theme);
         Self {
-            shell: Underlay::Card.floating_fill(&surfaces).to_paint(),
-            pane: Underlay::Inset.floating_fill(&surfaces).to_paint(),
-            well: theme.colors.frame.to_paint(),
+            shell: Underlay::Inset.floating_fill(&surfaces),
+            pane: Underlay::Card.floating_fill(&surfaces),
             ink: surfaces.ink.to_paint(),
             ink_dim: surfaces.ink_dim.to_paint(),
             ink_faint: theme.colors.text_faint.to_paint(),
@@ -409,17 +430,16 @@ fn model_engine_bar(
 ) -> Element {
     let outline = editor_ui::carved::face::Outline::of(theme);
     let mut bar = Container::row().height(ENG_BAR_HEIGHT).style(
-        Style::new()
-            .flex_shrink(0.0)
-            .margin_insets(Insets {
-                top: ENG_BAR_MARGIN_TOP,
-                right: ENG_BAR_MARGIN_X,
-                bottom: ENG_BAR_MARGIN_BOTTOM,
-                left: ENG_BAR_MARGIN_X,
-            })
+        Depth::Raised
+            .style(theme, palette.pane)
+            .absolute_at(
+                Some(ENG_BAR_INSET),
+                Some(ENG_BAR_INSET),
+                Some(ENG_BAR_INSET),
+                None,
+            )
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
-            .background(palette.pane)
             .shadows(editor_ui::chrome::card::rest_shadows(theme))
             .align(AlignItems::CENTER),
     );
@@ -564,15 +584,16 @@ fn model_list_pane(
         model_row_height,
     };
     use super::super::picker::ModelRow;
+    let row_inset = SHELL_PADDING + PADDING_X;
     let mut rows = Container::column().style(
         Style::new()
             .flex_shrink(0.0)
             .row_gap(ROW_GAP_PX)
             .padding_insets(Insets {
-                top: PADDING_TOP,
-                right: PADDING_X,
-                bottom: PADDING_BOTTOM,
-                left: PADDING_X,
+                top: SHELL_PADDING + ENG_BAR_SPACE + PADDING_TOP,
+                right: SHELL_PADDING + PADDING_X,
+                bottom: SHELL_PADDING + PADDING_BOTTOM,
+                left: row_inset,
             }),
     );
     let mut section = None;
@@ -750,7 +771,7 @@ fn model_list_pane(
                 if chosen {
                     button = button.child(Lamp::Left.layer(
                         theme,
-                        -PADDING_X,
+                        -row_inset,
                         model_row_height(theme) / 2.0,
                         0.0,
                     ));
@@ -772,7 +793,8 @@ fn model_list_pane(
         .clip(true)
         .style(
             Style::new()
-                .height(Length::Px(MODEL_LIST_HEIGHT))
+                .margin(Length::Px(-SHELL_PADDING))
+                .height(Length::Px(SHELL_MIN_HEIGHT))
                 .flex_grow(1.0)
                 .flex_shrink(0.0),
         )
@@ -784,17 +806,25 @@ fn model_list_pane(
                 .build()
                 .with_key(editor_ui::scroll::MODEL_MENU),
         )
+        .child(
+            editor_ui::scroll_edge::gradient_band(
+                editor_ui::scroll_edge::Edge::Top,
+                palette.shell,
+                SHELL_PADDING + ENG_BAR_INSET + ENG_BAR_HEIGHT / 2.0,
+            )
+            .style(Style::new().radius(Length::Px(SHELL_RADIUS))),
+        )
         .child(picker.model_edges.inset_band(
             MODEL_EDGE_TOP,
             editor_ui::scroll_edge::Edge::Top,
             editor_ui::scroll_edge::inset_shadow_color(theme),
-            0.0,
+            SHELL_RADIUS,
         ))
         .child(picker.model_edges.inset_band(
             MODEL_EDGE_BOTTOM,
             editor_ui::scroll_edge::Edge::Bottom,
             editor_ui::scroll_edge::inset_shadow_color(theme),
-            SHELL_RADIUS - SHELL_PADDING,
+            SHELL_RADIUS,
         ))
         .build()
 }
@@ -815,28 +845,21 @@ fn vertical_track(
     thumb_index: Option<f32>,
     dispatch: &Dispatch,
 ) -> Element {
-    let outline = editor_ui::carved::face::Outline::of(theme);
+    let carve = Carve::of(theme);
     let mut track = Container::column().style(
-        Style::new()
+        sunken(&carve, TRACK_RADIUS)
             .width(Length::Pct(100.0))
-            .padding(Length::Px(TRACK_PADDING))
-            .radius(Length::Px(TRACK_RADIUS))
-            .background(palette.well)
-            .shadows(Carve::of(theme).inset()),
+            .padding(Length::Px(TRACK_PADDING)),
     );
     let divider = divider_index(options);
     if let Some(position) = thumb_index {
+        let (top, height) = thumb_span(options.len(), OPT_HEIGHT);
         let thumb = selection(
-            &Carve::of(theme),
+            &carve,
             THUMB_RADIUS,
             Style::new()
-                .absolute_at(
-                    Some(TRACK_PADDING),
-                    Some(TRACK_PADDING),
-                    Some(TRACK_PADDING),
-                    None,
-                )
-                .height(Length::Px(OPT_HEIGHT))
+                .absolute_at(Some(TRACK_PADDING), Some(top), Some(TRACK_PADDING), None)
+                .height(Length::Px(height))
                 .transform(Track::vertical(theme, divider).transform(position)),
         )
         .with_key(format!("composer-tuning-{axis:?}-thumb"));
@@ -871,9 +894,7 @@ fn vertical_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::START),
             )
-            .children(
-                (!option.selected).then(|| live::layer(Hover::Neutral, theme, THUMB_RADIUS, false)),
-            )
+            .children(option_hover(theme, LayoutAxis::Column, option.selected))
             .child(
                 picker_text(theme, option.label.clone(), 12.5, 16.0, false, color)
                     .wrap(false)
@@ -895,7 +916,6 @@ fn vertical_track(
         track = track.child(button);
     }
     track
-        .child(outline.layer(TRACK_RADIUS))
         .build()
         .with_key(format!("composer-tuning-{axis:?}"))
         .role(Role::RadioGroup)
@@ -955,23 +975,21 @@ fn horizontal_track(
     let col_width = column_width(count);
     let compact = axis == super::super::picker::Axis::Speed && count > 2;
     let mono = axis == super::super::picker::Axis::Context;
-    let outline = editor_ui::carved::face::Outline::of(theme);
+    let carve = Carve::of(theme);
     let mut track = Container::row().style(
-        Style::new()
+        sunken(&carve, TRACK_RADIUS)
             .width(Length::Pct(100.0))
             .padding(Length::Px(TRACK_PADDING))
-            .radius(Length::Px(TRACK_RADIUS))
-            .background(palette.well)
-            .shadows(Carve::of(theme).inset())
             .align(AlignItems::CENTER),
     );
     if let Some(position) = thumb_index {
+        let (left, width) = thumb_span(count, col_width);
         let thumb = selection(
-            &Carve::of(theme),
+            &carve,
             THUMB_RADIUS,
             Style::new()
-                .absolute_at(Some(TRACK_PADDING), Some(TRACK_PADDING), None, None)
-                .width(Length::Px(col_width))
+                .absolute_at(Some(left), Some(TRACK_PADDING), None, None)
+                .width(Length::Px(width))
                 .height(Length::Px(OPT_HEIGHT))
                 .transform(Track::Horizontal { width: col_width }.transform(position)),
         )
@@ -1008,9 +1026,7 @@ fn horizontal_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::CENTER),
             )
-            .children(
-                (!option.selected).then(|| live::layer(Hover::Neutral, theme, THUMB_RADIUS, false)),
-            )
+            .children(option_hover(theme, LayoutAxis::Row, option.selected))
             .child(match speed {
                 Some(level) => speed_icon(level, color),
                 None => picker_text(theme, option.label.clone(), 12.0, 16.0, mono, color)
@@ -1037,7 +1053,6 @@ fn horizontal_track(
         });
     }
     track
-        .child(outline.layer(TRACK_RADIUS))
         .build()
         .with_key(format!("composer-tuning-{axis:?}"))
         .role(Role::RadioGroup)
@@ -1216,11 +1231,11 @@ fn right_pane(
             .width(RIGHT_WIDTH)
             .clip(true)
             .style(
-                Style::new()
+                Depth::Raised
+                    .style(theme, palette.pane)
                     .flex_shrink(0.0)
                     .padding(Length::Px(RIGHT_PADDING))
                     .radius(Length::Px(RIGHT_RADIUS))
-                    .background(palette.pane)
                     .shadows(editor_ui::chrome::card::rest_shadows(theme)),
             )
             .child(body)
@@ -1248,15 +1263,6 @@ pub(crate) fn model_menu(
     let engines = super::super::picker::offered_engines(host);
     let left = Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-        .child(model_engine_bar(
-            theme,
-            palette,
-            &engines,
-            frame.spied,
-            frame.engine_pill_x,
-            tooltip_target,
-            dispatch,
-        ))
         .child(model_list_pane(
             theme,
             palette,
@@ -1264,6 +1270,15 @@ pub(crate) fn model_menu(
             picker,
             current,
             frame.scroll,
+            dispatch,
+        ))
+        .child(model_engine_bar(
+            theme,
+            palette,
+            &engines,
+            frame.spied,
+            frame.engine_pill_x,
+            tooltip_target,
             dispatch,
         ))
         .build();
@@ -1294,10 +1309,10 @@ pub(crate) fn model_menu(
     let shell_inner = Container::column()
         .clip(true)
         .style(
-            Style::new()
+            Depth::Raised
+                .style(theme, palette.shell)
                 .width(Length::Pct(100.0))
-                .radius(Length::Px(SHELL_RADIUS))
-                .background(palette.shell),
+                .radius(Length::Px(SHELL_RADIUS)),
         )
         .child(
             Scroll::new()

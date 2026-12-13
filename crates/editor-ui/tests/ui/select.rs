@@ -274,3 +274,84 @@ fn opening_a_select_preserves_its_inset_fill() {
     state.borrow_mut().set_open(true);
     assert_eq!(fill(), closed);
 }
+
+#[test]
+fn a_long_selected_title_leaves_room_for_its_own_thumbnail_and_the_selector() {
+    use aqua::images::{DecodedImage, ImageAssetBudget, ImageAssets};
+    use aqua_ui::tree::NodeKind;
+
+    let assets = ImageAssets::new(ImageAssetBudget::editor());
+    let picture = assets
+        .insert(DecodedImage::from_rgba(1, 1, vec![255; 4]).unwrap())
+        .unwrap();
+    let id = picture.id();
+    let title = "Brudeferden i Hardanger";
+    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
+    let select = Select::new(
+        TRIGGER,
+        ArtisanTheme::resolved(),
+        Some(1),
+        vec![
+            SelectEntry::item(0, "None"),
+            SelectEntry::item(1, title).with_picture(picture.into()),
+        ],
+        state,
+    )
+    .label("Artwork")
+    .build();
+    let app = mounted(Container::new().width(148.0).child(select).build());
+    let tree = app.tree();
+    let image = tree
+        .traverse()
+        .into_iter()
+        .find_map(|key| match &tree.get(key)?.kind {
+            NodeKind::Media(media) if media.image.as_ref()?.id() == id => tree.rect(key),
+            _ => None,
+        })
+        .expect("the selected artwork is visible");
+    let label = text_rect(&app, title);
+    let trigger = bounds(&node(&app, Role::ComboBox, "Artwork"));
+    assert!(image.w > 0.0 && image.x + image.w <= label.x);
+    assert!(label.w > 0.0 && label.x + label.w < trigger.x + trigger.w);
+}
+
+#[test]
+fn select_shadows_follow_hidden_options_and_clear_when_the_list_fits() {
+    use aqua_protocol::{A11yAction, A11yActionData};
+
+    let theme = ArtisanTheme::resolved();
+    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
+    let mut app = mounted(menu(&state));
+    let paints = |app: &aqua::UiApp| {
+        [TOP, BOTTOM].map(|key| {
+            let band = super::super::scroll_edge::keyed(app, key).unwrap();
+            app.tree().paint(band).unwrap()
+        })
+    };
+    let clear = paints(&app);
+    let advance = |app: &mut aqua::UiApp| {
+        state
+            .borrow()
+            .advance_edges(app, &theme, true, Instant::now());
+        let shown = paints(app);
+        [shown[0] != clear[0], shown[1] != clear[1]]
+    };
+    assert_eq!(advance(&mut app), [false, true]);
+    for (y, expected) in [(64.0, [true, true]), (10000.0, [true, false])] {
+        assistive_scroll(
+            &mut app,
+            A11yAction::SetScrollOffset,
+            A11yActionData::ScrollOffset { x: 0.0, y },
+        );
+        app.build_frame().unwrap();
+        assert_eq!(advance(&mut app), expected);
+    }
+    app.refresh(vec![menu_in(
+        &theme,
+        vec![SelectEntry::item(0, "Only option")],
+        &state,
+    )])
+    .unwrap();
+    app.build_frame().unwrap();
+    assert_eq!(advance(&mut app), [false, false]);
+}

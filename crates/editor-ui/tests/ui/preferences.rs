@@ -5,14 +5,15 @@ use editor_ui::theme::{ArtisanTheme, Contrast, FontSet, Motion, ThemeMode};
 fn preferences(system: SystemAccess) -> Preferences {
     Preferences {
         theme: ThemeMode::Light,
+        surface_shading: editor_core::SurfaceShading::default(),
         fonts: FontSet::Spline,
         reduced_motion: None,
-        high_contrast: None,
+        high_contrast: false,
         zoom: Zoom::ACTUAL,
         streaming: StreamingMode::Smooth,
+        artwork: editor_core::DisplayedArtwork::None,
         lower_frame_rate: false,
         vsync: true,
-        artwork: editor_core::DisplayedArtwork::None,
         system,
     }
 }
@@ -21,27 +22,50 @@ fn preferences(system: SystemAccess) -> Preferences {
 fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
     let system = SystemAccess {
         reduced_motion: true,
-        high_contrast: true,
         text_scale: 1.5,
         ..SystemAccess::default()
     };
     let followed = preferences(system).theme();
-    assert_eq!(followed.colors.contrast, Contrast::High);
+    assert_eq!(followed.colors.contrast, Contrast::Standard);
     assert_eq!(followed.interaction.motion, Motion::Reduced);
     assert!((followed.typography.scale - 1.5).abs() < f32::EPSILON);
     let overridden = Preferences {
         reduced_motion: Some(false),
-        high_contrast: Some(false),
+        high_contrast: true,
         zoom: Zoom::from_percent(150),
         ..preferences(system)
     }
     .theme();
-    assert_eq!(overridden.colors.contrast, Contrast::Standard);
+    assert_eq!(overridden.colors.contrast, Contrast::High);
     assert_eq!(overridden.interaction.motion, Motion::Full);
     assert!(
         (overridden.typography.scale - 1.5).abs() < f32::EPSILON,
         "scaling zooms the window, so the text keeps the system's text size"
     );
+}
+
+#[test]
+fn higher_contrast_suspends_shading_and_restores_the_chosen_variant() {
+    use editor_core::SurfaceShading;
+    use editor_ui::kit::surface::Depth;
+    let mut chosen = preferences(SystemAccess::default());
+    chosen.surface_shading = SurfaceShading::Relief;
+    let paint = |prefs: Preferences| {
+        let theme = prefs.theme();
+        Depth::Raised.paint(&theme, theme.colors.frame)
+    };
+    let original = |prefs: Preferences| {
+        paint(Preferences {
+            surface_shading: SurfaceShading::Original,
+            ..prefs
+        })
+    };
+    let shaded = paint(chosen);
+    assert_ne!(shaded, original(chosen));
+    chosen.system.high_contrast = true;
+    assert_eq!(paint(chosen), original(chosen));
+    chosen.high_contrast = Some(false);
+    assert_eq!(paint(chosen), shaded);
 }
 
 #[test]
@@ -69,7 +93,7 @@ fn zoom_steps_walk_the_offered_scalings_and_stop_at_either_end() {
 }
 
 #[test]
-fn windows_text_size_and_high_contrast_reach_the_theme() {
+fn windows_text_size_and_motion_apply_without_enabling_higher_contrast() {
     use aqua::prelude::{OsPreferences, PrefState, PreferenceSource, TextScale};
     let os = OsPreferences {
         reduce_motion: PrefState::On,
@@ -80,7 +104,7 @@ fn windows_text_size_and_high_contrast_reach_the_theme() {
         source: PreferenceSource::WindowsSystem,
     };
     let theme = preferences(SystemAccess::from_os(&os)).theme();
-    assert_eq!(theme.colors.contrast, Contrast::High);
+    assert_eq!(theme.colors.contrast, Contrast::Standard);
     assert_eq!(theme.interaction.motion, Motion::Reduced);
     assert!((theme.typography.scale - 1.5).abs() < f32::EPSILON);
 }

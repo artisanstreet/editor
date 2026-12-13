@@ -219,3 +219,25 @@ fn stopping_releases_both_bounded_channels() {
     assert!(commands.recv().is_err());
     assert!(sender.send(PcmEvent::End { epoch: 0 }).is_err());
 }
+
+#[test]
+fn volume_changes_apply_to_buffered_samples_without_interrupting_playback() {
+    let (mut inner, generation, sender, _commands) = streaming();
+    sender
+        .send(PcmEvent::Data {
+            epoch: 0,
+            samples: vec![0.4; 8],
+        })
+        .unwrap();
+    let mut next = |percent| {
+        inner.set_volume(percent);
+        let mut out = [0.0; 2];
+        inner.fill(generation, &mut out, 2, 1.0, &mut 0.0);
+        out
+    };
+    assert_eq!(next(50), [0.05; 2]);
+    assert_eq!(next(0), [0.0; 2]);
+    assert_eq!(next(25), [0.1; 2]);
+    assert_eq!(next(150), [0.4; 2]);
+    assert_eq!(inner.snapshot().position, Duration::from_millis(400));
+}

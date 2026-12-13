@@ -14,6 +14,9 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 mod account;
 mod animation;
 mod build;
+mod computers;
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop;
 mod dispatch;
 mod frame;
 mod image_preview;
@@ -52,7 +55,6 @@ enum ConversationAction {
     RetryControls(crate::conversation::presentation::PresentationScope),
     RetryThread(crate::conversation::presentation::PresentationScope),
     RetryLoad(crate::conversation::presentation::PresentationScope),
-    StartNewThread(crate::conversation::presentation::PresentationScope),
     Blob(
         crate::conversation::presentation::PresentationScope,
         artisan_api::ItemId,
@@ -126,6 +128,9 @@ struct ImagePreview {
 
 #[derive(Default)]
 pub struct RootViews {
+    computers: computers::Grid,
+    #[cfg(not(target_arch = "wasm32"))]
+    desktop: desktop::Desktop,
     noted: Invalidation,
     #[cfg(feature = "qualification")]
     qualification_paint: crate::qualification::observation::PaintCollector,
@@ -182,11 +187,16 @@ fn overview_shown(screen: &Screen, card_width: f32) -> bool {
     matches!(screen, Screen::Thread { .. }) && crate::frame::overview::fits(card_width)
 }
 
-impl RootViews {}
-
-impl RootViews {}
-
-impl RootViews {}
+impl RootViews {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn desktop_input_allowed(&self, shell: &Shell) -> bool {
+        !matches!(shell.core.screen(), Screen::Settings(_))
+            && self.media_views.image_preview.is_none()
+            && self.dialogs.palette.is_none()
+            && self.dialogs.resource.is_none()
+            && shell.entry.workspace().is_some()
+    }
+}
 
 impl SectionViews for RootViews {
     fn refresh_transcript(
@@ -280,7 +290,7 @@ impl SectionViews for RootViews {
                     &workspace.titles,
                     &shell.core,
                     theme,
-                    height,
+                    self.sidebar_views.sidebar.thread_viewport(height),
                     reduced,
                     &self.tree_emit(workspace),
                 )
@@ -321,7 +331,7 @@ impl SectionViews for RootViews {
             &workspace.titles,
             &shell.core,
             shell.preferences.theme(),
-            height,
+            self.sidebar_views.sidebar.thread_viewport(height),
             reduced,
             &self.tree_emit(workspace),
         );
@@ -392,7 +402,10 @@ impl SectionViews for RootViews {
             .avatar
             .drain(shell.images(), shell.core.clock().now());
         self.schedule_sidebar(ctx, window, shell.core.clock().now());
-        changed | pictured
+        let changed = changed | pictured | self.computers.dispatch(&mut shell.core);
+        #[cfg(not(target_arch = "wasm32"))]
+        let changed = changed | self.desktop.take_events(shell, ctx, window);
+        changed
     }
 
     fn take_invalidation(&mut self) -> Invalidation {
@@ -406,6 +419,10 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.desktop.presenting() {
+            return false;
+        }
         self.step_animation(shell, ui, ctx, window) | self.confirm_landing(shell, ui, ctx, window)
     }
 
@@ -420,6 +437,10 @@ impl SectionViews for RootViews {
         input: &InputEvent,
         now: aqua::Instant,
     ) -> Option<bool> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.desktop_input_allowed(shell) && self.desktop.captures(input) {
+            return Some(true);
+        }
         self.intercept_input(shell, ui, input, now)
     }
     fn build(
@@ -428,6 +449,10 @@ impl SectionViews for RootViews {
         ui: &mut UiApp,
         window: &ObservedWindowState,
     ) -> Result<Element, BuildError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(view) = self.desktop.build(shell, window) {
+            return Ok(view);
+        }
         self.build_root(shell, ui, window)
     }
 
@@ -438,6 +463,10 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.desktop.presenting() {
+            return;
+        }
         self.after_mount(shell, ui, ctx, window);
     }
 
@@ -461,6 +490,12 @@ impl SectionViews for RootViews {
         input: &InputEvent,
         consumed: bool,
     ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.desktop_input_allowed(shell)
+            && let Some(changed) = self.desktop.input(shell, ctx, input, consumed)
+        {
+            return changed;
+        }
         self.route_input(shell, ui, ctx, window, input, consumed)
     }
 

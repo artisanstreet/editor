@@ -67,11 +67,11 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
 #[must_use]
 pub fn track(element: Element) -> Element {
     element
-        .on_input(InputKind::PointerEnter, EventPhase::Bubble, |event| {
+        .on_input(InputKind::PointerEnter, EventPhase::Capture, |event| {
             light(event.current_target, true);
             InputResponse::default()
         })
-        .on_input(InputKind::PointerLeave, EventPhase::Bubble, |event| {
+        .on_input(InputKind::PointerLeave, EventPhase::Capture, |event| {
             light(event.current_target, false);
             InputResponse::default()
         })

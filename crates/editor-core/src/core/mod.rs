@@ -54,7 +54,7 @@ pub use screen::{DeepLinkError, DraggedThread, Screen, SettingsPage, SettingsSec
 pub use services::{DialRelay, RelayDialRequest, RelayRoute, Services};
 pub use settings::{
     Artwork, Browser, DisplayedArtwork, EditorPreferences, Fonts, SetSettingError, Settings,
-    StoredSettingError, Streaming, ThemePreference,
+    StoredSettingError, Streaming, SurfaceShading, ThemePreference,
 };
 pub use settings_writer::{SettingsSave, SettingsShutdown, drain_settings};
 pub use store::{Core, CoreEvent, OpenCoreError, StartupPrefetch};

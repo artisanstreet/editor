@@ -26,7 +26,7 @@ pub enum Row {
         run: Option<RunId>,
     },
     Chain {
-        ids: NonEmpty<ItemId>,
+        ids: ActivityChain,
         run: Option<RunId>,
     },
     Text {
@@ -36,6 +36,8 @@ pub enum Row {
         run: Option<RunId>,
     },
     Prompt(ItemId),
+    Failure(ItemId, Recovery),
+    Notice(ItemId, SystemNotice),
     Compaction(ItemId),
     Image(ItemId),
     Unread,
@@ -45,44 +47,59 @@ pub enum Row {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct NonEmpty<T>(Vec<T>);
+pub struct ActivityChain {
+    items: Vec<ItemId>,
+    pub(crate) categories: Vec<activity::ActivityCategory>,
+    key: usize,
+}
 
-impl<T> NonEmpty<T> {
-    #[must_use]
-    fn from_vec(items: Vec<T>) -> Option<Self> {
-        (!items.is_empty()).then_some(Self(items))
+impl ActivityChain {
+    fn new(view: &ThreadView, entries: &[ItemId]) -> Self {
+        let key = entries
+            .iter()
+            .rposition(|id| view.ui.get(id).is_some_and(|ui| ui.chain_open.is_some()))
+            .unwrap_or(0);
+        let mut categories = Vec::with_capacity(entries.len());
+        for id in entries {
+            if let Some((_, prefix, _)) = view.summary_before(id) {
+                categories.extend_from_slice(prefix);
+            }
+            categories.extend(view.item(id).and_then(activity::category));
+        }
+        Self {
+            items: entries.to_vec(),
+            categories,
+            key,
+        }
     }
 
-    #[must_use]
-    pub(crate) fn first(&self) -> &T {
-        self.0
-            .first()
-            .expect("invariant: a non-empty list has a first member")
+    pub(crate) fn key(&self) -> &ItemId {
+        &self.items[self.key]
     }
 
-    #[must_use]
-    fn last(&self) -> &T {
-        self.0
-            .last()
-            .expect("invariant: a non-empty list has a last member")
+    fn first(&self) -> &ItemId {
+        &self.items[0]
     }
 
-    #[must_use]
-    pub(crate) fn as_slice(&self) -> &[T] {
-        &self.0
+    fn last(&self) -> &ItemId {
+        &self.items[self.items.len() - 1]
     }
 
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
-        self.0.iter()
+    pub(crate) fn as_slice(&self) -> &[ItemId] {
+        &self.items
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, ItemId> {
+        self.items.iter()
     }
 }
 
-impl<'a, T> IntoIterator for &'a NonEmpty<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
+impl<'a> IntoIterator for &'a ActivityChain {
+    type Item = &'a ItemId;
+    type IntoIter = std::slice::Iter<'a, ItemId>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.iter()
     }
 }
 
@@ -280,7 +297,10 @@ impl PlainSection {
     }
     pub(crate) const fn text(self, item: &Item) -> Option<&artisan_api::TextContent> {
         match (self, &item.kind) {
-            (Self::Error, ItemKind::Error { message, .. }) => Some(message),
+            (
+                Self::Error,
+                ItemKind::Error { message, .. } | ItemKind::Notice { text: message, .. },
+            ) => Some(message),
             _ => None,
         }
     }
@@ -305,8 +325,134 @@ pub(crate) fn selection_order(agent_scope: bool, position: u64, slot: Slot) -> V
     }
 }
 
+const ROW_BYTES: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SystemNotice {
+    DiskLow(String),
+    ImageUnavailable,
+    UnsupportedInput,
+    ProviderWarning,
+    SwitchedModel(String),
+    Goal(GoalEvent),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GoalEvent {
+    Set,
+    Updated,
+    Paused,
+    Blocked,
+    Complete,
+    Cleared,
+    UsageLimited,
+    BudgetLimited,
+}
+
+impl SystemNotice {
+    fn from_notice(kind: &NoticeKind, text: &artisan_api::TextContent) -> Option<Self> {
+        match kind {
+            NoticeKind::DiskLow { free_bytes } => {
+                let tenths = (u128::from(*free_bytes) * 10 + (1 << 29)) >> 30;
+                let amount = if tenths == 0 {
+                    "Less than 0.1 GiB".to_owned()
+                } else if tenths.is_multiple_of(10) {
+                    format!("{} GiB", tenths / 10)
+                } else {
+                    format!("{}.{} GiB", tenths / 10, tenths % 10)
+                };
+                Some(Self::DiskLow(amount))
+            }
+            NoticeKind::ImageUnavailable => Some(Self::ImageUnavailable),
+            NoticeKind::UnsupportedInput => Some(Self::UnsupportedInput),
+            NoticeKind::ProviderWarning => Some(Self::ProviderWarning),
+            NoticeKind::Info => Self::legacy(text.inline()?),
+            NoticeKind::Reroute { model } => Some(Self::SwitchedModel(model.trim().to_owned())),
+            NoticeKind::Goal { state } => Some(Self::Goal(match state.as_str() {
+                "active" => GoalEvent::Set,
+                "complete" | "completed" => GoalEvent::Complete,
+                "paused" => GoalEvent::Paused,
+                "blocked" => GoalEvent::Blocked,
+                "usageLimited" | "usage_limited" => GoalEvent::UsageLimited,
+                "budgetLimited" | "budget_limited" => GoalEvent::BudgetLimited,
+                "cleared" => GoalEvent::Cleared,
+                _ => GoalEvent::Updated,
+            })),
+            NoticeKind::Safety | NoticeKind::YouShouldKnow { .. } => None,
+        }
+    }
+
+    fn legacy(text: &str) -> Option<Self> {
+        if text.starts_with("The engine made an image that can't be shown: ") {
+            return Some(Self::ImageUnavailable);
+        }
+        if text.contains(" asked for input Artisan can't show yet: ") {
+            return Some(Self::UnsupportedInput);
+        }
+        let (amount, rest) = text
+            .strip_prefix("Disk low: ")?
+            .split_once(" GiB free on ")?;
+        let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+        let valid = !amount.ends_with('.')
+            && !whole.is_empty()
+            && whole.len() <= 10
+            && fraction.len() <= 1
+            && whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|byte| byte.is_ascii_digit());
+        (valid && rest.contains(". Asked the agent to free space; runs stop below "))
+            .then(|| Self::DiskLow(format!("{amount} GiB")))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Diagnostic<'a> {
+    Empty,
+    Redacted,
+    Inline(&'a str),
+    Paged,
+}
+
+pub(crate) fn diagnostic(message: &artisan_api::TextContent) -> Diagnostic<'_> {
+    let Some(text) = message.inline() else {
+        return Diagnostic::Paged;
+    };
+    if text.trim().is_empty() {
+        return Diagnostic::Empty;
+    }
+    let lower = text.to_ascii_lowercase();
+    if [
+        "authorization:",
+        "bearer ",
+        "api_key=",
+        "api-key:",
+        "access_token",
+        "refresh_token",
+        "password=",
+        "cookie:",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "private key-----",
+        r#""api_key""#,
+        r#""password""#,
+        r#""token""#,
+    ]
+    .iter()
+    .any(|key| lower.contains(key))
+    {
+        return Diagnostic::Redacted;
+    }
+    if text.len() > ROW_BYTES {
+        Diagnostic::Paged
+    } else {
+        Diagnostic::Inline(text)
+    }
+}
+
 pub(crate) fn plain_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
-    const ROW_BYTES: usize = 1024;
     let mut ranges = Vec::new();
     let mut start = 0;
     while start < text.len() {
@@ -461,6 +607,8 @@ impl Row {
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -478,6 +626,8 @@ impl Row {
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -492,6 +642,8 @@ impl Row {
             | Self::WorkEntry { id, .. }
             | Self::Prompt(id)
             | Self::Compaction(id)
+            | Self::Failure(id, _)
+            | Self::Notice(id, _)
             | Self::Image(id)
             | Self::AgentResult(id) => Some(id),
             Self::Work { members, .. } => members.entries().first(),
@@ -510,6 +662,8 @@ impl Row {
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -527,6 +681,8 @@ impl Row {
             | Self::Text { .. }
             | Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::Status(_)
@@ -553,21 +709,20 @@ impl Row {
             | Self::AgentResult(id) => RowKey::AgentResult(id.clone()),
             Self::Text {
                 id,
-                slot:
-                    Slot::Prose
-                    | Slot::Text(TextSection::User | TextSection::AgentMessage)
-                    | Slot::Plain(PlainSection::Error),
+                slot: Slot::Prose | Slot::Text(TextSection::User | TextSection::AgentMessage),
                 block: 0,
                 ..
             }
             | Self::WorkEntry { id, .. }
             | Self::Prompt(id)
             | Self::Compaction(id)
+            | Self::Failure(id, _)
+            | Self::Notice(id, _)
             | Self::Image(id) => RowKey::Item(id.clone()),
             Self::Text {
                 id, slot, block, ..
             } => RowKey::Text(id.clone(), *slot, *block),
-            Self::Chain { ids, .. } => RowKey::Chain(ids.first().clone()),
+            Self::Chain { ids, .. } => RowKey::Chain(ids.key().clone()),
             Self::Work {
                 run: Some(run),
                 segment,
@@ -597,6 +752,8 @@ impl Row {
             Self::Status(run) | Self::WorkHeader(run) => Some(run),
             Self::Prompt(_)
             | Self::Compaction(_)
+            | Self::Failure(..)
+            | Self::Notice(..)
             | Self::Image(_)
             | Self::Unread
             | Self::AgentResult(_)
@@ -658,18 +815,29 @@ pub struct Folded {
     pub turns: Turns,
 }
 
-pub(crate) const fn composer_only(item: &Item) -> bool {
+pub(crate) fn composer_only(item: &Item) -> bool {
     match &item.kind {
         ItemKind::Notice {
-            kind: NoticeKind::Goal { .. } | NoticeKind::YouShouldKnow { .. },
+            kind: NoticeKind::Info | NoticeKind::ProviderWarning,
+            text,
+        } => text
+            .inline()
+            .is_some_and(|message| message.trim().is_empty()),
+        ItemKind::Notice {
+            kind: NoticeKind::Safety | NoticeKind::YouShouldKnow { .. },
             ..
         }
         | ItemKind::Question { .. } => true,
-        ItemKind::UserMessage { .. } => matches!(item.status, Status::Cancelled),
+        ItemKind::UserMessage { .. } => {
+            matches!(item.status, Status::Cancelled)
+                || item.id.as_str().starts_with("coordination-receipt:")
+        }
+        ItemKind::Plan { proposal, .. } => {
+            proposal.is_none() && item.status != Status::AwaitingUser
+        }
         ItemKind::AssistantMessage { .. }
         | ItemKind::Tool { .. }
         | ItemKind::Agent { .. }
-        | ItemKind::Plan { .. }
         | ItemKind::Image { .. }
         | ItemKind::Compaction { .. }
         | ItemKind::Notice { .. }
@@ -768,8 +936,17 @@ fn opener_claimed_by(
     run.is_live() && !has_later_run
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Recovery {
+    Failed,
+    Retrying,
+    Recovered,
+    Retried,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Turns {
+    retries: HashMap<RunId, Recovery>,
     roots: HashMap<RunId, RunId>,
 }
 
@@ -845,7 +1022,27 @@ impl Turns {
             };
             previous = Some(run);
         }
-        Self { roots }
+        let mut retries = HashMap::new();
+        for (failed, next) in runs.iter().zip(runs.iter().skip(1)).rev() {
+            if matches!(
+                next.continuation,
+                Some(artisan_api::Continuation::Overloaded | artisan_api::Continuation::UsageLimit)
+            ) && roots.get(&failed.id) == roots.get(&next.id)
+            {
+                let recovery = match next.status() {
+                    artisan_api::RunStatus::Running => Recovery::Retrying,
+                    artisan_api::RunStatus::Done => Recovery::Recovered,
+                    artisan_api::RunStatus::Failed
+                    | artisan_api::RunStatus::Cancelled
+                    | artisan_api::RunStatus::Interrupted
+                    | artisan_api::RunStatus::Refused => {
+                        retries.get(&next.id).copied().unwrap_or(Recovery::Retried)
+                    }
+                };
+                retries.insert(failed.id.clone(), recovery);
+            }
+        }
+        Self { retries, roots }
     }
 
     fn of(&self, run: &RunId) -> RunId {
@@ -971,22 +1168,32 @@ pub fn fold(view: &ThreadView, latest: Option<&Run>, scope: Option<&ItemId>) -> 
                 ..
             } if scope.is_none() => Some(Row::text(item.id.clone(), Slot::Prose)),
             ItemKind::Question { .. } => Some(Row::Prompt(item.id.clone())),
+            ItemKind::Notice { kind, text } => SystemNotice::from_notice(kind, text)
+                .map(|notice| Row::Notice(item.id.clone(), notice)),
+            ItemKind::Error { .. } => {
+                let state = item
+                    .run_id
+                    .as_ref()
+                    .filter(|_| item.parent_id.is_none())
+                    .and_then(|run| turns.retries.get(run))
+                    .copied()
+                    .unwrap_or(Recovery::Failed);
+                (state != Recovery::Recovered).then(|| Row::Failure(item.id.clone(), state))
+            }
             ItemKind::Tool { .. } | ItemKind::Plan { .. }
                 if item.status == Status::AwaitingUser =>
             {
                 Some(Row::Prompt(item.id.clone()))
             }
-            ItemKind::Compaction { .. } if !mid_run => Some(Row::Compaction(item.id.clone())),
-            ItemKind::Error { .. } => {
-                Some(Row::text(item.id.clone(), Slot::Plain(PlainSection::Error)))
+            ItemKind::Compaction { .. } if !mid_run || item.status == Status::Failed => {
+                Some(Row::Compaction(item.id.clone()))
             }
             ItemKind::Image { .. } => Some(Row::Image(item.id.clone())),
             ItemKind::AssistantMessage { .. }
             | ItemKind::Tool { .. }
             | ItemKind::Agent { .. }
             | ItemKind::Plan { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::Notice { .. } => None,
+            | ItemKind::Compaction { .. } => None,
         };
         if let Some(row) = own_row {
             flush(&mut work, &mut rows);
@@ -1070,6 +1277,8 @@ pub(crate) fn row_ids(row: &Row) -> impl Iterator<Item = &ItemId> {
         | Row::Text { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
+        | Row::Failure(..)
+        | Row::Notice(..)
         | Row::Image(_)
         | Row::Unread
         | Row::Status(_)
@@ -1147,6 +1356,8 @@ fn head_every_run(
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Unread
             | Row::Status(_)
@@ -1252,7 +1463,9 @@ fn head_every_run(
             }));
         }
     }
-    if let Some(run) = latest.filter(|run| still_running(view, run)) {
+    if view.viewport.gap.is_none()
+        && let Some(run) = latest.filter(|run| still_running(view, run))
+    {
         let id = turns.of(&run.id);
         if !first_work.contains_key(&id) && !inserted.contains(&id) {
             let status = headed_rows
@@ -1311,7 +1524,7 @@ pub(crate) struct Expansion {
     pub work: Vec<WorkBoundary>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkDemand {
     Visible,
     Scroll,
@@ -1324,7 +1537,21 @@ pub(crate) struct WorkBoundary {
 }
 
 impl Expansion {
-    fn with_boundaries(rows: Vec<(Row, u64)>, boundaries: Vec<(Seq, usize, WorkDemand)>) -> Self {
+    fn with_boundaries(
+        view: &ThreadView,
+        rows: Vec<(Row, u64)>,
+        mut boundaries: Vec<(Seq, usize, WorkDemand)>,
+    ) -> Self {
+        if view.has_summaries() {
+            for (index, (row, _)) in rows.iter().enumerate() {
+                if let Row::WorkEntry { id, .. } = row
+                    && let Some((first, _, demand)) = view.summary_before(id)
+                {
+                    boundaries.push((first, index, demand));
+                }
+            }
+            boundaries.sort_unstable_by_key(|(_, index, _)| *index);
+        }
         let work = boundaries
             .into_iter()
             .map(|(first, index, demand)| WorkBoundary {
@@ -1363,7 +1590,16 @@ pub(crate) fn expand(
                         .as_ref()
                         .and_then(|id| runs.get(id))
                         .is_none_or(|summary| summary.open);
-                if segment == 0 {
+                let clipped = index == 0
+                    && !view.viewport.exhausted
+                    && view.viewport.oldest.is_some()
+                    && open
+                    && run.as_ref().is_some_and(|id| {
+                        !view.work_open.contains_key(id)
+                            && view.runs.get(id).is_some_and(Run::expands_transcript_work)
+                    })
+                    && !members.entries().is_empty();
+                if segment == 0 && !clipped {
                     emit(Row::Work {
                         run: run.clone(),
                         segment,
@@ -1412,7 +1648,19 @@ pub(crate) fn expand(
                 });
                 emit(Row::Prompt(id));
             }
-            other @ (Row::Image(_)
+            ref alert @ (Row::Failure(ref id, _) | Row::Notice(ref id, _))
+                if view.ui.get(id).and_then(|ui| ui.expanded) == Some(true)
+                    && view
+                        .item(id)
+                        .and_then(|item| PlainSection::Error.text(item))
+                        .is_some_and(|text| diagnostic(text) == Diagnostic::Paged) =>
+            {
+                emit(alert.clone());
+                emit(Row::text(id.clone(), Slot::Plain(PlainSection::Error)));
+            }
+            other @ (Row::Failure(..)
+            | Row::Notice(..)
+            | Row::Image(_)
             | Row::Projected { .. }
             | Row::WorkHeader(_)
             | Row::WorkEntry { .. }
@@ -1425,7 +1673,7 @@ pub(crate) fn expand(
             | Row::AgentStatus(..)) => emit(other),
         }
     }
-    Expansion::with_boundaries(expanded, boundaries)
+    Expansion::with_boundaries(view, expanded, boundaries)
 }
 
 fn expand_section(
@@ -1476,19 +1724,19 @@ fn expand_entries(
             })
             .count();
         if count > 0 {
-            let ids = entries[index..index + count].to_vec();
+            let entries_in_chain = &entries[index..index + count];
+            let ids = ActivityChain::new(view, entries_in_chain);
             let chain_open = view
                 .ui
-                .get(&ids[0])
+                .get(ids.key())
                 .and_then(|ui| ui.chain_open)
                 .unwrap_or(false);
             emit(Row::Chain {
-                ids: NonEmpty::from_vec(ids.clone())
-                    .expect("invariant: a chain starts at a counted activity entry"),
+                ids,
                 run: run.cloned(),
             });
             if chain_open {
-                for id in ids {
+                for id in entries_in_chain.iter().cloned() {
                     emit(Row::WorkEntry {
                         id: id.clone(),
                         run: run.cloned(),
@@ -1542,21 +1790,20 @@ fn expand_entries(
                     emit(Row::text(id, Slot::Prose));
                 }
                 Some(ItemKind::Plan {
-                    proposal, approval, ..
-                }) => {
-                    if proposal.is_some() {
-                        emit(Row::Text {
-                            id: id.clone(),
-                            slot: Slot::Text(TextSection::Proposal),
-                            block: 0,
-                            run: run.cloned(),
-                        });
-                    }
-                    if approval.is_some() {
-                        emit(Row::WorkEntry {
-                            id,
-                            run: run.cloned(),
-                        });
+                    proposal: Some(_), ..
+                }) => emit(Row::Text {
+                    id,
+                    slot: Slot::Text(TextSection::Proposal),
+                    block: 0,
+                    run: run.cloned(),
+                }),
+                Some(ItemKind::Plan { proposal: None, .. }) => {}
+                Some(ItemKind::Error { message, .. }) => {
+                    emit(Row::Failure(id.clone(), Recovery::Recovered));
+                    if view.ui.get(&id).and_then(|ui| ui.expanded) == Some(true)
+                        && diagnostic(message) == Diagnostic::Paged
+                    {
+                        emit(Row::text(id, Slot::Plain(PlainSection::Error)));
                     }
                 }
                 Some(ItemKind::Compaction { .. }) => emit(Row::Compaction(id)),
@@ -1779,6 +2026,8 @@ fn row_turn(row: &Row, view: &ThreadView, turns: &Turns) -> Option<RunId> {
         | Row::Text { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
+        | Row::Failure(..)
+        | Row::Notice(..)
         | Row::Image(_)
         | Row::Unread
         | Row::AgentResult(_)
@@ -1794,7 +2043,11 @@ pub fn gap(view: &ThreadView, turns: &Turns, rows: &[(Row, u64)], index: usize) 
     let row = &rows[index].0;
     {
         let Some((previous, _)) = index.checked_sub(1).and_then(|index| rows.get(index)) else {
-            return PAD_TOP;
+            return if view.viewport.exhausted || view.viewport.oldest.is_none() {
+                PAD_TOP
+            } else {
+                BLOCK_GAP
+            };
         };
         if row.visual().is_some_and(|visual| visual > 0) {
             return 0.0;
@@ -1920,6 +2173,8 @@ fn version(
         | Row::Text { .. }
         | Row::Prompt(_)
         | Row::Compaction(_)
+        | Row::Failure(..)
+        | Row::Notice(..)
         | Row::Image(_)
         | Row::Unread => row.anchor().into_iter().collect(),
     };

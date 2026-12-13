@@ -156,13 +156,16 @@ impl SidebarOverlays {
         if let Some(rename) = &self.rename {
             rename.dialog.sync(app);
         }
-        let host = sidebar.host_data(core);
+        let host = sidebar
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.target.owner(core));
         let menu_identity = host
             .zip(sidebar.menu.as_ref())
             .map(|(host, menu)| Identity {
                 host: host.id.clone(),
                 instance: host.instance(),
-                thread: menu.thread.clone(),
+                thread: menu.target.thread.clone(),
                 generation: sidebar.menu_generation,
             });
         if self.menu.as_ref().is_some_and(|menu| {
@@ -209,14 +212,14 @@ impl SidebarOverlays {
                 self.retiring.push(menu.popup);
             }
         }
-        let rename_identity = host
-            .zip(sidebar.rename.as_ref())
-            .map(|(host, thread)| Identity {
+        let rename_identity = sidebar.rename.as_ref().and_then(|target| {
+            target.owner(core).map(|host| Identity {
                 host: host.id.clone(),
                 instance: host.instance(),
-                thread: thread.clone(),
+                thread: target.thread.clone(),
                 generation: sidebar.rename_generation,
-            });
+            })
+        });
         if self.rename.as_ref().is_some_and(|rename| {
             Some(&rename.identity) != rename_identity.as_ref() || !rename.dialog.is_open(app)
         }) && let Some(rename) = self.rename.take()

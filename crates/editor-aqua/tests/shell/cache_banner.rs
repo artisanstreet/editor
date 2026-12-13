@@ -193,8 +193,4 @@ fn token_formatting_matches_banner_copy() {
     assert_eq!(cache_banner::token_count(999_499), "999K");
     assert_eq!(cache_banner::token_count(999_500), "1M");
     assert_eq!(cache_banner::token_count(1_240_000), "1.2M");
-    assert_eq!(
-        cache_banner::body(226_884),
-        "Sending another message to this thread will cost you 227K tokens. Start a new thread instead."
-    );
 }

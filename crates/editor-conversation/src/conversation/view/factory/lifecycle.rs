@@ -7,6 +7,24 @@ use std::rc::Rc;
 use web_time::Instant;
 
 impl RowFactory {
+    pub fn initial_heights(
+        self: &Rc<Self>,
+        conversation: &crate::conversation::controller::Conversation,
+    ) -> super::super::transcript::InitialHeight {
+        let factory = Rc::clone(self);
+        let measured = conversation.row_heights.clone();
+        Rc::new(move |index, key| {
+            let (gap, end) = match &factory.rows {
+                super::RowSource::Snapshots { snapshots, .. } => {
+                    let layout = snapshots.layout();
+                    (layout.gap(index), layout.end(index))
+                }
+                super::RowSource::Realized(rows) => (rows[index].model.gap, rows[index].model.end),
+            };
+            measured.get(key).copied().unwrap_or(24.0 + gap) + end
+        })
+    }
+
     pub fn viewport_callback(
         &self,
     ) -> Result<Rc<dyn Fn(aqua_ui::collection_runtime::CollectionViewport)>, ConfigureRowsError>

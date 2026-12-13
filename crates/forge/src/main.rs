@@ -1,5 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod screen;
+
 use artisan_paths::App;
 use clap::Parser;
 #[cfg(unix)]
@@ -28,6 +31,12 @@ const LOG_LIMIT: diagnostics::Limit = diagnostics::Limit {
 #[derive(Parser)]
 #[command(name = "forge", version = LONG_VERSION, about = "Artisan Forge")]
 struct Cli {
+    #[cfg(target_os = "macos")]
+    #[arg(
+        long,
+        help = "Install Artisan Screen for paired Editors and request macOS permissions"
+    )]
+    install_screen: bool,
     #[arg(
         long,
         value_name = "DIR",
@@ -64,6 +73,16 @@ struct Cli {
 
 fn main() -> std::process::ExitCode {
     let mut cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    if cli.install_screen {
+        return match screen::install() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                report(format_args!("{}", diagnostics::chain(&error)));
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if cli.schema_version {
         use std::io::Write as _;
         let version = serde_json::to_string(&forge_store::admin::StorageVersion::this_forge())

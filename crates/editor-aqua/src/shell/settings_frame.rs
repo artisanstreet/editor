@@ -7,6 +7,7 @@ use crate::shell::layout::{self, Size};
 use crate::ui::carved::face::outline_layer;
 use crate::ui::carved::glyph::{Icon, glyph};
 use crate::ui::carved::{Carve, RADIUS_CARD, RADIUS_SHELL, RADIUS_SM, Type};
+use crate::ui::kit::surface::Depth;
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{
     BackgroundPaint, Point, Rect, Transform2D,
@@ -78,10 +79,10 @@ pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: E
         .width(Length::Pct(100.0))
         .height(36.0)
         .style(
-            Style::new()
+            Depth::Recessed
+                .style(theme, carve.bg)
                 .align(AlignItems::CENTER)
                 .radius(Length::Px(RADIUS_SM))
-                .background(carve.bg.to_paint())
                 .shadows(carve.rest())
                 .padding_insets(aqua_core::Insets {
                     left: 28.0,
@@ -387,9 +388,9 @@ pub(crate) fn settings_panel_with_title(
         .height(dimensions.size.height)
         .clip(true)
         .style(
-            Style::new()
+            Depth::Frame
+                .style(theme, carve.frame)
                 .radius(Length::Px(RADIUS_SHELL))
-                .background(carve.frame.to_paint())
                 .border_of(1.0, aqua_core::Oklch::TRANSPARENT)
                 .shadows(carve.overlay())
                 .padding_insets(aqua_core::Insets {

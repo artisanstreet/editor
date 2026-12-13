@@ -6,7 +6,7 @@ use editor_ui::theme::ArtisanTheme;
 
 use crate::conversation::fold::RowKey;
 use editor_ui::kit::TextRole;
-use editor_ui::shimmer_text::{ShimmerText, ShimmerTiming, ShimmerTone};
+use editor_ui::shimmer_text::ShimmerText;
 
 pub(crate) enum StatusText {
     Reasoning(String),
@@ -33,11 +33,11 @@ impl StatusShimmers {
         reduced_motion: bool,
         theme: &ArtisanTheme,
     ) -> Element {
-        let (content, timing, runs) = match text {
-            StatusText::Status(text) => (text, ShimmerTiming::Status, None),
+        let (content, runs) = match text {
+            StatusText::Status(text) => (text, None),
             StatusText::Reasoning(text) => {
                 let runs = editor_ui::inline_code_text::inline_runs(&text);
-                (runs.text.clone(), ShimmerTiming::Progress, Some(runs))
+                (runs.text.clone(), Some(runs))
             }
         };
         let key = format!("conversation-status-{:?}-{row:?}", self.scope);
@@ -52,8 +52,6 @@ impl StatusShimmers {
         ShimmerText::new(key, content, *theme)
             .active(live)
             .reduced_motion(reduced_motion)
-            .timing(timing)
-            .tone(ShimmerTone::Muted)
             .truncate()
             .spans(spans)
             .build(typography)
@@ -103,7 +101,7 @@ pub(crate) fn run<T>(
             live_text(LiveTarget::Status {
                 run_id: run.clone(),
             })
-            .filter(|text| !text.trim().is_empty())
+            .filter(|text| phase != Phase::SafetyCheck && !text.trim().is_empty())
             .or_else(|| {
                 model
                     .run

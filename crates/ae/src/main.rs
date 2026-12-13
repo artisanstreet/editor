@@ -71,7 +71,7 @@ enum Command {
     },
     #[command(about = "Open the Editor, optionally on a folder")]
     Open { path: Option<PathBuf> },
-    #[command(about = "Start, stop or restart Forge")]
+    #[command(about = "Manage the installed Forge")]
     Forge {
         #[command(subcommand)]
         command: ForgeCommand,
@@ -151,6 +151,12 @@ enum ForgeCommand {
     Start,
     Stop,
     Restart,
+    #[cfg(unix)]
+    #[command(
+        about = "Install Artisan Screen and request screen and input permissions on this Mac",
+        hide = !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    )]
+    InstallScreen,
 }
 
 #[derive(Subcommand)]
@@ -264,6 +270,13 @@ enum ForgeServiceError {
     Stop(#[from] service::StopError),
     #[error(transparent)]
     Restart(#[from] service::RestartError),
+    #[cfg(unix)]
+    #[error("start the Artisan Screen installer with Forge at {}", binary.display())]
+    InstallScreen {
+        binary: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
@@ -322,16 +335,25 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
 }
 
 fn forge_service(command: &ForgeCommand) -> Result<(), ForgeServiceError> {
-    if !paths::binary(App::Forge)?.is_file() {
+    let binary = paths::binary(App::Forge)?;
+    if !binary.is_file() {
         return Err(ForgeServiceError::NotInstalled);
     }
-    let address = service::address()?;
-    let started = |pid: Option<u32>| {
-        let pid = pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default();
-        format!("Forge is running on {address}{pid}")
+    let started = |address: std::net::SocketAddr, pid: Option<u32>| match pid {
+        Some(pid) => format!("Forge is running on {address} (pid {pid})"),
+        None => format!("Forge is running on {address}"),
     };
     match command {
+        #[cfg(unix)]
+        ForgeCommand::InstallScreen => {
+            use std::os::unix::process::CommandExt as _;
+            let source = std::process::Command::new(&binary)
+                .arg("--install-screen")
+                .exec();
+            Err(ForgeServiceError::InstallScreen { binary, source })
+        }
         ForgeCommand::Start => {
+            let address = service::address()?;
             if service::is_running().map_err(ForgeServiceError::Running)?
                 && service::listening(address)
             {
@@ -341,7 +363,7 @@ fn forge_service(command: &ForgeCommand) -> Result<(), ForgeServiceError> {
             let pid = ui::task("Starting Forge", "Forge started", || {
                 service::start(service::Readiness::Recorded)
             })?;
-            ui::success(started(pid));
+            ui::success(started(address, pid));
             Ok(())
         }
         ForgeCommand::Stop => {
@@ -352,8 +374,9 @@ fn forge_service(command: &ForgeCommand) -> Result<(), ForgeServiceError> {
             Ok(())
         }
         ForgeCommand::Restart => {
+            let address = service::address()?;
             let pid = ui::task("Restarting Forge", "Forge restarted", service::restart)?;
-            ui::success(started(pid));
+            ui::success(started(address, pid));
             Ok(())
         }
     }

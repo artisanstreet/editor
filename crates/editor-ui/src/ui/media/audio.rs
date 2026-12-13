@@ -22,11 +22,9 @@ pub enum AudioLoadError {
     Load(#[from] MediaLoadError),
 }
 
-type Loaded = (Result<MediaBytes, MediaLoadError>, usize);
-
 #[derive(Clone)]
 pub struct AudioAssets {
-    loads: Loads<Loader, Loaded>,
+    loads: Loads<Loader, Result<MediaBytes, MediaLoadError>>,
 }
 
 impl std::fmt::Debug for AudioAssets {
@@ -65,16 +63,13 @@ impl AudioAssets {
             (Parsed::Url(_), _) => return Some(Err(AudioLoadError::Remote)),
             (Parsed::Invalid, _) => return Some(Err(MediaLoadError::Invalid.into())),
             (Parsed::File { .. }, None) => return Some(Err(AudioLoadError::NoHost)),
-            (Parsed::File { .. } | Parsed::Data(_), _) => {}
+            (Parsed::Data(payload), _) => return Some(Ok(Arc::clone(&payload.bytes))),
+            (Parsed::File { .. }, Some(_)) => {}
         }
         let key = Self::key(fetcher, source, part);
         let cache = self.loads.cache(fetcher);
         let membership = fetcher.map_or_else(|| Arc::<[u64]>::from([]), |f| Arc::clone(f.owner()));
-        let source_bytes = match source.parsed() {
-            Parsed::Data(payload) => payload.bytes.len(),
-            Parsed::Url(_) | Parsed::File { .. } | Parsed::Invalid => source.raw().len(),
-        };
-        match cache.load::<Loader>(&membership, &key, source_bytes, waiter, wake) {
+        match cache.load::<Loader>(&membership, &key, source.raw().len(), waiter, wake) {
             Load::Ready(result) => Some(result.map_err(AudioLoadError::from)),
             Load::Pending => None,
             Load::TooLarge => Some(Err(MediaLoadError::TooLarge.into())),
@@ -86,25 +81,20 @@ impl AudioAssets {
                         let scope = provider.scope().to_owned();
                         MediaFetcher::new(scope, move |request| provider.fetch(request))
                     });
-                    let bytes = source::load_image_bytes(
+                    source::load_image_bytes(
                         &source,
                         fetcher.as_ref(),
                         &media_http::client(),
                         artisan_api::ImageSize::Original,
                     )
-                    .await;
-                    let retained = bytes
-                        .as_ref()
-                        .map_or(0, |loaded| unshared_bytes(&source, &loaded.bytes));
-                    (bytes, retained)
+                    .await
                 });
                 None
             }
         }
     }
     fn key(fetcher: Option<&MediaFetcher>, source: &MediaSource, part: &str) -> Owned<Parsed> {
-        let immutable = matches!(source.parsed(), Parsed::Data(_));
-        let owner = fetcher.map_or_else(|| part.to_owned(), |f| f.asset_owner(part, immutable));
+        let owner = fetcher.map_or_else(|| part.to_owned(), |f| f.asset_owner(part, false));
         Owned::new(owner, source.parsed().clone())
     }
     pub(crate) fn forget(&self, fetcher: Option<&MediaFetcher>, source: &MediaSource, part: &str) {
@@ -112,15 +102,10 @@ impl AudioAssets {
         self.loads.cache(fetcher).forget::<Loader>(&key);
     }
     pub fn drain(&self) -> bool {
-        self.loads
-            .drain(|(bytes, retained)| (bytes.map(|loaded| loaded.bytes), retained))
-    }
-}
-
-fn unshared_bytes(source: &MediaSource, bytes: &Arc<[u8]>) -> usize {
-    match source.parsed() {
-        Parsed::Data(payload) if Arc::ptr_eq(&payload.bytes, bytes) => 0,
-        Parsed::Data(_) | Parsed::Url(_) | Parsed::File { .. } | Parsed::Invalid => bytes.len(),
+        self.loads.drain(|result| {
+            let retained = result.as_ref().map_or(0, |loaded| loaded.bytes.len());
+            (result.map(|loaded| loaded.bytes), retained)
+        })
     }
 }
 

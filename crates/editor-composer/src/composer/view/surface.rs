@@ -4,7 +4,7 @@ use super::{
     TUNING_AXES, composer_card, draft_error, goal_label, host_tab, model_menu, model_trigger,
     primary, project_tab,
 };
-use aqua_core::{BackgroundPaint, Role};
+use aqua_core::Role;
 use aqua_ui::{
     AlignItems, AlignSelf,
     element::{Canvas, Container, Element},
@@ -14,7 +14,7 @@ use editor_assets::AssetId;
 use editor_ui::{
     carved::Carve,
     chrome::card::{Surfaces, polar_face, solar_face},
-    kit::{Finish, IconButton, IconButtonSize, Radius, Space, Spaced, TextRole},
+    kit::{Finish, IconButton, IconButtonSize, Radius, Space, Spaced, TextRole, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
     theme::{ArtisanTheme, Oklch},
 };
@@ -95,7 +95,7 @@ fn composer_shell(
         .style(
             Style::new()
                 .radius(Length::Px(FACE_RADIUS))
-                .background_paint(BackgroundPaint::Solid(surfaces.inner.to_reference_paint())),
+                .background_paint(Depth::Recessed.paint(theme, surfaces.inner)),
         )
         .child(body)
         .child(Carve::of(theme).outline().layer(FACE_RADIUS))

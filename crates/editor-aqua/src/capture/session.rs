@@ -66,8 +66,6 @@ pub enum SessionError {
     Unstable { names: Vec<String> },
     #[error("parse the capture script")]
     Script(#[source] ScriptError),
-    #[error("read the capture fixture's engines")]
-    Engines(#[source] crate::qualification::fixture::FixtureError),
     #[error("a film is already rolling into {}", path.display())]
     FilmRolling { path: PathBuf },
     #[error("no film is rolling; start one with `film <dir>`")]
@@ -150,7 +148,6 @@ pub struct Session {
     pointer: Point,
     sequence: u64,
     records: Vec<CaptureRecord>,
-    engines: Vec<artisan_api::EngineStatus>,
     film: Option<Film>,
 }
 
@@ -182,12 +179,6 @@ impl Session {
         };
         "Artisan Editor".clone_into(&mut config.window.title);
         let mut aqua = Aqua::new(config).map_err(|message| SessionError::Start { message })?;
-        let engines = crate::qualification::fixture::ImmutableFixture::read(&options.fixture)
-            .map_err(SessionError::Engines)?
-            .fixture()
-            .stage
-            .engines
-            .clone();
         let (scenario, mut core) =
             Scenario::start(&options.fixture, options.latency).map_err(SessionError::Scenario)?;
         core.navigate(
@@ -241,12 +232,12 @@ impl Session {
             pointer: Point::new(0.0, 0.0),
             sequence: 0,
             records: Vec::new(),
-            engines,
             film: None,
         })
     }
 
-    fn apply_engines(&mut self) {
+    fn apply_stage(&mut self) {
+        let stage = &self.scenario.fixture.stage;
         let hosts: Vec<_> = self
             .app
             .shell
@@ -258,7 +249,15 @@ impl Session {
             let Some(host) = self.app.shell.core.host_mut(&id) else {
                 continue;
             };
-            for status in &self.engines {
+            if let Some(desktop) = stage
+                .machines
+                .iter()
+                .find(|machine| machine.host() == id)
+                .and_then(|machine| machine.desktop)
+            {
+                host.desktop = desktop;
+            }
+            for status in &stage.engines {
                 if host.engines.get(&status.engine) != Some(status) {
                     host.engines.insert(status.engine, status.clone());
                 }
@@ -267,7 +266,7 @@ impl Session {
     }
 
     fn frame(&mut self) -> Result<(), SessionError> {
-        self.apply_engines();
+        self.apply_stage();
         self.aqua.dispatch_wake(&mut self.app, self.id);
         self.aqua.dispatch_window_requests(&mut self.app);
         if let Some(window) = self.aqua.observed(self.id) {
@@ -598,3 +597,7 @@ pub(crate) fn run_script(
     session.finish();
     result.map(|()| records)
 }
+
+#[cfg(test)]
+#[path = "../../tests/capture/session.rs"]
+mod tests;

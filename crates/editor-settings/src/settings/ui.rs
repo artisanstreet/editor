@@ -18,7 +18,10 @@ use editor_ui::{
         face::{bevel, outline_layer},
         glyph::Icon,
     },
-    kit::{ButtonTone, ProblemNotice, Space, Spaced, Surface, TextRole, Tone, surface::tint},
+    kit::{
+        ButtonTone, ProblemNotice, Space, Spaced, Surface, TextRole, Tone,
+        surface::{Depth, tint},
+    },
     theme::ArtisanTheme,
 };
 
@@ -150,11 +153,11 @@ pub(crate) fn prompt_body(
             Container::column()
                 .width(Length::Pct(100.0))
                 .style(
-                    Style::new()
+                    Depth::Recessed
+                        .style(theme, carve.well)
                         .flex_grow(1.0)
                         .min_height(Length::Px(320.0))
                         .radius(Length::Px(RADIUS_MD))
-                        .background(carve.well.to_paint())
                         .shadows(carve.inset()),
                 )
                 .clip(true)
@@ -351,9 +354,9 @@ fn card_box(theme: &ArtisanTheme, blocks: Vec<Element>) -> Container {
     Container::column()
         .width(Length::Pct(100.0))
         .style(
-            Style::new()
+            Depth::Raised
+                .style(theme, carve.card)
                 .radius(Length::Px(RADIUS_MD))
-                .background(carve.card.to_paint())
                 .shadows(carve.rest())
                 .flex_shrink(0.0),
         )
@@ -707,10 +710,10 @@ fn licence_well(theme: &ArtisanTheme, carve: &Carve, body: &str) -> Element {
                     aqua_ui::element::Scroll::new()
                         .width(Length::Pct(100.0))
                         .style(
-                            Style::new()
+                            Depth::Recessed
+                                .style(theme, carve.well)
                                 .max_height(Length::Px(220.0))
                                 .radius(Length::Px(RADIUS_MD))
-                                .background(carve.well.to_paint())
                                 .shadows(carve.inset())
                                 .padding_insets(aqua_core::Insets {
                                     left: 16.0,

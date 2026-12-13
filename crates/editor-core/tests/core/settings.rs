@@ -1,8 +1,26 @@
 use artisan_api::Switch;
 use editor_core::{
-    Artwork, Browser, DisplayedArtwork, Fonts, SetSettingError, StoredSettingError, Streaming,
+    Artwork, Browser, DisplayedArtwork, Fonts, SetSettingError, SettingsSave, StoredSettingError,
+    Streaming, SurfaceShading,
 };
 use serde_json::json;
+
+#[test]
+fn legacy_system_contrast_loads_as_an_unset_switch() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    std::fs::write(
+        directory.path().join("settings.json"),
+        br#"{"high_contrast": null}"#,
+    )
+    .expect("seed settings.json");
+    let core = test_support::editor::core::test_core(directory.path());
+
+    assert_eq!(
+        core.settings().preferences().high_contrast,
+        Switch::Unset(false)
+    );
+    assert!(core.settings().rejected("high_contrast").is_none());
+}
 
 #[test]
 fn stored_editor_settings_read_as_typed_values_with_their_declared_defaults() {
@@ -31,7 +49,7 @@ fn stored_editor_settings_read_as_typed_values_with_their_declared_defaults() {
         preferences.zoom_percent, 100,
         "a scaling the Editor doesn't offer draws at actual size"
     );
-    assert_eq!(preferences.high_contrast, None);
+    assert_eq!(preferences.high_contrast, Switch::Damaged(false));
     assert_eq!(preferences.reduced_motion, Some(false));
     assert_eq!(preferences.streaming, Streaming::Swift);
     assert_eq!(preferences.browser, Browser::Named("Helium".to_owned()));
@@ -44,6 +62,41 @@ fn stored_editor_settings_read_as_typed_values_with_their_declared_defaults() {
         core.settings().rejected("fonts").map(|error| &**error),
         Some(StoredSettingError::Undeclared { .. })
     ));
+}
+
+#[test]
+fn surface_shading_survives_reopening_and_an_invalid_change() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    for choice in [
+        SurfaceShading::Wash,
+        SurfaceShading::Original,
+        SurfaceShading::Relief,
+        SurfaceShading::Edge,
+    ] {
+        let mut core = test_support::editor::core::test_core(directory.path());
+        core.set_setting("surface_shading", json!(choice.as_str()))
+            .expect("save the selected surface shading");
+        assert!(matches!(
+            core.set_setting("surface_shading", json!("unknown")),
+            Err(SetSettingError::Invalid { .. })
+        ));
+        assert_eq!(core.settings().preferences().surface_shading, choice);
+        test_support::wait::wait_until(
+            "the surface shading save",
+            test_support::wait::LIVENESS,
+            || {
+                core.drain();
+                match core.settings_save() {
+                    SettingsSave::Saving => false,
+                    SettingsSave::Saved => true,
+                    SettingsSave::Failed(error) => panic!("saving {choice:?} failed: {error}"),
+                }
+            },
+        );
+        drop(core);
+        let reopened = test_support::editor::core::test_core(directory.path());
+        assert_eq!(reopened.settings().preferences().surface_shading, choice);
+    }
 }
 
 #[test]
@@ -134,7 +187,7 @@ fn the_editor_refuses_a_setting_it_does_not_declare_or_a_value_its_declaration_d
         .expect("an empty browser is the system default");
     let preferences = core.settings().preferences();
     assert_eq!(preferences.zoom_percent, 150);
-    assert_eq!(preferences.high_contrast, Some(true));
+    assert_eq!(preferences.high_contrast, Switch::Stored(true));
     assert_eq!(preferences.reduced_motion, None);
     assert_eq!(preferences.browser, Browser::SystemDefault);
 }

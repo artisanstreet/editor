@@ -86,8 +86,10 @@ pub(crate) fn host_tab(
             )
             .child(
                 Trigger::new("composer-host", *theme, TriggerSize::Sm, name)
-                    .lead(Lead::Glyph(AssetId::TABLER_DEVICE_LAPTOP))
-                    .muted()
+                    .lead(Lead::Avatar(IconSize::Md.glyph(
+                        AssetId::TABLER_DEVICE_LAPTOP,
+                        theme.colors.text_muted.to_reference_paint(),
+                    )))
                     .open(open)
                     .on_activate(move || dispatch(ComposerAction::ToggleHost))
                     .build(),

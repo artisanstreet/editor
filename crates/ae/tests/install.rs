@@ -245,6 +245,19 @@ mod tests {
     }
 
     #[test]
+    fn screen_setup_runs_the_installed_forge_outside_path_and_returns_its_result() {
+        let sandbox = Sandbox::without_forge(Listen::AnyPort);
+        script(&sandbox.root.path().join("bin/forge"), NO_SYSTEMD);
+        script(
+            &sandbox.installed,
+            "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --install-screen ] || exit 9\nexit 17\n",
+        );
+        let setup = sandbox.ae(&["forge", "install-screen"]);
+        assert_eq!(setup.status.code(), Some(17), "{setup:?}");
+        assert!(!sandbox.listening());
+    }
+
+    #[test]
     fn a_forge_update_that_cannot_start_puts_the_previous_forge_back_running() {
         let sandbox = Sandbox::new();
         let started = sandbox.ae(&["forge", "start"]);

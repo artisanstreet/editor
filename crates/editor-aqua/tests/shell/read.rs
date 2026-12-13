@@ -379,7 +379,15 @@ fn a_last_reply_fully_on_screen_is_read_though_its_bottom_spacer_is_not() {
         );
         scene.frame();
         scene.rebuild();
-        scene.frame();
+        for tick in 1..=4 {
+            scene.root.advance_glides(
+                &mut scene.shell,
+                &mut scene.resources.ui,
+                aqua::Instant::ZERO + std::time::Duration::from_millis(tick * 250),
+            );
+            scene.frame();
+            scene.resources.ui.build_frame().unwrap();
+        }
         scene.scroll_to_top();
         if focus == Focus::AtPaint {
             scene.focus();

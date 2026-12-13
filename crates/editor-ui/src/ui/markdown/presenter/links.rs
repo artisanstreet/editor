@@ -31,7 +31,7 @@ fn has_prose(spans: &[Span]) -> bool {
         Span::Link { destination, .. } => !matches!(
             MediaLink::parse(destination),
             Some(MediaLink {
-                kind: MediaKind::Image,
+                kind: MediaKind::Image | MediaKind::Video,
                 ..
             })
         ),
@@ -215,11 +215,9 @@ impl MarkdownPresenter {
                     {
                         #[cfg(not(target_arch = "wasm32"))]
                         for (offset, link) in chunk.iter().enumerate() {
-                            let (source, name) = link.labeled();
                             column = column.child(self.videos.view(
                                 format!("{key}-{offset}"),
-                                source,
-                                &name,
+                                link.labeled(),
                                 theme,
                                 &media,
                                 services.invalidate,

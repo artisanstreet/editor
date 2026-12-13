@@ -8,6 +8,10 @@ const PULSES: usize = 50;
 
 fn row(index: usize, project: &ProjectId) -> RowData {
     RowData {
+        host: editor_core::HostId("test".into()),
+        repository: None,
+        activity: (0, 0),
+        face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),
         title: format!("Thread {index}"),
         subtitle: String::new(),
@@ -31,10 +35,10 @@ fn main() {
 fn retain_working_pulses(bencher: Bencher<'_, '_>) {
     let project = ProjectId::new();
     let rows: Vec<RowData> = (0..ROWS).map(|index| row(index, &project)).collect();
-    let pulses: HashMap<ThreadId, u32> = rows
+    let pulses: HashMap<_, u32> = rows
         .iter()
         .step_by(ROWS / PULSES)
-        .map(|row| (row.id.clone(), 0))
+        .map(|row| ((row.host.clone(), row.id.clone()), 0))
         .collect();
     let lists = Lists {
         inbox: rows[..200].to_vec(),

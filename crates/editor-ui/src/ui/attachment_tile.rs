@@ -1,10 +1,12 @@
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use aqua_core::{BackgroundPaint, Transform2D, image::ImageFit, scene::QuadPulse};
+use aqua::gpu::{FragmentShader, ReferenceShader};
+use aqua_core::{DisplayItem, Role, Transform2D};
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button as UiButton, Container, Element, Key, Media},
+    element::{Button as UiButton, Canvas, Container, Element, Key},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -15,15 +17,12 @@ use super::{
         control::icon_button::CORNER_INSET,
     },
     media_frame::MediaFrame,
-    motion::{pulsing, smooth_out},
+    motion::smooth_out,
     theme::ArtisanTheme,
 };
 
 const PREPARING_BLUR: f32 = 10.0;
 const SHAKE: Duration = Duration::from_millis(280);
-const WAITING_DOT: f32 = 5.0;
-const WAITING_PERIOD_MS: u32 = 1_200;
-const WAITING_STAGGER_MS: u32 = 200;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Readiness {
@@ -144,14 +143,26 @@ impl AttachmentTile {
                 .hsl_color(color.to_reference_text_color())
         };
         let content = if let Some(error) = self.error {
-            Container::new()
-                .padded(Space::S6)
-                .child(
-                    caption(error.headline().to_owned(), theme.colors.destructive_text)
-                        .wrap(true)
-                        .build(),
+            let mut description = error.headline().to_owned();
+            if let Some(detail) = error.detail() {
+                description.push('\n');
+                description.push_str(detail);
+            }
+            let message = Container::new()
+                .width(Length::Pct(100.0))
+                .height(Length::Pct(100.0))
+                .style(
+                    Style::new()
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER),
                 )
-                .build()
+                .child(
+                    caption("Failed".to_owned(), theme.colors.destructive_text)
+                        .build()
+                        .aria_label(description.clone()),
+                )
+                .build();
+            super::kit::problem::with_details(&theme, message, description)
         } else if let Some(image) = self.image.clone() {
             let blur = if self.readiness != Readiness::Ready {
                 PREPARING_BLUR
@@ -162,15 +173,11 @@ impl AttachmentTile {
             } else {
                 0.0
             };
-            let mut image = Media::new(image)
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .fit(ImageFit::Cover)
-                .style(MediaFrame::thumb_content_style());
+            let mut image = MediaFrame::thumbnail(image);
             if blur > 0.0 {
                 image = image.style(Style::new().content_blur(blur));
             }
-            image.build()
+            image
         } else if let Some(glyph) = self.glyph {
             Container::column()
                 .spaced(Space::S4)
@@ -190,7 +197,7 @@ impl AttachmentTile {
                 )
                 .build()
         } else {
-            Container::new().build()
+            MediaFrame::placeholder(&theme)
         };
         let mut layers = Container::new()
             .width(Length::Pct(100.0))
@@ -208,9 +215,9 @@ impl AttachmentTile {
             layers = layers.child(content);
         }
         if self.readiness == Readiness::Waiting && !failed {
-            layers = layers.child(waiting_dots(&theme, self.reduced_motion));
+            layers = layers.child(waiting_shimmer(&self.label, self.reduced_motion));
         }
-        let radius = MediaFrame::thumb_radius();
+        let radius = MediaFrame::thumb_inner_radius();
         if let Some(action) = self.retry {
             let retry = IconButton::new(
                 "retry",
@@ -262,55 +269,43 @@ impl AttachmentTile {
     }
 }
 
-fn waiting_dots(theme: &ArtisanTheme, reduced_motion: bool) -> Element {
-    let dot = |index: u32| {
-        let dot = Container::new()
-            .width(Length::Px(WAITING_DOT))
-            .height(Length::Px(WAITING_DOT))
-            .style(
-                Style::new()
-                    .radius(Length::Px(WAITING_DOT / 2.0))
-                    .background_paint(BackgroundPaint::Solid(
-                        theme.colors.white.to_reference_paint(),
-                    )),
-            )
-            .build();
-        pulsing(
-            dot,
-            QuadPulse {
-                start_ms: index * WAITING_STAGGER_MS,
-                period_ms: WAITING_PERIOD_MS,
-                min_opacity: 0.3,
-            },
-            reduced_motion,
-        )
-    };
-    let pill = Container::new()
-        .spaced(Space::S4)
-        .padded(Space::S6)
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .radius(Length::Px(WAITING_DOT + 6.0))
-                .background_paint(BackgroundPaint::Solid(
-                    theme.colors.scrim.to_reference_paint(),
-                )),
-        )
-        .child(dot(0))
-        .child(dot(1))
-        .child(dot(2))
-        .build();
-    Container::new()
-        .style(
-            Style::new()
-                .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER),
-        )
-        .child(pill)
+fn waiting_shimmer(label: &str, reduced_motion: bool) -> Element {
+    static SHIMMER: LazyLock<Arc<FragmentShader>> = LazyLock::new(|| {
+        Arc::new(FragmentShader::precompiled(
+            "attachment_shimmer",
+            aqua::include_shader!("attachment_shimmer"),
+            Some(ReferenceShader(shimmer_pixel)),
+        ))
+    });
+    let start = if reduced_motion { 0.5 } else { -0.2 };
+    let sweep = Arc::from([start, 1.75, 2.0, 0.18]);
+    Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_paint(move |bounds| {
+            vec![DisplayItem::Shader {
+                bounds,
+                program: Arc::clone(&SHIMMER),
+                parameters: Arc::clone(&sweep),
+                animated: !reduced_motion,
+            }]
+        })
         .build()
+        .role(Role::ProgressIndicator)
+        .aria_label(format!("Preparing {label}"))
         .exclude_from_hit_testing()
         .debug_selector("attachment-waiting")
+}
+
+fn shimmer_pixel(parameters: &[f32], [x, y]: [f32; 2]) -> [f32; 4] {
+    let [_, _, time, _, start, travel, period, radius] = *parameters else {
+        unreachable!("attachment shimmer needs the frame and sweep parameters");
+    };
+    let center = travel.mul_add((time / period).fract(), start);
+    let position = (x + 1.0 - y) * 0.5;
+    let t = (1.0 - (position - center).abs() / radius).max(0.0);
+    let light = t * t * 2.0_f32.mul_add(-t, 3.0);
+    let white = 0.24 * light;
+    [white, white, white, light.mul_add(0.15, 0.09)]
 }
 
 fn shake_offset(elapsed: Duration) -> f32 {

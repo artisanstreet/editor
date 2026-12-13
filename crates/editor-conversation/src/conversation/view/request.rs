@@ -3,15 +3,13 @@ use crate::conversation::content::SourceField;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{
-    Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, ToolKind,
+    Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, TextContent, ToolKind,
 };
-use editor_ui::kit::{Button, ButtonTone, IconSize, RowKind, Space, Spaced, Surface, TextRole};
+use editor_ui::kit::{Button, ButtonTone, IconSize, Space, Spaced, TextRole};
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
 pub(crate) type Dispatch = Rc<dyn Fn(Action)>;
-
-const CARD: Surface = Surface::Card;
 
 pub(crate) const fn field_role(mono: bool) -> TextRole {
     if mono {
@@ -37,7 +35,6 @@ fn body(text: impl Into<String>, theme: &ArtisanTheme, muted: bool, mono: bool) 
 fn card(theme: &ArtisanTheme, title: &str, details: Element) -> Element {
     let block = Container::column()
         .width(Length::Pct(100.0))
-        .padded(RowKind::Form.pad().y)
         .spaced(Space::S8)
         .style(TextRole::Label.inherit(theme))
         .child(super::wrapped(
@@ -45,26 +42,57 @@ fn card(theme: &ArtisanTheme, title: &str, details: Element) -> Element {
         ))
         .child(details)
         .build();
-    CARD.build(theme, vec![block]).style(
+    super::factory::decision_card(theme, block).style(
         Style::new()
             .width(Length::Pct(100.0))
             .min_width(Length::Pct(0.0)),
     )
 }
 
-fn decision_label(decision: Decision) -> &'static str {
-    match decision {
-        Decision::AllowOnce => "Approve",
-        Decision::AllowAlways => "Always allow",
-        Decision::DenyOnce => "Deny",
-        Decision::DenyAlways => "Always deny",
-        Decision::Cancelled => "Cancel",
+pub(super) fn approval_text(text: aqua_ui::element::Text) -> Element {
+    text.wrap(true)
+        .style(
+            Style::new()
+                .min_width(Length::Pct(0.0))
+                .max_width(Length::Pct(100.0)),
+        )
+        .build()
+}
+
+fn prompt_words(text: &str) -> &str {
+    text.trim().trim_end_matches(['.', '?']).trim_end()
+}
+
+fn distinct_reason(
+    reason: &TextContent,
+    title: &str,
+    request: &ApprovalRequest,
+    files: &[String],
+) -> bool {
+    if matches!(request, ApprovalRequest::Action { description } if description == reason) {
+        return false;
+    }
+    let Some(text) = reason.inline() else {
+        return true;
+    };
+    let words = prompt_words(text);
+    if words.is_empty() || words.eq_ignore_ascii_case(prompt_words(title)) {
+        return false;
+    }
+    match request {
+        ApprovalRequest::Action { description } => description
+            .inline()
+            .is_none_or(|value| !prompt_words(value).eq_ignore_ascii_case(words)),
+        ApprovalRequest::Command { command, .. } => command
+            .inline()
+            .is_none_or(|value| value.trim() != text.trim()),
+        ApprovalRequest::FileChange => !files.iter().any(|file| file == text.trim()),
     }
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one approval request card with its options, details and decided state"
+    reason = "one approval request with its options and details"
 )]
 pub(crate) fn approval<E>(
     item: &Item,
@@ -74,6 +102,9 @@ pub(crate) fn approval<E>(
     mut source: impl FnMut(SourceField) -> Result<Element, E>,
     dispatch: &Dispatch,
 ) -> Result<Option<Element>, E> {
+    if item.status != Status::AwaitingUser {
+        return Ok(None);
+    }
     let (approval, files) = match &item.kind {
         ItemKind::Tool { approval, tool, .. } => {
             let files = match tool {
@@ -114,64 +145,93 @@ pub(crate) fn approval<E>(
     let Some(approval) = approval else {
         return Ok(None);
     };
+    let plan = matches!(item.kind, ItemKind::Plan { .. });
+    let action = match &approval.request {
+        ApprovalRequest::Action { description } if !plan => {
+            description.inline().map(prompt_words).filter(|words| {
+                !words.is_empty() && !words.contains(['\n', '\r']) && words.chars().count() <= 80
+            })
+        }
+        ApprovalRequest::Command { .. }
+        | ApprovalRequest::FileChange
+        | ApprovalRequest::Action { .. } => None,
+    };
+    let title = match (&item.kind, &approval.request) {
+        (ItemKind::Plan { .. }, _) => "Approve this plan?".to_owned(),
+        (_, ApprovalRequest::Command { .. }) => "Run this command?".to_owned(),
+        (_, ApprovalRequest::FileChange) => "Apply these changes?".to_owned(),
+        (_, ApprovalRequest::Action { .. }) => action.map_or_else(
+            || "Allow this action?".to_owned(),
+            |words| format!("{words}?"),
+        ),
+    };
+    let show_reason = !plan
+        && approval
+            .reason
+            .as_ref()
+            .is_some_and(|reason| distinct_reason(reason, &title, &approval.request, &files));
     let mut details = Container::column()
         .width(Length::Pct(100.0))
-        .spaced(Space::S8);
+        .style(
+            Style::new()
+                .min_width(Length::Pct(0.0))
+                .align(aqua_ui::AlignItems::CENTER),
+        )
+        .spaced(Space::S12)
+        .child(approval_text(TextRole::Heading.text(theme, title)));
+    if show_reason {
+        details = details.child(source(SourceField::ApprovalReason)?);
+    }
     match &approval.request {
         ApprovalRequest::Command { cwd, .. } => {
-            let command = Container::row()
-                .width(Length::Pct(100.0))
-                .style(Style::new().min_width(Length::Pct(0.0)))
-                .child(
-                    field_role(true)
-                        .text(theme, "$ ".to_owned())
-                        .style(Style::new().flex_shrink(0.0))
-                        .build(),
-                )
-                .child(
-                    Container::column()
-                        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
-                        .child(source(SourceField::ApprovalCommand)?)
-                        .build(),
-                )
-                .build();
-            details = details.child(command);
+            details = details.child(source(SourceField::ApprovalCommand)?);
             if let Some(cwd) = cwd {
-                details = details.child(body(format!("in {cwd}"), theme, true, false));
+                details = details.child(approval_text(
+                    TextRole::Label
+                        .text(theme, format!("in {cwd}"))
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color()),
+                ));
             }
         }
         ApprovalRequest::FileChange => {
-            details = details.child(body("Apply these file changes?", theme, false, false));
             for file in files {
-                details = details.child(body(file, theme, false, true));
+                details = details.child(approval_text(TextRole::Code.text(theme, file)));
             }
         }
+        ApprovalRequest::Action { .. } if plan || action.is_some() => {}
         ApprovalRequest::Action { .. } => {
             details = details.child(source(SourceField::ApprovalDescription)?);
         }
     }
-    if approval.reason.is_some() {
-        details = details.child(source(SourceField::ApprovalReason)?);
-    }
-    if item.status == Status::AwaitingUser {
-        let mut actions = Container::row()
-            .width(Length::Pct(100.0))
-            .spaced(Space::S8)
-            .style(Style::new().wrap(true));
-        for (index, decision) in approval.options.iter().copied().enumerate() {
-            let id = item.id.clone();
-            let dispatch = Rc::clone(dispatch);
-            let tone = match index {
-                0 => ButtonTone::Primary,
-                _ => ButtonTone::Neutral,
-            };
-            actions = actions.child(
-                Button::text(
-                    format!("approve-{}-{index}", item.id),
-                    *theme,
-                    tone,
-                    decision_label(decision),
-                )
+    let mut actions = Container::row()
+        .width(Length::Pct(100.0))
+        .spaced(Space::S8)
+        .style(
+            Style::new()
+                .wrap(true)
+                .justify(aqua_ui::JustifyContent::CENTER),
+        );
+    let deny = if !approval.options.contains(&Decision::DenyOnce)
+        && approval.options.contains(&Decision::Cancelled)
+    {
+        Decision::Cancelled
+    } else {
+        Decision::DenyOnce
+    };
+    for (index, (decision, label, tone)) in [
+        (Decision::AllowOnce, "Yes", ButtonTone::Primary),
+        (deny, "No", ButtonTone::Neutral),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !approval.options.contains(&decision) {
+            continue;
+        }
+        let id = item.id.clone();
+        let dispatch = Rc::clone(dispatch);
+        actions = actions.child(
+            Button::text(format!("approve-{}-{index}", item.id), *theme, tone, label)
                 .disabled(sending)
                 .on_activate(move |_| {
                     dispatch(Action::Answer {
@@ -180,37 +240,17 @@ pub(crate) fn approval<E>(
                     });
                 })
                 .build(),
-            );
-        }
-        details = details.child(actions.build());
-    } else {
-        let outcome = approval.decision.map_or(
-            match item.status {
-                Status::Done => "Resolved",
-                Status::Declined => "Declined",
-                Status::Cancelled => "Cancelled",
-                Status::Failed => "Failed",
-                Status::Running | Status::AwaitingUser => "Pending",
-            },
-            decision_label,
         );
-        details = details.child(body(outcome, theme, true, false));
     }
+    details = details.child(actions.build());
     if let Some(error) = error {
-        details = details.child(body(error, theme, true, false));
+        details = details.child(approval_text(
+            TextRole::Label
+                .text(theme, error.to_owned())
+                .hsl_color(theme.colors.destructive_text.to_reference_text_color()),
+        ));
     }
-    let title = if matches!(
-        &item.kind,
-        ItemKind::Plan {
-            proposal: Some(_),
-            ..
-        }
-    ) {
-        "Approve this plan?"
-    } else {
-        "Approval requested"
-    };
-    Ok(Some(card(theme, title, details.build())))
+    Ok(Some(super::factory::approval_card(theme, details.build())))
 }
 
 #[expect(

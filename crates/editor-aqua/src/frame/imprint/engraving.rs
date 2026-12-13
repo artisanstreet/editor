@@ -1,7 +1,9 @@
 use crate::measure::{exact, narrow, saturate};
 use crate::ui::theme::ThemeMode;
+use aqua::images::MonochromeImage;
 use editor_core::Artwork;
-use image::RgbaImage;
+use image::GrayImage;
+use std::ops::Range;
 
 const CONTRAST: f32 = 1.5;
 const CUT_ABOVE: f32 = 0.9;
@@ -17,9 +19,7 @@ const LIGHT_DEPTH: f32 = 18.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
-    width: u32,
-    height: u32,
-    sums: Vec<f64>,
+    luma: GrayImage,
     low: f32,
     high: f32,
 }
@@ -31,61 +31,62 @@ impl Picture {
             .unwrap_or_else(|error| {
                 unreachable!("invariant: the bundled {artwork:?} picture decodes: {error}")
             })
-            .to_luma8();
-        Self::from_luma(
-            luma.width(),
-            luma.height(),
-            &luma
-                .pixels()
-                .map(|pixel| f32::from(pixel.0[0]) / 255.0)
-                .collect::<Vec<_>>(),
-        )
+            .into_luma8();
+        Self::from_luma(luma)
     }
 
     #[must_use]
-    pub fn from_luma(width: u32, height: u32, luma: &[f32]) -> Self {
-        assert_eq!(
-            luma.len(),
-            pixels(width) * pixels(height),
-            "invariant: a {width}x{height} picture holds one luma per pixel"
-        );
-        let stride = pixels(width) + 1;
-        let mut sums = vec![0.0_f64; stride * (pixels(height) + 1)];
-        for y in 0..pixels(height) {
-            let mut row = 0.0_f64;
-            for x in 0..pixels(width) {
-                row += f64::from(luma[y * pixels(width) + x]);
-                sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row;
-            }
+    pub fn from_luma(luma: GrayImage) -> Self {
+        let mut histogram = [0_usize; 256];
+        for pixel in luma.pixels() {
+            histogram[usize::from(pixel[0])] += 1;
         }
-        let mut sorted = luma.to_vec();
-        sorted.sort_by(f32::total_cmp);
-        let at = |fraction: f32| sorted[index(fraction, sorted.len())];
+        let count = pixels(luma.width()) * pixels(luma.height());
+        let at = |fraction: f32| {
+            let rank = index(fraction, count);
+            let mut seen = 0;
+            let level = (0..=u8::MAX)
+                .find(|&level| {
+                    seen += histogram[usize::from(level)];
+                    seen > rank
+                })
+                .expect("invariant: the picture contains a pixel at every selected rank");
+            intensity(level)
+        };
         Self {
-            width,
-            height,
-            sums,
+            luma,
             low: at(LEVELS_LOW),
             high: at(LEVELS_HIGH),
         }
     }
 
-    fn mean(&self, left: f32, top: f32, right: f32, bottom: f32) -> f32 {
-        let clamp = |value: f32, limit: u32| pixels(saturate(value.clamp(0.0, exact(limit))));
-        let x0 = clamp(left.floor(), self.width - 1);
-        let y0 = clamp(top.floor(), self.height - 1);
-        let x1 = clamp(right.ceil(), self.width).max(x0 + 1);
-        let y1 = clamp(bottom.ceil(), self.height).max(y0 + 1);
-        let stride = pixels(self.width) + 1;
-        let total =
-            self.sums[y1 * stride + x1] - self.sums[y0 * stride + x1] - self.sums[y1 * stride + x0]
-                + self.sums[y0 * stride + x0];
-        narrow(total / crate::measure::index((x1 - x0) * (y1 - y0)))
+    fn mean(&self, columns: &Range<usize>, rows: &Range<usize>) -> f32 {
+        let mut total = 0_u64;
+        for y in rows.clone() {
+            let start = y * pixels(self.luma.width());
+            for &value in &self.luma.as_raw()[start + columns.start..start + columns.end] {
+                total += u64::from(value);
+            }
+        }
+        let count = u64::try_from(columns.len() * rows.len())
+            .expect("invariant: a sampled engraving box fits the source pixel count");
+        narrow(crate::measure::ratio(total, 255 * count))
     }
 
     fn leveled(&self, luma: f32) -> f32 {
         ((luma - self.low) / (self.high - self.low).max(1e-3)).clamp(0.0, 1.0)
     }
+}
+
+fn intensity(value: u8) -> f32 {
+    f32::from(value) / 255.0
+}
+
+fn sample(position: u32, offset: f32, span: f32, limit: u32) -> Range<usize> {
+    let start = (exact(position) - offset) * span;
+    let first = saturate(start.floor()).min(limit - 1);
+    let end = saturate((start + span).ceil()).clamp(first + 1, limit);
+    pixels(first)..pixels(end)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -97,9 +98,10 @@ pub struct Canvas {
 
 impl Canvas {
     #[must_use]
-    pub(crate) fn of_panel(width: f32, height: f32, scale: f32) -> Option<Self> {
-        let device = |logical: f32| saturate((logical * scale).round());
-        let (width, height) = (device(width), device(height));
+    pub fn of_sheet(sheet: aqua_core::Rect, scale: f32) -> Option<Self> {
+        let width = sheet.right() - crate::frame::sidebar::COLLAPSED_WIDTH;
+        let height = saturate((sheet.h * scale).round());
+        let width = saturate((width * exact(height) / sheet.h).ceil());
         (width > 0 && height > 0).then(|| Self {
             width,
             height,
@@ -132,19 +134,20 @@ impl Dots {
 #[must_use]
 pub fn dots(picture: &Picture, canvas: Canvas, mode: ThemeMode) -> Dots {
     let (columns, rows) = (canvas.columns(), canvas.rows());
-    let scale = (exact(columns) / exact(picture.width)).max(exact(rows) / exact(picture.height));
+    let (width, height) = picture.luma.dimensions();
+    let scale = (exact(columns) / exact(width)).max(exact(rows) / exact(height));
     let span = 1.0 / scale;
-    let offset = (
-        exact(picture.width).mul_add(-scale, exact(columns)) / 2.0,
-        exact(picture.height).mul_add(-scale, exact(rows)) / 2.0,
-    );
+    let left = exact(width).mul_add(-scale, exact(columns)) / 2.0;
+    let top = exact(height).mul_add(-scale, exact(rows)) / 2.0;
+    let samples = (0..columns)
+        .map(|column| sample(column, left, span, width))
+        .collect::<Vec<_>>();
     let mut inked = Vec::with_capacity(pixels(columns) * pixels(rows));
     for row in 0..rows {
         let fade = fade(exact(row) / exact(rows));
-        let top = (exact(row) - offset.1) * span;
-        for column in 0..columns {
-            let left = (exact(column) - offset.0) * span;
-            let luma = picture.leveled(picture.mean(left, top, left + span, top + span));
+        let vertical = sample(row, top, span, height);
+        for (column, horizontal) in (0..columns).zip(&samples) {
+            let luma = picture.leveled(picture.mean(horizontal, &vertical));
             let ink = tone(luma, mode) * kept(luma) * fade;
             inked.push(ink >= 1.0 || ink > screen(exact(column), exact(row)));
         }
@@ -153,19 +156,15 @@ pub fn dots(picture: &Picture, canvas: Canvas, mode: ThemeMode) -> Dots {
 }
 
 #[must_use]
-pub fn paint(dots: &Dots, canvas: Canvas, mode: ThemeMode) -> RgbaImage {
+pub fn paint(dots: &Dots, canvas: Canvas, mode: ThemeMode) -> MonochromeImage {
     let ink = match mode {
-        ThemeMode::Dark => image::Rgba([255, 255, 255, alpha(DARK_LIFT, 255.0 - 17.0)]),
-        ThemeMode::Light => image::Rgba([0, 0, 0, alpha(LIGHT_DEPTH, 250.0)]),
+        ThemeMode::Dark => [255, 255, 255, alpha(DARK_LIFT, 255.0 - 17.0)],
+        ThemeMode::Light => [0, 0, 0, alpha(LIGHT_DEPTH, 250.0)],
     };
-    let blank = image::Rgba([0, 0, 0, 0]);
-    RgbaImage::from_fn(canvas.width, canvas.height, |x, y| {
-        if dots.inked(x / canvas.cell, y / canvas.cell) {
-            ink
-        } else {
-            blank
-        }
+    MonochromeImage::from_fn(canvas.width, canvas.height, ink, |x, y| {
+        dots.inked(x / canvas.cell, y / canvas.cell)
     })
+    .expect("invariant: the engraving canvas fits the image limits")
 }
 
 fn tone(luma: f32, mode: ThemeMode) -> f32 {

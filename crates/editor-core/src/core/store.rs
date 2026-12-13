@@ -588,6 +588,10 @@ impl Core {
             .get(&HostId(machine_id.to_owned()))
             .is_some_and(HostData::is_live)
     }
+    pub fn machine_relay_disabled(&self, id: &HostId) -> bool {
+        !self.account.relay_enabled() && !self.hosts.contains_key(id) && !self.dials_directly(id)
+    }
+
     pub fn machine_connecting(&self, machine_id: &str) -> bool {
         let id = HostId(machine_id.to_owned());
         matches!(self.dials.get(&id), Some(Dial::Opening { .. }))
@@ -619,7 +623,7 @@ impl Core {
             .or_else(|| self.hosts().next().map(|(_, host)| host))
     }
     fn show(&mut self, screen: Screen) -> Screen {
-        if let Some(host) = screen.host() {
+        if let Screen::Thread { host, .. } | Screen::NewThread { host, .. } = &screen {
             self.workspace_host = Some(host.clone());
             if self.hosts_file.last.as_ref() != Some(host) {
                 let last = host.clone();
@@ -643,6 +647,8 @@ impl Core {
                 | Screen::NewThread { .. }
                 | Screen::Settings(_)
                 | Screen::Marketplace
+                | Screen::Computers
+                | Screen::RemoteDesktop { .. }
                 | Screen::Usage => Screen::Home,
             };
         }
@@ -671,6 +677,13 @@ impl Core {
             host.ensure_thread(thread);
         }
         if screen == self.screen {
+            return;
+        }
+        if matches!(screen, Screen::Computers)
+            && matches!(self.screen, Screen::RemoteDesktop { .. })
+            && matches!(self.back.last(), Some(Screen::Computers))
+        {
+            self.go_back();
             return;
         }
         let previous = self.show(screen);
@@ -945,7 +958,7 @@ impl Core {
         }
         let direct = self.dials_directly(id);
         let account_id = profile.account_id.clone();
-        if !direct && !self.account.relay_enabled() {
+        if self.machine_relay_disabled(id) {
             return;
         }
         if !direct

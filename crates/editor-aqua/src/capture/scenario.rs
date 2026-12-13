@@ -76,6 +76,7 @@ pub enum Route {
     NewThread(Option<String>),
     Settings(SettingsPage),
     Marketplace,
+    Computers,
     Usage,
 }
 
@@ -89,6 +90,7 @@ impl Route {
             ("thread", thread) => Ok(Self::Thread(thread.map(str::to_owned))),
             ("new-thread", project) => Ok(Self::NewThread(project.map(str::to_owned))),
             ("marketplace", None) => Ok(Self::Marketplace),
+            ("computers", None) => Ok(Self::Computers),
             ("usage", None) => Ok(Self::Usage),
             ("settings", Some(page)) => Ok(Self::Settings(settings_page(page)?)),
             _ => Err(RouteError::Route {
@@ -221,7 +223,7 @@ impl Served {
                 .block_on(machine.fixture().seed(&server.store))
                 .map_err(ScenarioError::Seed)?;
             invites.push(ForgeInvite {
-                host: HostId(format!("mch_{}", machine.id)),
+                host: machine.host(),
                 name: machine.name.clone(),
                 pairing: runtime
                     .block_on(server.pairing_input())
@@ -260,7 +262,7 @@ impl Served {
 #[cfg(windows)]
 pub(crate) struct Scenario {
     pub(crate) host: HostId,
-    fixture: Fixture,
+    pub(super) fixture: Fixture,
     served: Served,
     _directory: tempfile::TempDir,
 }
@@ -313,6 +315,7 @@ impl Scenario {
             },
             Route::Settings(page) => crate::core::Screen::Settings(*page),
             Route::Marketplace => crate::core::Screen::Marketplace,
+            Route::Computers => crate::core::Screen::Computers,
             Route::Usage => crate::core::Screen::Usage,
         })
     }

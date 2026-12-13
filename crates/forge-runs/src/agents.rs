@@ -743,22 +743,11 @@ impl Hub {
         Ok((thread, warnings))
     }
 
-    pub async fn send_as_agent(
+    pub(crate) async fn send_as_agent(
         &self,
         caller: &ThreadId,
         thread: &ThreadId,
         text: String,
-    ) -> Result<Item, SendAsAgentError> {
-        self.send_as_agent_with_id(caller, thread, text, ItemId::new())
-            .await
-    }
-
-    pub(crate) async fn send_as_agent_with_id(
-        &self,
-        caller: &ThreadId,
-        thread: &ThreadId,
-        text: String,
-        id: ItemId,
     ) -> Result<Item, SendAsAgentError> {
         let store = self.store();
         let from = store
@@ -778,7 +767,7 @@ impl Hub {
         self.accept_message(
             thread,
             SendMessage {
-                id,
+                id: ItemId::new(),
                 text,
                 images: Vec::new(),
                 config: None,

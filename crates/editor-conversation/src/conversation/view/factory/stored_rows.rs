@@ -15,12 +15,12 @@ use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::Arc;
 
-fn pending_above(
-    pending: aqua_ui::element::Element,
+fn error_with_source(
+    error: aqua_ui::element::Element,
     full: aqua_ui::element::Element,
 ) -> aqua_ui::element::Element {
     aqua_ui::element::Container::column()
-        .child(pending)
+        .child(error)
         .child(full)
         .build()
 }
@@ -40,6 +40,11 @@ pub(super) fn plain_block(text: &str, block: usize) -> Option<&str> {
 }
 
 impl RowFactory {
+    fn pending_text(&self, text: &str) -> aqua_ui::element::Element {
+        self.preparation.set(super::Preparation::Layout);
+        TextRole::Label.text(&self.theme, text.to_owned()).build()
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one stored Markdown row from source, page and leaf preparation through reveal and render"
@@ -80,10 +85,6 @@ impl RowFactory {
             .get(&key)
             .copied()
             .unwrap_or(row.model.version);
-        let pending = |text: &str| {
-            self.unsettled.set(true);
-            TextRole::Label.text(&self.theme, text.to_owned()).build()
-        };
         let state = services.owner.borrow_mut().ensure(
             &self.scope,
             &services.provider,
@@ -92,29 +93,37 @@ impl RowFactory {
             version,
         )?;
         let source = match state {
-            StoredPreparation::Pending => return Ok((pending("Loading formatted content…"), None)),
+            StoredPreparation::Pending => {
+                return Ok((self.pending_text("Loading formatted content…"), None));
+            }
             StoredPreparation::Failed(error) => {
                 let full = self.slot_source_field(row_owner, item, slot, batches)?;
-                return Ok((pending_above(pending(&error), full), None));
+                return Ok((
+                    error_with_source(TextRole::Label.text(&self.theme, error).build(), full),
+                    None,
+                ));
             }
             StoredPreparation::Ready(source) => source,
         };
         if block >= source.block_count() {
-            return Ok((pending("Content layout is updating…"), None));
+            return Ok((self.pending_text("Content layout is updating…"), None));
         }
         match self.stored_page(services, &key, &source, block, version) {
             PagePreparation::Ready(_) => {}
-            PagePreparation::Pending => return Ok((pending("Loading content…"), None)),
+            PagePreparation::Pending => return Ok((self.pending_text("Loading content…"), None)),
             PagePreparation::Failed { offset, cause } => {
                 return Ok((self.page_failure(&key, offset, &cause), None));
             }
         }
         let preparation = services.owner.borrow_mut().leaf(&key, &source, block);
         let leaf = match preparation {
-            LeafPreparation::Pending => return Ok((pending("Loading content…"), None)),
+            LeafPreparation::Pending => return Ok((self.pending_text("Loading content…"), None)),
             LeafPreparation::Failed(error) => {
                 let full = self.slot_source_field(row_owner, item, slot, batches)?;
-                return Ok((pending_above(pending(&error), full), None));
+                return Ok((
+                    error_with_source(TextRole::Label.text(&self.theme, error).build(), full),
+                    None,
+                ));
             }
             LeafPreparation::Ready(leaf) => leaf,
         };
@@ -125,7 +134,7 @@ impl RowFactory {
                 self.now,
                 false,
                 *fresh,
-                self.reduced_motion,
+                self.instant_reveal(),
                 resources.swift,
             );
             owner.set_paused(false);
@@ -301,10 +310,6 @@ impl RowFactory {
             .get(&key)
             .copied()
             .unwrap_or(row.model.version);
-        let pending = |text: &str| {
-            self.unsettled.set(true);
-            TextRole::Label.text(&self.theme, text.to_owned()).build()
-        };
         let state = services.owner.borrow_mut().ensure(
             &self.scope,
             &services.provider,
@@ -313,16 +318,18 @@ impl RowFactory {
             version,
         )?;
         let source = match state {
-            StoredPreparation::Pending => return Ok(pending("Loading content…")),
-            StoredPreparation::Failed(error) => return Ok(pending(&error)),
+            StoredPreparation::Pending => return Ok(self.pending_text("Loading content…")),
+            StoredPreparation::Failed(error) => {
+                return Ok(TextRole::Label.text(&self.theme, error).build());
+            }
             StoredPreparation::Ready(source) => source,
         };
         if block >= source.block_count() {
-            return Ok(pending("Content layout is updating…"));
+            return Ok(self.pending_text("Content layout is updating…"));
         }
         match self.stored_page(services, &key, &source, block, version) {
             PagePreparation::Ready(_) => {}
-            PagePreparation::Pending => return Ok(pending("Loading content…")),
+            PagePreparation::Pending => return Ok(self.pending_text("Loading content…")),
             PagePreparation::Failed { offset, cause } => {
                 return Ok(self.page_failure(&key, offset, &cause));
             }
@@ -332,10 +339,13 @@ impl RowFactory {
             .borrow_mut()
             .literal_leaf(&key, &source, block);
         let leaf = match preparation {
-            LiteralPreparation::Pending => return Ok(pending("Loading content…")),
+            LiteralPreparation::Pending => return Ok(self.pending_text("Loading content…")),
             LiteralPreparation::Failed(error) => {
                 let full = self.slot_source_field(row_owner, item, slot, batches)?;
-                return Ok(pending_above(pending(&error), full));
+                return Ok(error_with_source(
+                    TextRole::Label.text(&self.theme, error).build(),
+                    full,
+                ));
             }
             LiteralPreparation::Ready(leaf) => leaf,
         };

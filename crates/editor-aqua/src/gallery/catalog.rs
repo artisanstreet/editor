@@ -1,13 +1,13 @@
-use super::inventory::{self, Tab};
+use super::inventory;
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, Divider, Space, Spaced, Surface, TextRole};
 use crate::ui::theme::ArtisanTheme;
 use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 
-pub(crate) fn stage(theme: &ArtisanTheme, id: &str, _tab: Tab) -> Element {
+pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Element {
     let entry = inventory::find(id);
     let (title, detail, body) = match entry {
-        Some(entry) => (entry.label, entry.detail, specimen(theme, id)),
+        Some(entry) => (entry.label, entry.detail, specimen(theme, id, motion)),
         None => (
             "Catalog",
             "Unknown entry",
@@ -74,7 +74,7 @@ fn body_text(theme: &ArtisanTheme, text: &str) -> Element {
     TextRole::Prose.text(theme, text.to_owned()).build()
 }
 
-fn specimen(theme: &ArtisanTheme, id: &str) -> Element {
+fn specimen(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Element {
     match id {
         "design-text-roles" => text_roles(theme),
         "design-buttons" => buttons(theme),
@@ -86,7 +86,7 @@ fn specimen(theme: &ArtisanTheme, id: &str) -> Element {
         "design-link" => links(theme),
         "content-inline-code" => inline_code(theme),
         "content-chat-bubble" => chat_bubbles(theme),
-        "content-shimmer" => shimmers(theme),
+        "content-shimmer" => super::shimmer::comparison(theme, motion),
         "content-progress" => progress(theme),
         _ => pending(theme),
     }
@@ -265,29 +265,6 @@ fn chat_bubbles(theme: &ArtisanTheme) -> Element {
         .spaced(Space::S12)
         .child(asked)
         .child(answered);
-    Surface::Card.build(theme, vec![column.build()])
-}
-
-fn shimmers(theme: &ArtisanTheme) -> Element {
-    let column = Container::column()
-        .spaced(Space::S8)
-        .child(
-            crate::ui::shimmer_text::ShimmerText::new(
-                "specimen-shimmer-status",
-                "Working through the reply",
-                *theme,
-            )
-            .build(TextRole::LabelStrong.style(theme)),
-        )
-        .child(
-            crate::ui::shimmer_text::ShimmerText::new(
-                "specimen-shimmer-muted",
-                "Loading the thread",
-                *theme,
-            )
-            .tone(crate::ui::shimmer_text::ShimmerTone::Muted)
-            .build(TextRole::Label.style(theme)),
-        );
     Surface::Card.build(theme, vec![column.build()])
 }
 

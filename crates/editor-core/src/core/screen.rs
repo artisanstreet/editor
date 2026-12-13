@@ -21,6 +21,10 @@ pub enum Screen {
     },
     Settings(SettingsPage),
     Marketplace,
+    Computers,
+    RemoteDesktop {
+        host: HostId,
+    },
     Usage,
 }
 
@@ -220,8 +224,12 @@ impl Screen {
     #[must_use]
     pub const fn host(&self) -> Option<&HostId> {
         match self {
-            Self::Thread { host, .. } | Self::NewThread { host, .. } => Some(host),
-            Self::Home | Self::Settings(_) | Self::Marketplace | Self::Usage => None,
+            Self::Thread { host, .. }
+            | Self::NewThread { host, .. }
+            | Self::RemoteDesktop { host } => Some(host),
+            Self::Home | Self::Settings(_) | Self::Marketplace | Self::Computers | Self::Usage => {
+                None
+            }
         }
     }
 
@@ -233,6 +241,8 @@ impl Screen {
             | Self::NewThread { .. }
             | Self::Settings(_)
             | Self::Marketplace
+            | Self::Computers
+            | Self::RemoteDesktop { .. }
             | Self::Usage => None,
         }
     }
@@ -303,6 +313,7 @@ impl Screen {
             ("settings", []) => Ok(Self::Settings(SettingsPage::General)),
             ("settings", rest) => settings(&rest.join("/")),
             ("marketplace", []) => Ok(Self::Marketplace),
+            ("computers", []) => Ok(Self::Computers),
             ("usage", []) => Ok(Self::Usage),
             _ => Err(refused("it names no screen the Editor has")),
         }

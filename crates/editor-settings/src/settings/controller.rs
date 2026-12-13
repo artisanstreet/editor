@@ -72,6 +72,7 @@ impl Gear {
 pub(crate) enum Menu {
     Version,
     Font,
+    Shading,
     Streaming,
     Artwork,
     Subagents,
@@ -99,11 +100,14 @@ pub struct SettingsController {
     pub subagent_select: Rc<RefCell<editor_ui::select::SelectState<artisan_api::SubagentLimit>>>,
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
+    pub shading_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::SurfaceShading>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
+    pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
     pub version_select: Rc<RefCell<editor_ui::select::SelectState<String>>>,
     pub(crate) gear: Option<Gear>,
+    pub(crate) management: super::management::Form,
     pub sign_in: super::sign_in::SignInForm,
     pub(crate) forge_code: Rc<RefCell<Editor>>,
     pub(crate) archive: ArchiveForm,
@@ -145,9 +149,13 @@ impl Default for SettingsController {
             font_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
+            shading_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
+                web_time::Instant::now(),
+            ))),
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
+            artwork_thumbnails: HashMap::new(),
             artwork_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
@@ -158,6 +166,7 @@ impl Default for SettingsController {
                 web_time::Instant::now(),
             ))),
             gear: None,
+            management: super::management::Form::default(),
             sign_in: super::sign_in::SignInForm::default(),
             forge_code: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
             archive: ArchiveForm::default(),
@@ -201,6 +210,49 @@ impl SettingsController {
         true
     }
 
+    pub fn advance_select_edges(
+        &self,
+        ui: &mut aqua::UiApp,
+        theme: &editor_ui::theme::ArtisanTheme,
+        reduced: bool,
+        now: web_time::Instant,
+    ) -> bool {
+        self.reported_menus.0.iter().any(|menu| match menu {
+            Menu::Version => self
+                .version_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Font => self
+                .font_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Streaming => self
+                .streaming_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Shading => self
+                .shading_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Artwork => self
+                .artwork_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Subagents => self
+                .subagent_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Retention => self
+                .retention_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Zoom => self
+                .zoom_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+        })
+    }
+
     pub fn sync_editors(&self, ui: &mut aqua::UiApp) {
         let mut editors = vec![
             ("settings-search".to_owned(), Rc::clone(&self.search_editor)),
@@ -215,6 +267,12 @@ impl SettingsController {
                 Rc::clone(&self.prompt_editor),
             ),
         ];
+        editors.extend(
+            self.management
+                .field
+                .iter()
+                .map(|field| ("account-field".to_owned(), Rc::clone(field))),
+        );
         editors.extend(
             self.mcp_editors
                 .iter()
@@ -243,6 +301,7 @@ impl SettingsController {
     }
 
     pub fn sync(&mut self, core: &mut Core) {
+        self.management.sync(core);
         let instance = core.active_host().map(editor_core::HostData::instance);
         if self.active_instance != instance {
             self.active_instance = instance;
@@ -270,6 +329,8 @@ impl SettingsController {
             | Screen::Thread { .. }
             | Screen::NewThread { .. }
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage => {
                 self.engines.api_key = None;
                 self.clear_search();

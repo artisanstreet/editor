@@ -651,15 +651,43 @@ impl Editor {
         clippy::cast_possible_truncation,
         reason = "window coordinates fit in f32, which is what pointer input carries"
     )]
-    pub fn click(&mut self, role: Role, label: &str) {
+    fn center(&mut self, role: Role, label: &str) -> Point {
         let target = self.node(role, label);
         let bounds = target
             .bounds
             .unwrap_or_else(|| panic!("the {role:?} named {label:?} has no bounds to click"));
-        let at = Point::new(
+        Point::new(
             f64::midpoint(bounds.x0, bounds.x1) as f32,
             f64::midpoint(bounds.y0, bounds.y1) as f32,
-        );
+        )
+    }
+
+    #[track_caller]
+    pub fn drag(&mut self, from: (Role, &str), path: &[(f32, f32)], to: Option<(Role, &str)>) {
+        let start = self.center(from.0, from.1);
+        let target = to.map(|(role, label)| self.center(role, label));
+        self.dispatch(&[
+            InputEvent::PointerMove(pointer(start, 0)),
+            InputEvent::PointerDown(pointer(start, 1), PointerButton::Primary),
+        ]);
+        let mut end = start;
+        for at in path
+            .iter()
+            .map(|&(x, y)| Point::new(start.x + x, start.y + y))
+            .chain(target)
+        {
+            self.dispatch(&[InputEvent::PointerMove(pointer(at, 1))]);
+            end = at;
+        }
+        self.dispatch(&[InputEvent::PointerUp(
+            pointer(end, 0),
+            PointerButton::Primary,
+        )]);
+    }
+
+    #[track_caller]
+    pub fn click(&mut self, role: Role, label: &str) {
+        let at = self.center(role, label);
         self.dispatch(&[
             InputEvent::PointerMove(pointer(at, 0)),
             InputEvent::PointerDown(pointer(at, 1), PointerButton::Primary),

@@ -31,59 +31,102 @@ fn flipping_the_sidebar_commits_or_returns_to_the_current_face() {
 }
 
 #[test]
-fn grabbing_a_thread_flips_only_when_dragged_almost_sideways() {
+fn sidebar_swipes_can_turn_into_thread_drags_until_release() {
+    use GestureStep::{Hold, Pass, PickUp, Settle, Track};
     use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, Rect};
     use editor_aqua::sidebar::faces::{Gesture, GestureStep};
 
-    let bounds = Rect {
-        x: 0.0,
-        y: 0.0,
-        w: 280.0,
-        h: 600.0,
-    };
+    let bounds = Rect::from_edges(0.0, 0.0, 280.0, 600.0);
     let now = web_time::Instant::now();
-    let pointer = |x: f32, y: f32| PointerEvent {
-        contact: 0,
+    let pointer = |dx: f32, dy: f32| PointerEvent {
+        contact: 1,
         kind: PointerKind::Mouse,
-        position: Point::new(x, y),
+        position: Point::new(100.0 + dx, 100.0 + dy),
         buttons: 1,
     };
-    let grab = |path: &[(f32, f32)]| {
+    let grab = |path: &[(f32, f32)], draggable| {
         let mut gesture = Gesture::Idle;
-        gesture.offer(
-            &InputEvent::PointerDown(pointer(100.0, 100.0), PointerButton::Primary),
-            bounds,
-            now,
-            true,
-        );
-        path.iter()
-            .map(|&(dx, dy)| {
-                gesture.offer(
-                    &InputEvent::PointerMove(pointer(100.0 + dx, 100.0 + dy)),
-                    bounds,
-                    now,
-                    true,
-                )
-            })
-            .collect::<Vec<_>>()
+        let mut offer = |event| gesture.offer(&event, bounds, now, true, draggable);
+        offer(InputEvent::PointerDown(
+            pointer(0.0, 0.0),
+            PointerButton::Primary,
+        ));
+        let mut steps: Vec<_> = path
+            .iter()
+            .map(|&(dx, dy)| offer(InputEvent::PointerMove(pointer(dx, dy))))
+            .collect();
+        let &(x, y) = path.last().unwrap();
+        steps.push(offer(InputEvent::PointerUp(
+            pointer(x, y),
+            PointerButton::Primary,
+        )));
+        steps
     };
-    let flips = |step: &GestureStep| matches!(step, GestureStep::Track { .. });
-
-    let sideways = grab(&[(3.0, 1.0), (9.0, 2.0), (20.0, 3.0)]);
+    assert_eq!(grab(&[(2.0, 3.0)], true), [Hold, Pass]);
+    assert!(matches!(
+        grab(&[(9.0, 1.0), (35.0, 30.0), (85.0, 30.0)], true).as_slice(),
+        [Track(_), PickUp, Pass, Pass]
+    ));
+    assert!(matches!(
+        grab(&[(20.0, 1.0), (181.0, 1.0)], true).as_slice(),
+        [Track(_), PickUp, Pass]
+    ));
     assert_eq!(
-        sideways[0],
-        GestureStep::Hold,
-        "a twitch moves neither the list nor the thread"
+        grab(&[(3.0, 12.0), (90.0, 18.0)], true),
+        [PickUp, Pass, Pass]
     );
-    assert!(flips(&sideways[1]) && flips(&sideways[2]));
+    assert!(matches!(
+        grab(&[(9.0, 5.0), (52.0, 22.0)], true).as_slice(),
+        [Track(_), Track(_), Settle(1.0)]
+    ));
+    assert!(matches!(
+        grab(&[(-8.0, 4.0), (-55.0, 19.0)], true).as_slice(),
+        [Track(_), Track(_), Settle(-1.0)]
+    ));
+    assert!(matches!(
+        grab(&[(190.0, 1.0)], false).as_slice(),
+        [Track(_), Settle(1.0)]
+    ));
+    assert!(matches!(
+        grab(&[(24.0, 4.0)], true).as_slice(),
+        [Track(_), Settle(0.0)]
+    ));
+}
 
-    let toward_composer = grab(&[(3.0, 2.0), (8.0, 4.0), (40.0, 6.0)]);
-    assert_eq!(toward_composer[0], GestureStep::Hold);
-    assert_eq!(
-        toward_composer[1..],
-        [GestureStep::Pass, GestureStep::Pass],
-        "a grab angled slightly down picks up the thread, even when it then heads sideways"
-    );
+#[test]
+fn cancelling_a_turn_returns_to_the_current_list_and_releases_the_thread() {
+    use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, Rect};
+    use editor_aqua::sidebar::faces::{Gesture, GestureStep};
+
+    let mut gesture = Gesture::Idle;
+    let bounds = Rect::from_edges(0.0, 0.0, 280.0, 600.0);
+    let now = web_time::Instant::now();
+    let mut offer = |input| gesture.offer(&input, bounds, now, true, true);
+    let pointer = |x| PointerEvent {
+        contact: 1,
+        kind: PointerKind::Mouse,
+        position: Point::new(x, 100.0),
+        buttons: 1,
+    };
+    for cancel in [
+        InputEvent::Focused(false),
+        InputEvent::PointerCancel { contact: 1 },
+    ] {
+        offer(InputEvent::PointerDown(
+            pointer(100.0),
+            PointerButton::Primary,
+        ));
+        offer(InputEvent::PointerMove(pointer(165.0)));
+        assert_eq!(
+            offer(InputEvent::PointerCancel { contact: 2 }),
+            GestureStep::Pass
+        );
+        assert_eq!(offer(cancel), GestureStep::Settle(0.0));
+        assert_eq!(
+            offer(InputEvent::PointerMove(pointer(320.0))),
+            GestureStep::Pass
+        );
+    }
 }
 
 #[test]
@@ -412,7 +455,7 @@ fn a_failed_message_search_says_so_and_retries() {
 }
 
 #[test]
-fn an_empty_inbox_moves_from_loading_to_a_new_thread_prompt() {
+fn an_empty_inbox_stays_blank_after_sync_and_clearing_search() {
     use editor_aqua::sidebar::{
         controller::Sidebar,
         view::{ViewAction, dispatch},
@@ -428,13 +471,8 @@ fn an_empty_inbox_moves_from_loading_to_a_new_thread_prompt() {
 
     forge.answer_with_an_empty_forge();
     sidebar.sync(&forge.core, 0);
-    let (mut app, texts, actions) = rendered(&sidebar, &forge.core);
-    assert_eq!(texts, ["No threads yet.", "New thread"]);
-    test_support::editor::ui::click(&mut app, "sidebar-empty-new-thread");
-    assert!(matches!(
-        actions.borrow().as_slice(),
-        [ViewAction::NewThread(None)]
-    ));
+    let (_app, texts, _) = rendered(&sidebar, &forge.core);
+    assert!(texts.is_empty());
 
     sidebar.search.borrow_mut().set_text("zz");
     sidebar.sync(&forge.core, 0);
@@ -448,7 +486,7 @@ fn an_empty_inbox_moves_from_loading_to_a_new_thread_prompt() {
     dispatch(&mut sidebar, &mut forge.core, ViewAction::ClearSearch);
     assert_eq!(sidebar.search.borrow().text(), "");
     let (_app, texts, _) = rendered(&sidebar, &forge.core);
-    assert_eq!(texts, ["No threads yet.", "New thread"]);
+    assert!(texts.is_empty());
 }
 
 #[test]

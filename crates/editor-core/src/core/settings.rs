@@ -182,16 +182,37 @@ impl ThemePreference {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SurfaceShading {
+    Original,
+    #[default]
+    Edge,
+    Wash,
+    Relief,
+}
+
+impl SurfaceShading {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Edge => "edge",
+            Self::Wash => "wash",
+            Self::Relief => "relief",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorPreferences {
     pub theme: ThemePreference,
+    pub surface_shading: SurfaceShading,
     pub notifications: Switch,
     pub lower_refresh_rate: Switch,
     pub graphics_vsync: Switch,
     pub hide_bad_model_options: Switch,
     pub show_all_models: Switch,
     pub reduced_motion: Option<bool>,
-    pub high_contrast: Option<bool>,
+    pub high_contrast: Switch,
     pub zoom_percent: u32,
     pub fonts: Fonts,
     pub streaming: Streaming,
@@ -235,6 +256,13 @@ impl EditorPreferences {
                     .and_then(Value::as_bool)
                     .map_or(ThemePreference::System, ThemePreference::from_dark),
             },
+            surface_shading: match text("surface_shading").as_str() {
+                "original" => SurfaceShading::Original,
+                "edge" => SurfaceShading::Edge,
+                "wash" => SurfaceShading::Wash,
+                "relief" => SurfaceShading::Relief,
+                _ => accepted("surface_shading"),
+            },
             notifications: switch("notifications"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),
@@ -247,7 +275,7 @@ impl EditorPreferences {
                 |curated| Switch::Stored(!curated),
             ),
             reduced_motion: system_switch("reduced_motion"),
-            high_contrast: system_switch("high_contrast"),
+            high_contrast: switch("high_contrast"),
             zoom_percent: match declared(artisan_api::ZOOM_KEY) {
                 Value::Number(percent) => percent
                     .as_u64()
@@ -345,19 +373,34 @@ impl Settings {
 
     #[must_use]
     pub(crate) fn validated(stored: EditorSettings) -> Self {
+        Self::validate(stored, true)
+    }
+
+    #[must_use]
+    pub(crate) fn validated_quiet(stored: EditorSettings) -> Self {
+        Self::validate(stored, false)
+    }
+
+    #[must_use]
+    fn validate(stored: EditorSettings, warn_rejected: bool) -> Self {
         let mut values = EditorSettings::new();
         let mut rejected = BTreeMap::new();
         for (key, value) in stored {
+            if key == "high_contrast" && value.is_null() {
+                continue;
+            }
             match check(&key, &value) {
                 Ok(()) => {
                     values.insert(key, value);
                 }
                 Err(error) => {
-                    tracing::warn!(
-                        key = %key,
-                        error = %::diagnostics::chain(&error),
-                        "settings.json holds a value the Editor ignores"
-                    );
+                    if warn_rejected {
+                        tracing::warn!(
+                            key = %key,
+                            error = %::diagnostics::chain(&error),
+                            "settings.json holds a value the Editor ignores"
+                        );
+                    }
                     rejected.insert(
                         key,
                         Rejected {

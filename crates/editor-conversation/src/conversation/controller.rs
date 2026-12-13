@@ -85,8 +85,8 @@ pub enum Landing {
 const LANDING_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
 const REVEAL: std::time::Duration = editor_ui::motion::MotionDuration::Quick.as_duration();
 const HOLD: std::time::Duration = std::time::Duration::from_millis(300);
-const PARKED_THREADS: usize = 8;
-const PARKED_BYTES: usize = 128 << 20;
+const PARKED_THREADS: usize = 2;
+const PARKED_BYTES: usize = 4 << 20;
 
 type ParkedKey = (HostId, HostInstance, ThreadId);
 
@@ -185,7 +185,6 @@ pub struct Conversation {
     unread_after: Option<Seq>,
     reveal_started: Option<Instant>,
     away: bool,
-    scroll_frame: Option<Instant>,
     generation: u64,
     work_reading: Option<Seq>,
     page_task: Option<AbortOnDropHandle<()>>,
@@ -281,7 +280,6 @@ impl Conversation {
             unread_after: None,
             reveal_started: None,
             away: false,
-            scroll_frame: None,
             generation: 0,
             work_reading: None,
             page_task: None,
@@ -327,7 +325,11 @@ impl Conversation {
             }
             Screen::NewThread { .. } => self.close(core),
             Screen::Settings(_) => {}
-            Screen::Home | Screen::Marketplace | Screen::Usage => {
+            Screen::Home
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => {
                 self.away = self.open.is_some();
             }
         }
@@ -380,7 +382,7 @@ impl Conversation {
             return;
         };
         host_data.observe_thread(Some(thread.clone()));
-        view.set_live(host_data.live_targets(&thread));
+        view.sync_live(host_data);
         self.open = Some((host, thread));
         self.host_instance = Some(instance);
         self.view = Some(view);
@@ -545,7 +547,6 @@ impl Conversation {
         self.landing = None;
         self.reveal_started = None;
         self.away = false;
-        self.scroll_frame = None;
         self.scroll.clear();
         self.disclosures = DisclosureState::default();
         self.question_pages.clear();
@@ -906,6 +907,9 @@ impl Conversation {
         range: std::ops::Range<usize>,
         mounted: std::ops::Range<usize>,
     ) {
+        if let Some(view) = &mut self.view {
+            view.observe_density(self.rows.len());
+        }
         self.visible_items.clear();
         for (row, _) in self
             .rows
@@ -1124,6 +1128,7 @@ impl Conversation {
         let thread = thread.clone();
         let agent = self.agent.clone();
         let origin = origin.clone();
+        let limit = self.view.as_ref()?.page_limit(fetch, self.is_landing());
         let sender = self.delivery.sender();
         let asked = Instant::now();
         let span = tracing::info_span!("thread_page", host = %origin.host, %thread);
@@ -1136,11 +1141,10 @@ impl Conversation {
                                 .agent_items(&thread, &agent, &thread::query(fetch, thread::PAGE))
                                 .await
                         }
-                        None => {
-                            client
-                                .transcript(&thread, &thread::query(fetch, thread::ROWS_PAGE))
-                                .await
-                        }
+                        None => client
+                            .transcript(&thread, &thread::query(fetch, limit))
+                            .await
+                            .map(|page| thread::contiguous_page(fetch, page)),
                     };
                     sender
                         .offer(Completion::Page {
@@ -1228,7 +1232,6 @@ impl Conversation {
         self.work_reading = None;
         self.abandon_answers();
         self.load_error = None;
-        self.scroll_frame = None;
         self.disclosures = DisclosureState::default();
         self.question_pages.clear();
         self.question_collection.clear();
@@ -1382,6 +1385,8 @@ impl Conversation {
                     | Row::Text { .. }
                     | Row::Prompt(_)
                     | Row::Compaction(_)
+                    | Row::Failure(..)
+                    | Row::Notice(..)
                     | Row::Image(_)
                     | Row::Unread
                     | Row::Status(_)
@@ -1562,7 +1567,10 @@ impl Conversation {
                     Arc::clone(item),
                     (watched && self.landing.is_none()).then_some(now),
                 );
-                view.set_live(host.live_targets(&thread));
+                if !changed {
+                    return;
+                }
+                view.sync_live(host);
                 let sent = matches!(
                     item.kind,
                     ItemKind::UserMessage {
@@ -1571,18 +1579,13 @@ impl Conversation {
                         ..
                     }
                 ) && view.ui.get(&item.id).is_some_and(|ui| ui.fresh(now));
-                if changed {
-                    if watched && matches!(item.kind, ItemKind::AssistantMessage { .. }) {
-                        self.observe_live_prose_arrival(&item.id);
-                    }
-                    if watched && self.landing.is_none() {
-                        self.scroll_frame.get_or_insert(now);
-                    }
-                    if sent {
-                        self.reveal.borrow_mut().rush(item.position);
-                    }
-                    self.rebuild(core);
+                if watched && matches!(item.kind, ItemKind::AssistantMessage { .. }) {
+                    self.observe_live_prose_arrival(&item.id);
                 }
+                if sent {
+                    self.reveal.borrow_mut().rush(item.position);
+                }
+                self.rebuild(core);
             }
             HostEvent::Live { thread_id, target } if thread_id == &thread => {
                 let text = host
@@ -1592,14 +1595,11 @@ impl Conversation {
                     if watched && let artisan_api::LiveTarget::Text { item_id } = target {
                         self.observe_live_prose_arrival(item_id);
                     }
-                    if watched && self.landing.is_none() {
-                        self.scroll_frame.get_or_insert_with(|| self.clock.now());
-                    }
                     self.rebuild(core);
                 }
             }
             HostEvent::ThreadChanged { thread_id } if thread_id == &thread => {
-                view.set_live(host.live_targets(&thread));
+                view.sync_live(host);
                 self.rebuild(core);
             }
             HostEvent::Reset => {
@@ -1611,7 +1611,7 @@ impl Conversation {
                 self.work_reading = None;
                 self.landing = self.landing.map(|_| Landing::Loading);
                 let effects = view.reset();
-                view.set_live(host.live_targets(&thread));
+                view.sync_live(host);
                 self.perform(core, effects);
                 self.rebuild(core);
             }
@@ -1720,7 +1720,14 @@ impl Conversation {
                             }
                             retire_echoes(core, &origin, &view.thread, &page.items);
                             let apply_started = Instant::now();
+                            if self.agent.is_none() {
+                                view.make_room_for_page(fetch, items + spans, &self.rows);
+                            }
                             let effects = view.apply_page(fetch, page);
+                            if let Some(host) = core.host_if_instance(&origin.host, origin.instance)
+                            {
+                                view.sync_live(host);
+                            }
                             applied = Some((items, spans, apply_started.elapsed()));
                             effects
                         }

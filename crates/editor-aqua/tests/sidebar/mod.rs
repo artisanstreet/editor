@@ -30,6 +30,10 @@ fn check_thread_visuals(selected: bool) {
 
     let sidebar = Sidebar::new(true);
     let row = RowData {
+        host: editor_core::HostId("test".into()),
+        repository: None,
+        activity: (0, 0),
+        face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),
         title: "A long conversation title that should be shortened for the sidebar".into(),
         subtitle: "project".into(),
@@ -50,12 +54,12 @@ fn check_thread_visuals(selected: bool) {
             .width(90.0)
             .layout("column")
             .child(visuals.title)
-            .child(visuals.dot.unwrap())
+            .child(visuals.dot.expect("a working thread has a status dot"))
             .build()
     })
-    .unwrap();
+    .expect("mount the thread title and working dot");
     app.set_viewport(90.0, 100.0, 1.0);
-    app.build_frame().unwrap();
+    app.build_frame().expect("lay out the narrow thread row");
     let run = app
         .scene()
         .ordered()
@@ -66,25 +70,34 @@ fn check_thread_visuals(selected: bool) {
                 None
             }
         })
-        .unwrap();
+        .expect("the thread title is painted");
     let registry = runs.lock();
     let layout = registry
         .resolve_expected(RunId(run.id), run.revision)
-        .unwrap()
+        .expect("resolve the painted thread title")
         .layout;
-    assert!(layout.display_text().ends_with('…'));
-    assert_eq!(layout.source_len(), row.title.len());
+    assert!(
+        layout.display_text().ends_with('…'),
+        "the narrow row should truncate its title (selected = {selected})"
+    );
+    assert_eq!(
+        layout.source_len(),
+        row.title.len(),
+        "truncation should preserve the full title (selected = {selected})"
+    );
     drop(registry);
     let scene = app.tree_mut().emit_scene();
     assert!(
         scene
             .iter()
-            .any(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_)))
+            .any(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_))),
+        "the working dot should pulse (selected = {selected})"
     );
     assert!(
         scene
             .iter()
-            .any(|(_, item)| matches!(item, DisplayItem::PopQuadPulse))
+            .any(|(_, item)| matches!(item, DisplayItem::PopQuadPulse)),
+        "the pulse should end after the working dot (selected = {selected})"
     );
 
     let reduced = sidebar.thread_visual_factory(&ArtisanTheme::resolved(), true)(
@@ -93,11 +106,14 @@ fn check_thread_visuals(selected: bool) {
         editor_ui::project_mark::Forge::Folder,
     );
     let mut reduced_app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    let dot = reduced.dot.expect("reduced motion keeps the working dot");
     reduced_app
-        .mount(|_| Container::new().child(reduced.dot.unwrap()).build())
-        .unwrap();
+        .mount(|_| Container::new().child(dot).build())
+        .expect("mount the reduced motion dot");
     reduced_app.set_viewport(90.0, 100.0, 1.0);
-    reduced_app.build_frame().unwrap();
+    reduced_app
+        .build_frame()
+        .expect("lay out the reduced motion dot");
     assert!(
         !reduced_app
             .tree_mut()
@@ -106,7 +122,8 @@ fn check_thread_visuals(selected: bool) {
             .any(|(_, item)| matches!(
                 item,
                 DisplayItem::PushQuadPulse(_) | DisplayItem::PopQuadPulse
-            ))
+            )),
+        "reduced motion should keep the working dot still (selected = {selected})"
     );
 }
 
@@ -157,6 +174,9 @@ fn history_motion_runs_to_its_end_and_reports_one_final_rebuild() {
 }
 
 impl HostSnapshot for Host {
+    fn host_id(&self) -> editor_core::HostId {
+        editor_core::HostId(self.project.path.clone())
+    }
     fn threads(&self) -> Vec<&Thread> {
         self.threads.iter().collect()
     }
@@ -197,6 +217,143 @@ fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
         parked_until: None,
         background_work: false,
     }
+}
+
+#[test]
+fn project_threads_merge_across_forges_without_losing_ownership() {
+    use editor_aqua::sidebar::{
+        faces::Face,
+        geometry::{Entry, ThreadLayout, entry_keys, face_entries},
+        list::Lists,
+    };
+    let forge = |path: &str, seq, age| {
+        let project = Project {
+            id: ProjectId::new(),
+            path: path.into(),
+            name: "repository".into(),
+            seq: 0,
+            created_at: 0,
+            removed: false,
+        };
+        let mut work = thread(&project.id, seq, age);
+        work.id = ThreadId::from("shared-id");
+        let mut done = thread(&project.id, seq - 1, age + 10);
+        done.settled_seq = done.activity_seq;
+        Host {
+            project,
+            threads: vec![work, done],
+            waiting: vec![],
+            working: vec![],
+        }
+    };
+    let desktop = forge("/desktop", 800, 200);
+    let mini = forge("/mini", 10, 100);
+    let selected = mini.host_id();
+    let combined = Lists::combined(
+        [&desktop, &mini].into_iter(),
+        Some((&selected, &mini.threads[0].id)),
+        1_000_000_000,
+    );
+    let working = face_entries(&combined.for_face(&desktop, Face::Working));
+    let [
+        Entry::Project { label, .. },
+        Entry::Thread(newest, ThreadLayout::Grouped),
+        Entry::Gap(_),
+        Entry::Thread(older, ThreadLayout::Grouped),
+    ] = working.as_slice()
+    else {
+        panic!("expected one repository and both machines' rows: {working:?}");
+    };
+    assert_eq!(label, "owner/repository");
+    assert_eq!(newest.host, selected);
+    assert!(newest.selected);
+    assert_eq!(older.host, desktop.host_id());
+    assert!(!older.selected);
+    let keys = entry_keys(&working);
+    assert_ne!(keys[1], keys[3]);
+    assert_eq!(
+        working,
+        face_entries(&combined.for_face(&mini, Face::Working))
+    );
+    let settled = face_entries(&combined.for_face(&desktop, Face::Settled));
+    assert_eq!(
+        settled
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Thread(..)))
+            .count(),
+        2
+    );
+    let filtered = combined.searched("thread 800");
+    assert!(
+        matches!(face_entries(&filtered.for_face(&mini,Face::Working)).as_slice(),[Entry::Project {..},Entry::Thread(row,_)] if row.host == desktop.host_id())
+    );
+}
+
+#[test]
+fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
+    use aqua_core::DisplayItem;
+    use editor_aqua::core::CoreEvent;
+    use editor_aqua::shell::application::SectionViews;
+    use editor_aqua::shell::root::RootViews;
+    use test_support::editor::shell::{Motion, ThreadShell};
+
+    let mut opened = ThreadShell::open("desktop", "open", Motion::Full);
+    let mut window = opened.window("sidebar");
+    window.scale_factor = 1.25;
+    let ui = &mut opened.resources.ui;
+    ui.set_viewport(1000.0, 700.0, 1.25);
+    ui.tree_mut().set_layout_pixel_scale(Some(1.25));
+    let shell = &mut opened.shell;
+    let host = shell.core.host_mut(&opened.host.id).unwrap();
+    let project = Project {
+        id: ProjectId::scratch(),
+        name: "No project".into(),
+        path: "/scratch".into(),
+        seq: 1,
+        created_at: 0,
+        removed: false,
+    };
+    for (seq, title) in [
+        (3, "Review the conversation spacing and alignment"),
+        (2, "Review"),
+    ] {
+        let mut work = thread(&project.id, seq, 0);
+        work.title = Some(title.into());
+        work.background_work = true;
+        host.threads.insert(work.id.clone(), work);
+    }
+    host.projects.insert(project.id.clone(), project);
+    let workspace = shell.entry.workspace_mut().unwrap();
+    workspace.handle_event(&shell.core, &CoreEvent::ScreenChanged, false);
+    workspace.finish_events(&mut shell.core, ui);
+    let mut root = RootViews::default();
+    let element = root.build(shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+
+    let scene = ui.tree_mut().emit_scene();
+    let dots = scene
+        .split(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_)))
+        .skip(1)
+        .map(|pulse| {
+            let (node, _) = pulse
+                .iter()
+                .take_while(|(_, item)| !matches!(item, DisplayItem::PopQuadPulse))
+                .find(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { .. }))
+                .expect("the working dot is painted");
+            let dot = ui.tree().visual_rect(*node).unwrap();
+            let clip = ui.tree().observe_clip(*node);
+            assert!(
+                !dot.is_empty() && dot.right() <= clip.right(),
+                "{dot:?} exceeds {clip:?}"
+            );
+            dot.x
+        })
+        .collect::<Vec<_>>();
+    let [long, short] = dots.as_slice() else {
+        panic!("expected two working dots, found {dots:?}");
+    };
+    test_support::assert_near!(*long, *short);
 }
 
 #[test]
@@ -352,7 +509,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         editor_aqua::sidebar::view::ViewAction::ThreadDragStarted {
             payload: drag.clone(),
             instance: first,
-            position: aqua_core::Point::new(1.0, 2.0),
+            offset: aqua_core::Point::new(1.0, 2.0),
         }
     ));
     assert!(sidebar.drain_effects().is_empty());
@@ -363,7 +520,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         editor_aqua::sidebar::view::ViewAction::ThreadDragStarted {
             payload: drag.clone(),
             instance: replacement,
-            position: aqua_core::Point::new(1.0, 2.0),
+            offset: aqua_core::Point::new(1.0, 2.0),
         }
     ));
     assert!(matches!(
@@ -422,7 +579,11 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         },
     );
     let new_rename = ThreadId::new();
-    sidebar.rename = Some(new_rename.clone());
+    sidebar.rename = Some(editor_aqua::sidebar::controller::ThreadTarget {
+        host: id.clone(),
+        instance: replacement,
+        thread: new_rename.clone(),
+    });
     sidebar.rename_generation = 2;
     assert!(!editor_aqua::sidebar::view::dispatch(
         &mut sidebar,
@@ -456,7 +617,10 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
             .map(editor_aqua::core::Problem::headline),
         Some("new host error")
     );
-    assert_eq!(sidebar.rename.as_ref(), Some(&new_rename));
+    assert_eq!(
+        sidebar.rename.as_ref().map(|target| &target.thread),
+        Some(&new_rename)
+    );
     assert!(sidebar.picker.is_some());
     assert_eq!(
         sidebar
@@ -482,7 +646,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         editor_aqua::sidebar::view::ViewAction::ThreadDragStarted {
             payload: drag.clone(),
             instance: replacement,
-            position: aqua_core::Point::new(1.0, 2.0),
+            offset: aqua_core::Point::new(1.0, 2.0),
         },
     );
     assert_eq!(sidebar.drag_instance(&core, &drag), Some(replacement));
@@ -758,7 +922,11 @@ fn a_rename_failure_from_an_earlier_visit_to_the_same_host_is_not_shown_after_re
     let mut sidebar = Sidebar::new(false);
     sidebar.sync(&core, 0);
     let thread = known_thread(&mut core, &first_forge, &first.id);
-    sidebar.rename = Some(thread.clone());
+    sidebar.rename = Some(editor_aqua::sidebar::controller::ThreadTarget {
+        host: first.id.clone(),
+        instance,
+        thread: thread.clone(),
+    });
     editor_aqua::sidebar::view::dispatch(
         &mut sidebar,
         &mut core,
@@ -864,7 +1032,11 @@ fn a_rename_shows_in_the_sidebar_at_once_and_a_failure_restores_the_title() {
             row_title(&sidebar).is_some()
         },
     );
-    sidebar.rename = Some(id.clone());
+    sidebar.rename = Some(editor_aqua::sidebar::controller::ThreadTarget {
+        host: config.id.clone(),
+        instance: core.host(&config.id).unwrap().instance(),
+        thread: id.clone(),
+    });
     editor_aqua::sidebar::view::dispatch(
         &mut sidebar,
         &mut core,

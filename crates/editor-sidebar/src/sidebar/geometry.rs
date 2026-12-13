@@ -38,6 +38,7 @@ pub enum Entry {
     Thread(RowData, ThreadLayout),
     Hit(HitRow),
     Project {
+        host: editor_core::HostId,
         id: artisan_api::ProjectId,
         label: String,
     },
@@ -61,22 +62,23 @@ impl Entry {
 }
 
 fn append_project_groups(entries: &mut Vec<Entry>, rows: &[RowData]) {
-    let mut groups: Vec<(&artisan_api::ProjectId, Vec<&RowData>)> = Vec::new();
+    let mut groups: Vec<(super::list::Group<'_>, Vec<&RowData>)> = Vec::new();
     for row in rows {
         match groups
             .iter_mut()
-            .find(|(project, _)| *project == &row.project)
+            .find(|(project, _)| *project == row.group())
         {
             Some((_, rows)) => rows.push(row),
-            None => groups.push((&row.project, vec![row])),
+            None => groups.push((row.group(), vec![row])),
         }
     }
-    for (index, (project, rows)) in groups.into_iter().enumerate() {
+    for (index, (_, rows)) in groups.into_iter().enumerate() {
         if index > 0 {
             entries.push(Entry::Gap(GROUP_GAP.px()));
         }
         entries.push(Entry::Project {
-            id: project.clone(),
+            host: rows[0].host.clone(),
+            id: rows[0].project.clone(),
             label: rows[0].subtitle.clone(),
         });
         for (index, row) in rows.into_iter().enumerate() {
@@ -328,9 +330,9 @@ pub fn entry_keys(entries: &[Entry]) -> Vec<String> {
     let mut below = String::from("end");
     for (index, entry) in entries.iter().enumerate().rev() {
         keys[index] = match entry {
-            Entry::Thread(row, _) => format!("thread:{}", row.id),
+            Entry::Thread(row, _) => format!("thread:{}:{}", row.host, row.id),
             Entry::Hit(hit) => format!("hit:{}", hit.item),
-            Entry::Project { id, .. } => format!("project:{id}"),
+            Entry::Project { host, id, .. } => format!("project:{host}:{id}"),
             Entry::History => "history".into(),
             Entry::Spacer => "spacer".into(),
             Entry::Heading(label) => format!("heading:{label}"),

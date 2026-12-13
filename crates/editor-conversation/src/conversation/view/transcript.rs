@@ -4,6 +4,8 @@ use crate::conversation::fold::{Row, Slot};
 use crate::conversation::presentation::{
     BodyKey, MarkdownOwners, PresentationScope, ProjectedProof,
 };
+use crate::conversation::thread::ThreadView;
+use crate::conversation::viewport::ShortAlignment;
 use aqua_ui::collection::List;
 use aqua_ui::collection_runtime::CollectionViewport;
 use aqua_ui::element::Element;
@@ -76,12 +78,79 @@ enum ReaderMove {
     Earlier,
     Later,
     Unspecified,
+    Glide,
 }
 
 #[derive(PartialEq)]
 struct Layout {
     clip: aqua_core::Rect,
     rows: Vec<(aqua_ui::tree::KeyHash, aqua_core::Rect)>,
+}
+
+struct ReadingLine {
+    key: RowKey,
+    index: usize,
+    y: f32,
+}
+
+impl ReadingLine {
+    fn capture(
+        conversation: &Conversation,
+        app: &aqua::UiApp,
+        viewport: CollectionViewport,
+        clip: aqua_core::Rect,
+    ) -> Option<Self> {
+        if conversation.is_landing() || conversation.view.as_ref()?.viewport.state().is_following()
+        {
+            return None;
+        }
+        (viewport.visible.start..viewport.visible.end).find_map(|index| {
+            let row = &conversation.rows.get(index)?.0;
+            if matches!(
+                row.semantic(),
+                Row::Work { .. } | Row::WorkHeader(_) | Row::Unread
+            ) {
+                return None;
+            }
+            let key = row.key();
+            let node = app.tree().last_node_with_key(row_key_hash(&key))?;
+            let bounds = app.tree().pre_transform_rect(node)?;
+            (!bounds.intersect(clip).is_empty()).then_some(Self {
+                key,
+                index,
+                y: bounds.y - clip.y,
+            })
+        })
+    }
+
+    fn restore(&self, app: &mut aqua::UiApp, index: usize) {
+        use aqua_ui::collection::CollectionRevealAlignment;
+        const LIST: &str = "conversation-transcript";
+        if let Err(error) = app.layout() {
+            tracing::warn!(%error, index, key = ?self.key, "could not measure the transcript after paging");
+            return;
+        }
+        let tree = app.tree();
+        let measured = tree
+            .last_node_with_key(row_key_hash(&self.key))
+            .and_then(|node| {
+                let list = tree.sole_node_with_key(aqua_ui::tree::hash_key(
+                    aqua_ui::element::Key::from(LIST),
+                ))?;
+                let bounds = tree.pre_transform_rect(node)?;
+                let clip = tree.pre_transform_rect(list)?;
+                let scroll = tree.scroll_offset(list)?;
+                Some(aqua_core::Point::new(
+                    scroll.x,
+                    scroll.y + bounds.y - clip.y,
+                ))
+            });
+        if let Some(top) = measured.or_else(|| {
+            app.collection_item_target_aligned(LIST, index, CollectionRevealAlignment::Start)
+        }) {
+            app.scroll_collection_to(LIST, aqua_core::Point::new(top.x, top.y - self.y));
+        }
+    }
 }
 
 enum LayoutCheck {
@@ -97,19 +166,50 @@ struct ObservationState {
     row_keys: Vec<RowKey>,
     current_versions: std::collections::HashMap<RowKey, u64>,
     reader: Option<ReaderMove>,
-    scroll_y: Option<f32>,
+    previous: Option<CollectionViewport>,
+    buffered: bool,
+    reading: Option<ReadingLine>,
     layout: Option<LayoutCheck>,
     #[cfg(feature = "qualification")]
     paint_serial: u64,
 }
 
 impl ObservationState {
+    fn movement(&mut self, viewport: CollectionViewport, compact: bool) -> Option<ReaderMove> {
+        let previous = self.previous.replace(viewport);
+        let movement = self.reader.take()?;
+        let Some(previous) = previous else {
+            return Some(movement);
+        };
+        match movement {
+            ReaderMove::Glide
+                if !near_start(previous, compact) && near_start(viewport, compact) =>
+            {
+                Some(ReaderMove::Earlier)
+            }
+            ReaderMove::Glide
+                if previous.distance_from_end > 1.0 && viewport.distance_from_end <= 1.0 =>
+            {
+                Some(ReaderMove::Later)
+            }
+            ReaderMove::Unspecified if viewport.scroll_y < previous.scroll_y => {
+                Some(ReaderMove::Earlier)
+            }
+            ReaderMove::Unspecified if viewport.scroll_y > previous.scroll_y => {
+                Some(ReaderMove::Later)
+            }
+            ReaderMove::Earlier
+            | ReaderMove::Later
+            | ReaderMove::Unspecified
+            | ReaderMove::Glide => Some(movement),
+        }
+    }
+
     fn visible_layout(
         &self,
         app: &aqua::UiApp,
         viewport: CollectionViewport,
         clip: aqua_core::Rect,
-        landing: Option<crate::conversation::controller::Landing>,
     ) -> Option<Layout> {
         let visible = viewport.visible.start..viewport.visible.end;
         if clip.is_empty()
@@ -120,27 +220,28 @@ impl ObservationState {
             return None;
         }
         let mut rows = Vec::with_capacity(visible.len());
+        let mut has_paint = false;
         for key in self.row_keys.get(visible)? {
             let hash = row_key_hash(key);
             let node = app.tree().last_node_with_key(hash)?;
             let bounds = app.tree().pre_transform_rect(node)?;
             if bounds.h > 0.0 && !bounds.intersect(clip).is_empty() {
                 let painted = self.painted.get(key)?;
-                if painted.snapshot.preparing
-                    && landing != Some(crate::conversation::controller::Landing::Measuring)
-                {
+                if painted.snapshot.preparing {
                     return None;
                 }
+                has_paint = true;
             }
             rows.push((hash, bounds));
         }
-        Some(Layout { clip, rows })
+        has_paint.then_some(Layout { clip, rows })
     }
 
     fn sync_keys(&mut self, epoch: u64, rows: &[(Row, u64)]) {
         if self.keys_epoch == Some(epoch) {
             return;
         }
+        self.previous = None;
         self.keys_epoch = Some(epoch);
         self.row_keys = rows.iter().map(|(row, _)| row.key()).collect();
         self.current_versions = self
@@ -182,11 +283,38 @@ impl TranscriptObservations {
         }
     }
 
+    pub fn restore_reader(&self, conversation: &Conversation, app: &mut aqua::UiApp) {
+        let mut state = self.0.borrow_mut();
+        if state.keys_epoch == Some(conversation.rows_epoch()) {
+            return;
+        }
+        if let Some(line) = state.reading.take()
+            && !conversation.is_landing()
+            && conversation
+                .view
+                .as_ref()
+                .is_some_and(|view| !view.viewport.state().is_following())
+            && let Some(index) = conversation.row_position(&line.key)
+            && index != line.index
+        {
+            drop(state);
+            line.restore(app, index);
+        }
+    }
+
     pub fn note_reader_move(&self) {
         self.0
             .borrow_mut()
             .reader
             .get_or_insert(ReaderMove::Unspecified);
+    }
+
+    pub fn note_wheel_glide(&self) {
+        self.0.borrow_mut().reader.get_or_insert(ReaderMove::Glide);
+    }
+
+    pub fn invalidate_layout(&self) {
+        self.0.borrow_mut().layout = None;
     }
 
     pub fn note_reader_direction(&self, toward_end: bool) {
@@ -275,6 +403,8 @@ impl TranscriptObservations {
                 | Row::Text { .. }
                 | Row::Prompt(_)
                 | Row::Compaction(_)
+                | Row::Failure(..)
+                | Row::Notice(..)
                 | Row::Image(_)
                 | Row::Unread
                 | Row::Status(_)
@@ -407,33 +537,53 @@ impl TranscriptObservations {
             painted.snapshot.active.get()
                 && current_versions.get(key) == Some(&painted.snapshot.version)
         });
-        let previous = state.scroll_y.replace(viewport.scroll_y);
-        let movement = match (state.reader.take(), previous) {
-            (Some(ReaderMove::Unspecified), Some(y)) if viewport.scroll_y < y => {
-                Some(ReaderMove::Earlier)
-            }
-            (Some(ReaderMove::Unspecified), Some(y)) if viewport.scroll_y > y => {
-                Some(ReaderMove::Later)
-            }
-            (movement, _) => movement,
-        };
+        let compact = conversation.view.as_ref().is_some_and(ThreadView::compact);
+        let movement = state.movement(viewport, compact);
         if let Some(direction) = movement {
             reader_scrolled(conversation, core, viewport, direction);
         }
+        state.reading = ReadingLine::capture(conversation, app, viewport, clip);
         let ready = conversation.view.as_ref().is_some_and(|view| {
-            (view.viewport.loaded()
-                || view.viewport.requested == Some(crate::conversation::viewport::Fetch::Refresh))
+            view.viewport.loaded()
                 && (!view.viewport.state().is_following()
                     || (viewport.distance_from_end <= 1.0
                         && viewport.visible.end == conversation.rows.len()))
         });
         let landing = conversation.is_landing();
+        let mut prefetch = false;
         if (!landing || ready)
             && conversation.work_idle()
             && conversation.load_error.is_none()
-            && let Some(first) = requested_work(conversation, viewport, movement)
+            && let Some(view) = &conversation.view
+            && !view.viewport.in_flight
         {
-            conversation.load_work(core, first);
+            let buffer = landing
+                && conversation.work_boundaries.is_empty()
+                && viewport.viewport_height > 0.0
+                && viewport.distance_from_start < OVERSCAN_PIXELS
+                && !state.buffered
+                && view.can_buffer_history();
+            let earlier = !view.viewport.exhausted
+                && movement == Some(ReaderMove::Earlier)
+                && near_start(viewport, compact);
+            let intent = movement.filter(|direction| *direction != ReaderMove::Glide);
+            if let Some(first) = requested_work(conversation, viewport, intent) {
+                conversation.load_work(core, first);
+            } else if movement == Some(ReaderMove::Later)
+                && view.viewport.gap.is_some()
+                && viewport.distance_from_end < OVERSCAN_PIXELS
+            {
+                conversation.viewport(core, crate::conversation::viewport::Input::BottomReached);
+            } else if (earlier || buffer) && !has_stored_prefix(conversation) {
+                if buffer && viewport.distance_from_start > 1.0 {
+                    prefetch = true;
+                } else {
+                    state.buffered |= buffer;
+                    conversation.viewport(core, crate::conversation::viewport::Input::TopReached);
+                    state.layout = None;
+                    return Ok(false);
+                }
+            }
         }
         let previous = state.layout.take().map(|check| match check {
             LayoutCheck::Scheduled(layout) | LayoutCheck::Measuring(layout) => layout,
@@ -441,11 +591,15 @@ impl TranscriptObservations {
         if !landing || !ready || !conversation.work_idle() {
             return Ok(false);
         }
-        let Some(layout) = state.visible_layout(app, viewport, clip, conversation.landing) else {
+        let Some(layout) = state.visible_layout(app, viewport, clip) else {
             return Ok(false);
         };
         if previous.as_ref() == Some(&layout) {
             conversation.landed();
+            if prefetch {
+                state.buffered = true;
+                conversation.viewport(core, crate::conversation::viewport::Input::TopReached);
+            }
             Ok(false)
         } else {
             state.layout = Some(LayoutCheck::Scheduled(layout));
@@ -638,7 +792,7 @@ impl ObservedRead {
 }
 
 pub fn row_key_hash(key: &RowKey) -> aqua_ui::tree::KeyHash {
-    const LIMIT: usize = 65_536;
+    const LIMIT: usize = 2_048;
     thread_local! {
         static HASHES: RefCell<std::collections::HashMap<RowKey, aqua_ui::tree::KeyHash>> =
             RefCell::new(std::collections::HashMap::new());
@@ -650,6 +804,7 @@ pub fn row_key_hash(key: &RowKey) -> aqua_ui::tree::KeyHash {
         }
         if hashes.len() >= LIMIT {
             hashes.clear();
+            hashes.shrink_to_fit();
         }
         let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(format!("{key:?}")));
         hashes.insert(key.clone(), hash);
@@ -745,6 +900,14 @@ pub fn layout_batched_list(
         rows.last().map(|row| &row.key).hash(&mut hasher);
         hasher.finish()
     };
+    let alignment = match conversation
+        .view
+        .as_ref()
+        .map(|view| view.viewport.short_alignment)
+    {
+        Some(ShortAlignment::Tail) => aqua_ui::JustifyContent::SAFE_END,
+        Some(ShortAlignment::Start) | None => aqua_ui::JustifyContent::START,
+    };
     let list = List::new()
         .items(rows)
         .shape_epoch(epoch)
@@ -763,6 +926,7 @@ pub fn layout_batched_list(
         .style(
             Style::new()
                 .width(Length::Pct(100.0))
+                .justify(alignment)
                 .height(Length::Pct(100.0)),
         )
         .build()
@@ -771,6 +935,17 @@ pub fn layout_batched_list(
         list,
         &crate::conversation::announce::current(conversation),
     )
+}
+
+fn near_start(viewport: CollectionViewport, compact: bool) -> bool {
+    if compact {
+        viewport.viewport_height > 0.0 && viewport.distance_from_start < OVERSCAN_PIXELS
+    } else {
+        crate::conversation::scroll::wants_older(
+            viewport.viewport_height,
+            -viewport.distance_from_start,
+        )
+    }
 }
 
 fn reader_scrolled(
@@ -789,24 +964,23 @@ fn reader_scrolled(
             .borrow_mut()
             .rush(position.saturating_add(1));
     }
-    let earlier = movement == ReaderMove::Earlier;
-    let gap = conversation
-        .view
-        .as_ref()
-        .is_some_and(|view| view.viewport.gap.is_some());
+    let at_tail = viewport.distance_from_end <= 1.0
+        && conversation.view.as_ref().is_some_and(|view| {
+            view.viewport.gap.is_none()
+                && match movement {
+                    ReaderMove::Earlier => {
+                        view.viewport.exhausted && conversation.work_boundaries.is_empty()
+                    }
+                    ReaderMove::Glide => view.viewport.state().is_following(),
+                    ReaderMove::Later | ReaderMove::Unspecified => true,
+                }
+        });
     if let Some(input) = crate::conversation::scroll::scrolled(
         conversation,
         viewport.visible.start..viewport.visible.end,
-        viewport.distance_from_end <= 1.0 && !(earlier && gap),
+        at_tail,
     ) {
         conversation.viewport(core, input);
-    }
-    if earlier
-        && conversation.load_error.is_none()
-        && crate::conversation::scroll::wants_older(viewport.viewport_height, -viewport.scroll_y)
-        && !has_stored_prefix(conversation)
-    {
-        conversation.viewport(core, crate::conversation::viewport::Input::TopReached);
     }
 }
 
@@ -857,7 +1031,7 @@ fn requested_work(
                         && (visible.start..=visible.end.saturating_add(8)).contains(&index)
                 }
                 Some(ReaderMove::Unspecified) => on_screen,
-                None => false,
+                Some(ReaderMove::Glide) | None => false,
             };
             (close || (on_screen && boundary.demand == WorkDemand::Visible))
                 .then_some(boundary.first)

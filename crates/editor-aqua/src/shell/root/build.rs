@@ -60,6 +60,12 @@ impl RootViews {
             reduced,
         };
         let workspace = shell.entry.workspace_mut().ok_or(BuildError::NoWorkspace)?;
+        if matches!(shell.core.screen(), Screen::Settings(_)) {
+            workspace
+                .settings
+                .prepare_account_image(&shell.core, &app_media.image_assets);
+            workspace.load_artwork_thumbnails(&app_media.image_assets, shell.preferences.artwork);
+        }
         if self.workspace_key != Some(workspace.selections.key) {
             self.release_workspace_views(ui);
             self.workspace_key = Some(workspace.selections.key);
@@ -103,6 +109,8 @@ impl RootViews {
             | Screen::Thread { .. }
             | Screen::NewThread { .. }
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage) => screen.clone(),
         };
         self.sidebar_views.sidebar.fit(viewport.width, now, reduced);
@@ -117,9 +125,12 @@ impl RootViews {
         let route = match &screen {
             Screen::NewThread { .. } => Route::NewThread(workspace.new_thread_posting()),
             Screen::Thread { thread, .. } => Route::Thread { thread, sent },
-            Screen::Home | Screen::Settings(_) | Screen::Marketplace | Screen::Usage => {
-                Route::Elsewhere
-            }
+            Screen::Home
+            | Screen::Settings(_)
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => Route::Elsewhere,
         };
         self.navigation_views
             .composer_glide
@@ -127,6 +138,16 @@ impl RootViews {
         let center = match &screen {
             Screen::Home => workspace.home_view(&shell.core, &theme),
             Screen::Marketplace => workspace.marketplace_view(&shell.core, &theme),
+            Screen::Computers | Screen::RemoteDesktop { .. } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let desktop = self.desktop.page(&shell.core, &theme, card_width);
+                #[cfg(target_arch = "wasm32")]
+                let desktop: Option<Element> = None;
+                desktop.unwrap_or_else(|| {
+                    self.computers
+                        .build(&shell.core, &theme, &app_media.image_assets, card_width)
+                })
+            }
             Screen::Usage => workspace.usage_view(&shell.core, &theme),
             Screen::Thread { .. } => {
                 workspace.conversation.sync_screen(&mut shell.core);
@@ -194,6 +215,8 @@ impl RootViews {
             | Screen::NewThread { .. }
             | Screen::Settings(_)
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage => center,
         };
         aqua_core::checkpoint::reach();
@@ -367,7 +390,7 @@ impl RootViews {
                     &workspace.titles,
                     &shell.core,
                     theme,
-                    height,
+                    self.sidebar_views.sidebar.thread_viewport(height),
                     reduced,
                     &self.tree_emit(workspace),
                 );
@@ -418,15 +441,17 @@ impl RootViews {
         aqua_core::checkpoint::reach();
         let image_preview = self.media_views.image_preview.as_ref().map(|preview| {
             let events = Rc::clone(&self.media_views.preview_actions);
-            preview.view.view(
-                &theme,
-                aqua_core::Size::new(viewport.width, viewport.height),
-                now,
-                reduced,
-                Rc::new(move |generation, action| {
-                    events.borrow_mut().push_back((generation, action));
-                }),
-            )
+            crate::shell::titlebar::below_workspace_bar(&theme, window, |size| {
+                preview.view.view(
+                    &theme,
+                    size,
+                    now,
+                    reduced,
+                    Rc::new(move |generation, action| {
+                        events.borrow_mut().push_back((generation, action));
+                    }),
+                )
+            })
         });
         let body = {
             {
@@ -469,7 +494,7 @@ impl RootViews {
             phase.covers().then(|| self.lost.cover(&shell.core, &cover)),
             !matches!(phase, crate::shell::lost::Phase::Away { .. }),
         );
-        Ok(view::workspace(
+        let root = view::workspace(
             workspace.selections.key,
             &theme,
             view::WorkspaceElements {
@@ -480,6 +505,11 @@ impl RootViews {
                 copy_menu: None,
                 image_preview,
             },
+        );
+        Ok(crate::sidebar::view::thread_drag(
+            &workspace.sidebar,
+            root,
+            &workspace.sidebar_emit(false),
         ))
     }
 
@@ -535,6 +565,16 @@ impl RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) {
+        if shell.entry.workspace().is_some_and(|workspace| {
+            workspace.conversation.is_landing()
+                && workspace
+                    .conversation
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.viewport.state().is_following())
+        }) {
+            crate::conversation::scroll::enter_tail(ui);
+        }
         self.sync_account_menu(shell, ui, ctx, window);
         self.sync_sign_in(shell, ui, ctx, window);
         self.sync_imprint(shell, ui, ctx, window);

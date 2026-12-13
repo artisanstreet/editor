@@ -14,6 +14,20 @@ use artisan_api::ThreadId;
 pub(crate) const INTERFACE_LANGUAGE: &str = "en";
 pub(crate) const WINDOW_NAME: &str = "Artisan Editor";
 
+#[cfg(windows)]
+fn reveal_file(file: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new("explorer.exe")
+        .arg("/select,")
+        .arg(file)
+        .spawn()
+        .map(drop)
+}
+
+#[cfg(not(any(windows, target_arch = "wasm32")))]
+fn reveal_file(file: &std::path::Path) -> Result<(), aqua::prelude::OpenError> {
+    aqua::prelude::OpenTarget::reveal(file)?.execute()
+}
+
 pub struct Shell {
     pub(crate) titlebar: crate::shell::titlebar::Titlebar,
     pub(crate) failures: crate::shell::action_failure::ActionFailureDialog,
@@ -411,6 +425,27 @@ impl Shell {
         line: Option<u32>,
         scope: Option<(HostId, ThreadId)>,
     ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if line.is_none()
+            && let Some((host, thread)) = &scope
+            && let Some(file) = self
+                .core
+                .hosts()
+                .find(|(config, _)| &config.id == host)
+                .and_then(|(config, data)| {
+                    let project = data
+                        .threads
+                        .get(thread)
+                        .and_then(|thread| data.projects.get(&thread.project_id))
+                        .map(|project| project.path.as_str());
+                    config.desktop_file(project, &path)
+                })
+        {
+            if let Err(error) = reveal_file(&file) {
+                self.failures.reveal(path, &error);
+            }
+            return;
+        }
         if let Some(workspace) = self.entry.workspace_mut() {
             workspace.open_reference(&self.core, path, line, scope);
         }
@@ -526,11 +561,14 @@ impl ThreadsShown {
             Screen::Thread { .. } => Self::Transcript,
             Screen::Settings(
                 SettingsPage::Threads | SettingsPage::Section(SettingsSection::Archive),
-            ) => Self::Listed,
+            )
+            | Screen::Home
+            | Screen::NewThread { .. }
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => Self::Listed,
             Screen::Settings(_) => Self::Covered,
-            Screen::Home | Screen::NewThread { .. } | Screen::Marketplace | Screen::Usage => {
-                Self::Listed
-            }
         }
     }
 }

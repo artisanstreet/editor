@@ -80,7 +80,7 @@ pub(crate) async fn call(
         "message_agent" | "read_agent" | "cancel_agent" => {
             agent_there(hub, machines, caller, name, arguments).await
         }
-        "message_thread" | "read_thread" => {
+        "read_thread" => {
             let Some(ThreadRef::OnMachine { machine, thread }) = arguments
                 .get("thread")
                 .and_then(Value::as_str)
@@ -93,17 +93,9 @@ pub(crate) async fn call(
                     arguments["thread"] = Value::String(thread.to_string());
                     Ok(None)
                 }
-                Target::There(machine) => {
-                    if name == "message_thread" {
-                        message_there(hub, machines, caller, &machine, &thread, arguments.take())
-                            .await
-                            .map(Some)
-                    } else {
-                        read_there(machines, &machine, &thread, arguments.take())
-                            .await
-                            .map(Some)
-                    }
-                }
+                Target::There(machine) => read_there(machines, &machine, &thread, arguments.take())
+                    .await
+                    .map(Some),
             }
         }
         _ => Ok(None),

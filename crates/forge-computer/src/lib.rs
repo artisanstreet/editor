@@ -102,7 +102,7 @@ pub enum ComputerError {
 }
 
 impl ToolError for ComputerError {
-    fn failure(&self) -> Failure<'_> {
+    fn failure(&self) -> Failure {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::Halted(_)

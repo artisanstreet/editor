@@ -37,7 +37,7 @@ pub enum Opacity {
     Sheen,
     SheenStrong,
     ScrollEdgeShade,
-    ScrollEdgeShadeLight,
+    ScrollEdgeTint,
     Hairline,
     HairlineFaint,
     HoverTop,
@@ -118,7 +118,7 @@ impl Opacity {
             Self::Sheen => 0.05,
             Self::SheenStrong => 0.08,
             Self::ScrollEdgeShade => 0.26,
-            Self::ScrollEdgeShadeLight => 0.12,
+            Self::ScrollEdgeTint => 0.5,
             Self::Hairline => 0.08,
             Self::HairlineFaint => 0.04,
             Self::HoverTop => 0.16,
@@ -1106,6 +1106,7 @@ pub struct InteractionTokens {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArtisanTheme {
     pub colors: ColorTokens,
+    pub surface_shading: editor_core::SurfaceShading,
     pub typography: TypographyTokens,
     pub spacing: SpacingTokens,
     pub radius: RadiusTokens,
@@ -1198,6 +1199,7 @@ impl ArtisanTheme {
         let colors = ColorTokens::build(mode, contrast);
         Self {
             colors,
+            surface_shading: editor_core::SurfaceShading::default(),
             typography: TypographyTokens::new(FontSet::Spline),
             spacing: SpacingTokens,
             radius: RadiusTokens,

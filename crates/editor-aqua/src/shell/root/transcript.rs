@@ -60,7 +60,7 @@ impl RootViews {
         }
         let maximum = (content.h - rect.h).max(0.0);
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let now = conversation.clock().now();
+        let now = self.scroll.frame_time;
         let mut changed = false;
         if let Some(action) = &self.scroll.scroll_request {
             use crate::conversation::adapter::ScrollResolution;
@@ -163,6 +163,9 @@ impl RootViews {
         }
         .advance(ui, reduced, now);
         if matches!(shell.core.screen(), Screen::Settings(_)) {
+            moving |= workspace
+                .settings
+                .advance_select_edges(ui, &theme, reduced, now);
             moving |= EdgeSurface {
                 edges: &workspace.settings.scroll_edges,
                 scroller: "settings-main-scroll",

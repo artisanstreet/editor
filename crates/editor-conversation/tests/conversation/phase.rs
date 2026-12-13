@@ -87,17 +87,44 @@ fn a_job_running_behind_the_turn_is_not_read_as_a_wait() {
 }
 
 #[test]
-fn a_stopped_run_reads_as_stopped_even_while_its_command_still_runs() {
+fn an_interrupted_run_keeps_its_work_duration_even_while_its_command_still_runs() {
     let live: HashMap<LiveTarget, crate::conversation::thread::LiveText> = HashMap::new();
     let mut stopped = run();
     stopped.state = RunState::Finished {
-        outcome: RunOutcome::Cancelled,
+        outcome: RunOutcome::Interrupted,
         error: None,
         ended_at: 3_000,
     };
     let command = shell(1, Status::Running, false);
     let phase = turn_phase(&stopped, &[&command], &live);
-    assert_eq!(phase, Phase::Settled(RunOutcome::Cancelled));
-    assert_eq!(section_title(phase, true, 3_000), "Stopped after 3s");
+    assert_eq!(phase, Phase::Settled(RunOutcome::Interrupted));
+    assert_eq!(section_title(phase, true, 3_000), "Worked for 3s");
     assert_eq!(status_copy(phase), None);
+}
+
+#[test]
+fn safety_checks_clear_when_the_reply_starts_or_the_run_ends() {
+    let live = HashMap::<LiveTarget, crate::conversation::thread::LiveText>::new();
+    let check = item(
+        1,
+        Status::Done,
+        ItemKind::Notice {
+            kind: artisan_api::NoticeKind::Safety,
+            text: "Checking".into(),
+        },
+    );
+    let mut run = run();
+    assert_eq!(turn_phase(&run, &[&check], &live), Phase::SafetyCheck);
+    let mut answer = reply(2);
+    answer.status = Status::Running;
+    assert_eq!(turn_phase(&run, &[&check, &answer], &live), Phase::Replying);
+    run.state = RunState::Finished {
+        outcome: RunOutcome::Interrupted,
+        error: None,
+        ended_at: 10,
+    };
+    assert_eq!(
+        turn_phase(&run, &[&check], &live),
+        Phase::Settled(RunOutcome::Interrupted)
+    );
 }

@@ -70,6 +70,13 @@ impl std::fmt::Debug for PhraseOverflow {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum PhraseFrame {
+    Reduced,
+    Settled,
+    Animated(f64),
+}
+
 #[derive(Debug, Default)]
 pub struct PhraseMotion {
     current: Vec<String>,
@@ -84,12 +91,11 @@ impl PhraseMotion {
         Rc::clone(&self.fit)
     }
 
-    pub fn words(
-        &mut self,
-        text: &str,
-        now: f64,
-        reduced_motion: bool,
-    ) -> (Option<Vec<PhraseWord>>, bool) {
+    pub fn words(&mut self, text: &str, frame: PhraseFrame) -> (Option<Vec<PhraseWord>>, bool) {
+        let now = match frame {
+            PhraseFrame::Animated(now) => Some(now),
+            PhraseFrame::Settled | PhraseFrame::Reduced => None,
+        };
         let words: Vec<String> = text.split(' ').map(str::to_owned).collect();
         if !self.initialized {
             self.current.clone_from(&words);
@@ -101,15 +107,16 @@ impl PhraseMotion {
                 self.fit.set(PhraseFit::Whole);
             }
             self.previous = std::mem::replace(&mut self.current, words);
-            self.changed = (!reduced_motion).then_some(now);
+            self.changed = now;
         }
-        if reduced_motion {
+        if matches!(frame, PhraseFrame::Reduced) {
             self.changed = None;
             return (None, false);
         }
         let elapsed = self
             .changed
-            .map(|started| (now - started).max(0.0))
+            .zip(now)
+            .map(|(started, now)| (now - started).max(0.0))
             .filter(|elapsed| *elapsed < 0.66);
         if elapsed.is_none() {
             self.changed = None;

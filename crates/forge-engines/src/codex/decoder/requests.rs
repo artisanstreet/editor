@@ -229,13 +229,13 @@ impl Decoder {
             }
             (Request::Elicitation(request), scope, _) => {
                 let text = format!(
-                    "{} asked for input Artisan can't show yet: {}",
+                    "{} requested input.\n\n{}",
                     request.server_name, request.message
                 );
                 self.notices += 1;
                 if let Some(scope) = scope {
                     let key = format!("elicitation-{}", self.notices);
-                    self.notice(&key, scope, NoticeKind::Info, text, out);
+                    self.notice(&key, scope, NoticeKind::UnsupportedInput, text, out);
                 }
                 self.reply(
                     rpc,

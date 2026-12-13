@@ -1,4 +1,7 @@
 mod enrollment;
+pub mod management;
+use artisan_account::network::settings::Outcome;
+use management::Management;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod vault;
 
@@ -48,7 +51,6 @@ pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccountLink {
-    Dashboard,
     Terms,
     Privacy,
     Recover,
@@ -58,12 +60,11 @@ impl AccountLink {
     #[must_use]
     pub fn url(self) -> String {
         let path = match self {
-            Self::Dashboard => return "https://artisan.st/dashboard".into(),
             Self::Terms => "/terms",
             Self::Privacy => "/privacy",
             Self::Recover => "/recover",
         };
-        format!("{AUTH_ORIGIN}{path}")
+        format!("https://artisan.st{path}")
     }
 }
 use crate::core::runtime::AbortOnDropHandle;
@@ -250,6 +251,7 @@ enum Message {
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
     Request(u64, Result<(), NetworkError>, bool),
+    Managed(u64, Result<Outcome, NetworkError>),
 }
 
 pub(crate) struct AccountEvents {
@@ -289,6 +291,7 @@ pub struct Account {
     sync_generation: u64,
     forge_generation: u64,
     request_generation: u64,
+    management: Management,
     events: crate::core::store::Effects,
 }
 
@@ -434,6 +437,7 @@ impl Account {
             sync_generation: 0,
             forge_generation: 0,
             request_generation: 0,
+            management: Management::default(),
             events: effects,
         };
         if this.profile().is_some() {
@@ -591,6 +595,7 @@ impl Account {
         {
             self.report("Couldn't remove the saved sign-in on this device.", &error);
         }
+        self.management.close();
         self.session = None;
         self.phase = AccountPhase::SignedOut;
         self.onboarding = None;
@@ -1069,7 +1074,12 @@ impl Account {
                 self.request_finished(result, remove);
                 None
             }
-            Message::Requested(..)
+            Message::Managed(generation, result) if generation == self.management.generation => {
+                self.managed(result);
+                None
+            }
+            Message::Managed(..)
+            | Message::Requested(..)
             | Message::Status(..)
             | Message::Finalized(..)
             | Message::BrowserFailed(..)
@@ -1175,6 +1185,7 @@ impl Account {
                     verified: true,
                 };
                 if switched {
+                    self.management.close();
                     self.load_onboarding();
                 }
                 if let Err(error) = self.persist() {

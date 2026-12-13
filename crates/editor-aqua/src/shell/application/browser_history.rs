@@ -28,6 +28,8 @@ impl Route {
             | Screen::NewThread { .. }
             | Screen::Settings(_)
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage => Self::Workspace,
         }
     }

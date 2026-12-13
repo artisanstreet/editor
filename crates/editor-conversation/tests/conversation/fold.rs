@@ -326,6 +326,8 @@ fn row_shape(rows: &[Row]) -> Vec<String> {
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..)) => other.anchor().map_or("-", |id| id.as_str()).to_owned(),
@@ -372,6 +374,212 @@ fn expanded_rows(view: &ThreadView, latest: Option<&Run>) -> Vec<Row> {
         .into_iter()
         .map(|(row, _)| row)
         .collect()
+}
+
+#[test]
+fn sparse_forge_pages_stop_at_the_nearest_missing_section_of_open_work() {
+    use crate::conversation::thread::contiguous_page;
+    use crate::conversation::viewport::Fetch;
+
+    let mut items = Vec::new();
+    let mut work = Vec::new();
+    for index in 0..22 {
+        let position = 1 + index * 100;
+        items.push(Item {
+            kind: ItemKind::Compaction {
+                summary: None,
+                tokens_before: None,
+                tokens_after: None,
+                switch: None,
+            },
+            ..reply_in("live", position)
+        });
+        work.push(WorkSpan {
+            run_id: Some(RunId::from("live")),
+            first: position + 1,
+            last: position + 99,
+            count: 99,
+            worked: true,
+        });
+    }
+    items.push(tool_in("live", 2201, Status::Done));
+    let page = artisan_api::ItemsPage {
+        items,
+        runs: vec![run("live", RunStatus::Running, 1000, false)],
+        work,
+        more: false,
+    };
+    let tail = contiguous_page(Fetch::Tail, page.clone());
+    assert!(tail.more);
+    assert_eq!(tail.items, page.items[22..]);
+    assert_eq!(tail.work, page.work[21..]);
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    view.apply_page(Fetch::Tail, tail);
+    let folded = fold(&view, None, None);
+    let expanded = super::expand(&view, folded.rows, &folded.runs);
+    assert_eq!(expanded.work.len(), 1);
+    assert_eq!(expanded.work[0].demand, super::WorkDemand::Scroll);
+    assert!(
+        expanded
+            .rows
+            .iter()
+            .any(|(row, _)| matches!(row, Row::Chain { .. }))
+    );
+    let forward = contiguous_page(Fetch::Newer { after: 0 }, page.clone());
+    assert!(forward.more);
+    assert_eq!(forward.items, page.items[..1]);
+    assert_eq!(forward.work, page.work[..1]);
+    let done = artisan_api::ItemsPage {
+        runs: vec![run("live", RunStatus::Done, 1000, false)],
+        ..page
+    };
+    let closed = contiguous_page(Fetch::Tail, done.clone());
+    assert_eq!(closed.items, done.items);
+    assert_eq!(closed.work, done.work);
+    assert!(!closed.more);
+}
+
+#[test]
+fn extending_a_chain_backwards_keeps_its_scroll_key_and_disclosure() {
+    use crate::conversation::viewport::{Fetch, Input};
+    for open in [false, true] {
+        let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+        let live = run("live", RunStatus::Running, 1_000, false);
+        let page = |range: std::ops::RangeInclusive<u64>| artisan_api::ItemsPage {
+            items: range
+                .map(|position| tool_in("live", position, Status::Done))
+                .collect(),
+            runs: vec![live.clone()],
+            more: true,
+            work: Vec::new(),
+        };
+        view.apply_page(Fetch::Tail, page(41..=60));
+        let key = super::RowKey::Chain(ItemId::from("tool-41"));
+        if open {
+            view.ui
+                .make_mut()
+                .entry(ItemId::from("tool-41"))
+                .or_default()
+                .chain_open = Some(true);
+        }
+        for before in [41, 21] {
+            view.handle(&Input::TopReached);
+            view.apply_page(Fetch::Older { before }, page(before - 20..=before - 1));
+            let rows = expanded_rows(&view, Some(&live));
+            let chains: Vec<_> = rows
+                .iter()
+                .filter(|row| matches!(row, Row::Chain { .. }))
+                .collect();
+            assert_eq!(chains.len(), 1);
+            assert_eq!(chains[0].key(), key);
+            assert_eq!(
+                chains[0].anchor(),
+                Some(&ItemId::from(format!("tool-{}", before - 20)))
+            );
+            assert_eq!(chains[0].last_anchor(), Some(&ItemId::from("tool-60")));
+            assert_eq!(
+                rows.iter().any(
+                    |row| matches!(row, Row::WorkEntry { id, .. } if id.as_str() == "tool-49")
+                ),
+                open
+            );
+        }
+    }
+}
+
+#[test]
+fn a_folded_activity_keeps_its_counts_and_restores_its_middle_in_order_on_expansion() {
+    use crate::conversation::activity::chain_clause;
+    use crate::conversation::viewport::{Effect, Fetch, Input, Jump};
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    let live = run("live", RunStatus::Running, 1_000, false);
+    let page = |range: std::ops::RangeInclusive<u64>, more| artisan_api::ItemsPage {
+        items: range
+            .map(|position| {
+                let mut item = tool_in("live", position, Status::Done);
+                if position == 288 {
+                    item.kind = ItemKind::Compaction {
+                        summary: None,
+                        tokens_before: None,
+                        tokens_after: None,
+                        switch: None,
+                    };
+                } else if matches!(position, 123 | 218)
+                    && let ItemKind::Tool { tool, .. } = &mut item.kind
+                {
+                    *tool = ToolKind::Read {
+                        path: "image.png".into(),
+                        range: None,
+                    };
+                }
+                item
+            })
+            .collect(),
+        runs: vec![live.clone()],
+        more,
+        work: Vec::new(),
+    };
+    let rows = |view: &ThreadView| {
+        let folded = fold(view, Some(&live), None);
+        super::expand(view, folded.rows, &folded.runs)
+    };
+    let first_group = |rows: &super::Expansion| {
+        rows.rows
+            .iter()
+            .find_map(|(row, _)| {
+                if let Row::Chain { ids, .. } = row {
+                    Some((row.key(), chain_clause(ids.categories.iter().copied())))
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    view.apply_page(Fetch::Tail, page(401..=440, true));
+    view.observe_density(1);
+    view.handle(&Input::TopReached);
+    view.apply_page(Fetch::Older { before: 401 }, page(101..=400, true));
+    view.handle(&Input::ScrolledAway {
+        anchor: 101,
+        through: 440,
+    });
+    let original = rows(&view);
+    let group = first_group(&original);
+    assert_eq!(group.1, "Ran 185 commands, viewed 2 images");
+    view.make_room_for_page(Fetch::Older { before: 101 }, 100, &original.rows);
+    let folded = rows(&view);
+    assert!(folded.work.is_empty());
+    assert_eq!(first_group(&folded), group);
+    assert!(!view.items.contains_key(&218));
+    assert_eq!(view.jump(Jump::To(218)), [Effect::ScrollTo(218)]);
+    let super::RowKey::Chain(id) = &group.0 else {
+        unreachable!()
+    };
+    view.ui.make_mut().entry(id.clone()).or_default().chain_open = Some(true);
+    for (range, more) in [(187..=286, true), (102..=186, false)] {
+        let open = rows(&view);
+        assert_eq!(first_group(&open), group);
+        assert_eq!(open.work.len(), 1);
+        assert_eq!(open.work[0].demand == super::WorkDemand::Visible, more);
+        let first = open.work[0].first;
+        assert_eq!(first, 102);
+        assert_eq!(view.work[&first].last, *range.end());
+        assert!(view.apply_work(first, page(range, more)));
+    }
+    let restored = rows(&view);
+    assert!(restored.work.is_empty());
+    assert_eq!(first_group(&restored), group);
+    let tools: Vec<_> = restored
+        .rows
+        .iter()
+        .filter_map(|(row, _)| {
+            let Row::WorkEntry { id, .. } = row else {
+                return None;
+            };
+            view.position_of(id)
+        })
+        .collect();
+    assert_eq!(tools, (101..=287).collect::<Vec<_>>());
 }
 
 #[test]
@@ -714,8 +922,8 @@ fn missing_work_stays_at_its_prompt_and_only_open_sections_can_request_it() {
     assert!(sections(&view).work.is_empty());
     view.work_open.make_mut().insert(id, true);
     let reopened = sections(&view);
-    assert!(reopened.work[0].demand == WorkDemand::Visible);
-    assert!(reopened.work[1].demand == WorkDemand::Scroll);
+    assert_eq!(reopened.work[0].demand, WorkDemand::Visible);
+    assert_eq!(reopened.work[1].demand, WorkDemand::Scroll);
 }
 
 #[test]
@@ -849,6 +1057,8 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Unread
             | Row::Status(_)
@@ -1011,4 +1221,232 @@ fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
             [Row::Image(id)] if *id == image_id
         ));
     }
+}
+
+#[test]
+fn only_a_provider_retry_can_resolve_the_previous_error() {
+    use super::Recovery;
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    view.remember_run(run_with("a", RunStatus::Failed, 1, 2, None));
+    let failure = Item {
+        kind: ItemKind::Error {
+            kind: ErrorKind::Api,
+            message: "Provider overloaded".into(),
+            retryable: true,
+        },
+        status: Status::Failed,
+        ..reply_in("a", 1)
+    };
+    let id = failure.id.clone();
+    assert!(view.apply_item(failure, None), "the failure should appear");
+    for (continuation, status, expected) in [
+        (None, RunStatus::Done, Recovery::Failed),
+        (
+            Some(Continuation::Background),
+            RunStatus::Done,
+            Recovery::Failed,
+        ),
+        (
+            Some(Continuation::Overloaded),
+            RunStatus::Running,
+            Recovery::Retrying,
+        ),
+        (
+            Some(Continuation::UsageLimit),
+            RunStatus::Done,
+            Recovery::Recovered,
+        ),
+        (
+            Some(Continuation::Overloaded),
+            RunStatus::Failed,
+            Recovery::Retried,
+        ),
+    ] {
+        let next = run_with("b", status, 3, 4, continuation);
+        let folded = fold(&view, Some(&next), None);
+        if expected == Recovery::Recovered {
+            let recovered = Row::Failure(id.clone(), expected);
+            assert!(!expanded_rows(&view, Some(&next)).contains(&recovered));
+            view.work_open.make_mut().insert(RunId("a".into()), true);
+            assert!(expanded_rows(&view, Some(&next)).contains(&recovered));
+            continue;
+        }
+        assert!(
+            folded.rows.contains(&Row::Failure(id.clone(), expected)),
+            "unexpected state for {next:?}: {:?}",
+            folded.rows
+        );
+    }
+}
+
+#[test]
+fn expanding_a_large_failure_pages_its_text_unless_it_contains_credentials() {
+    for (suffix, visible) in [
+        ("more context", true),
+        ("Authorization: Bearer secret", false),
+    ] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        let failure = Item {
+            kind: ItemKind::Error {
+                kind: ErrorKind::Execution,
+                message: format!("{}{suffix}", "trace ".repeat(300)).into(),
+                retryable: false,
+            },
+            status: Status::Failed,
+            ..reply_in("a", 1)
+        };
+        let id = failure.id.clone();
+        assert!(
+            view.apply_item(failure, None),
+            "the failed item should appear"
+        );
+        for open in [false, true, false] {
+            view.ui.make_mut().entry(id.clone()).or_default().expanded = Some(open);
+            let folded = fold(&view, None, None);
+            let rows = expanded(&view, folded.rows, &folded.runs);
+            assert_eq!(
+                rows.iter().any(|(row, _)| matches!(
+                    row,
+                    Row::Text {
+                        slot: super::Slot::Plain(_),
+                        ..
+                    }
+                )),
+                open && visible,
+                "the trace should only be loaded when it can be shown"
+            );
+        }
+    }
+}
+
+#[test]
+fn notices_keep_their_meaning_when_work_is_collapsed() {
+    use super::SystemNotice;
+    use artisan_api::NoticeKind;
+    for (kind, text, expected) in [
+        (
+            NoticeKind::DiskLow {
+                free_bytes: 10_307_921_510,
+            },
+            "/project",
+            Some(SystemNotice::DiskLow("9.6 GiB".into())),
+        ),
+        (
+            NoticeKind::Info,
+            "Disk low: 9.6 GiB free on /project. Asked the agent to free space; runs stop below 3 GiB.",
+            Some(SystemNotice::DiskLow("9.6 GiB".into())),
+        ),
+        (
+            NoticeKind::Info,
+            "Disk low: unknown GiB free on /project. Asked the agent to free space; runs stop below 3 GiB.",
+            None,
+        ),
+        (
+            NoticeKind::ImageUnavailable,
+            "image read failure",
+            Some(SystemNotice::ImageUnavailable),
+        ),
+        (
+            NoticeKind::UnsupportedInput,
+            "Which workspace?",
+            Some(SystemNotice::UnsupportedInput),
+        ),
+        (
+            NoticeKind::ProviderWarning,
+            "Disk almost full",
+            Some(SystemNotice::ProviderWarning),
+        ),
+        (
+            NoticeKind::Reroute {
+                model: " gpt-5.6 ".into(),
+            },
+            "Reason",
+            Some(SystemNotice::SwitchedModel("gpt-5.6".into())),
+        ),
+        (
+            NoticeKind::Goal {
+                state: "complete".into(),
+            },
+            "Verify the layout",
+            Some(SystemNotice::Goal(super::GoalEvent::Complete)),
+        ),
+        (NoticeKind::Safety, "Safety check", None),
+        (NoticeKind::Info, "  ", None),
+    ] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        let item = Item {
+            kind: ItemKind::Notice {
+                kind,
+                text: text.into(),
+            },
+            ..reply_in("a", 1)
+        };
+        let id = item.id.clone();
+        assert!(view.apply_item(item, None));
+        let folded = fold(&view, None, None);
+        assert_eq!(
+            folded.rows.iter().find_map(|row| {
+                if let Row::Notice(_, notice) = row {
+                    Some(notice.clone())
+                } else {
+                    None
+                }
+            }),
+            expected,
+            "{text}"
+        );
+        if text.trim().is_empty() {
+            assert!(!folded.rows.iter().any(|row| row.anchor() == Some(&id)));
+        }
+    }
+}
+
+#[test]
+fn long_warnings_page_only_after_disclosure_and_keep_distinct_row_keys() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let item = Item {
+        kind: ItemKind::Notice {
+            kind: artisan_api::NoticeKind::ProviderWarning,
+            text: "diagnostic ".repeat(400).into(),
+        },
+        ..reply_in("a", 1)
+    };
+    let id = item.id.clone();
+    assert!(view.apply_item(item, None));
+    for open in [false, true, false] {
+        view.ui.make_mut().entry(id.clone()).or_default().expanded = Some(open);
+        let rows = expanded_rows(&view, None);
+        let notice = rows
+            .iter()
+            .find(|row| matches!(row, Row::Notice(..)))
+            .unwrap();
+        let details = rows.iter().find(|row| {
+            matches!(
+                row,
+                Row::Text {
+                    slot: super::Slot::Plain(_),
+                    ..
+                }
+            )
+        });
+        assert_eq!(details.is_some(), open);
+        if let Some(details) = details {
+            assert_ne!(notice.key(), details.key());
+        }
+    }
+}
+
+#[test]
+fn only_receipts_disappear_from_peer_messages() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let mut receipt = peer_message_in("a", 1);
+    receipt.id = ItemId("coordination-receipt:1".into());
+    let update = peer_message_in("a", 2);
+    let keep = update.id.clone();
+    let hide = receipt.id.clone();
+    assert!(view.apply_item(receipt, None));
+    assert!(view.apply_item(update, None));
+    let rows = expanded_rows(&view, None);
+    assert!(rows.iter().any(|row| row.anchor() == Some(&keep)));
+    assert!(!rows.iter().any(|row| row.anchor() == Some(&hide)));
 }

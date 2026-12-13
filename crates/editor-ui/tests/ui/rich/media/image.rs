@@ -125,6 +125,11 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
     app.build_frame().unwrap();
     let semantics = app.tree().emit_semantics();
     assert!(
+        !semantics
+            .iter()
+            .any(|node| node.label.contains("chart.png"))
+    );
+    assert!(
         semantics
             .iter()
             .any(|node| node.role == Role::Button && node.label == "Try again")
@@ -141,7 +146,7 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
 }
 
 #[test]
-fn the_copy_path_menu_opens_from_the_keyboard_and_assistive_tech() {
+fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::{ActionEvent, ActionKind};
@@ -213,6 +218,36 @@ fn the_copy_path_menu_opens_from_the_keyboard_and_assistive_tech() {
     });
     assert_eq!(copies(&actions), 3);
     assert_eq!(actions.borrow().len(), 3);
+    actions.borrow_mut().clear();
+    let pointer = |buttons| aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: aqua_core::Point::new(100.0, 70.0),
+        buttons,
+    };
+    app.handle_input(&InputEvent::PointerMove(pointer(0)));
+    app.handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
+    app.refresh(vec![
+        state
+            .view(&block, &ArtisanTheme::resolved(), "gallery", 400.0, &emit)
+            .unwrap(),
+    ])
+    .unwrap();
+    app.build_frame().unwrap();
+    app.handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
+    assert!(matches!(
+        actions.borrow().as_slice(),
+        [Action::Open { index: 0, .. }]
+    ));
+    actions.borrow_mut().clear();
+    app.handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
+    app.handle_input(&InputEvent::PointerMove(aqua_core::PointerEvent {
+        position: aqua_core::Point::new(470.0, 350.0),
+        ..pointer(1)
+    }));
+    app.handle_input(&InputEvent::PointerMove(pointer(1)));
+    app.handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
+    assert!(actions.borrow().is_empty());
 }
 
 #[test]
@@ -297,29 +332,38 @@ fn mixed_gallery_preserves_aspects_and_source_order_across_width_changes() {
 
 #[test]
 fn png_and_webp_transparency_survives_the_gallery_cache() {
+    let wide = aqua_media::decode::Detail::STANDARD.long_side() + 1;
+    let rgba = |width, alpha| {
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            width,
+            3,
+            image::Rgba([3, 30, 90, alpha]),
+        ))
+    };
     let mut images = Vec::new();
+    let mut expected = Vec::new();
     for format in [image::ImageFormat::Png, image::ImageFormat::WebP] {
-        for picture in [
-            image::DynamicImage::new_rgb8(4, 3),
-            image::DynamicImage::new_rgba8(4, 3),
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-                4,
-                3,
-                image::Rgba([3, 30, 90, 255]),
-            )),
+        for (picture, surface) in [
+            (image::DynamicImage::new_rgb8(4, 3), ImageSurface::Opaque),
+            (rgba(4, 0), ImageSurface::Unframed),
+            (rgba(4, 255), ImageSurface::Opaque),
+            (rgba(wide, 255), ImageSurface::Opaque),
+            (rgba(wide, 128), ImageSurface::Unframed),
         ] {
             let mut encoded = std::io::Cursor::new(Vec::new());
             picture.write_to(&mut encoded, format).unwrap();
             images.push(Arc::<[u8]>::from(encoded.into_inner()));
+            expected.push(surface);
         }
     }
+    let block = ImageBlock::linked(
+        (0..images.len()).map(|index| (MediaSource::from(index.to_string()), String::new())),
+    );
     let fetcher = MediaFetcher::new("test", move |request| {
         let bytes = Arc::clone(&images[request.path.parse::<usize>().unwrap()]);
         Box::pin(async move { Ok(bytes) })
     })
     .owned_by(&[1], 1);
-    let block: ImageBlock =
-        serde_json::from_str(r#"{"images":["0","1","2","3","4","5"]}"#).unwrap();
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::default();
     for _ in 0..2 {
@@ -340,16 +384,6 @@ fn png_and_webp_transparency_survives_the_gallery_cache() {
                 Loaded::Loading | Loaded::Failed(_) => unreachable!("the gallery has settled"),
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            surfaces,
-            [
-                ImageSurface::Opaque,
-                ImageSurface::Unframed,
-                ImageSurface::Opaque,
-                ImageSurface::Opaque,
-                ImageSurface::Unframed,
-                ImageSurface::Opaque,
-            ]
-        );
+        assert_eq!(surfaces, expected);
     }
 }
