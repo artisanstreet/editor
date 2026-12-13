@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/thread.rs
-expression: "editor.settle_on(\"the approved turn to finish\", |view|\n{\n    view.find(Role::Button, \"Allow once\").is_none() &&\n    view.find(Role::Button, \"Stop\").is_none() &&\n    view.find(Role::Button, \"Send message\").is_some_and(|send| send.disabled)\n    &&\n    view.find_showing(Role::List,\n    \"It printed hello.\").is_some_and(|list| list.focused)\n}, |view| view.part_showing(Role::List, \"It printed hello.\"))"
+expression: "editor.settle_on(\"the approved turn to finish\", |view|\n{\n    view.find(Role::Button, \"Yes\").is_none() &&\n    view.find(Role::Button, \"Stop\").is_none() &&\n    view.find(Role::Button, \"Send message\").is_some_and(|send| send.disabled)\n    &&\n    view.find_showing(Role::List,\n    \"It printed hello.\").is_some_and(|list| list.focused)\n}, |view| view.part_showing(Role::List, \"It printed hello.\"))"
 ---
 List [focused]
   ListItem

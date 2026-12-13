@@ -3,7 +3,7 @@ use crate::conversation::content::SourceField;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{
-    Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, ToolKind,
+    Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, TextContent, ToolKind,
 };
 use editor_ui::kit::{Button, ButtonTone, IconSize, Space, Spaced, TextRole};
 use editor_ui::theme::ArtisanTheme;
@@ -59,13 +59,34 @@ pub(super) fn approval_text(text: aqua_ui::element::Text) -> Element {
         .build()
 }
 
-fn decision_label(decision: Decision) -> &'static str {
-    match decision {
-        Decision::AllowOnce => "Allow once",
-        Decision::AllowAlways => "Always allow",
-        Decision::DenyOnce => "Decline",
-        Decision::DenyAlways => "Always deny",
-        Decision::Cancelled => "Cancel",
+fn prompt_words(text: &str) -> &str {
+    text.trim().trim_end_matches(['.', '?']).trim_end()
+}
+
+fn distinct_reason(
+    reason: &TextContent,
+    title: &str,
+    request: &ApprovalRequest,
+    files: &[String],
+) -> bool {
+    if matches!(request, ApprovalRequest::Action { description } if description == reason) {
+        return false;
+    }
+    let Some(text) = reason.inline() else {
+        return true;
+    };
+    let words = prompt_words(text);
+    if words.is_empty() || words.eq_ignore_ascii_case(prompt_words(title)) {
+        return false;
+    }
+    match request {
+        ApprovalRequest::Action { description } => description
+            .inline()
+            .is_none_or(|value| !prompt_words(value).eq_ignore_ascii_case(words)),
+        ApprovalRequest::Command { command, .. } => command
+            .inline()
+            .is_none_or(|value| value.trim() != text.trim()),
+        ApprovalRequest::FileChange => !files.iter().any(|file| file == text.trim()),
     }
 }
 
@@ -125,12 +146,30 @@ pub(crate) fn approval<E>(
         return Ok(None);
     };
     let plan = matches!(item.kind, ItemKind::Plan { .. });
-    let title = match (&item.kind, &approval.request) {
-        (ItemKind::Plan { .. }, _) => "Approve this plan?",
-        (_, ApprovalRequest::Command { .. }) => "Run this command?",
-        (_, ApprovalRequest::FileChange) => "Apply these changes?",
-        (_, ApprovalRequest::Action { .. }) => "Allow this action?",
+    let action = match &approval.request {
+        ApprovalRequest::Action { description } if !plan => {
+            description.inline().map(prompt_words).filter(|words| {
+                !words.is_empty() && !words.contains(['\n', '\r']) && words.chars().count() <= 80
+            })
+        }
+        ApprovalRequest::Command { .. }
+        | ApprovalRequest::FileChange
+        | ApprovalRequest::Action { .. } => None,
     };
+    let title = match (&item.kind, &approval.request) {
+        (ItemKind::Plan { .. }, _) => "Approve this plan?".to_owned(),
+        (_, ApprovalRequest::Command { .. }) => "Run this command?".to_owned(),
+        (_, ApprovalRequest::FileChange) => "Apply these changes?".to_owned(),
+        (_, ApprovalRequest::Action { .. }) => action.map_or_else(
+            || "Allow this action?".to_owned(),
+            |words| format!("{words}?"),
+        ),
+    };
+    let show_reason = !plan
+        && approval
+            .reason
+            .as_ref()
+            .is_some_and(|reason| distinct_reason(reason, &title, &approval.request, &files));
     let mut details = Container::column()
         .width(Length::Pct(100.0))
         .style(
@@ -140,10 +179,7 @@ pub(crate) fn approval<E>(
         )
         .spaced(Space::S12)
         .child(approval_text(TextRole::Heading.text(theme, title)));
-    if !plan
-        && let Some(reason) = &approval.reason
-        && !matches!(&approval.request, ApprovalRequest::Action { description } if description == reason)
-    {
+    if show_reason {
         details = details.child(source(SourceField::ApprovalReason)?);
     }
     match &approval.request {
@@ -162,7 +198,7 @@ pub(crate) fn approval<E>(
                 details = details.child(approval_text(TextRole::Code.text(theme, file)));
             }
         }
-        ApprovalRequest::Action { .. } if plan => {}
+        ApprovalRequest::Action { .. } if plan || action.is_some() => {}
         ApprovalRequest::Action { .. } => {
             details = details.child(source(SourceField::ApprovalDescription)?);
         }
@@ -175,38 +211,35 @@ pub(crate) fn approval<E>(
                 .wrap(true)
                 .justify(aqua_ui::JustifyContent::CENTER),
         );
-    let options =
-        approval.options.iter().copied().filter(|decision| {
-            !plan || matches!(decision, Decision::AllowOnce | Decision::DenyOnce)
-        });
-    for (index, decision) in options.enumerate() {
+    let deny = if !approval.options.contains(&Decision::DenyOnce)
+        && approval.options.contains(&Decision::Cancelled)
+    {
+        Decision::Cancelled
+    } else {
+        Decision::DenyOnce
+    };
+    for (index, (decision, label, tone)) in [
+        (Decision::AllowOnce, "Yes", ButtonTone::Primary),
+        (deny, "No", ButtonTone::Neutral),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !approval.options.contains(&decision) {
+            continue;
+        }
         let id = item.id.clone();
         let dispatch = Rc::clone(dispatch);
-        let tone = match decision {
-            Decision::AllowOnce => ButtonTone::Primary,
-            Decision::DenyOnce if plan => ButtonTone::Neutral,
-            Decision::AllowAlways => ButtonTone::Neutral,
-            Decision::DenyOnce | Decision::DenyAlways | Decision::Cancelled => ButtonTone::Quiet,
-        };
         actions = actions.child(
-            Button::text(
-                format!("approve-{}-{index}", item.id),
-                *theme,
-                tone,
-                match decision {
-                    Decision::AllowOnce if plan => "Yes",
-                    Decision::DenyOnce if plan => "No",
-                    _ => decision_label(decision),
-                },
-            )
-            .disabled(sending)
-            .on_activate(move |_| {
-                dispatch(Action::Answer {
-                    id: id.clone(),
-                    answer: Answer::Approval { decision },
-                });
-            })
-            .build(),
+            Button::text(format!("approve-{}-{index}", item.id), *theme, tone, label)
+                .disabled(sending)
+                .on_activate(move |_| {
+                    dispatch(Action::Answer {
+                        id: id.clone(),
+                        answer: Answer::Approval { decision },
+                    });
+                })
+                .build(),
         );
     }
     details = details.child(actions.build());

@@ -181,7 +181,7 @@ impl Approving {
 fn an_accepted_approval_keeps_its_buttons_disabled_until_forge_resolves_it() {
     let mut approving = Approving::start();
     assert!(
-        approving.texts().iter().any(|text| text == "Allow once"),
+        approving.texts().iter().any(|text| text == "Yes"),
         "the request shows its buttons"
     );
     assert!(approving.approve(), "the request offers its buttons");
@@ -205,7 +205,7 @@ fn an_accepted_approval_keeps_its_buttons_disabled_until_forge_resolves_it() {
     approving.publish(Status::Done);
     let texts = approving.texts();
     assert!(
-        !texts.iter().any(|text| text == "Allow once"),
+        !texts.iter().any(|text| text == "Yes"),
         "the resolved request no longer offers its buttons: {texts:?}"
     );
 }
@@ -221,7 +221,7 @@ fn an_approval_resolved_before_its_reply_arrives_drops_its_buttons() {
     approving.settle_reply();
     let texts = approving.texts();
     assert!(
-        !texts.iter().any(|text| text == "Allow once"),
+        !texts.iter().any(|text| text == "Yes"),
         "the resolved request no longer offers its buttons: {texts:?}"
     );
     assert!(

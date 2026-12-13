@@ -485,3 +485,74 @@ fn plan_approval_only_answers_for_the_current_plan() {
         );
     }
 }
+
+#[test]
+fn tool_approvals_ask_once_and_never_grant_persistent_access() {
+    use crate::conversation::adapter::Action;
+    for (request, reason, expected) in [
+        (
+            ApprovalRequest::Command {
+                command: "cargo test".into(),
+                cwd: None,
+            },
+            "Run this command.",
+            "Run this command?",
+        ),
+        (
+            ApprovalRequest::FileChange,
+            "Apply these changes",
+            "Apply these changes?",
+        ),
+        (
+            ApprovalRequest::Action {
+                description: "Read the build cache".into(),
+            },
+            "Read the build cache.",
+            "Read the build cache?",
+        ),
+    ] {
+        let mut asked = item("review", "bounded-thread", 2, read_tool("src/main.rs"));
+        asked.status = Status::AwaitingUser;
+        asked.run_id = Some(RunId("bounded-run".into()));
+        if let ItemKind::Tool { approval, .. } = &mut asked.kind {
+            *approval = Some(Approval {
+                request,
+                reason: Some(reason.into()),
+                options: vec![
+                    Decision::AllowAlways,
+                    Decision::DenyOnce,
+                    Decision::DenyAlways,
+                    Decision::AllowOnce,
+                    Decision::Cancelled,
+                ],
+                decision: None,
+            });
+        }
+        let mut shown = show(asked);
+        let words = shown.transcript.texts();
+        assert_eq!(
+            words
+                .iter()
+                .filter(|word| word.as_str() == expected)
+                .count(),
+            1,
+            "{words:?}"
+        );
+        assert!(
+            !words.iter().any(|word| word == reason
+                || word == "Always allow"
+                || word == "Always deny"
+                || word == "Cancel"),
+            "{words:?}"
+        );
+        for (index, expected) in [Decision::AllowOnce, Decision::DenyOnce]
+            .into_iter()
+            .enumerate()
+        {
+            let actions = shown.transcript.click(&format!("approve-review-{index}"));
+            assert!(
+                matches!(actions.as_slice(), [Action::Answer { id, answer: artisan_api::Answer::Approval { decision } }] if id.as_str() == "review" && *decision == expected)
+            );
+        }
+    }
+}

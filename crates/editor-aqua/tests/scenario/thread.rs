@@ -176,19 +176,19 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
     insta::assert_snapshot!(
         "asking",
         editor.settle("the command to wait for approval", |view| {
-            view.find(Role::Button, "Allow once").is_some()
+            view.find(Role::Button, "Yes").is_some()
                 && view.shows("Waiting for you")
                 && view.shows("OpenCode is waiting for you")
                 && view.find(Role::Button, "Stop").is_some()
         })
     );
-    editor.click(Role::Button, "Always allow");
+    editor.click(Role::Button, "Yes");
     insta::assert_snapshot!(
         "answered",
         editor.settle_on(
             "the approved turn to finish",
             |view| {
-                view.find(Role::Button, "Allow once").is_none()
+                view.find(Role::Button, "Yes").is_none()
                     && view.find(Role::Button, "Stop").is_none()
                     && view
                         .find(Role::Button, "Send message")
