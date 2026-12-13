@@ -180,7 +180,7 @@ fn tongue(
             .speech
             .banner
             .as_ref()
-            .map(|banner| (&banner.strip, &banner.field, banner.aspect)),
+            .map(|banner| (&banner.field, banner.aspect)),
     )
 }
 

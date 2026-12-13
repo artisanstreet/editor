@@ -28,7 +28,6 @@ flags!(
 pub(super) struct Banner {
     country: Country,
     pub(super) field: ImageRef,
-    pub(super) strip: ImageRef,
     pub(super) aspect: f32,
 }
 
@@ -53,15 +52,14 @@ impl Banner {
         )
         .expect("invariant: bundled speech flags are PNG images")
         .into_rgba8();
-        let crop =
-            |x, width| image::imageops::crop_imm(&source, x, 0, width, source.height()).to_image();
+        let field = image::imageops::crop_imm(&source, 1, 0, source.width() - 1, source.height())
+            .to_image();
         let dimension = |pixels| {
             f32::from(u16::try_from(pixels).expect("invariant: speech flag dimensions fit u16"))
         };
         Ok(Self {
             country,
-            field: upload(assets, crop(1, source.width() - 1))?,
-            strip: upload(assets, crop(0, 1))?,
+            field: upload(assets, field)?,
             aspect: dimension(source.width() - 1) / dimension(source.height()),
         })
     }

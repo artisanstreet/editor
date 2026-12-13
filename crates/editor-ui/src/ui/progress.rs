@@ -175,6 +175,15 @@ pub(crate) fn horizontal_fill(colors: [Oklch; 2], used: f32, radius: f32) -> Ele
     )
 }
 
+#[must_use]
+pub fn glass_rim(radius: f32) -> Element {
+    rimmed_fill(
+        100.0,
+        radius,
+        r##"<radialGradient id="fill" cx=".5" cy="1.15" r="1.5" gradientTransform="translate(0 1.15) scale(1 .86666667) translate(0 -1.15)"><stop offset="0%" stop-color="#fff" stop-opacity=".38"/><stop offset="30%" stop-color="#fff" stop-opacity=".12"/><stop offset="66%" stop-color="#000" stop-opacity="0"/><stop offset="100%" stop-color="#000" stop-opacity=".32"/></radialGradient>"##.to_owned(),
+    )
+}
+
 fn rimmed_fill(used: f32, radius: f32, gradient: String) -> Element {
     aqua::ui::Canvas::new()
         .styles([Style::new().width(pct(used)).height(pct(100.0))])

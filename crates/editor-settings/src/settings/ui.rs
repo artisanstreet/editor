@@ -844,75 +844,38 @@ pub(crate) fn language_card(
     theme: &ArtisanTheme,
     select: Element,
     body: &'static str,
-    flag: Option<(&aqua_core::ImageRef, &aqua_core::ImageRef, f32)>,
+    flag: Option<(&aqua_core::ImageRef, f32)>,
 ) -> Element {
-    use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace};
     use aqua_ui::element::Media;
     const HEIGHT: f32 = 76.0;
+    const PAD: f32 = 6.0;
+    const FLAG_HEIGHT: f32 = HEIGHT - 2.0 * PAD;
     let carve = Carve::of(theme);
     let mut card = Container::column()
         .width(Length::Pct(100.0))
         .height(HEIGHT)
-        .fill(carve.card.to_paint())
         .style(
-            Style::new()
-                .clip(true)
+            Depth::Raised
+                .style(theme, carve.card)
                 .radius(Length::Px(RADIUS_MD))
                 .shadows(carve.rest())
                 .flex_shrink(0.0),
         );
-    if let Some((strip, field, aspect)) = flag {
-        let width = HEIGHT * aspect;
-        card = card
-            .child(
-                Media::new(strip.clone())
-                    .height(HEIGHT)
-                    .style(Style::new().absolute_at(
-                        Some(RADIUS_MD),
-                        Some(0.0),
-                        Some(width - RADIUS_MD),
-                        None,
-                    ))
-                    .build(),
-            )
-            .child(
-                Media::new(field.clone())
-                    .width(width)
-                    .height(HEIGHT)
-                    .style(
-                        Style::new()
-                            .corners(aqua_core::CornerRadii {
-                                top_right: RADIUS_MD,
-                                bottom_right: RADIUS_MD,
-                                ..aqua_core::CornerRadii::uniform(0.0)
-                            })
-                            .absolute_at(None, Some(0.0), Some(0.0), None),
-                    )
-                    .build(),
-            )
-            .child(
-                Container::new()
-                    .style(
-                        Style::new()
-                            .radius(Length::Px(RADIUS_MD))
-                            .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                            .background_paint(BackgroundPaint::LinearGradient {
-                                angle: 90.0,
-                                color_space: GradientColorSpace::Srgb,
-                                stops: [
-                                    BackgroundStop {
-                                        percentage: 0.30,
-                                        color: carve.card.to_reference_paint(),
-                                    },
-                                    BackgroundStop {
-                                        percentage: 0.94,
-                                        color: carve.card.with_alpha(0.0).to_reference_paint(),
-                                    },
-                                ],
-                            }),
-                    )
-                    .build(),
-            );
+    if let Some((field, aspect)) = flag {
+        let radius = editor_ui::carved::RADIUS_SM;
+        card = card.child(
+            Media::new(field.clone())
+                .height(FLAG_HEIGHT)
+                .width(FLAG_HEIGHT * aspect)
+                .style(Style::new().radius(Length::Px(radius)).absolute_at(
+                    None,
+                    Some(PAD),
+                    Some(PAD),
+                    None,
+                ))
+                .child(editor_ui::progress::glass_rim(radius))
+                .build(),
+        );
     }
     let muted = |text: &'static str| LABEL.text(theme, carve.ink_dim, text).build();
     let mut title = Container::new().style(Style::new().align(AlignItems::CENTER));
