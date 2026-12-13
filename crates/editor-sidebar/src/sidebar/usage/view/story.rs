@@ -659,7 +659,7 @@ fn breakdown(theme: &ArtisanTheme, report: &Report) -> Element {
     block.build()
 }
 
-fn models(theme: &ArtisanTheme, report: &Report) -> Element {
+fn models(theme: &ArtisanTheme, report: &Report, core: &Core) -> Element {
     let mut models: Vec<_> = report.models.iter().collect();
     models.sort_by_key(|(_, tokens)| std::cmp::Reverse(**tokens));
     let mut column = Container::column()
@@ -677,7 +677,12 @@ fn models(theme: &ArtisanTheme, report: &Report) -> Element {
             .child(truncated(
                 theme,
                 TextRole::Label,
-                model,
+                super::model_name(
+                    model,
+                    core.hosts()
+                        .filter_map(|(_, host)| host.engines.get(engine))
+                        .flat_map(|status| status.models.iter()),
+                ),
                 theme.colors.text.to_reference_text_color(),
             ))
             .build();
@@ -869,12 +874,6 @@ pub(super) fn build(
     if report.totals.runs > 0 {
         let has_threads = report.hours.iter().any(|n| *n > 0);
         let day = controller.day.filter(|d| *d < report.points().len());
-        let explanation = "Includes cached tokens. Runs are grouped by local start time. Older runs without an account name stay with their original computer and seat.";
-        let note = TextRole::Caption
-            .text(theme, explanation)
-            .hsl_color(theme.colors.text_muted.to_reference_text_color())
-            .wrap(true)
-            .build();
         column = column
             .child(overview(theme, &report, day, emit))
             .child(Divider::Rule.build(theme, 0.0))
@@ -884,8 +883,7 @@ pub(super) fn build(
             .child(Divider::Rule.build(theme, 0.0))
             .child(breakdown(theme, &report))
             .child(Divider::Rule.build(theme, 0.0))
-            .child(models(theme, &report))
-            .child(note);
+            .child(models(theme, &report, core));
     } else if connected > 0
         && pending == 0
         && controller

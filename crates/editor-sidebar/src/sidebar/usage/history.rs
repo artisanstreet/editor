@@ -185,3 +185,53 @@ impl Report {
             .unwrap_or(0)
     }
 }
+
+pub fn model_name<'a>(
+    id: &str,
+    models: impl IntoIterator<Item = &'a artisan_api::Model>,
+) -> String {
+    let id = id.trim();
+    let native = id
+        .rsplit('/')
+        .next()
+        .expect("invariant: splitting a model id yields a component");
+    let mut alias = None;
+    let mut ambiguous = false;
+    for model in models {
+        let name = model.name.trim();
+        if name.is_empty() || name == model.id {
+            continue;
+        }
+        if model.id == id {
+            return name.to_owned();
+        }
+        if (native == id && model.id.rsplit('/').next() == Some(native)) || model.id == native {
+            ambiguous |= alias.is_some_and(|previous| previous != name);
+            alias = Some(name);
+        }
+    }
+    if let Some(name) = alias.filter(|_| !ambiguous) {
+        return name.to_owned();
+    }
+    if native.is_empty() {
+        return "Unspecified model".into();
+    }
+    if native.contains(' ') {
+        return native.to_owned();
+    }
+    native
+        .split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| match part {
+            "gpt" | "oss" | "ai" => part.to_ascii_uppercase(),
+            _ => {
+                let mut chars = part.chars();
+                let first = chars
+                    .next()
+                    .expect("invariant: empty model components are filtered");
+                format!("{}{}", first.to_uppercase(), chars.as_str())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}

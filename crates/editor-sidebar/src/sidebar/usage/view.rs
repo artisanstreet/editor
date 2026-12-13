@@ -1,6 +1,6 @@
 mod story;
-use super::controller::History;
 use super::{checked_label, controller::UsagePage, groups, remaining_percent, reset_duration};
+use super::{controller::History, history::model_name};
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Container, Element, Scroll},
@@ -188,13 +188,21 @@ fn spend_group(
     theme: &ArtisanTheme,
     title: String,
     lines: &[SpendLine],
-    explanation: bool,
+    catalog: Option<&[artisan_api::Model]>,
 ) -> Element {
     let muted = theme.colors.text_muted.to_reference_text_color();
     let mut column = group(theme, title);
     for spend in lines {
         column = column.child(line(
-            truncated(theme, TextRole::Caption, spend.label.clone(), muted),
+            truncated(
+                theme,
+                TextRole::Caption,
+                catalog.map_or_else(
+                    || spend.label.clone(),
+                    |models| model_name(&spend.label, models),
+                ),
+                muted,
+            ),
             vec![
                 text(theme, token_count(spend.tokens), muted),
                 trailing(text(
@@ -205,7 +213,7 @@ fn spend_group(
             ],
         ));
     }
-    if explanation {
+    if catalog.is_none() {
         column = column.child(text(
             theme,
             "Priced by the engine for runs on this Forge.",
@@ -215,10 +223,10 @@ fn spend_group(
     column.build()
 }
 
-fn spend(theme: &ArtisanTheme, value: &UsageSpend) -> Vec<Element> {
+fn spend(theme: &ArtisanTheme, value: &UsageSpend, models: &[artisan_api::Model]) -> Vec<Element> {
     let mut result = Vec::new();
     if !value.periods.is_empty() {
-        result.push(spend_group(theme, "Spend".into(), &value.periods, true));
+        result.push(spend_group(theme, "Spend".into(), &value.periods, None));
     }
     if !value.models.is_empty() {
         result.push(spend_group(
@@ -228,7 +236,7 @@ fn spend(theme: &ArtisanTheme, value: &UsageSpend) -> Vec<Element> {
                 |period| format!("By model, {}", period.label.to_lowercase()),
             ),
             &value.models,
-            false,
+            Some(models),
         ));
     }
     result
@@ -236,11 +244,12 @@ fn spend(theme: &ArtisanTheme, value: &UsageSpend) -> Vec<Element> {
 
 fn band(
     theme: &ArtisanTheme,
-    engine: EngineId,
+    status: &artisan_api::EngineStatus,
     sign_in: &SignInState,
     limits: Option<&UsageLimits>,
     now: Timestamp,
 ) -> Element {
+    let engine = status.engine;
     let account = match sign_in {
         SignInState::SignedIn {
             account: Some(account),
@@ -315,7 +324,7 @@ fn band(
     if let Some(usage) = limits {
         body = body.children(meters(theme, engine, usage, now));
         if let Some(value) = &usage.spend {
-            body = body.children(spend(theme, value));
+            body = body.children(spend(theme, value, &status.models));
         }
     }
     body.build().with_key(format!("usage-engine-{engine}"))
@@ -385,7 +394,7 @@ fn account_limits(
         );
         for (sign_in, limits) in seats {
             if matches!(sign_in, SignInState::SignedIn { .. }) || limits.is_some() {
-                blocks.push(band(theme, status.engine, sign_in, limits, now));
+                blocks.push(band(theme, status, sign_in, limits, now));
             }
         }
     }

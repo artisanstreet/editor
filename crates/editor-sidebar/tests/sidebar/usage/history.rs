@@ -105,3 +105,24 @@ fn lifetime_includes_old_runs_and_keeps_daily_streaks_across_chart_intervals() {
         200
     );
 }
+
+#[test]
+fn resolves_native_names_before_gateway_aliases_and_formats_retired_models() {
+    use editor_sidebar::usage::history::model_name;
+    let catalog = [
+        ("gateway/opus", "Gateway Opus"),
+        ("opus", "Claude Opus"),
+        ("lab/opus", "Opus Preview"),
+    ]
+    .map(|(id, name)| artisan_api::Model {
+        id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    });
+    assert_eq!(model_name("opus", &catalog), "Claude Opus");
+    assert_eq!(model_name("opus", &catalog[..1]), "Gateway Opus");
+    assert_eq!(model_name("opus", [&catalog[0], &catalog[2]]), "Opus");
+    assert_eq!(model_name("openai/gpt-6-sol", &catalog), "GPT 6 Sol");
+    assert_eq!(model_name("claude-opus", &catalog), "Claude Opus");
+    assert_eq!(model_name("seaglass", &catalog), "Seaglass");
+}
