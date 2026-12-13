@@ -1,9 +1,6 @@
 mod story;
 use super::controller::History;
-use super::{
-    METER_SEGMENTS, checked_label, controller::UsagePage, groups, lit_of, remaining_percent,
-    reset_duration,
-};
+use super::{checked_label, controller::UsagePage, groups, remaining_percent, reset_duration};
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Container, Element, Scroll},
@@ -12,15 +9,14 @@ use aqua_ui::{
 use artisan_api::{EngineId, SignInState, SpendLine, Timestamp, UsageLimits, UsageSpend};
 use editor_core::{Core, HostId, HostInstance};
 use editor_ui::{
-    engine::{engine_accent, engine_icon},
+    engine::engine_icon,
     kit::{Button, ButtonTone, IconSize, Space, Spaced, TextRole, surface::band::Band},
     page,
-    theme::{ArtisanTheme, Opacity},
+    theme::ArtisanTheme,
 };
 use std::rc::Rc;
 
 const METER_WIDTH: f32 = 144.0;
-const METER_HEIGHT: f32 = 8.0;
 const TRAILING_WIDTH: f32 = 56.0;
 
 #[derive(Clone, Debug)]
@@ -80,38 +76,11 @@ fn truncated(
         .build()
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "meter segments are painted data marks, not chrome"
-)]
-fn segment(paint: aqua::style::Hsla) -> Element {
-    Container::new()
-        .height(METER_HEIGHT)
-        .style(
-            Style::new()
-                .flex_grow(1.0)
-                .min_width(Length::Pct(0.0))
-                .background_paint(aqua::style::BackgroundPaint::Solid(paint)),
-        )
-        .build()
-}
-
 fn meter_bar(theme: &ArtisanTheme, engine: EngineId, used_percent: f64) -> Element {
-    let lit = lit_of(used_percent, METER_SEGMENTS);
-    let accent = engine_accent(theme, engine);
-    let track = theme
-        .colors
-        .text
-        .at(Opacity::MeterTrack)
-        .to_reference_paint();
-    Container::new()
+    Container::row()
         .width(METER_WIDTH)
-        .height(METER_HEIGHT)
-        .spaced(Space::S2)
         .style(Style::new().flex_shrink(0.0))
-        .children(
-            (0..METER_SEGMENTS).map(|index| segment(if index < lit { accent } else { track })),
-        )
+        .child(editor_ui::progress::quota(theme, engine, used_percent))
         .build()
 }
 

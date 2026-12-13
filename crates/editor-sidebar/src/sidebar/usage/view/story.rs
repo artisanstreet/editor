@@ -12,7 +12,7 @@ use editor_core::Core;
 use editor_ui::{
     engine::{engine_color, engine_icon},
     kit::{Divider, HitArea, Hover, IconSize, Radius, Space, Spaced, TextRole, live},
-    locale,
+    locale, progress,
     theme::{ArtisanTheme, Oklch, Opacity},
 };
 use std::{fmt::Write as _, rc::Rc, sync::Arc};
@@ -151,22 +151,13 @@ fn rect(bounds: aqua_core::Rect, color: Oklch, radius: f32) -> DisplayItem {
     }
 }
 
-fn track(theme: &ArtisanTheme, color: Oklch, fraction: f32) -> Element {
-    let rail = theme.colors.text.at(Opacity::MeterTrack);
-    let count = super::METER_SEGMENTS * 4;
-    let lit = super::lit_of(f64::from(fraction) * 100.0, count);
-    Container::row()
-        .width(Length::Pct(100.0))
-        .height(super::METER_HEIGHT)
-        .spaced(Space::S2)
-        .children(
-            (0..count)
-                .map(|i| super::segment(if i < lit { color } else { rail }.to_reference_paint())),
-        )
-        .build()
+fn stops(theme: &ArtisanTheme, color: Oklch) -> String {
+    let (offsets, shades) = progress::shades(theme, color);
+    progress::gradient_stops(offsets, shades)
 }
 
 struct Line {
+    shades: String,
     stroke: String,
     dash: &'static str,
     values: Vec<u64>,
@@ -208,6 +199,7 @@ fn plot(
         index,
         Line {
             stroke,
+            shades,
             dash,
             values,
         },
@@ -231,7 +223,7 @@ fn plot(
         }
         write!(
             body,
-            r#"<defs><linearGradient id="area{index}" x1="0" x2="0" y1="0" y2="1">
+            r#"<defs><linearGradient id="rim{index}" x1="0" x2="0" y1="1" y2="0">{shades}</linearGradient><linearGradient id="area{index}" x1="0" x2="0" y1="0" y2="1">
             <stop offset="0" stop-color="{stroke}" stop-opacity="0.44"/>
             <stop offset="1" stop-color="{stroke}" stop-opacity="0.025"/>
             </linearGradient></defs>
@@ -239,7 +231,7 @@ fn plot(
             y(0)
         )
         .expect("invariant: string formatting");
-        write!(outlines, r#"<path d="{curve}" fill="none" stroke="{stroke}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="{dash}"/>"#)
+        write!(outlines, r#"<path d="{curve}" fill="none" stroke="url(#rim{index}) {stroke}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="{dash}"/>"#)
             .expect("invariant: string formatting");
     }
     body.push_str(&outlines);
@@ -270,13 +262,17 @@ fn plot(
 fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit) -> Element {
     let lines: Vec<_> = series(theme, report)
         .filter(|(key, _, _)| report.selected.is_none_or(|a| a == key.engine))
-        .map(|(key, color, dash)| Line {
-            stroke: editor_ui::chrome::card::hex(color),
-            dash,
-            values: report
-                .points()
-                .map(|days| days.iter().filter_map(|d| d.split.get(key)).sum())
-                .collect(),
+        .map(|(key, color, dash)| {
+            let (offsets, colors) = progress::quota_colors(key.engine, theme.colors.mode.is_dark());
+            Line {
+                shades: progress::gradient_stops(offsets, colors),
+                stroke: editor_ui::chrome::card::hex(color),
+                dash,
+                values: report
+                    .points()
+                    .map(|days| days.iter().filter_map(|d| d.split.get(key)).sum())
+                    .collect(),
+            }
         })
         .collect();
     let peak = lines
@@ -435,24 +431,25 @@ fn hour_label(hour: usize) -> String {
 
 fn clock(theme: &ArtisanTheme, hours: [u64; 24], peak: u64, hour: usize) -> Element {
     use editor_ui::chrome::card::hex;
-    let mut body = String::new();
+    let mut body = format!(
+        r#"<defs>
+        <linearGradient id="normal" x1="0" x2="1">{} </linearGradient>
+        <linearGradient id="peak" x1="0" x2="1">{} </linearGradient>
+        <linearGradient id="well" x1="0" x2="1"><stop stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient>
+        </defs>"#,
+        stops(theme, theme.colors.text),
+        stops(theme, theme.colors.action_top),
+        hex(theme.colors.black),
+        hex(theme.colors.frame)
+    );
     for slot in 0..24u8 {
         let n = hours[usize::from(slot)];
-        let ink = if n == peak {
-            theme.colors.link
-        } else {
-            theme.colors.text
-        };
+        let ink = if n == peak { "peak" } else { "normal" };
         let angle = u16::from(slot) * 15;
-        let length = ratio(n, peak) * 64.0;
-        write!(body,r#"<g transform="rotate({angle} 140 140)" stroke-linecap="round"><path d="M140 74 V10" stroke="{}" stroke-width="10"/>"#,hex(theme.colors.line)).expect("invariant: string formatting");
+        let length = ratio(n, peak) * 72.0;
+        write!(body,r#"<g transform="rotate({angle} 140 140)"><rect x="132" y="4" width="16" height="77" rx="7" fill="url(#well)" stroke="{}" stroke-width="0.6"/>"#,hex(theme.colors.line)).expect("invariant: string formatting");
         if n > 0 {
-            write!(
-                body,
-                r#"<path d="M140 74 v-{length}" stroke="{}" stroke-width="10"/>"#,
-                hex(ink)
-            )
-            .expect("invariant: string formatting");
+            write!(body,r#"<rect x="134.5" y="{}" width="11" height="{length}" rx="4.5" fill="url(#{ink})"/>"#,78.5-length).expect("invariant: string formatting");
         }
         body.push_str("</g>");
     }
@@ -561,14 +558,21 @@ fn ring(theme: &ArtisanTheme, shares: &[(&str, u64)], total: u64) -> Element {
     let mut svg = String::from(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144"><g transform="rotate(-90 72 72)" fill="none" stroke-width="22">"#,
     );
+    write!(
+        svg,
+        r#"<circle cx="72" cy="72" r="58" stroke="{}" stroke-width="27"/>"#,
+        editor_ui::chrome::card::hex(theme.colors.frame)
+    )
+    .expect("invariant: string formatting");
     let mut offset = 0.0;
     let circumference = std::f32::consts::TAU * 58.0;
     for (i, (_, n)) in shares.iter().enumerate() {
         let length = circumference * ratio(*n, total);
         if length > 0.0 {
-            let stroke = editor_ui::chrome::card::hex(category(theme, i));
+            let gradient = stops(theme, category(theme, i));
+            write!(svg,r#"<defs><radialGradient id="segment{i}" gradientUnits="userSpaceOnUse" cx="72" cy="72" r="69">{gradient}</radialGradient></defs>"#).expect("invariant: string formatting");
             let arc = length - (length * 0.05).min(2.0);
-            write!(svg,r#"<circle cx="72" cy="72" r="58" stroke="{stroke}" stroke-dasharray="{arc} {circumference}" stroke-dashoffset="-{offset}"/>"#).expect("invariant: writing to a String cannot fail");
+            write!(svg,r#"<circle cx="72" cy="72" r="58" stroke="url(#segment{i})" stroke-dasharray="{arc} {circumference}" stroke-dashoffset="-{offset}"/>"#).expect("invariant: writing to a String cannot fail");
             offset += length;
         }
     }
@@ -684,11 +688,16 @@ fn models(theme: &ArtisanTheme, report: &Report) -> Element {
                     .child(muted(theme, token_count(*tokens)))
                     .build(),
             )
-            .child(track(
-                theme,
-                engine_color(theme, *engine),
-                ratio(*tokens, report.totals.tokens()),
-            ));
+            .child(
+                Container::row()
+                    .height(progress::HEIGHT)
+                    .child(progress::quota(
+                        theme,
+                        *engine,
+                        f64::from(ratio(*tokens, report.totals.tokens())) * 100.0,
+                    ))
+                    .build(),
+            );
     }
     column.build()
 }
@@ -733,9 +742,9 @@ fn records(theme: &ArtisanTheme, report: &Report) -> Element {
         .zip(report.weekdays)
     {
         let color = if count == max {
-            theme.colors.link
+            theme.colors.action_top
         } else {
-            theme.colors.text_muted
+            theme.colors.text
         };
         column = column.child(
             Container::row()
@@ -750,7 +759,12 @@ fn records(theme: &ArtisanTheme, report: &Report) -> Element {
                 .child(
                     Container::column()
                         .style(flexible())
-                        .child(track(theme, color, ratio(count, max)))
+                        .height(progress::HEIGHT)
+                        .child(progress::tinted(
+                            theme,
+                            color,
+                            f64::from(ratio(count, max)) * 100.0,
+                        ))
                         .build(),
                 )
                 .child(
