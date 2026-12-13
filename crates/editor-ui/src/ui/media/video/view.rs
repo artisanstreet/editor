@@ -69,7 +69,47 @@ const TIMELINE_HEIGHT: f32 = 6.0;
 pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) -> Container {
     let palette = *theme;
     let track = match axis {
-        Axis::Row => Container::new(),
+        Axis::Row => {
+            let edge = (reach - TIMELINE_HEIGHT) / 2.0;
+            let radius = TIMELINE_HEIGHT / 2.0;
+            let glass = theme.colors.white;
+            let rail = Container::new()
+                .style(Style::new().absolute_at(Some(0.0), Some(edge), Some(0.0), Some(edge)))
+                .child(
+                    Canvas::new()
+                        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+                        .on_paint(move |bounds| {
+                            let corners = CornerRadii::uniform(radius);
+                            vec![
+                                DisplayItem::BackdropBlurRounded {
+                                    bounds,
+                                    radius: 8.0,
+                                    corners,
+                                },
+                                DisplayItem::BackgroundPaint {
+                                    bounds,
+                                    corners,
+                                    background: gradient(
+                                        180.0,
+                                        [
+                                            glass.at(Opacity::EngineEdge),
+                                            glass.at(Opacity::ProgressTrack),
+                                        ],
+                                    ),
+                                },
+                            ]
+                        })
+                        .build(),
+                )
+                .children(
+                    (share > 0.0).then(|| {
+                        progress::fill(theme, progress::Tone::Normal, share * 100.0, radius)
+                    }),
+                )
+                .build()
+                .exclude_from_hit_testing();
+            Container::new().child(rail)
+        }
         Axis::Column => {
             let thickness = 2.0_f32.mul_add(progress::INSET, VOLUME_FILL);
             let edge = (reach - thickness) / 2.0;
@@ -97,25 +137,23 @@ pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) ->
 fn paint_fill(theme: &ArtisanTheme, bounds: Rect, axis: Axis, share: f32) -> Vec<DisplayItem> {
     let x = bounds.x + bounds.w / 2.0;
     let y = bounds.y + bounds.h / 2.0;
-    let (fill, angle, cx, cy) = match axis {
-        Axis::Row => {
-            let fill = Rect {
-                x: bounds.x,
-                y: y - TIMELINE_HEIGHT / 2.0,
-                w: bounds.w * share,
-                h: TIMELINE_HEIGHT,
-            };
-            (fill, 90.0, fill.x + fill.w, y)
-        }
+    let mut items = Vec::with_capacity(3);
+    let (cx, cy) = match axis {
+        Axis::Row => (bounds.x + bounds.w * share, y),
         Axis::Column => {
             let h = bounds.h * share;
-            let fill = Rect {
-                x: x - VOLUME_FILL / 2.0,
-                y: bounds.y + bounds.h - h,
-                w: VOLUME_FILL,
-                h,
-            };
-            (fill, 0.0, x, fill.y)
+            let top = bounds.bottom() - h;
+            items.push(DisplayItem::BackgroundPaint {
+                bounds: Rect {
+                    x: x - VOLUME_FILL / 2.0,
+                    y: top,
+                    w: VOLUME_FILL,
+                    h,
+                },
+                corners: CornerRadii::uniform(VOLUME_FILL / 2.0),
+                background: gradient(0.0, theme.colors.link_gradient),
+            });
+            (x, top)
         }
     };
     let thumb = Rect {
@@ -125,41 +163,6 @@ fn paint_fill(theme: &ArtisanTheme, bounds: Rect, axis: Axis, share: f32) -> Vec
         h: 16.0,
     };
     let radius = 5.0;
-    let corners = CornerRadii::uniform(
-        match axis {
-            Axis::Row => TIMELINE_HEIGHT,
-            Axis::Column => VOLUME_FILL,
-        } / 2.0,
-    );
-    let bar = |bounds, background| DisplayItem::BackgroundPaint {
-        bounds,
-        corners,
-        background,
-    };
-    let mut items = Vec::with_capacity(5);
-    if axis == Axis::Row {
-        let rail = Rect {
-            w: bounds.w,
-            ..fill
-        };
-        items.push(DisplayItem::BackdropBlurRounded {
-            bounds: rail,
-            radius: 8.0,
-            corners,
-        });
-        let glass = theme.colors.white;
-        items.push(bar(
-            rail,
-            gradient(
-                180.0,
-                [
-                    glass.at(Opacity::EngineEdge),
-                    glass.at(Opacity::ProgressTrack),
-                ],
-            ),
-        ));
-    }
-    items.push(bar(fill, gradient(angle, theme.colors.link_gradient)));
     items.push(Face::pill(radius).item(thumb));
     items.extend(
         Outline::of(theme)
