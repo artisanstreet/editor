@@ -485,28 +485,27 @@ fn rhythm(theme: &ArtisanTheme, report: &Report, compact: bool) -> Element {
     let tie = hours.iter().filter(|value| **value == peak).count() > 1;
     let at = hour_label(hour);
     let title = match (tie, hour) {
-        _ if report.totals.runs == 1 => format!("It started at {at}."),
-        (true, _) => "You’ve got a few favorite hours.".to_owned(),
-        (false, 0..=4) => format!("{at}. Still up?"),
-        (false, 5..=8) => format!("{at}. Before coffee?"),
-        (false, 9..=11) => format!("{at} is your power hour."),
-        (false, 12) => "Lunch break? What lunch break?".to_owned(),
-        (false, 13..=16) => format!("{at}. What afternoon slump?"),
-        (false, 17..=20) => format!("{at}. The evening shift."),
-        (false, _) => format!("{at}. Just one more run."),
+        (true, _) => "Too close to call.",
+        (false, 0..=3) => "Yesterday ran late.",
+        (false, 4..=5) => "Early bird. Or late worm?",
+        (false, 6..=8) => "First one in.",
+        (false, 9..=11) => "Business hours. How civil.",
+        (false, 12..=13) => "A working lunch.",
+        (false, 14..=16) => "In broad daylight.",
+        (false, 17..=20) => "The second shift.",
+        (false, 21..=23) => "Just a quick fix.",
+        (false, _) => unreachable!("invariant: peak hour {hour} is a local clock hour"),
     };
     let detail = format!(
-        "You started {} between {at} and {} local time. {}",
+        "You started {} between {at} and {} local time.",
         locale::count(peak, "run", "runs"),
         hour_label((hour + 1) % 24),
-        if tie {
-            "That’s tied for your busiest hour."
-        } else if report.totals.runs == 1 {
-            ""
-        } else {
-            "More than any other hour."
-        }
     );
+    let detail = match (tie, report.totals.runs) {
+        (true, _) => format!("{detail} That’s tied for your busiest hour."),
+        (false, 1) => detail,
+        (false, _) => format!("{detail} More than any other hour."),
+    };
     let story = Container::column()
         .style(if compact {
             Style::new().width(Length::Pct(100.0))
@@ -514,7 +513,7 @@ fn rhythm(theme: &ArtisanTheme, report: &Report, compact: bool) -> Element {
             flexible()
         })
         .spaced(Space::S12)
-        .child(display(theme, title))
+        .child(display(theme, title.to_owned()))
         .child(TextRole::Prose.text(theme, detail).wrap(true).build())
         .child(muted(
             theme,
