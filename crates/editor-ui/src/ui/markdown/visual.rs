@@ -9,15 +9,22 @@ use aqua_ui::element::{Element, ui};
 
 use super::Span;
 use super::inline::{InlineLayer, file_link_path, flatten_inline_with_swatches};
+use crate::ui::kit::control::link::link_gradient;
 use crate::ui::media::color;
 use crate::ui::rich::actions::{OpenReference, ResourceScope, ShowCopyMenu};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity, ProseTypography};
 use std::ops::Range;
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InlineColor {
+    Solid(Oklch),
+    Link,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineStyle {
-    pub color: Option<Oklch>,
+    pub color: Option<InlineColor>,
     pub weight: Option<FontWeight>,
     pub slant: Option<FontSlant>,
     pub monospace: bool,
@@ -191,11 +198,14 @@ impl PreparedInline {
                 cursor = run.range.end;
                 continue;
             }
-            spans.push(styled_span(
-                slice(&self.source.text, run.range.clone()),
-                style,
-                run.style.color.unwrap_or(base_color),
-            ));
+            let text = slice(&self.source.text, run.range.clone());
+            spans.push(match run.style.color {
+                None => styled_span(text, style, base_color),
+                Some(InlineColor::Solid(color)) => styled_span(text, style, color),
+                Some(InlineColor::Link) => {
+                    StyledSpan::new(text, style).text_gradient(link_gradient(theme))
+                }
+            });
             cursor = run.range.end;
         }
         if cursor < self.source.text.len() {
@@ -308,30 +318,30 @@ pub fn prepare_inline(
                         style.weight = Some(FontWeight::NORMAL);
                         style.monospace = true;
                         if !in_link {
-                            style.color = Some(theme.colors.text_muted);
+                            style.color = Some(InlineColor::Solid(theme.colors.text_muted));
                         }
                     }
                     InlineLayer::Strong { in_link } => {
                         style.weight = Some(ProseTypography::STRONG_WEIGHT);
                         if !in_link {
-                            style.color = Some(theme.colors.text);
+                            style.color = Some(InlineColor::Solid(theme.colors.text));
                         }
                     }
                     InlineLayer::Emphasis => style.slant = Some(FontSlant::Italic),
                     InlineLayer::Link => {
-                        style.color = Some(theme.colors.link);
+                        style.color = Some(InlineColor::Link);
                         style.weight = Some(ProseTypography::LINK_WEIGHT);
                     }
                     InlineLayer::Command => {
-                        style.color = Some(theme.colors.mention_command);
+                        style.color = Some(InlineColor::Solid(theme.colors.mention_command));
                         style.weight = Some(FontWeight::MEDIUM);
                     }
                     InlineLayer::Mention(kind) => {
-                        style.color = Some(mention_color(theme, *kind));
+                        style.color = Some(InlineColor::Solid(mention_color(theme, *kind)));
                         style.weight = Some(crate::ui::kit::TextRole::LabelStrong.spec().weight);
                     }
                     InlineLayer::MentionSigil(kind) => {
-                        style.color = Some(mention_color(theme, *kind));
+                        style.color = Some(InlineColor::Solid(mention_color(theme, *kind)));
                         style.weight = Some(crate::ui::kit::TextRole::LabelStrong.spec().weight);
                         style.cell = InlineCell::MentionGlyph;
                     }
