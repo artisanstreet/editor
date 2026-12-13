@@ -1,6 +1,6 @@
 use super::{
-    Action, LayoutKeys, Limit, Mapping, Panel, Quality, State, View, Viewer, computers,
-    input::Clipboard,
+    Action, INSTALL_COMMAND, LayoutKeys, Limit, Mapping, Panel, Quality, State, View, Viewer,
+    computers, input::Clipboard,
 };
 use crate::core::{ForgePath, HostData};
 use crate::ui::{
@@ -22,6 +22,7 @@ use aqua_ui::{
     element::{Container, Element},
     style::{Length, Style},
 };
+use artisan_api::desktop::Support;
 use editor_assets::AssetId;
 use std::{cell::Cell, rc::Rc};
 
@@ -68,22 +69,30 @@ pub(super) fn page(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer, width
     if let Some(error) = &viewer.preferences_error {
         body = body.child(ProblemNotice::new("desktop-preferences-problem", *theme, error).build());
     }
-    if host.desktop == artisan_api::desktop::Support::Unsupported {
-        body = body.child(description(
-            theme,
-            "Remote desktop requires a Mac running Artisan Screen.",
-        ));
-    } else if host.is_live() {
-        body = body.child(settings(theme, viewer, width));
-        if viewer.settings.keyboard == LayoutKeys::Custom {
-            body = body.child(shortcuts(theme, viewer));
-        }
-        body = body.child(clipboard(theme, viewer, width));
-    } else {
+    if !host.is_live() {
         body = body.child(description(
             theme,
             "This computer is offline. You can connect when its Forge is back online.",
         ));
+    } else if host.desktop == Support::Unsupported {
+        if !matches!(viewer.state, State::Failed(_)) {
+            body = body.child(description(
+                theme,
+                "Remote desktop requires a Mac running Artisan Screen.",
+            ));
+        }
+    } else {
+        let needs_setup = host.desktop == Support::MacSetupRequired && !viewer.connected();
+        if needs_setup {
+            body = body.child(setup(theme, &viewer.action, width));
+        }
+        body = body.child(settings(theme, viewer, width));
+        if viewer.settings.keyboard == LayoutKeys::Custom {
+            body = body.child(shortcuts(theme, viewer));
+        }
+        if !needs_setup {
+            body = body.child(clipboard(theme, viewer, width));
+        }
     }
     computers::frame(format!("desktop-settings-{}", host.id), body.build())
 }
@@ -121,7 +130,7 @@ fn header(theme: &ArtisanTheme, host: &HostData, viewer: &Viewer) -> Element {
     };
     let send = Rc::clone(&viewer.action);
     let button = CarvedButton::label("desktop-connect", *theme, Tone::Horizon, name)
-        .disabled(!host.is_live() || host.desktop == artisan_api::desktop::Support::Unsupported)
+        .disabled(!host.is_live() || host.desktop == Support::Unsupported)
         .on_activate(move |_| send.set(Some(action)))
         .build();
     Container::row()
@@ -210,6 +219,41 @@ fn settings_card(theme: &ArtisanTheme, rows: Vec<Element>) -> Element {
     Surface::Card
         .build(theme, rows)
         .style(Style::new().flex_grow(0.0).flex_shrink(0.0))
+}
+
+fn setup(theme: &ArtisanTheme, actions: &Actions, width: f32) -> Element {
+    let send = Rc::clone(actions);
+    let copy = CarvedButton::label(
+        "desktop-copy-install",
+        *theme,
+        Tone::Secondary,
+        "Copy command",
+    )
+    .on_activate(move |_| send.set(Some(Action::CopyCommand)))
+    .build();
+    let row = if width < 430.0 {
+        Container::column().style(Style::new().align(AlignItems::START))
+    } else {
+        Container::row().style(Style::new().align(AlignItems::CENTER))
+    };
+    let command = row
+        .spaced(Space::S8)
+        .child(
+            TextRole::Code
+                .text(theme, INSTALL_COMMAND)
+                .style(grow())
+                .build(),
+        )
+        .child(copy)
+        .build();
+    let instructions = Container::column()
+        .padded(Space::S12)
+        .spaced(Space::S8)
+        .child(TextRole::LabelStrong.text(theme, "Set up Artisan Screen").build())
+        .child(description(theme, "Run this command in Terminal on the Mac, then allow Screen Recording and Accessibility. Requires macOS 14 or later and the Xcode Command Line Tools."))
+        .child(command)
+        .build();
+    settings_card(theme, vec![instructions])
 }
 
 fn settings(theme: &ArtisanTheme, viewer: &Viewer, width: f32) -> Element {

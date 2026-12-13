@@ -11,11 +11,13 @@ use crate::ui::theme::ArtisanTheme;
 use aqua::prelude::{AquaWindowId, InputEvent, ObservedWindowState};
 use aqua_core::{Key, NamedKey};
 use aqua_ui::element::Element;
-use artisan_api::desktop::{Failure, Input, Poll, Quality};
+use artisan_api::desktop::{Failure, Input, Poll, Quality, Support};
 use display::{Display, Viewport};
 use preferences::{LayoutKeys, Limit, Preferences, Profile};
 use std::{cell::Cell, rc::Rc};
 use tokio::sync::mpsc;
+
+const INSTALL_COMMAND: &str = "ae forge install-screen";
 
 #[derive(Default)]
 pub(super) struct Desktop {
@@ -67,6 +69,7 @@ enum Action {
     Cancel,
     Settings,
     Resume,
+    CopyCommand,
     Clipboard(input::Clipboard),
     Quality(Quality),
     Keyboard(LayoutKeys),
@@ -242,7 +245,7 @@ impl Desktop {
                     unreachable!("invariant: desktop navigation was handled before dispatch")
                 }
                 Action::Connect => {
-                    if host.desktop == artisan_api::desktop::Support::Unsupported {
+                    if host.desktop == Support::Unsupported {
                         return true;
                     }
                     viewer.connect(host, core.clock());
@@ -257,6 +260,13 @@ impl Desktop {
                     transfer_error: None,
                 }),
                 Action::Resume => viewer.panel(Panel::Desktop),
+                Action::CopyCommand => {
+                    if let Err(error) = ctx.clipboard().set_text(INSTALL_COMMAND.to_owned()) {
+                        shell
+                            .failures
+                            .copy(crate::shell::action_failure::CopySubject::Code, &error);
+                    }
+                }
                 Action::Clipboard(transfer) => viewer.clipboard(ctx, transfer),
                 Action::Record => viewer.mapping = Mapping::Source,
                 Action::StopRecording => viewer.mapping = Mapping::Idle,
@@ -438,11 +448,30 @@ impl Viewer {
         });
     }
 
-    fn update(&mut self, shell: &Shell, ctx: &mut aqua::AppCtx<'_>) -> bool {
+    fn update(&mut self, shell: &mut Shell, ctx: &mut aqua::AppCtx<'_>) -> bool {
         let State::Active { updates, view, .. } = &mut self.state else {
             return false;
         };
-        match updates.next() {
+        let delivery = updates.next();
+        let support = match &delivery {
+            Ok(Ok(session::Delivery::Image { .. })) if matches!(view, View::Connecting) => {
+                Some(Support::Mac)
+            }
+            Ok(Err(session::Error::Host(Failure::Permissions | Failure::Busy))) => {
+                Some(Support::Mac)
+            }
+            Ok(Err(session::Error::Host(Failure::Unsupported))) => Some(Support::Unsupported),
+            Ok(Err(session::Error::Host(Failure::Disabled))) => Some(Support::MacSetupRequired),
+            _ => None,
+        };
+        if let Some(support) = support {
+            let host = shell
+                .core
+                .host_mut_if_instance(&self.profile.host, self.instance)
+                .expect("invariant: desktop updates belong to the current live Forge");
+            host.desktop = support;
+        }
+        match delivery {
             Ok(Ok(session::Delivery::Clipboard(text))) => {
                 if let Err(error) = ctx.clipboard().set_text(text) {
                     self.clipboard_error(Problem::caused_by(
@@ -504,9 +533,9 @@ fn problem(error: &session::Error) -> Problem {
         session::Error::Host(Failure::Unsupported) => Problem::new(
             "This computer can run threads, but desktop sharing requires a Mac with Artisan Screen.",
         ),
-        session::Error::Host(Failure::Disabled) => Problem::new(
-            "Run forge --install-screen on this Mac to install Artisan Screen, then allow Screen Recording and Accessibility in System Settings.",
-        ),
+        session::Error::Host(Failure::Disabled) => {
+            Problem::new("Artisan Screen couldn’t start. Finish setup on the Mac, then try again.")
+        }
         session::Error::Host(Failure::Permissions) => Problem::new(
             "On the Mac, open System Settings and allow Screen Recording and Accessibility for Artisan Screen under Privacy & Security.",
         ),

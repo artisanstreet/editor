@@ -149,10 +149,19 @@ pub(super) fn card(
 ) -> Element {
     let carve = Carve::of(theme);
     let (status, tint) = match computer.connection {
-        Connection::Online { path, .. } => (route(path), carve.ok),
-        Connection::Connecting => ("Connecting…", carve.warn),
-        Connection::RelayDisabled => ("Relay is off", carve.ink_faint),
-        Connection::Offline => ("Offline", carve.ink_faint),
+        Connection::Online { path, desktop, .. } => {
+            let label = if cfg!(not(target_arch = "wasm32"))
+                && desktop == super::Support::MacSetupRequired
+            {
+                format!("{}  ·  Setup required", route(path))
+            } else {
+                route(path).to_owned()
+            };
+            (label, carve.ok)
+        }
+        Connection::Connecting => ("Connecting…".to_owned(), carve.warn),
+        Connection::RelayDisabled => ("Relay is off".to_owned(), carve.ink_faint),
+        Connection::Offline => ("Offline".to_owned(), carve.ink_faint),
     };
     let name = TextRole::Title
         .text(theme, computer.name.clone())

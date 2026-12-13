@@ -908,11 +908,7 @@ async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Re
         account: Some(account()),
         head: snapshot.head,
         forge_version: app.forge_version.clone(),
-        desktop: if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            artisan_api::desktop::Support::Mac
-        } else {
-            artisan_api::desktop::Support::Unsupported
-        },
+        desktop: crate::desktop::support().await,
         protocol: artisan_api::PROTOCOL_VERSION,
         projects: snapshot.projects,
         threads: snapshot.threads,

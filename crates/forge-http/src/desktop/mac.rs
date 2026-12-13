@@ -91,9 +91,7 @@ pub(super) async fn serve(owner: DeviceId, request: Request) -> Result<Reply, Fa
             if let Some(stale) = slot.take() {
                 stale.stop().await;
             }
-            let path = dirs::home_dir()
-                .ok_or(Failure::Disabled)?
-                .join("Applications/Artisan Screen.app/Contents/MacOS/Artisan Screen");
+            let path = super::helper_path().ok_or(Failure::Disabled)?;
             let mut child = Command::new(&path)
                 .env_clear()
                 .stdin(Stdio::piped())

@@ -1,8 +1,35 @@
-use artisan_api::desktop::{Failure, Reply, Request};
+use artisan_api::desktop::{Failure, Reply, Request, Support};
 use axum::{Extension, Json};
 
 #[cfg(any(test, target_os = "macos"))]
 mod mac;
+
+fn helper_path() -> Option<std::path::PathBuf> {
+    std::env::home_dir()
+        .map(|home| home.join("Applications/Artisan Screen.app/Contents/MacOS/Artisan Screen"))
+}
+
+pub(crate) async fn support() -> Support {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return Support::Unsupported;
+    }
+    match helper_path() {
+        Some(path) => mac_support(&path).await,
+        None => Support::Unreported,
+    }
+}
+
+async fn mac_support(path: &std::path::Path) -> Support {
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) if metadata.is_file() => Support::Mac,
+        Ok(_) => Support::MacSetupRequired,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Support::MacSetupRequired,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), error = diagnostics::chain(&error), "check Artisan Screen installation");
+            Support::Unreported
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Access {

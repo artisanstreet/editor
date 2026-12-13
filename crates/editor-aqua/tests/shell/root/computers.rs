@@ -3,7 +3,9 @@ use aqua_core::{
     InputEvent, Key, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind,
     ScrollDelta,
 };
-use artisan_api::desktop::{Frame, Input, Keyboard, Quality, Reply, Request, Support, Tile};
+use artisan_api::desktop::{
+    Failure, Frame, Input, Keyboard, Quality, Reply, Request, Support, Tile,
+};
 use editor_aqua::core::{EditorFiles, HostData, Screen, SettingsPage, runtime::runtime};
 use editor_aqua::shell::{
     application::{NotificationStart, ShellApplication},
@@ -91,7 +93,7 @@ fn frame() -> Reply {
 #[test]
 fn only_connect_opens_the_selected_desktop_and_its_toolbar_stays_local() {
     let mut mac = empty_state();
-    mac.desktop = Support::Mac;
+    mac.desktop = Support::MacSetupRequired;
     let remote = runtime().block_on(StubForge::serve(mac, axum::Router::new()));
     let mini = stub_host("mini", "Mac mini", &remote);
     let mut pc = empty_state();
@@ -121,6 +123,8 @@ fn only_connect_opens_the_selected_desktop_and_its_toolbar_stays_local() {
         }
     );
     assert_eq!(app.shell.core.active_host().unwrap().id, original);
+    app.ui.ui_mut().layout().unwrap();
+    assert!(keyed(app.ui.ui(), "desktop-copy-install").is_some());
     assert!(!remote.asked("POST", "/desktop"));
     click(&mut aqua, &mut app, "desktop-connect");
     assert!(matches!(
@@ -163,6 +167,10 @@ fn only_connect_opens_the_selected_desktop_and_its_toolbar_stays_local() {
     assert!(
         matches!(next(&remote, Reply::Closed), Request::Close { session } if session == "session")
     );
+    click(&mut aqua, &mut app, "computer-desktop-mini");
+    app.ui.ui_mut().layout().unwrap();
+    assert!(keyed(app.ui.ui(), "desktop-copy-install").is_none());
+    click(&mut aqua, &mut app, "desktop-back");
     click(&mut aqua, &mut app, "computer-thread-mini");
     assert_eq!(
         app.shell.core.screen(),
@@ -172,6 +180,37 @@ fn only_connect_opens_the_selected_desktop_and_its_toolbar_stays_local() {
         }
     );
     assert!(!studio.asked("POST", "/desktop"));
+}
+
+#[test]
+fn a_forge_without_setup_information_can_recover_from_missing_screen_and_permissions() {
+    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
+    let host = opened.host.id.clone();
+    let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
+    click(&mut aqua, &mut app, "artisan-sidebar-computers");
+    click(&mut aqua, &mut app, "computer-desktop-studio");
+    for (failure, support) in [
+        (Failure::Disabled, Support::MacSetupRequired),
+        (Failure::Permissions, Support::Mac),
+    ] {
+        click(&mut aqua, &mut app, "desktop-connect");
+        assert!(matches!(
+            next(&forge, Reply::Failed(failure)),
+            Request::Open
+        ));
+        wait_until("the Mac to report its new setup status", LIVENESS, || {
+            aqua.pump_inbox(&mut app);
+            app.shell.core.host(&host).unwrap().desktop == support
+        });
+        app.ui.ui_mut().layout().unwrap();
+        assert_eq!(
+            keyed(app.ui.ui(), "desktop-copy-install").is_some(),
+            support == Support::MacSetupRequired
+        );
+    }
+    click(&mut aqua, &mut app, "desktop-back");
+    assert_eq!(app.shell.core.screen(), &Screen::Computers);
 }
 
 #[test]

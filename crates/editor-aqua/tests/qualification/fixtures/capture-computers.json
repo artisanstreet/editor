@@ -8,7 +8,7 @@
     "machine": "Studio PC",
     "machines": [
       { "id": "mini", "name": "Mac mini", "desktop": "Mac", "projects": [], "threads": [] },
-      { "id": "laptop", "name": "MacBook Pro", "desktop": "Mac", "projects": [], "threads": [] },
+      { "id": "laptop", "name": "MacBook Pro", "desktop": "MacSetupRequired", "projects": [], "threads": [] },
       { "id": "server", "name": "Build server", "desktop": "Unsupported", "projects": [], "threads": [] }
     ]
   }

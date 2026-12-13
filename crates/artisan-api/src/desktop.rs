@@ -5,6 +5,7 @@ pub enum Support {
     #[default]
     Unreported,
     Unsupported,
+    MacSetupRequired,
     Mac,
 }
 
