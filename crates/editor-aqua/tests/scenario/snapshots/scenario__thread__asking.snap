@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/thread.rs
-expression: "editor.settle(\"the command to wait for approval\", |view|\n{\n    view.find(Role::Button, \"Approve\").is_some() &&\n    view.shows(\"Waiting for you\") && view.shows(\"OpenCode is waiting for you\")\n    && view.find(Role::Button, \"Stop\").is_some()\n})"
+expression: "editor.settle(\"the command to wait for approval\", |view|\n{\n    view.find(Role::Button, \"Yes\").is_some() &&\n    view.shows(\"Waiting for you\") && view.shows(\"OpenCode is waiting for you\")\n    && view.find(Role::Button, \"Stop\").is_some()\n})"
 ---
 Group "Artisan Editor"
   Button "Hide sidebar"
@@ -42,15 +42,12 @@ Group "Artisan Editor"
       Group "OpenCode"
         Label "I'll run the shell command first."
     ListItem
-      Label "Allow this command to run?"
-      Label "$ "
+      Label "Run this command?"
       Label "echo hello"
-      Button "Approve"
-        Label "Approve"
-      Button "Always allow"
-        Label "Always allow"
-      Button "Deny"
-        Label "Deny"
+      Button "Yes"
+        Label "Yes"
+      Button "No"
+        Label "No"
     ListItem
       Label "Waiting for you"
   Label "OpenCode is waiting for you"

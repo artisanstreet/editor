@@ -1,7 +1,7 @@
 use super::RowFactory;
 use crate::conversation::adapter::Action;
 use crate::conversation::fold::{Diagnostic, GoalEvent, Recovery, SystemNotice, diagnostic};
-use aqua_core::{BackgroundPaint, DisplayItem, LiveRegion};
+use aqua_core::{DisplayItem, LiveRegion};
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::style::{Length, Style};
@@ -187,11 +187,39 @@ pub(in crate::conversation::view) fn decision_card(
     card(theme, theme.colors.amber.text, content)
 }
 
+pub(in crate::conversation::view) fn approval_card(
+    theme: &ArtisanTheme,
+    content: Element,
+) -> Element {
+    card(
+        theme,
+        theme.colors.action_top,
+        Container::column().padded(Space::S8).child(content).build(),
+    )
+    .style(
+        Style::new()
+            .width(Length::Pct(100.0))
+            .min_width(Length::Pct(0.0)),
+    )
+}
+
+pub fn compact_notice(theme: &ArtisanTheme, content: Element) -> Element {
+    rimmed(theme, theme.colors.amber.text, Space::S8, content).style(
+        Style::new()
+            .max_width(Length::Pct(100.0))
+            .shadows(Surface::Card.shadows(theme)),
+    )
+}
+
 fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
+    rimmed(theme, color, Space::S16, content)
+}
+
+fn rimmed(theme: &ArtisanTheme, color: Oklch, padding: Space, content: Element) -> Element {
     let radius = Surface::Card.radius_px();
     Container::column()
         .radius(radius)
-        .padded(Space::S16)
+        .padded(padding)
         .style(frame(theme))
         .child(content)
         .child(Outline::of(theme).layer(radius))
@@ -241,15 +269,20 @@ impl RowFactory {
             color,
             icon: AssetId::TABLER_ALERT_TRIANGLE,
         };
-        card(&self.theme, color, self.failure_summary(summary, None))
-            .style(Style::new().width(Length::Pct(100.0)))
-            .aria_live(LiveRegion::Polite)
+        card(
+            &self.theme,
+            color,
+            self.failure_summary(summary, None, None),
+        )
+        .style(Style::new().width(Length::Pct(100.0)))
+        .aria_live(LiveRegion::Polite)
     }
 
     pub(super) fn system_card(
         &self,
         item: &Item,
         notice: &SystemNotice,
+        width: f32,
         expanded: bool,
     ) -> Element {
         let ItemKind::Notice { text, .. } = &item.kind else {
@@ -285,16 +318,20 @@ impl RowFactory {
             }
             SystemNotice::DiskLow(free) => (
                 "Disk space is running low",
-                format!(
-                    "{free} remains on this disk. Artisan Editor asked the agent to free up space."
-                ),
+                format!("{free} left. Artisan Editor asked the agent to free up space."),
                 details,
             ),
-            SystemNotice::ImageUnavailable => (
-                "Image unavailable",
-                "Artisan Editor couldn’t open the image the model generated.".to_owned(),
-                details,
-            ),
+            SystemNotice::ImageUnavailable => {
+                use editor_ui::media_frame::MediaFrame;
+                return MediaFrame::transcript_image(
+                    self.theme,
+                    16.0 / 9.0,
+                    width,
+                    MediaFrame::unavailable(&self.theme, None),
+                )
+                .surface(editor_core::host::ImageSurface::Opaque)
+                .build();
+            }
             SystemNotice::UnsupportedInput => (
                 "Artisan Editor couldn’t display an input request",
                 "The request was declined automatically.".to_owned(),
@@ -361,23 +398,18 @@ impl RowFactory {
             .build()
             .aria_expanded(expanded)
         });
-        let (body, surface) = match presentation {
-            Presentation::Card(summary) => {
-                let color = summary.color;
-                (self.failure_summary(summary, details_button), Some(color))
-            }
-            Presentation::Inline(icon, label) => {
-                (self.event_label(icon, label, details_button), None)
-            }
-        };
-        let mut content = Container::column().spaced(Space::S8).child(body);
-        if expanded && let Some(details) = self.failure_details(diagnostic) {
-            content = content.child(details);
-        }
-        let content = content.build();
-        match surface {
-            Some(color) => card(theme, color, content),
-            None => content,
+        let details = expanded.then(|| self.failure_details(diagnostic)).flatten();
+        match presentation {
+            Presentation::Card(summary) => card(
+                theme,
+                summary.color,
+                self.failure_summary(summary, details_button, details),
+            ),
+            Presentation::Inline(icon, label) => Container::column()
+                .spaced(Space::S8)
+                .child(self.event_label(icon, label, details_button))
+                .children(details)
+                .build(),
         }
         .style(Style::new().width(Length::Pct(100.0)))
         .aria_live(LiveRegion::Polite)
@@ -400,7 +432,12 @@ impl RowFactory {
             .build()
     }
 
-    fn failure_summary(&self, summary: Summary, details_button: Option<Element>) -> Element {
+    fn failure_summary(
+        &self,
+        summary: Summary,
+        details_button: Option<Element>,
+        details: Option<Element>,
+    ) -> Element {
         let theme = &self.theme;
         let icon = IconSize::Md.glyph(summary.icon, summary.color.to_reference_paint());
         let heading = TextRole::LabelStrong
@@ -422,7 +459,8 @@ impl RowFactory {
                     .min_width(Length::Pct(0.0)),
             )
             .child(heading)
-            .child(description);
+            .child(description)
+            .children(details);
         Container::row()
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::START))
@@ -439,19 +477,11 @@ impl RowFactory {
             Diagnostic::Inline(text) => text,
             Diagnostic::Redacted => "Details hidden because they may contain credentials.",
         };
-        let literal = super::super::wrapped(
-            TextRole::Code
+        Some(super::super::wrapped(
+            TextRole::Label
                 .text(theme, visible.to_owned())
                 .hsl_color(theme.colors.text.to_reference_text_color())
                 .selectable(true),
-        );
-        let inset = Surface::Inset.build(theme, vec![literal]);
-        Some(if theme.colors.mode.is_dark() {
-            inset.style(Style::new().background_paint(BackgroundPaint::Solid(
-                theme.colors.background.to_reference_paint(),
-            )))
-        } else {
-            inset
-        })
+        ))
     }
 }

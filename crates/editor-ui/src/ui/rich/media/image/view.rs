@@ -204,7 +204,10 @@ impl ImageState {
                     .alt
                     .as_deref()
                     .filter(|alt| !alt.trim().is_empty())
-                    .unwrap_or_else(|| picture.src.raw());
+                    .unwrap_or_else(|| match loaded {
+                        Loaded::Failed(error) => error.summary(),
+                        Loaded::Ready(..) | Loaded::Loading => picture.src.raw(),
+                    });
                 let path = picture.src.raw().to_owned();
                 let slot = index;
                 let retry =
@@ -506,10 +509,11 @@ fn content(
                 };
                 panel = panel
                     .child(IconSize::Lg.glyph(icon, theme.colors.text_muted.to_reference_paint()))
-                    .child(text(title.to_owned(), theme.colors.text))
-                    .child(text(source.trim().to_owned(), theme.colors.text_muted));
+                    .child(text(title.to_owned(), theme.colors.text));
                 if let Some(hint) = hint {
-                    panel = panel.child(text(hint.to_owned(), theme.colors.text_muted));
+                    panel = panel
+                        .child(text(source.trim().to_owned(), theme.colors.text_muted))
+                        .child(text(hint.to_owned(), theme.colors.text_muted));
                 }
                 panel = panel.children(retry);
             } else {

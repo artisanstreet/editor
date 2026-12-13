@@ -832,10 +832,12 @@ pub(crate) fn composer_only(item: &Item) -> bool {
             matches!(item.status, Status::Cancelled)
                 || item.id.as_str().starts_with("coordination-receipt:")
         }
+        ItemKind::Plan { proposal, .. } => {
+            proposal.is_none() && item.status != Status::AwaitingUser
+        }
         ItemKind::AssistantMessage { .. }
         | ItemKind::Tool { .. }
         | ItemKind::Agent { .. }
-        | ItemKind::Plan { .. }
         | ItemKind::Image { .. }
         | ItemKind::Compaction { .. }
         | ItemKind::Notice { .. }
@@ -1788,23 +1790,14 @@ fn expand_entries(
                     emit(Row::text(id, Slot::Prose));
                 }
                 Some(ItemKind::Plan {
-                    proposal, approval, ..
-                }) => {
-                    if proposal.is_some() {
-                        emit(Row::Text {
-                            id: id.clone(),
-                            slot: Slot::Text(TextSection::Proposal),
-                            block: 0,
-                            run: run.cloned(),
-                        });
-                    }
-                    if approval.is_some() {
-                        emit(Row::WorkEntry {
-                            id,
-                            run: run.cloned(),
-                        });
-                    }
-                }
+                    proposal: Some(_), ..
+                }) => emit(Row::Text {
+                    id,
+                    slot: Slot::Text(TextSection::Proposal),
+                    block: 0,
+                    run: run.cloned(),
+                }),
+                Some(ItemKind::Plan { proposal: None, .. }) => {}
                 Some(ItemKind::Error { message, .. }) => {
                     emit(Row::Failure(id.clone(), Recovery::Recovered));
                     if view.ui.get(&id).and_then(|ui| ui.expanded) == Some(true)

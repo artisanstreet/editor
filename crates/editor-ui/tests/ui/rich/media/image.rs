@@ -125,6 +125,11 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
     app.build_frame().unwrap();
     let semantics = app.tree().emit_semantics();
     assert!(
+        !semantics
+            .iter()
+            .any(|node| node.label.contains("chart.png"))
+    );
+    assert!(
         semantics
             .iter()
             .any(|node| node.role == Role::Button && node.label == "Try again")

@@ -364,3 +364,195 @@ fn provider_warnings_keep_private_diagnostics_out_of_the_summary() {
         assert_eq!(words.contains(message), visible);
     }
 }
+
+#[test]
+fn opening_a_command_chain_shows_the_command_without_exposing_its_failure() {
+    let mut tool = item(
+        "build",
+        "bounded-thread",
+        2,
+        ItemKind::Tool {
+            tool: artisan_api::ToolKind::Shell {
+                command: "cargo build".into(),
+                cwd: None,
+                background: false,
+                watch: false,
+            },
+            title: None,
+            output: Some(artisan_api::Output {
+                text: "private compiler output".into(),
+                omitted_bytes: 0,
+            }),
+            exit_code: Some(1),
+            approval: None,
+        },
+    );
+    tool.status = Status::Failed;
+    tool.run_id = Some(RunId("bounded-run".into()));
+    let mut shown = show(tool);
+    let words = shown.transcript.texts().join(" ");
+    assert!(!words.contains("failed"), "{words}");
+    let mut actions = shown.transcript.click("work-chain-build");
+    let action =
+        crate::conversation::adapter::ScopedAction::new(&shown.conversation, actions.remove(0))
+            .unwrap();
+    assert!(action.dispatch(
+        &mut shown.conversation,
+        &mut crate::conversation::stored::StoredConversation::default(),
+        &shown.core,
+        true,
+        web_time::Instant::now()
+    ));
+    shown
+        .transcript
+        .render(&mut shown.conversation, &shown.core);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("cargo build"), "{words}");
+    assert!(!words.contains("Failed") && !words.contains("private compiler output"));
+    assert!(!shown.transcript.shows_selector("work-item-build"));
+}
+
+#[test]
+fn a_declined_plan_keeps_the_proposal_without_a_second_decision_row() {
+    let mut plan = item(
+        "plan",
+        "bounded-thread",
+        2,
+        ItemKind::Plan {
+            proposal: Some("Check the layout.".into()),
+            steps: Collection::Inline(Vec::new()),
+            approval: Some(Approval {
+                request: ApprovalRequest::Action {
+                    description: "Start work".into(),
+                },
+                options: vec![Decision::AllowOnce, Decision::DenyOnce],
+                decision: Some(Decision::DenyOnce),
+                reason: None,
+            }),
+        },
+    );
+    plan.run_id = Some(RunId("bounded-run".into()));
+    plan.status = Status::Declined;
+    let shown = show(plan);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("Check the layout."), "{words}");
+    assert!(!words.contains("declined") && !words.contains("Start work"));
+}
+
+#[test]
+fn plan_approval_only_answers_for_the_current_plan() {
+    use crate::conversation::adapter::Action;
+    let mut plan = item(
+        "review",
+        "bounded-thread",
+        2,
+        ItemKind::Plan {
+            proposal: Some("Update the layout.".into()),
+            steps: Collection::Inline(Vec::new()),
+            approval: Some(Approval {
+                request: ApprovalRequest::Action {
+                    description: "Start work on this plan.".into(),
+                },
+                reason: None,
+                options: vec![
+                    Decision::AllowOnce,
+                    Decision::AllowAlways,
+                    Decision::DenyOnce,
+                ],
+                decision: None,
+            }),
+        },
+    );
+    plan.run_id = Some(RunId("bounded-run".into()));
+    plan.status = Status::AwaitingUser;
+    let mut shown = show(plan);
+    let words = shown.transcript.texts().join(" ");
+    assert!(
+        words.contains("Update the layout.") && words.contains("Approve this plan?"),
+        "{words}"
+    );
+    assert!(
+        !words.contains("Start work") && !words.contains("Always allow"),
+        "{words}"
+    );
+    for (index, expected) in [Decision::AllowOnce, Decision::DenyOnce]
+        .into_iter()
+        .enumerate()
+    {
+        let actions = shown.transcript.click(&format!("approve-review-{index}"));
+        assert!(
+            matches!(actions.as_slice(), [Action::Answer { id, answer: artisan_api::Answer::Approval { decision } }] if id.as_str() == "review" && *decision == expected)
+        );
+    }
+}
+
+#[test]
+fn tool_approvals_ask_once_and_never_grant_persistent_access() {
+    use crate::conversation::adapter::Action;
+    for (request, reason, expected) in [
+        (
+            ApprovalRequest::Command {
+                command: "cargo test".into(),
+                cwd: None,
+            },
+            "Run this command.",
+            "Run this command?",
+        ),
+        (
+            ApprovalRequest::FileChange,
+            "Apply these changes",
+            "Apply these changes?",
+        ),
+        (
+            ApprovalRequest::Action {
+                description: "Read the build cache".into(),
+            },
+            "Read the build cache.",
+            "Read the build cache?",
+        ),
+    ] {
+        let mut asked = item("review", "bounded-thread", 2, read_tool("src/main.rs"));
+        asked.status = Status::AwaitingUser;
+        asked.run_id = Some(RunId("bounded-run".into()));
+        if let ItemKind::Tool { approval, .. } = &mut asked.kind {
+            *approval = Some(Approval {
+                request,
+                reason: Some(reason.into()),
+                options: vec![
+                    Decision::AllowAlways,
+                    Decision::DenyOnce,
+                    Decision::DenyAlways,
+                    Decision::AllowOnce,
+                    Decision::Cancelled,
+                ],
+                decision: None,
+            });
+        }
+        let mut shown = show(asked);
+        let words = shown.transcript.texts();
+        assert_eq!(
+            words
+                .iter()
+                .filter(|word| word.as_str() == expected)
+                .count(),
+            1,
+            "{words:?}"
+        );
+        assert!(
+            !words.iter().any(|word| word == reason
+                || word == "Always allow"
+                || word == "Always deny"
+                || word == "Cancel"),
+            "{words:?}"
+        );
+        for (index, expected) in [Decision::AllowOnce, Decision::DenyOnce]
+            .into_iter()
+            .enumerate()
+        {
+            let actions = shown.transcript.click(&format!("approve-review-{index}"));
+            assert!(
+                matches!(actions.as_slice(), [Action::Answer { id, answer: artisan_api::Answer::Approval { decision } }] if id.as_str() == "review" && *decision == expected)
+            );
+        }
+    }
+}

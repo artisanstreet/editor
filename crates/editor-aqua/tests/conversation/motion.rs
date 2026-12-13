@@ -507,32 +507,6 @@ fn row_directives_move_the_transcript_off_the_tail() {
 }
 
 #[test]
-fn details_animate_in_both_directions_and_settle_on_reduced_motion() {
-    use editor_aqua::conversation::view::motion::RowMotion;
-    let now = Instant::now();
-    let mut motion = RowMotion::default();
-    assert!(
-        motion.disclosed("tool".into(), true, false, now).is_none(),
-        "already open on first sight"
-    );
-    assert!(motion.disclosed("tool".into(), false, false, now).is_some());
-    let now = now + Duration::from_millis(125);
-    assert!(motion.disclosed("tool".into(), false, false, now).is_some());
-    assert!(motion.disclosed("tool".into(), true, false, now).is_some());
-    assert!(motion.animating());
-    assert!(
-        motion
-            .disclosed("tool".into(), true, false, now + Duration::from_millis(400))
-            .is_none()
-    );
-    motion.disclosed("tool".into(), false, false, now);
-    assert!(
-        motion.disclosed("tool".into(), true, true, now).is_none(),
-        "reduced motion"
-    );
-}
-
-#[test]
 fn status_labels_swap_only_between_labels() {
     use editor_aqua::conversation::view::motion::RowMotion;
     let now = Instant::now();

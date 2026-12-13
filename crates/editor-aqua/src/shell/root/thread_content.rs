@@ -453,25 +453,6 @@ impl RootViews {
             }
             controls.push(notice.build());
         }
-        if workspace.conversation.agent.is_none()
-            && unavailable.is_none()
-            && let Some(crate::shell::cache_banner::CacheState::Cold { context_tokens }) = core
-                .host_if_instance(&scope.host, scope.instance)
-                .and_then(|host| host.runs.get(&scope.thread))
-                .map(|run| crate::shell::cache_banner::state(run, core.clock().timestamp()))
-        {
-            let actions = Rc::clone(&self.transcript.conversation_actions);
-            let scope = scope.clone();
-            controls.push(crate::shell::cache_banner::banner(
-                theme,
-                context_tokens,
-                move || {
-                    actions
-                        .borrow_mut()
-                        .push_back(ConversationAction::StartNewThread(scope.clone()));
-                },
-            ));
-        }
         let above_composer = if controls.is_empty() {
             None
         } else {
@@ -601,6 +582,30 @@ impl RootViews {
             )?
         };
         self.transcript.replace_rows(Some(factory));
+        if workspace.conversation.agent.is_none()
+            && unavailable.is_none()
+            && let Some(crate::shell::cache_banner::CacheState::Cold { context_tokens }) = core
+                .host_if_instance(&scope.host, scope.instance)
+                .and_then(|host| host.runs.get(&scope.thread))
+                .map(|run| crate::shell::cache_banner::state(run, core.clock().timestamp()))
+        {
+            use aqua_ui::{
+                element::Container,
+                style::{Length, Style},
+            };
+            return Ok(Container::column()
+                .width(Length::Pct(100.0))
+                .height(Length::Pct(100.0))
+                .child(crate::shell::cache_banner::banner(theme, context_tokens))
+                .child(
+                    Container::new()
+                        .width(Length::Pct(100.0))
+                        .style(Style::new().flex_grow(1.0).min_height(Length::Px(0.0)))
+                        .child(center)
+                        .build(),
+                )
+                .build());
+        }
         Ok(center)
     }
 

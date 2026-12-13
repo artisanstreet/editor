@@ -55,7 +55,6 @@ enum ConversationAction {
     RetryControls(crate::conversation::presentation::PresentationScope),
     RetryThread(crate::conversation::presentation::PresentationScope),
     RetryLoad(crate::conversation::presentation::PresentationScope),
-    StartNewThread(crate::conversation::presentation::PresentationScope),
     Blob(
         crate::conversation::presentation::PresentationScope,
         artisan_api::ItemId,

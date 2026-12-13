@@ -242,7 +242,10 @@ impl RowFactory {
                     .get(id)
                     .ok_or(RealizeRowError::Unavailable(Part::Item))?;
                 let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
-                Ok(Some(self.system_card(item, notice, expanded)))
+                let width = super::super::reading_width(
+                    cx.content_width.ok_or(RealizeRowError::Unmeasured)?,
+                );
+                Ok(Some(self.system_card(item, notice, width, expanded)))
             }
             Row::Failure(id, state) => {
                 let item = row
@@ -364,7 +367,6 @@ impl RowFactory {
         let key = format!("chain-{}", ids.key());
         work::chain(
             ids,
-            &row.model.items,
             open,
             &self.theme,
             |text, color| {
@@ -428,15 +430,15 @@ impl RowFactory {
                 | ItemKind::UserMessage {
                     from_agent: Some(_),
                     ..
-                } => self.activity_row(
-                    row_owner,
+                } => work::activity_row(
                     item,
                     expanded,
                     &work.names,
+                    &self.theme,
+                    |text, color, mono| truncate(text, color, mono, &self.theme),
                     Rc::clone(dispatch),
-                    &mut out.batches,
-                )?,
-                ItemKind::Plan { .. } => work::plan_entry(item, &self.theme),
+                ),
+                ItemKind::Plan { .. } => None,
                 ItemKind::Notice { .. } => self.notice_row(row_owner, item, &mut out.batches)?,
                 ItemKind::Question { .. } => {
                     self.question_card(row_owner, item, &mut out.batches)?
@@ -615,8 +617,7 @@ impl RowFactory {
                         | ItemKind::UserMessage {
                             from_agent: Some(_),
                             ..
-                        } => self.activity_row(
-                            row_owner,
+                        } => work::activity_row(
                             item,
                             row.model
                                 .ui
@@ -624,22 +625,23 @@ impl RowFactory {
                                 .and_then(|ui| ui.expanded)
                                 .unwrap_or(false),
                             &work.names,
+                            &self.theme,
+                            |text, color, mono| truncate(text, color, mono, &self.theme),
                             Rc::clone(dispatch),
-                            &mut out.batches,
-                        )?,
+                        ),
                         ItemKind::Agent { .. } => work::agent(
                             item,
                             &self.theme,
                             |text, color| truncate(text, color, false, &self.theme),
                             Rc::clone(dispatch),
                         ),
-                        ItemKind::Plan { .. } => work::plan_entry(item, &self.theme),
                         ItemKind::Notice { .. } => {
                             self.notice_row(row_owner, item, &mut out.batches)?
                         }
                         ItemKind::UserMessage { .. }
                         | ItemKind::AssistantMessage { .. }
                         | ItemKind::Question { .. }
+                        | ItemKind::Plan { .. }
                         | ItemKind::Image { .. }
                         | ItemKind::Compaction { .. }
                         | ItemKind::Error { .. } => None,

@@ -1,5 +1,4 @@
 use crate::conversation::compaction::{CompactionFrame, CompactionMotion, CompactionPhase};
-use crate::conversation::disclosure::Expansion;
 use aqua::style::HslTextColor;
 use aqua_ui::element::Element;
 use artisan_api::ItemId;
@@ -32,12 +31,6 @@ struct SwapState {
     started: Option<Instant>,
 }
 
-struct DisclosedState {
-    open: bool,
-    motion: Option<Expansion>,
-    height: Rc<Cell<f32>>,
-}
-
 struct EntranceState {
     started: Option<Instant>,
     height: Rc<Cell<f32>>,
@@ -58,7 +51,6 @@ pub struct RowMotion {
     chevrons: HashMap<String, Chevron>,
     compactions: HashMap<ItemId, CompactionMotion>,
     entrances: HashMap<crate::conversation::fold::RowKey, EntranceState>,
-    disclosed: HashMap<String, DisclosedState>,
     swaps: HashMap<String, SwapState>,
     arrivals: HashMap<String, (bool, Option<Instant>)>,
     animating: bool,
@@ -81,7 +73,6 @@ impl RowMotion {
             self.chevrons.clear();
             self.compactions.clear();
             self.entrances.clear();
-            self.disclosed.clear();
             self.swaps.clear();
             self.arrivals.clear();
             self.animating = false;
@@ -110,40 +101,6 @@ impl RowMotion {
         let started = state.started?;
         let height = Rc::clone(&state.height);
         self.entrance_frame(started, height, reduced_motion, now)
-    }
-
-    pub fn disclosed(
-        &mut self,
-        key: String,
-        open: bool,
-        reduced_motion: bool,
-        now: Instant,
-    ) -> Option<EntranceFrame> {
-        let state = self.disclosed.entry(key).or_insert_with(|| DisclosedState {
-            open,
-            motion: None,
-            height: Rc::new(Cell::new(0.0)),
-        });
-        if reduced_motion {
-            state.motion = None;
-            state.open = open;
-            return None;
-        }
-        if state.open != open {
-            state.motion = Some(state.motion.map_or_else(
-                || Expansion::new(open, if state.open { 1.0 } else { 0.0 }, now),
-                |motion| motion.retarget(open, now),
-            ));
-            state.open = open;
-        }
-        let grow = state.motion?.sample(now)?;
-        self.animating = true;
-        Some(EntranceFrame {
-            grow,
-            reveal: MotionCurve::EaseOut.sample_f32(f64::from(grow)),
-            height: Rc::clone(&state.height),
-            settling: false,
-        })
     }
 
     pub fn swap(

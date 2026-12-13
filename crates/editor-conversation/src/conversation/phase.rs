@@ -124,16 +124,9 @@ pub(crate) fn section_title(phase: Phase, worked: bool, elapsed_ms: u64) -> Stri
     match phase {
         Phase::Unknown if worked => "Worked".to_owned(),
         Phase::Unknown => "Thought".to_owned(),
-        Phase::Settled(RunOutcome::Done) if worked => format!("Worked for {elapsed}"),
-        Phase::Settled(RunOutcome::Done) => format!("Thought for {elapsed}"),
-        Phase::Settled(RunOutcome::Refused) => format!("Request refused after {elapsed}"),
-        Phase::Settled(RunOutcome::Failed) => {
-            format!("Failed after {elapsed}")
-        }
-        Phase::Settled(RunOutcome::Interrupted) => format!("Interrupted after {elapsed}"),
-        Phase::Settled(RunOutcome::Cancelled) => {
-            format!("Stopped after {elapsed}")
-        }
+        Phase::Settled(RunOutcome::Cancelled) => format!("Stopped after {elapsed}"),
+        Phase::Settled(_) if worked => format!("Worked for {elapsed}"),
+        Phase::Settled(_) => format!("Thought for {elapsed}"),
         Phase::Thinking
         | Phase::Working
         | Phase::Replying
