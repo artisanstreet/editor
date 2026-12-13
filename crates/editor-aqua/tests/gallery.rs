@@ -36,6 +36,7 @@ fn the_panel_mounts_and_switches_representative_views() {
     );
     for (entry, expected) in [
         ("view-marketplace", Some(Screen::Marketplace)),
+        ("view-computers", Some(Screen::Computers)),
         ("view-usage", Some(Screen::Usage)),
         (
             "settings-appearance",

@@ -1,8 +1,10 @@
-use crate::core::ForgeClient;
-use artisan_api::desktop::Input;
-use artisan_api::desktop::{Failure, Frame, Poll, Quality, Reply, Request};
+use crate::core::{Clock, ForgeClient};
+use aqua::mailbox::{Mailbox, SendError};
+use artisan_api::desktop::{Failure, Frame, Input, Poll, Quality, Reply, Request};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
+use web_time::Instant;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
@@ -10,6 +12,8 @@ pub(super) enum Error {
     Host(#[from] Failure),
     #[error("Desktop connection failed")]
     Connection(#[from] crate::core::client::CallError),
+    #[error("The desktop host did not reply in time")]
+    Timeout(#[from] tokio::time::error::Elapsed),
     #[error("Invalid desktop frame")]
     Invalid,
     #[error("Cannot decode desktop tile")]
@@ -135,7 +139,7 @@ impl Pixels {
                 }
                 Patch {
                     origin: (x, y),
-                    pixels: Pixels {
+                    pixels: Self {
                         width,
                         height,
                         data,
@@ -155,7 +159,59 @@ pub(super) enum Delivery {
     Clipboard(String),
 }
 
-pub(super) type Updates = mpsc::Receiver<Result<Delivery, Error>>;
+pub(super) struct Updates {
+    pub(super) wake: Mailbox<()>,
+    receiver: mpsc::Receiver<Result<Delivery, Error>>,
+}
+
+impl Updates {
+    pub(super) fn next(&mut self) -> Result<Result<Delivery, Error>, mpsc::error::TryRecvError> {
+        self.wake.drain();
+        self.receiver.try_recv()
+    }
+}
+
+struct Frames {
+    sender: mpsc::Sender<Result<Delivery, Error>>,
+    wake: aqua::mailbox::Sender<()>,
+}
+
+impl Frames {
+    async fn deliver(&self, result: Result<Delivery, Error>) -> bool {
+        if self.sender.send(result).await.is_err() {
+            return false;
+        }
+        match self.wake.send(()) {
+            Ok(()) | Err(SendError::Full(())) => true,
+            Err(SendError::Closed(())) => false,
+        }
+    }
+}
+
+enum Schedule {
+    Capture(Instant),
+    KeepAlive(Instant),
+}
+
+impl Schedule {
+    fn deadline(&self) -> Instant {
+        match self {
+            Self::Capture(at) | Self::KeepAlive(at) => *at,
+        }
+    }
+
+    fn prepare(&mut self, start: Instant, mut poll: Poll) -> Option<Poll> {
+        let due = start >= self.deadline() || (poll.capture && matches!(self, Self::KeepAlive(_)));
+        if !due && poll.events.is_empty() {
+            return None;
+        }
+        if !poll.capture {
+            *self = Self::KeepAlive(start + Duration::from_secs(5));
+        }
+        poll.capture &= due;
+        Some(poll)
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Queue {
@@ -177,6 +233,7 @@ impl Queue {
 
     pub(super) fn push(&self, next: Poll) -> Result<(), Full> {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.capture = next.capture;
         pending.mbps = next.mbps;
         pending.quality = next.quality;
         pending.keyboard = next.keyboard;
@@ -198,10 +255,33 @@ impl Queue {
         Ok(())
     }
 
-    fn take(&self, capture: bool) -> Poll {
+    async fn next(
+        &self,
+        schedule: &mut Schedule,
+        clock: &Clock,
+        frames: &Frames,
+    ) -> Option<(Instant, Poll)> {
+        while !frames.sender.is_closed() {
+            let wait = schedule.deadline().saturating_duration_since(clock.now());
+            if !wait.is_zero() {
+                tokio::select! {
+                    () = frames.sender.closed() => return None,
+                    () = self.changed.notified() => {},
+                    () = tokio::time::sleep(wait) => {},
+                }
+            }
+            let start = clock.now();
+            if let Some(poll) = schedule.prepare(start, self.take()) {
+                return Some((start, poll));
+            }
+        }
+        None
+    }
+
+    fn take(&self) -> Poll {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         Poll {
-            capture,
+            capture: pending.capture,
             mbps: pending.mbps,
             quality: pending.quality,
             keyboard: pending.keyboard,
@@ -210,27 +290,37 @@ impl Queue {
     }
 }
 
-pub(super) fn start(client: ForgeClient, initial: Poll) -> (Queue, Updates) {
+pub(super) fn start(client: ForgeClient, initial: Poll, clock: Clock) -> (Queue, Updates) {
     let send = Queue::new(initial);
     let input = send.clone();
-    let (frames, receive) = mpsc::channel(1);
+    let (sender, receiver) = mpsc::channel(1);
+    let wake = Mailbox::new(std::num::NonZeroUsize::MIN);
+    let frames = Frames {
+        sender,
+        wake: wake.sender(),
+    };
     editor_core::runtime::runtime().spawn(async move {
-        let result = run(&client, &input, &frames).await;
+        let result = run(&client, &input, &frames, &clock).await;
         if let Err(error) = result
-            && frames.send(Err(error)).await.is_err()
+            && !frames.deliver(Err(error)).await
         {
             tracing::debug!("desktop viewer closed before error delivery");
         }
     });
-    (send, receive)
+    (send, Updates { wake, receiver })
+}
+
+async fn exchange(client: &ForgeClient, request: &Request) -> Result<Reply, Error> {
+    Ok(tokio::time::timeout(Duration::from_secs(15), client.desktop(request)).await??)
 }
 
 async fn run(
     client: &ForgeClient,
     input: &Queue,
-    frames: &mpsc::Sender<Result<Delivery, Error>>,
+    frames: &Frames,
+    clock: &Clock,
 ) -> Result<(), Error> {
-    let session = match client.desktop(&Request::Open).await? {
+    let session = match exchange(client, &Request::Open).await? {
         Reply::Opened(id) => id,
         Reply::Failed(error) => return Err(error.into()),
         Reply::Closed | Reply::Frame(_) => return Err(Error::Invalid),
@@ -241,40 +331,33 @@ async fn run(
         data: Vec::new(),
     };
     let result = async {
-        let mut deadline = tokio::time::Instant::now();
+        let mut schedule = Schedule::Capture(clock.now());
         for sequence in 0..u64::MAX {
-            if frames.is_closed() {
+            let Some((start, poll)) = input.next(&mut schedule, clock, frames).await else {
                 break;
-            }
-            tokio::select! {
-                ()=frames.closed()=>break,
-                ()=input.changed.notified()=>{},
-                ()=tokio::time::sleep_until(deadline)=>{},
-            }
-            let start = tokio::time::Instant::now();
-            let mut poll = input.take(start >= deadline);
+            };
             let export = poll
                 .events
                 .iter()
                 .any(|event| matches!(event, Input::ReadClipboard));
+            let Poll {
+                capture,
+                quality,
+                mbps,
+                ..
+            } = poll;
             let request = Request::Update {
                 session: session.clone(),
                 sequence,
-                poll: Poll {
-                    capture: poll.capture,
-                    mbps: poll.mbps,
-                    quality: poll.quality,
-                    keyboard: poll.keyboard,
-                    events: std::mem::take(&mut poll.events),
-                },
+                poll,
             };
             let mut bytes = 0_u64;
-            match client.desktop(&request).await? {
+            match exchange(client, &request).await? {
                 Reply::Failed(error) => return Err(Error::Host(error)),
                 Reply::Frame(mut frame) => {
                     if let Some(text) = frame.clipboard.take()
                         && export
-                        && frames.send(Ok(Delivery::Clipboard(text))).await.is_err()
+                        && !frames.deliver(Ok(Delivery::Clipboard(text))).await
                     {
                         break;
                     }
@@ -283,39 +366,43 @@ async fn run(
                     }
                     let patches = pixels.patches(frame)?;
                     if !patches.is_empty()
-                        && frames
-                            .send(Ok(Delivery::Image {
+                        && !frames
+                            .deliver(Ok(Delivery::Image {
                                 width: pixels.width,
                                 height: pixels.height,
                                 patches,
                             }))
                             .await
-                            .is_err()
                     {
                         break;
                     }
                 }
                 Reply::Opened(_) | Reply::Closed => return Err(Error::Invalid),
             }
-            let hz = match poll.quality {
+            let hz = match quality {
                 Quality::Clarity => 60,
                 Quality::Balanced => 90,
                 Quality::Competitive => 240,
                 Quality::Native => 120,
             };
-            let pace = poll
-                .mbps
-                .map_or(0, |rate| bytes * 8 / u64::from(rate.max(1)));
-            if poll.capture {
-                deadline = start
-                    + std::time::Duration::from_micros(pace.max(1_000_000 / hz).min(5_000_000));
+            let pace = mbps.map_or(0, |rate| bytes * 8 / u64::from(rate.max(1)));
+            if capture {
+                let interval = Duration::from_micros(pace.max(1_000_000 / hz).min(5_000_000));
+                schedule = Schedule::Capture(start + interval);
             }
         }
         Ok(())
     }
     .await;
-    if let Err(error) = client.desktop(&Request::Close { session }).await {
-        tracing::warn!(%error,"close desktop session");
+    match exchange(client, &Request::Close { session }).await {
+        Ok(Reply::Closed) => {}
+        Ok(Reply::Failed(error)) => {
+            tracing::warn!(%error, "desktop host declined to close the session");
+        }
+        Ok(Reply::Opened(_) | Reply::Frame(_)) => {
+            tracing::warn!("unexpected response to desktop close");
+        }
+        Err(error) => tracing::warn!(error = %diagnostics::chain(&error), "close desktop session"),
     }
     result
 }

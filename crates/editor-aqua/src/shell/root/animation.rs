@@ -82,6 +82,8 @@ impl RootViews {
             | Screen::NewThread { .. }
             | Screen::Settings(_)
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage => false,
         };
         if !working {

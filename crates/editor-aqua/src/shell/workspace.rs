@@ -450,6 +450,8 @@ impl Workspace {
                                 | Screen::NewThread { .. }
                                 | Screen::Settings(_)
                                 | Screen::Marketplace
+                                | Screen::Computers
+                                | Screen::RemoteDesktop { .. }
                                 | Screen::Usage => None,
                             };
                             let enabled = core.settings().preferences().notifications.on();
@@ -549,6 +551,8 @@ impl Workspace {
                 | Screen::NewThread { .. }
                 | Screen::Settings(_)
                 | Screen::Marketplace
+                | Screen::Computers
+                | Screen::RemoteDesktop { .. }
                 | Screen::Usage => self.start_pending = false,
             }
         }
@@ -1076,7 +1080,12 @@ impl Workspace {
                     project: project.clone(),
                 })
             }
-            Screen::Home | Screen::Settings(_) | Screen::Marketplace | Screen::Usage => return,
+            Screen::Home
+            | Screen::Settings(_)
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => return,
         };
         let identity = target.map(|target| {
             let instance = core
@@ -1792,7 +1801,12 @@ impl Workspace {
                 host: shown,
                 thread: open,
             } => shown == host && replaced.contains(open),
-            Screen::Home | Screen::Settings(_) | Screen::Marketplace | Screen::Usage => false,
+            Screen::Home
+            | Screen::Settings(_)
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => false,
         };
         let sent = Screen::Thread {
             host: host.clone(),

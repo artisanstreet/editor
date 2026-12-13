@@ -51,6 +51,7 @@ pub enum Command {
     },
     New,
     Marketplace,
+    Computers,
     Usage,
 }
 

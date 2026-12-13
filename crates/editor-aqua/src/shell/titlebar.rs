@@ -48,10 +48,20 @@ impl Titlebar {
     }
 
     pub(crate) fn entry(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Element {
+        self.with_tools(theme, window, None)
+    }
+
+    pub(crate) fn with_tools(
+        &self,
+        theme: &ArtisanTheme,
+        window: &ObservedWindowState,
+        tools: Option<Element>,
+    ) -> Element {
         let content = Container::row()
             .width(Length::Pct(100.0))
             .height(TITLEBAR_HEIGHT)
             .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
+            .children(tools)
             .child(drag(DRAG))
             .children(self.controls(theme, window))
             .build();

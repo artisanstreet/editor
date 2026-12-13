@@ -1159,6 +1159,8 @@ pub struct Stage {
 #[serde(deny_unknown_fields)]
 pub(crate) struct FixtureMachine {
     pub(crate) id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) desktop: Option<artisan_api::desktop::Support>,
     pub(crate) name: String,
     pub(crate) projects: Vec<CreateProject>,
     pub(crate) threads: Vec<CreateThread>,
@@ -1167,6 +1169,10 @@ pub(crate) struct FixtureMachine {
 }
 
 impl FixtureMachine {
+    pub(crate) fn host(&self) -> HostId {
+        HostId(format!("mch_{}", self.id))
+    }
+
     #[must_use]
     pub(crate) fn fixture(&self) -> Fixture {
         Fixture {

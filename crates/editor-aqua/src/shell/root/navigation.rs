@@ -33,6 +33,7 @@ impl RootViews {
             match command {
                 Command::Open(thread) => workspace.sidebar.open_thread(core, thread),
                 Command::Marketplace => core.navigate(crate::core::Screen::Marketplace),
+                Command::Computers => core.navigate(crate::core::Screen::Computers),
                 Command::Usage => core.navigate(crate::core::Screen::Usage),
                 Command::New => workspace.sidebar.new_thread(core, None),
                 Command::Project(project) => workspace.sidebar.new_thread(core, Some(project)),

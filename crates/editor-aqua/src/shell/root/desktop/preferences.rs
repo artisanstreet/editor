@@ -32,7 +32,7 @@ pub(super) struct Preferences {
     pub actual: bool,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) enum Limit {
     #[default]
     Unlimited,
@@ -50,20 +50,10 @@ impl Limit {
             Self::Hundred => Some(100),
         }
     }
-    pub(super) fn next(self) -> Self {
-        match self {
-            Self::Unlimited => Self::Ten,
-            Self::Ten => Self::Fifty,
-            Self::Fifty => Self::Hundred,
-            Self::Hundred => Self::Unlimited,
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
-    #[error(transparent)]
-    Location(#[from] editor_core::DataDirError),
     #[error(transparent)]
     Load(#[from] config_file::ReadConfigError),
     #[error(transparent)]
@@ -73,28 +63,33 @@ pub(super) enum Error {
 pub(super) struct Profile {
     pub host: HostId,
     pub path: ForgePath,
+    file: std::path::PathBuf,
 }
 
 impl Profile {
-    fn file(&self) -> Result<std::path::PathBuf, Error> {
-        let name = if self.path == ForgePath::Relay {
+    pub(super) fn new(host: HostId, path: ForgePath, files: &EditorFiles) -> Self {
+        let name = if path == ForgePath::Relay {
             "desktop-adr.json"
         } else {
             "desktop.json"
         };
-        Ok(EditorFiles::default_location()?.dir.join(name))
+        Self {
+            host,
+            path,
+            file: files.dir.join(name),
+        }
     }
     pub(super) fn load(&self) -> Result<Preferences, Error> {
-        let profiles: BTreeMap<HostId, Preferences> = config_file::read(&self.file()?)?;
+        let profiles: BTreeMap<HostId, Preferences> = config_file::read(&self.file)?;
         Ok(profiles
             .get(&self.host)
             .cloned()
             .unwrap_or_else(Preferences::default))
     }
     pub(super) fn save(&self, settings: Preferences) -> Result<(), Error> {
-        let path = self.file()?;
-        let mut profiles: BTreeMap<HostId, Preferences> = config_file::read(&path)?;
+        let path = &self.file;
+        let mut profiles: BTreeMap<HostId, Preferences> = config_file::read(path)?;
         profiles.insert(self.host.clone(), settings);
-        Ok(config_file::write(&path, &profiles)?)
+        Ok(config_file::write(path, &profiles)?)
     }
 }

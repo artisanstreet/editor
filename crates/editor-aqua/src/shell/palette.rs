@@ -257,6 +257,13 @@ impl Palette {
                 detail: "Skills and MCP servers".into(),
                 screen: Screen::Marketplace,
             });
+        }
+        commands.push(Entry {
+            label: "Computers".into(),
+            detail: "Remote desktop".into(),
+            screen: Screen::Computers,
+        });
+        if active.is_some() {
             commands.push(Entry {
                 label: "Usage".into(),
                 detail: "Engine limits and spend".into(),

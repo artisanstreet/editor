@@ -85,6 +85,8 @@ impl GalleryViews {
                         | Screen::NewThread { .. }
                         | Screen::Settings(_)
                         | Screen::Marketplace
+                        | Screen::Computers
+                        | Screen::RemoteDesktop { .. }
                         | Screen::Usage => match first_thread(shell) {
                             Some((host, thread)) => Screen::Thread { host, thread },
                             None => Screen::Home,
@@ -99,6 +101,7 @@ impl GalleryViews {
                     },
                     screen @ (ScreenTarget::Home
                     | ScreenTarget::Marketplace
+                    | ScreenTarget::Computers
                     | ScreenTarget::Usage
                     | ScreenTarget::Settings(_)) => inventory::screen(screen),
                 };

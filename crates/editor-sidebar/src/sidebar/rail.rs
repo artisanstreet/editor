@@ -20,15 +20,17 @@ const UNIT: f32 = ICON_SIZE / 24.0;
 pub enum Glyph {
     Pen,
     Bag,
+    Laptop,
     Bars,
 }
 
 impl Glyph {
-    const fn duration(self) -> Duration {
+    const fn animation(self) -> Option<(usize, Duration)> {
         match self {
-            Self::Pen => Duration::from_millis(1000),
-            Self::Bag => Duration::from_millis(950),
-            Self::Bars => Duration::from_millis(1200),
+            Self::Pen => Some((0, Duration::from_millis(1000))),
+            Self::Bag => Some((1, Duration::from_millis(950))),
+            Self::Bars => Some((2, Duration::from_millis(1200))),
+            Self::Laptop => None,
         }
     }
 }
@@ -39,27 +41,25 @@ pub struct RailMotion {
 }
 
 impl RailMotion {
-    fn index(glyph: Glyph) -> usize {
-        match glyph {
-            Glyph::Pen => 0,
-            Glyph::Bag => 1,
-            Glyph::Bars => 2,
-        }
-    }
     pub fn play(&mut self, glyph: Glyph, now: Instant) -> bool {
-        let slot = &mut self.started[Self::index(glyph)];
-        if slot.is_some_and(|started| now.saturating_duration_since(started) < glyph.duration()) {
+        let Some((index, duration)) = glyph.animation() else {
+            return false;
+        };
+        let slot = &mut self.started[index];
+        if slot.is_some_and(|started| now.saturating_duration_since(started) < duration) {
             return false;
         }
         *slot = Some(now);
         true
     }
+
     pub fn progress(&self, glyph: Glyph, now: Instant) -> Option<f32> {
-        self.started[Self::index(glyph)].map(|started| {
-            (now.saturating_duration_since(started).as_secs_f32() / glyph.duration().as_secs_f32())
-                .min(1.0)
+        let (index, duration) = glyph.animation()?;
+        self.started[index].map(|started| {
+            (now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32()).min(1.0)
         })
     }
+
     pub fn animating(&self, now: Instant) -> bool {
         [Glyph::Pen, Glyph::Bag, Glyph::Bars]
             .into_iter()
@@ -156,6 +156,7 @@ fn layers(glyph: Glyph, progress: Option<f32>) -> Vec<Layer> {
             }
             result
         }
+        Glyph::Laptop => vec![Layer::new(AssetId::TABLER_DEVICE_LAPTOP)],
         Glyph::Bars => {
             let envelope = (p * 4.0).min((1.0 - p) * 4.0).clamp(0.0, 1.0);
             let mut result = Vec::new();
@@ -254,6 +255,12 @@ pub(crate) fn build(
             matches!(screen, Screen::Marketplace),
         ),
         (
+            Glyph::Laptop,
+            "sidebar-computers",
+            "Computers",
+            matches!(screen, Screen::Computers | Screen::RemoteDesktop { .. }),
+        ),
+        (
             Glyph::Bars,
             "sidebar-usage",
             "Usage",
@@ -297,6 +304,7 @@ pub(crate) fn build(
             .on_activate(move || match glyph {
                 Glyph::Pen => action(ViewAction::NewThread(None)),
                 Glyph::Bag => action(ViewAction::Navigate(Screen::Marketplace)),
+                Glyph::Laptop => action(ViewAction::Navigate(Screen::Computers)),
                 Glyph::Bars => action(ViewAction::Navigate(Screen::Usage)),
             })
             .build()

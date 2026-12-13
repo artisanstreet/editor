@@ -280,6 +280,13 @@ pub struct Cover<'a> {
 
 impl LostScreen {
     pub fn advance(&mut self, core: &Core, now: Instant, reduced: bool) -> Phase {
+        if matches!(
+            core.workspace_screen(),
+            Screen::Computers | Screen::RemoteDesktop { .. }
+        ) {
+            self.phase = Some(Phase::Connected);
+            return Phase::Connected;
+        }
         let reach = reach(core);
         self.ever_live |= reach == Reach::Live;
         let warm = self.ever_live || has_warm_connecting_host(core);

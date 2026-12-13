@@ -84,7 +84,7 @@ fn fast_motion_coalesces_without_dropping_a_drag_boundary() {
         .push(packet(vec![Input::Move { x: 1000, y: 9 }]))
         .unwrap();
     assert!(matches!(
-        queue.take(false).events.as_slice(),
+        queue.take().events.as_slice(),
         [
             Input::Move { x: 999, .. },
             Input::Click { down: true, .. },
@@ -121,4 +121,37 @@ fn a_small_scroll_updates_only_the_affected_texture() {
     assert_eq!(patches[0].origin, (512, 0));
     assert_eq!(patches[0].pixels.data[0], 255);
     assert_eq!(patches[0].pixels.data.len(), 4096);
+}
+
+#[test]
+fn settings_keep_the_session_alive_without_fetching_frames_and_resume_immediately() {
+    use super::Schedule;
+    use artisan_api::desktop::{Input, Keyboard, Poll, Quality};
+    use std::time::Duration;
+    let start = web_time::Instant::now();
+    let poll = |capture, events| Poll {
+        capture,
+        mbps: None,
+        quality: Quality::Clarity,
+        keyboard: Keyboard::Familiar,
+        events,
+    };
+    let mut schedule = Schedule::Capture(start + Duration::from_millis(10));
+    let pause = schedule
+        .prepare(start, poll(false, vec![Input::Reset]))
+        .unwrap();
+    assert!(!pause.capture);
+    assert!(
+        schedule
+            .prepare(start + Duration::from_millis(10), poll(false, vec![]))
+            .is_none()
+    );
+    let keep_alive = schedule.deadline();
+    assert!(keep_alive > start && keep_alive < start + Duration::from_secs(15));
+    let refresh = schedule.prepare(keep_alive, poll(false, vec![])).unwrap();
+    assert!(!refresh.capture);
+    let resume = schedule
+        .prepare(keep_alive, poll(true, vec![Input::Reset]))
+        .unwrap();
+    assert!(resume.capture);
 }

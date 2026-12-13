@@ -526,11 +526,14 @@ impl ThreadsShown {
             Screen::Thread { .. } => Self::Transcript,
             Screen::Settings(
                 SettingsPage::Threads | SettingsPage::Section(SettingsSection::Archive),
-            ) => Self::Listed,
+            )
+            | Screen::Home
+            | Screen::NewThread { .. }
+            | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
+            | Screen::Usage => Self::Listed,
             Screen::Settings(_) => Self::Covered,
-            Screen::Home | Screen::NewThread { .. } | Screen::Marketplace | Screen::Usage => {
-                Self::Listed
-            }
         }
     }
 }

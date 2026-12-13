@@ -32,6 +32,7 @@ pub enum ScreenTarget {
     Thread,
     NewThread,
     Marketplace,
+    Computers,
     Usage,
     Settings(SettingsPage),
 }
@@ -207,6 +208,15 @@ fn entries() -> Vec<Entry> {
             detail: "Skills and extensions storefront",
             tab: Tab::Views,
             target: Target::Screen(ScreenTarget::Marketplace),
+            coverage: Coverage::Mounted,
+        },
+        Entry {
+            id: "view-computers",
+            label: "Computers",
+            group: "Workspace",
+            detail: "Paired computers and remote desktop",
+            tab: Tab::Views,
+            target: Target::Screen(ScreenTarget::Computers),
             coverage: Coverage::Mounted,
         },
         Entry {
@@ -472,6 +482,7 @@ pub(crate) fn screen(target: ScreenTarget) -> Screen {
     match target {
         ScreenTarget::Home | ScreenTarget::Thread | ScreenTarget::NewThread => Screen::Home,
         ScreenTarget::Marketplace => Screen::Marketplace,
+        ScreenTarget::Computers => Screen::Computers,
         ScreenTarget::Usage => Screen::Usage,
         ScreenTarget::Settings(page) => Screen::Settings(page),
     }

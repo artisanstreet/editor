@@ -295,6 +295,8 @@ impl Sidebar {
             | Screen::NewThread { .. }
             | Screen::Settings(_)
             | Screen::Marketplace
+            | Screen::Computers
+            | Screen::RemoteDesktop { .. }
             | Screen::Usage => None,
         };
         if let Screen::Settings(page) = screen {

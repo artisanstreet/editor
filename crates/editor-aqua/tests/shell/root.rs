@@ -1,3 +1,6 @@
+#[path = "root/computers.rs"]
+mod computers;
+
 use artisan_api::ItemId;
 use editor_aqua::conversation::fold::{Row, Slot};
 use editor_aqua::conversation::presentation::BodyKey;

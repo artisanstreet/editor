@@ -457,6 +457,8 @@ pub fn build_with_account(
         | Screen::Thread { .. }
         | Screen::NewThread { .. }
         | Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
         | Screen::Usage => SettingsPage::General,
     };
     let search = controller
