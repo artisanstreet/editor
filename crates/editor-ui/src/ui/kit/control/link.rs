@@ -109,10 +109,14 @@ fn label(theme: &ArtisanTheme, text: &str) -> Text {
 #[must_use]
 pub fn gradient_label(theme: &ArtisanTheme, text: &str) -> Element {
     label(theme, text)
-        .text_gradient(TextGradient::Linear {
-            start: [0.5, 0.25],
-            end: [0.5, 0.79],
-            colors: theme.colors.link_gradient.map(Oklch::to_paint),
-        })
+        .text_gradient(link_gradient(theme))
         .build()
+}
+
+pub(crate) fn link_gradient(theme: &ArtisanTheme) -> TextGradient {
+    TextGradient::Linear {
+        start: [0.5, 0.25],
+        end: [0.5, 0.79],
+        colors: theme.colors.link_gradient.map(Oklch::to_paint),
+    }
 }

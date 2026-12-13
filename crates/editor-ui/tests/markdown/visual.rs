@@ -189,3 +189,34 @@ fn each_answer_paragraph_tells_assistive_tech_its_language() {
         "too little text to tell keeps the window's language"
     );
 }
+
+#[test]
+fn only_the_link_label_gets_gradient_ink_across_formatting_changes() {
+    let theme = ArtisanTheme::resolved();
+    let prepared = prepare_inline(
+        &[
+            Span::Text("Updated ".into()),
+            Span::Link {
+                label: vec![
+                    Span::Strong(vec![Span::Text("PR".into())]),
+                    Span::Text(" #".into()),
+                    Span::Code("903".into()),
+                ],
+                destination: "https://github.com/artisanstreet/editor/pull/903".into(),
+            },
+            Span::Text(".".into()),
+        ],
+        &theme,
+        SelectionSourceId(1),
+        vec![0],
+        "",
+    );
+    let styled = prepared.styled_spans_for(&theme, BodyTone::Foreground, None, None);
+    let gradient_text: String = styled
+        .iter()
+        .filter(|span| span.gradient == Some(link_gradient(&theme)))
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(gradient_text, "PR #903");
+    assert_eq!(prepared.links[0].range, 8..15);
+}
