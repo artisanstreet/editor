@@ -47,6 +47,44 @@ pub enum HostKind {
     },
 }
 
+impl HostConfig {
+    #[must_use]
+    pub fn desktop_file(&self, project: Option<&str>, path: &str) -> Option<PathBuf> {
+        if path.is_empty() || path.starts_with("//") || path.starts_with('\\') {
+            return None;
+        }
+        match &self.kind {
+            HostKind::Wsl { distro } => {
+                let absolute = if path.starts_with('/') {
+                    path.to_owned()
+                } else {
+                    format!("{}/{path}", project?)
+                };
+                if !absolute.starts_with('/')
+                    || absolute.contains(['\\', ':'])
+                    || distro.is_empty()
+                    || distro.contains(['/', '\\', ':'])
+                    || matches!(distro.as_str(), "." | "..")
+                {
+                    return None;
+                }
+                Some(format!(r"\\wsl.localhost\{distro}{}", absolute.replace('/', r"\")).into())
+            }
+            HostKind::Account { .. } => None,
+            HostKind::Remote if !is_loopback(&self.address) => None,
+            HostKind::Local | HostKind::Remote => {
+                let file = std::path::Path::new(path);
+                let resolved = if file.is_absolute() {
+                    file.to_owned()
+                } else {
+                    std::path::Path::new(project?).join(file)
+                };
+                resolved.is_absolute().then_some(resolved)
+            }
+        }
+    }
+}
+
 #[must_use]
 pub fn is_loopback(address: &str) -> bool {
     match url::Url::parse(&format!("https://{address}")) {

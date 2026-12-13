@@ -113,6 +113,13 @@ impl std::fmt::Debug for ActionFailureDialog {
 }
 
 impl ActionFailureDialog {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reveal(&mut self, path: String, error: &dyn std::error::Error) {
+        let problem = Problem::caused_by("Couldn't show the file in its folder.", error);
+        tracing::warn!(%path, error = problem.detail(), "could not reveal file");
+        self.failure = Some(ActionFailure::Link { url: path, problem });
+    }
+
     pub fn link(&mut self, url: String, error: &dyn std::error::Error) {
         let problem = Problem::caused_by("The browser didn't start.", error);
         tracing::warn!(error = problem.detail(), "could not open URL");

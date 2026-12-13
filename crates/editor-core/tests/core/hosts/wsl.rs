@@ -54,3 +54,33 @@ fn a_default_mark_without_a_space_and_lines_without_a_state_are_handled() {
     assert!(parse_wsl_listing("", "").is_empty());
     assert!(parse_wsl_listing("  NAME  STATE  VERSION\n", "").is_empty());
 }
+
+#[test]
+fn linked_files_use_the_paired_distribution_and_never_a_remote_machine() {
+    use editor_core::{HostConfig, HostId, HostKind};
+    let mut config = HostConfig {
+        id: HostId("local".into()),
+        name: "studio".into(),
+        address: "127.0.0.1:1234".into(),
+        fingerprint: "0".repeat(64),
+        kind: HostKind::Wsl {
+            distro: "Ubuntu-24.04".into(),
+        },
+    };
+    let file = "/home/user/Pictures/round switches/ios.html";
+    assert_eq!(
+        config.desktop_file(None, file).unwrap(),
+        std::path::Path::new(
+            r"\\wsl.localhost\Ubuntu-24.04\home\user\Pictures\round switches\ios.html"
+        )
+    );
+    assert!(config.desktop_file(None, r"\\server\share").is_none());
+    assert_eq!(
+        config.desktop_file(Some("/home/user/Pictures"), "round switches/ios.html"),
+        config.desktop_file(None, file)
+    );
+    assert!(config.desktop_file(None, "ios.html").is_none());
+    config.address = "studio.example.com:1234".into();
+    config.kind = HostKind::Remote;
+    assert!(config.desktop_file(None, file).is_none());
+}
