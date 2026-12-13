@@ -200,6 +200,73 @@ fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
 }
 
 #[test]
+fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
+    use aqua_core::DisplayItem;
+    use editor_aqua::core::CoreEvent;
+    use editor_aqua::shell::application::SectionViews;
+    use editor_aqua::shell::root::RootViews;
+    use test_support::editor::shell::{Motion, ThreadShell};
+
+    let mut opened = ThreadShell::open("desktop", "open", Motion::Full);
+    let mut window = opened.window("sidebar");
+    window.scale_factor = 1.25;
+    let ui = &mut opened.resources.ui;
+    ui.set_viewport(1000.0, 700.0, 1.25);
+    ui.tree_mut().set_layout_pixel_scale(Some(1.25));
+    let shell = &mut opened.shell;
+    let host = shell.core.host_mut(&opened.host.id).unwrap();
+    let project = Project {
+        id: ProjectId::scratch(),
+        name: "No project".into(),
+        path: "/scratch".into(),
+        seq: 1,
+        created_at: 0,
+        removed: false,
+    };
+    for (seq, title) in [
+        (3, "Review the conversation spacing and alignment"),
+        (2, "Review"),
+    ] {
+        let mut work = thread(&project.id, seq, 0);
+        work.title = Some(title.into());
+        work.background_work = true;
+        host.threads.insert(work.id.clone(), work);
+    }
+    host.projects.insert(project.id.clone(), project);
+    let workspace = shell.entry.workspace_mut().unwrap();
+    workspace.handle_event(&shell.core, &CoreEvent::ScreenChanged, false);
+    workspace.finish_events(&mut shell.core, ui);
+    let mut root = RootViews::default();
+    let element = root.build(shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+
+    let scene = ui.tree_mut().emit_scene();
+    let dots = scene
+        .split(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_)))
+        .skip(1)
+        .map(|pulse| {
+            let (node, _) = pulse
+                .iter()
+                .take_while(|(_, item)| !matches!(item, DisplayItem::PopQuadPulse))
+                .find(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { .. }))
+                .expect("the working dot is painted");
+            let dot = ui.tree().visual_rect(*node).unwrap();
+            let clip = ui.tree().observe_clip(*node);
+            assert!(
+                !dot.is_empty() && dot.right() <= clip.right(),
+                "{dot:?} exceeds {clip:?}"
+            );
+            dot.x
+        })
+        .collect::<Vec<_>>();
+    let [long, short] = dots.as_slice() else {
+        panic!("expected two working dots, found {dots:?}");
+    };
+    test_support::assert_near!(*long, *short);
+}
+
+#[test]
 fn projection_prioritizes_live_state_and_preserves_history_age() {
     let project = Project {
         id: ProjectId::new(),
