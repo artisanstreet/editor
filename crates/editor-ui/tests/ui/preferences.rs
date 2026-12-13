@@ -5,7 +5,6 @@ use editor_ui::theme::{ArtisanTheme, Contrast, FontSet, Motion, ThemeMode};
 fn preferences(system: SystemAccess) -> Preferences {
     Preferences {
         theme: ThemeMode::Light,
-        surface_shading: editor_core::SurfaceShading::default(),
         fonts: FontSet::Spline,
         reduced_motion: None,
         high_contrast: false,
@@ -45,26 +44,19 @@ fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
 }
 
 #[test]
-fn higher_contrast_suspends_shading_and_restores_the_chosen_variant() {
-    use editor_core::SurfaceShading;
+fn higher_contrast_suspends_surface_shading_until_disabled() {
+    use aqua_core::BackgroundPaint;
     use editor_ui::kit::surface::Depth;
     let mut chosen = preferences(SystemAccess::default());
-    chosen.surface_shading = SurfaceShading::Relief;
     let paint = |prefs: Preferences| {
         let theme = prefs.theme();
         Depth::Raised.paint(&theme, theme.colors.frame)
     };
-    let original = |prefs: Preferences| {
-        paint(Preferences {
-            surface_shading: SurfaceShading::Original,
-            ..prefs
-        })
-    };
     let shaded = paint(chosen);
-    assert_ne!(shaded, original(chosen));
-    chosen.system.high_contrast = true;
-    assert_eq!(paint(chosen), original(chosen));
-    chosen.high_contrast = Some(false);
+    assert!(matches!(shaded, BackgroundPaint::LinearGradient { .. }));
+    chosen.high_contrast = true;
+    assert!(matches!(paint(chosen), BackgroundPaint::Solid(_)));
+    chosen.high_contrast = false;
     assert_eq!(paint(chosen), shaded);
 }
 

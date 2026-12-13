@@ -266,7 +266,6 @@ fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
     use editor_aqua::ui::theme::{FontSet, ThemeMode};
     Preferences {
         theme: ThemeMode::Dark,
-        surface_shading: editor_core::SurfaceShading::default(),
         fonts: FontSet::Spline,
         reduced_motion: None,
         high_contrast: false,
