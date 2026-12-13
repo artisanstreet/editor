@@ -60,3 +60,23 @@ fn navigation_and_thread_search_work_without_expanding_the_rail() {
     editor.shows("The closing bracket.");
     editor.shows("Show sidebar");
 }
+
+#[test]
+fn thread_rows_share_the_same_hit_area_regardless_of_title_length() {
+    let short = "Review";
+    let long = "Fix artwork shifting when toggling sidebar";
+    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
+        .thread("first", long)
+        .thread("second", short)
+        .open(Opening::Thread("second"));
+    editor.shows(long);
+    let (first, second) = editor.view(|view| {
+        let bounds = |title| {
+            view.find(Role::Button, title)
+                .and_then(|row| row.bounds)
+                .expect("thread button has a hit area")
+        };
+        (bounds(short), bounds(long))
+    });
+    assert_eq!((first.x0, first.x1), (second.x0, second.x1));
+}

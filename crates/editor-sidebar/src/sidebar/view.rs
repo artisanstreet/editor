@@ -1122,6 +1122,7 @@ pub fn thread_entries_view(
             Entry::History => history_toggle(theme, fraction, &row_emit),
         };
         let content = Container::column()
+            .width(Length::Pct(100.0))
             .style(viewport.content_style())
             .children(match entry {
                 Entry::Thread(row, layout) if row.selected => {
