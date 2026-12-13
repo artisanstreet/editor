@@ -44,6 +44,20 @@ impl Totals {
         self.input + self.cached + self.written + self.output
     }
 
+    pub fn cached_input_percent(&self) -> Option<f64> {
+        let cached = u128::from(self.cached);
+        let input = u128::from(self.input) + u128::from(self.written) + cached;
+        if input == 0 {
+            return None;
+        }
+        let tenths = (cached * 1000 + input / 2) / input;
+        Some(
+            f64::from(
+                u16::try_from(tenths).expect("invariant: cached input cannot exceed all input"),
+            ) / 10.0,
+        )
+    }
+
     fn add(&mut self, row: &TokenBucket) {
         self.runs += row.runs;
         self.input += row.input;

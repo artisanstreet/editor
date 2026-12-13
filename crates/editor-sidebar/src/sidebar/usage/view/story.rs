@@ -623,14 +623,24 @@ fn breakdown(theme: &ArtisanTheme, report: &Report) -> Element {
         ("Cache writes", total.written),
         ("Output", total.output),
     ];
-    let prompt = total.input + total.cached + total.written;
-    let title = if total.cached > 0 {
-        format!(
-            "{:.1}% of your input came from cache.",
-            ratio(total.cached, prompt) * 100.0
-        )
-    } else {
-        "Where the tokens went".to_owned()
+    let (headline, detail) = match total.cached_input_percent() {
+        Some(percent) => {
+            let title = match percent {
+                p if p >= 80.0 => "Responsible with tokens.",
+                p if p >= 60.0 => "Keeping an eye on the bill.",
+                p if p >= 40.0 => "A taste for fresh tokens.",
+                p if p >= 20.0 => "Put it on the company card.",
+                _ => "Money is no object.",
+            };
+            (
+                title,
+                format!(
+                    "{}% of your input came from cache.",
+                    locale::decimal(percent, 1)
+                ),
+            )
+        }
+        None => ("The token split.", "No input tokens reported.".to_owned()),
     };
     let mut legend = Container::column().style(flexible()).spaced(Space::S12);
     for (i, (name, value)) in shares.iter().enumerate() {
@@ -649,15 +659,8 @@ fn breakdown(theme: &ArtisanTheme, report: &Report) -> Element {
     }
     let mut block = Container::column()
         .spaced(Space::S12)
-        .child(display(
-            theme,
-            if total.cached > 0 {
-                "Déjà vu.".into()
-            } else {
-                "The token split.".into()
-            },
-        ))
-        .child(heading(theme, title))
+        .child(display(theme, headline.into()))
+        .child(heading(theme, detail))
         .child(
             Container::row()
                 .style(Style::new().align(AlignItems::CENTER))

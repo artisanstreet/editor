@@ -126,3 +126,18 @@ fn resolves_native_names_before_gateway_aliases_and_formats_retired_models() {
     assert_eq!(model_name("claude-opus", &catalog), "Claude Opus");
     assert_eq!(model_name("seaglass", &catalog), "Seaglass");
 }
+
+#[test]
+fn cache_share_includes_writes_excludes_output_and_distinguishes_no_input_from_no_reuse() {
+    use editor_sidebar::usage::history::Totals;
+    let mut totals = Totals {
+        output: 4000,
+        ..Totals::default()
+    };
+    assert_eq!(totals.cached_input_percent(), None);
+    totals.input = 300;
+    assert_eq!(totals.cached_input_percent(), Some(0.0));
+    totals.written = 101;
+    totals.cached = 1599;
+    assert_eq!(totals.cached_input_percent(), Some(80.0));
+}
