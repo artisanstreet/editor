@@ -13,8 +13,8 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-const MAX_ENTRIES: usize = 128;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ENTRIES: usize = 48;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FETCHES: usize = 4;
 const MAX_LEAF_BYTES: usize = 64 * 1024;
 const FETCH_HEADROOM: usize = 65_539;

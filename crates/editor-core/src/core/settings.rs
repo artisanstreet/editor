@@ -345,6 +345,16 @@ impl Settings {
 
     #[must_use]
     pub(crate) fn validated(stored: EditorSettings) -> Self {
+        Self::validate(stored, true)
+    }
+
+    #[must_use]
+    pub(crate) fn validated_quiet(stored: EditorSettings) -> Self {
+        Self::validate(stored, false)
+    }
+
+    #[must_use]
+    fn validate(stored: EditorSettings, warn_rejected: bool) -> Self {
         let mut values = EditorSettings::new();
         let mut rejected = BTreeMap::new();
         for (key, value) in stored {
@@ -353,11 +363,13 @@ impl Settings {
                     values.insert(key, value);
                 }
                 Err(error) => {
-                    tracing::warn!(
-                        key = %key,
-                        error = %::diagnostics::chain(&error),
-                        "settings.json holds a value the Editor ignores"
-                    );
+                    if warn_rejected {
+                        tracing::warn!(
+                            key = %key,
+                            error = %::diagnostics::chain(&error),
+                            "settings.json holds a value the Editor ignores"
+                        );
+                    }
                     rejected.insert(
                         key,
                         Rejected {

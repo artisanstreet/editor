@@ -10,8 +10,8 @@ use std::{
     },
 };
 
-const MAX_ENTRIES: usize = 32;
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ENTRIES: usize = 16;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PENDING: usize = 8;
 static NEXT_CACHE: AtomicU64 = AtomicU64::new(1);
 

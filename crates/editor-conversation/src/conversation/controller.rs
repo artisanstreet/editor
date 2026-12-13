@@ -85,8 +85,8 @@ pub enum Landing {
 const LANDING_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
 const REVEAL: std::time::Duration = editor_ui::motion::MotionDuration::Quick.as_duration();
 const HOLD: std::time::Duration = std::time::Duration::from_millis(300);
-const PARKED_THREADS: usize = 8;
-const PARKED_BYTES: usize = 128 << 20;
+const PARKED_THREADS: usize = 2;
+const PARKED_BYTES: usize = 4 << 20;
 
 type ParkedKey = (HostId, HostInstance, ThreadId);
 
