@@ -18,7 +18,6 @@ pub struct Wanted {
 
 struct Rendered {
     wanted: Wanted,
-    picture: Picture,
     pixels: MonochromeImage,
 }
 
@@ -107,7 +106,7 @@ impl Imprint {
         {
             return Ok(false);
         }
-        self.start(wanted, None)?;
+        self.start(wanted)?;
         Ok(false)
     }
 
@@ -135,8 +134,7 @@ impl Imprint {
             .as_ref()
             .is_none_or(|shown| shown.wanted != wanted)
         {
-            let cached = (rendered.wanted.artwork == wanted.artwork).then_some(rendered.picture);
-            self.start(wanted, cached)?;
+            self.start(wanted)?;
         }
         Ok(false)
     }
@@ -163,22 +161,17 @@ impl Imprint {
         Ok(())
     }
 
-    fn start(&mut self, wanted: Wanted, cached: Option<Picture>) -> Result<(), ImprintError> {
+    fn start(&mut self, wanted: Wanted) -> Result<(), ImprintError> {
         let (send, done) = mpsc::channel();
         std::thread::Builder::new()
             .name("artisan-imprint".to_owned())
             .spawn(move || {
-                let picture = cached.unwrap_or_else(|| Picture::of(wanted.artwork));
-                let dots = engraving::dots(&picture, wanted.canvas, wanted.mode);
-                let pixels = engraving::paint(&dots, wanted.canvas, wanted.mode);
-                if send
-                    .send(Rendered {
-                        wanted,
-                        picture,
-                        pixels,
-                    })
-                    .is_err()
-                {
+                let pixels = {
+                    let dots =
+                        engraving::dots(&Picture::of(wanted.artwork), wanted.canvas, wanted.mode);
+                    engraving::paint(&dots, wanted.canvas, wanted.mode)
+                };
+                if send.send(Rendered { wanted, pixels }).is_err() {
                     tracing::debug!(
                         artwork = ?wanted.artwork,
                         width = wanted.canvas.width,
