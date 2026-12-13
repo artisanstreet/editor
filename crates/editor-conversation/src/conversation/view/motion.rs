@@ -5,7 +5,7 @@ use aqua_ui::element::Element;
 use artisan_api::ItemId;
 use editor_ui::chat_bubble::MessageArrival;
 use editor_ui::kit::TextRole;
-use editor_ui::motion::MotionCurve;
+use editor_ui::motion::{MotionCurve, Typewriter};
 use editor_ui::phrase::{PhraseMotion, PhraseOverflow, retained_phrase_or_text};
 use editor_ui::theme::ArtisanTheme;
 use std::cell::Cell;
@@ -21,15 +21,22 @@ struct Chevron {
     started: Instant,
 }
 
-const SWAP: std::time::Duration = std::time::Duration::from_millis(150);
+const SWAP: std::time::Duration = std::time::Duration::from_millis(120);
 const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(350);
 const ARRIVAL_BLUR: f32 = 4.0;
-const SWAP_RISE: f32 = 4.0;
-const SWAP_BLUR: f32 = 2.0;
 
-struct SwapState {
-    label: Option<String>,
-    started: Option<Instant>,
+enum StatusLabel {
+    Shown(String),
+    Typing(Typewriter),
+}
+
+impl StatusLabel {
+    fn text(&self) -> &str {
+        match self {
+            Self::Shown(text) => text,
+            Self::Typing(typing) => typing.text(),
+        }
+    }
 }
 
 struct DisclosedState {
@@ -59,7 +66,7 @@ pub struct RowMotion {
     compactions: HashMap<ItemId, CompactionMotion>,
     entrances: HashMap<crate::conversation::fold::RowKey, EntranceState>,
     disclosed: HashMap<String, DisclosedState>,
-    swaps: HashMap<String, SwapState>,
+    status: Option<StatusLabel>,
     arrivals: HashMap<String, (bool, Option<Instant>)>,
     animating: bool,
     refit: Option<Rc<dyn Fn()>>,
@@ -82,7 +89,7 @@ impl RowMotion {
             self.compactions.clear();
             self.entrances.clear();
             self.disclosed.clear();
-            self.swaps.clear();
+            self.status = None;
             self.arrivals.clear();
             self.animating = false;
             self.scope = Some(scope.clone());
@@ -146,30 +153,32 @@ impl RowMotion {
         })
     }
 
-    pub fn swap(
-        &mut self,
-        key: String,
-        label: Option<String>,
-        reduced_motion: bool,
-        now: Instant,
-    ) -> Option<f32> {
-        let state = self.swaps.entry(key).or_insert_with(|| SwapState {
-            label: label.clone(),
-            started: None,
-        });
-        if label.is_some() && state.label.is_some() && state.label != label && !reduced_motion {
-            state.started = Some(now);
+    pub fn swap(&mut self, label: Option<&mut String>, reduced_motion: bool, now: Instant) {
+        let Some(label) = label else {
+            self.status = None;
+            return;
+        };
+        let state = self
+            .status
+            .get_or_insert_with(|| StatusLabel::Shown(label.clone()));
+        if matches!(state, StatusLabel::Shown(text) if text == label) {
+            return;
         }
-        if label.is_none() {
-            state.started = None;
+        if reduced_motion {
+            *state = StatusLabel::Shown(label.clone());
+            return;
         }
-        state.label = label;
-        let elapsed = now.saturating_duration_since(state.started?);
-        if elapsed >= SWAP || reduced_motion {
-            return None;
+        if state.text() != label {
+            *state = StatusLabel::Typing(Typewriter::new(label.clone(), now, SWAP));
         }
-        self.animating = true;
-        Some(MotionCurve::EaseInOut.sample_f32(elapsed.as_secs_f64() / SWAP.as_secs_f64()))
+        if let StatusLabel::Typing(typing) = state {
+            typing.reveal(label, now);
+            if label.len() == typing.text().len() {
+                *state = StatusLabel::Shown(label.clone());
+            } else {
+                self.animating = true;
+            }
+        }
     }
 
     pub fn arrival(
@@ -379,24 +388,6 @@ impl EntranceFrame {
             .child(content)
             .build()
     }
-}
-
-pub(crate) fn swapped(element: Element, progress: f32) -> Element {
-    use aqua_ui::element::Container;
-    use aqua_ui::style::{Length, Style};
-    Container::new()
-        .width(Length::Pct(100.0))
-        .style(
-            Style::new()
-                .opacity(progress)
-                .content_blur(SWAP_BLUR * (1.0 - progress))
-                .transform(aqua_core::Transform2D::translate(
-                    0.0,
-                    SWAP_RISE * (1.0 - progress),
-                )),
-        )
-        .child(element)
-        .build()
 }
 
 pub(crate) fn arrived(element: Element, progress: f32) -> Element {

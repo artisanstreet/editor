@@ -1,8 +1,10 @@
 use artisan_api::ThreadId;
+use editor_ui::motion::Typewriter;
 use std::collections::HashMap;
+use std::time::Duration;
 use web_time::Instant;
 
-const REVEAL_MS: u128 = 500;
+const REVEAL: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct Titles {
@@ -11,11 +13,7 @@ pub(crate) struct Titles {
 
 enum Phase {
     Waiting,
-    Typing {
-        start: Instant,
-        ends: Vec<usize>,
-        title: String,
-    },
+    Typing(Typewriter),
 }
 
 impl Titles {
@@ -25,18 +23,7 @@ impl Titles {
             return;
         };
         if let Some(phase @ Phase::Waiting) = self.pending.get_mut(id) {
-            let model = aqua_text::TextModel::new(title);
-            let mut ends = Vec::new();
-            let mut at = 0;
-            while at < title.len() {
-                at = model.next_grapheme(at);
-                ends.push(at);
-            }
-            *phase = Phase::Typing {
-                start: now,
-                ends,
-                title: title.to_owned(),
-            };
+            *phase = Phase::Typing(Typewriter::new(title.to_owned(), now, REVEAL));
         }
     }
 
@@ -44,29 +31,17 @@ impl Titles {
         let mut refresh = false;
         self.pending.retain(|_, phase| match phase {
             Phase::Waiting => true,
-            Phase::Typing { start, .. } => {
+            Phase::Typing(typing) => {
                 refresh = true;
-                !reduced && now.saturating_duration_since(*start).as_millis() < REVEAL_MS
+                !reduced && typing.active(now)
             }
         });
         refresh
     }
 
     pub(crate) fn reveal(&self, id: &ThreadId, text: &mut String, now: Instant, reduced: bool) {
-        if !reduced
-            && let Some(Phase::Typing { start, ends, title }) = self.pending.get(id)
-            && text == title
-        {
-            let elapsed = now
-                .saturating_duration_since(*start)
-                .as_millis()
-                .min(REVEAL_MS);
-            let index = elapsed * ends.len() as u128 / REVEAL_MS;
-            if let Ok(index) = usize::try_from(index)
-                && let Some(end) = ends.get(index)
-            {
-                text.truncate(*end);
-            }
+        if !reduced && let Some(Phase::Typing(typing)) = self.pending.get(id) {
+            typing.reveal(text, now);
         }
     }
 }

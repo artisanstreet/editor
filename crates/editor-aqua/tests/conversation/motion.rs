@@ -389,49 +389,37 @@ fn details_animate_in_both_directions_and_settle_on_reduced_motion() {
 }
 
 #[test]
-fn status_labels_swap_only_between_labels() {
+fn status_labels_type_only_replacements_and_cancel_interrupted_reveals() {
     use editor_aqua::conversation::view::motion::RowMotion;
     let now = Instant::now();
     let mut motion = RowMotion::default();
+    let mut show = |label: Option<&str>, ms, reduced| {
+        let mut text = label.map(str::to_owned);
+        motion.swap(text.as_mut(), reduced, now + Duration::from_millis(ms));
+        text
+    };
     assert_eq!(
-        motion.swap("status".into(), Some("Thinking".into()), false, now),
-        None
+        show(Some("Thinking"), 0, false).as_deref(),
+        Some("Thinking")
     );
+    assert_eq!(show(Some("👩‍💻 Read"), 10, false).as_deref(), Some("👩‍💻"));
+    assert_eq!(show(Some("👩‍💻 Read"), 70, false).as_deref(), Some("👩‍💻 Re"));
+    assert_eq!(show(Some("Working"), 80, false).as_deref(), Some("W"));
     assert_eq!(
-        motion.swap("status".into(), Some("Thinking".into()), false, now),
-        None
+        show(Some("Working"), 200, false).as_deref(),
+        Some("Working")
     );
+    assert_eq!(show(Some("Reading"), 210, false).as_deref(), Some("R"));
+    assert_eq!(show(Some("Reading"), 220, true).as_deref(), Some("Reading"));
     assert_eq!(
-        motion.swap("status".into(), Some("Reading".into()), false, now),
-        Some(0.0)
+        show(Some("Reading"), 230, false).as_deref(),
+        Some("Reading")
     );
-    assert!(
-        motion
-            .swap(
-                "status".into(),
-                Some("Reading".into()),
-                false,
-                now + Duration::from_millis(75)
-            )
-            .is_some_and(|progress| progress > 0.0 && progress < 1.0)
-    );
+    assert_eq!(show(Some("Thinking"), 240, false).as_deref(), Some("T"));
+    assert_eq!(show(None, 250, false), None);
     assert_eq!(
-        motion.swap(
-            "status".into(),
-            Some("Reading".into()),
-            false,
-            now + Duration::from_millis(150)
-        ),
-        None
-    );
-    assert_eq!(
-        motion.swap("status".into(), None, false, now),
-        None,
-        "streamed reasoning"
-    );
-    assert_eq!(
-        motion.swap("status".into(), Some("Writing".into()), false, now),
-        None
+        show(Some("Writing"), 260, false).as_deref(),
+        Some("Writing")
     );
 }
 

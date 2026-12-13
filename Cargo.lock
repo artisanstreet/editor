@@ -2702,6 +2702,7 @@ dependencies = [
  "tree-sitter-zig",
  "ufbx",
  "unicode-bidi",
+ "unicode-segmentation",
  "unicode-width",
  "url",
  "usvg",
