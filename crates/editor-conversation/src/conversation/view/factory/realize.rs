@@ -422,15 +422,15 @@ impl RowFactory {
                 | ItemKind::UserMessage {
                     from_agent: Some(_),
                     ..
-                } => self.activity_row(
-                    row_owner,
+                } => work::activity_row(
                     item,
                     expanded,
                     &work.names,
+                    &self.theme,
+                    |text, color, mono| truncate(text, color, mono, &self.theme),
                     Rc::clone(dispatch),
-                    &mut out.batches,
-                )?,
-                ItemKind::Plan { .. } => work::plan_entry(item, &self.theme),
+                ),
+                ItemKind::Plan { .. } => None,
                 ItemKind::Notice { .. } => self.notice_row(row_owner, item, &mut out.batches)?,
                 ItemKind::Question { .. } => {
                     self.question_card(row_owner, item, &mut out.batches)?
@@ -609,8 +609,7 @@ impl RowFactory {
                         | ItemKind::UserMessage {
                             from_agent: Some(_),
                             ..
-                        } => self.activity_row(
-                            row_owner,
+                        } => work::activity_row(
                             item,
                             row.model
                                 .ui
@@ -618,22 +617,23 @@ impl RowFactory {
                                 .and_then(|ui| ui.expanded)
                                 .unwrap_or(false),
                             &work.names,
+                            &self.theme,
+                            |text, color, mono| truncate(text, color, mono, &self.theme),
                             Rc::clone(dispatch),
-                            &mut out.batches,
-                        )?,
+                        ),
                         ItemKind::Agent { .. } => work::agent(
                             item,
                             &self.theme,
                             |text, color| truncate(text, color, false, &self.theme),
                             Rc::clone(dispatch),
                         ),
-                        ItemKind::Plan { .. } => work::plan_entry(item, &self.theme),
                         ItemKind::Notice { .. } => {
                             self.notice_row(row_owner, item, &mut out.batches)?
                         }
                         ItemKind::UserMessage { .. }
                         | ItemKind::AssistantMessage { .. }
                         | ItemKind::Question { .. }
+                        | ItemKind::Plan { .. }
                         | ItemKind::Image { .. }
                         | ItemKind::Compaction { .. }
                         | ItemKind::Error { .. } => None,

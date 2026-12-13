@@ -87,18 +87,18 @@ fn a_job_running_behind_the_turn_is_not_read_as_a_wait() {
 }
 
 #[test]
-fn a_stopped_run_reads_as_stopped_even_while_its_command_still_runs() {
+fn an_interrupted_run_keeps_its_work_duration_even_while_its_command_still_runs() {
     let live: HashMap<LiveTarget, crate::conversation::thread::LiveText> = HashMap::new();
     let mut stopped = run();
     stopped.state = RunState::Finished {
-        outcome: RunOutcome::Cancelled,
+        outcome: RunOutcome::Interrupted,
         error: None,
         ended_at: 3_000,
     };
     let command = shell(1, Status::Running, false);
     let phase = turn_phase(&stopped, &[&command], &live);
-    assert_eq!(phase, Phase::Settled(RunOutcome::Cancelled));
-    assert_eq!(section_title(phase, true, 3_000), "Stopped after 3s");
+    assert_eq!(phase, Phase::Settled(RunOutcome::Interrupted));
+    assert_eq!(section_title(phase, true, 3_000), "Worked for 3s");
     assert_eq!(status_copy(phase), None);
 }
 

@@ -364,3 +364,77 @@ fn provider_warnings_keep_private_diagnostics_out_of_the_summary() {
         assert_eq!(words.contains(message), visible);
     }
 }
+
+#[test]
+fn opening_a_command_chain_shows_the_command_without_exposing_its_failure() {
+    let mut tool = item(
+        "build",
+        "bounded-thread",
+        2,
+        ItemKind::Tool {
+            tool: artisan_api::ToolKind::Shell {
+                command: "cargo build".into(),
+                cwd: None,
+                background: false,
+                watch: false,
+            },
+            title: None,
+            output: Some(artisan_api::Output {
+                text: "private compiler output".into(),
+                omitted_bytes: 0,
+            }),
+            exit_code: Some(1),
+            approval: None,
+        },
+    );
+    tool.status = Status::Failed;
+    tool.run_id = Some(RunId("bounded-run".into()));
+    let mut shown = show(tool);
+    let words = shown.transcript.texts().join(" ");
+    assert!(!words.contains("failed"), "{words}");
+    let mut actions = shown.transcript.click("work-chain-build");
+    let action =
+        crate::conversation::adapter::ScopedAction::new(&shown.conversation, actions.remove(0))
+            .unwrap();
+    assert!(action.dispatch(
+        &mut shown.conversation,
+        &mut crate::conversation::stored::StoredConversation::default(),
+        &shown.core,
+        true,
+        web_time::Instant::now()
+    ));
+    shown
+        .transcript
+        .render(&mut shown.conversation, &shown.core);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("cargo build"), "{words}");
+    assert!(!words.contains("Failed") && !words.contains("private compiler output"));
+    assert!(!shown.transcript.shows_selector("work-item-build"));
+}
+
+#[test]
+fn a_declined_plan_keeps_the_proposal_without_a_second_decision_row() {
+    let mut plan = item(
+        "plan",
+        "bounded-thread",
+        2,
+        ItemKind::Plan {
+            proposal: Some("Check the layout.".into()),
+            steps: Collection::Inline(Vec::new()),
+            approval: Some(Approval {
+                request: ApprovalRequest::Action {
+                    description: "Start work".into(),
+                },
+                options: vec![Decision::AllowOnce, Decision::DenyOnce],
+                decision: Some(Decision::DenyOnce),
+                reason: None,
+            }),
+        },
+    );
+    plan.run_id = Some(RunId("bounded-run".into()));
+    plan.status = Status::Declined;
+    let shown = show(plan);
+    let words = shown.transcript.texts().join(" ");
+    assert!(words.contains("Check the layout."), "{words}");
+    assert!(!words.contains("declined") && !words.contains("Start work"));
+}
