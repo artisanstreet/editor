@@ -9,7 +9,7 @@ use artisan_api::{Item, ItemKind, ModelSwitch, NamedModel, Status};
 use editor_ui::{
     kit::{IconSize, Space, Spaced, TextRole},
     motion::MotionCurve,
-    shimmer_text::{ShimmerTiming, sweep},
+    shimmer_text::sweep,
     theme::ArtisanTheme,
 };
 
@@ -156,7 +156,7 @@ pub fn label(
     let shown = displayed_phase(phase, switch.is_some(), frame);
     let shimmer = shimmer_key
         .filter(|_| shown == CompactionPhase::Running)
-        .map(|key| sweep(theme, ShimmerTiming::Progress, key));
+        .map(|key| sweep(theme, key));
     let (opacity, top, blur) = match frame.swap.filter(|_| switch.is_none()) {
         Some((_, swap)) if swap < 0.5 => {
             let out = eased(MotionCurve::EaseInOut, swap * 2.0);
