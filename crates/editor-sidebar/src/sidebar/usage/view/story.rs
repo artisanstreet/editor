@@ -430,28 +430,24 @@ fn hour_label(hour: usize) -> String {
 }
 
 fn clock(theme: &ArtisanTheme, hours: [u64; 24], peak: u64, hour: usize) -> Element {
-    use editor_ui::chrome::card::hex;
     let mut body = format!(
         r#"<defs>
-        <linearGradient id="normal" x1="0" x2="1">{} </linearGradient>
-        <linearGradient id="peak" x1="0" x2="1">{} </linearGradient>
-        <linearGradient id="well" x1="0" x2="1"><stop stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient>
+        <linearGradient id="normal" x1="0" x2="1">{}</linearGradient>
+        <linearGradient id="peak" x1="0" x2="1">{}</linearGradient>
         </defs>"#,
         stops(theme, theme.colors.text),
         stops(theme, theme.colors.action_top),
-        hex(theme.colors.black),
-        hex(theme.colors.frame)
     );
     for slot in 0..24u8 {
         let n = hours[usize::from(slot)];
+        if n == 0 {
+            continue;
+        }
         let ink = if n == peak { "peak" } else { "normal" };
         let angle = u16::from(slot) * 15;
-        let length = ratio(n, peak) * 72.0;
-        write!(body,r#"<g transform="rotate({angle} 140 140)"><rect x="132" y="4" width="16" height="77" rx="7" fill="url(#well)" stroke="{}" stroke-width="0.6"/>"#,hex(theme.colors.line)).expect("invariant: string formatting");
-        if n > 0 {
-            write!(body,r#"<rect x="134.5" y="{}" width="11" height="{length}" rx="4.5" fill="url(#{ink})"/>"#,78.5-length).expect("invariant: string formatting");
-        }
-        body.push_str("</g>");
+        let length = (ratio(n, peak) * 72.0).max(1.0);
+        let top = 78.5 - length;
+        write!(body,r#"<rect transform="rotate({angle} 140 140)" x="134.5" y="{top}" width="11" height="{length}" rx="4.5" fill="url(#{ink})"/>"#).expect("invariant: string formatting");
     }
     let dial = Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
@@ -555,28 +551,51 @@ fn category(theme: &ArtisanTheme, index: usize) -> Oklch {
 }
 
 fn ring(theme: &ArtisanTheme, shares: &[(&str, u64)], total: u64) -> Element {
-    let mut svg = String::from(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144"><g transform="rotate(-90 72 72)" fill="none" stroke-width="22">"#,
+    use editor_ui::chrome::card::hex;
+    let light = hex(theme.colors.white);
+    let shadow = hex(theme.colors.black);
+    let well = hex(theme.colors.frame);
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
+        <defs>
+        <radialGradient id="glass" gradientUnits="userSpaceOnUse" cx="72" cy="72" r="69">
+          <stop offset=".68" stop-color="{shadow}" stop-opacity=".52"/>
+          <stop offset=".71" stop-color="{shadow}" stop-opacity=".16"/>
+          <stop offset=".77" stop-color="{shadow}" stop-opacity=".02"/>
+          <stop offset=".88" stop-color="{light}" stop-opacity=".08"/>
+          <stop offset=".94" stop-color="{light}" stop-opacity=".30"/>
+          <stop offset=".97" stop-color="{light}" stop-opacity=".04"/>
+          <stop offset="1" stop-color="{shadow}" stop-opacity=".42"/>
+        </radialGradient>
+        <linearGradient id="reflection" x1="0" y1="0" x2=".45" y2="1">
+          <stop stop-color="{light}" stop-opacity=".68"/>
+          <stop offset=".39" stop-color="{light}" stop-opacity=".12"/>
+          <stop offset=".4" stop-color="{light}" stop-opacity="0"/>
+          <stop offset=".82" stop-color="{shadow}" stop-opacity=".12"/>
+          <stop offset="1" stop-color="{light}" stop-opacity=".22"/>
+        </linearGradient>
+        </defs>
+        <circle cx="72" cy="72" r="58" fill="none" stroke="{well}" stroke-width="26"/>
+        <g transform="rotate(-90 72 72)" fill="none" stroke-width="22">"#,
     );
-    write!(
-        svg,
-        r#"<circle cx="72" cy="72" r="58" stroke="{}" stroke-width="27"/>"#,
-        editor_ui::chrome::card::hex(theme.colors.frame)
-    )
-    .expect("invariant: string formatting");
     let mut offset = 0.0;
     let circumference = std::f32::consts::TAU * 58.0;
     for (i, (_, n)) in shares.iter().enumerate() {
         let length = circumference * ratio(*n, total);
         if length > 0.0 {
-            let gradient = stops(theme, category(theme, i));
-            write!(svg,r#"<defs><radialGradient id="segment{i}" gradientUnits="userSpaceOnUse" cx="72" cy="72" r="69">{gradient}</radialGradient></defs>"#).expect("invariant: string formatting");
+            let color = hex(category(theme, i));
             let arc = length - (length * 0.05).min(2.0);
-            write!(svg,r#"<circle cx="72" cy="72" r="58" stroke="url(#segment{i})" stroke-dasharray="{arc} {circumference}" stroke-dashoffset="-{offset}"/>"#).expect("invariant: writing to a String cannot fail");
+            write!(svg,r#"<circle cx="72" cy="72" r="58" stroke="{color}" stroke-dasharray="{arc} {circumference}" stroke-dashoffset="-{offset}"/>"#).expect("invariant: writing to a String cannot fail");
             offset += length;
         }
     }
-    svg.push_str("</g></svg>");
+    svg.push_str(
+        r#"</g><g fill="none" stroke-width="22">
+        <circle cx="72" cy="72" r="58" stroke="url(#glass)"/>
+        <circle cx="72" cy="72" r="58" stroke="url(#reflection)"/>
+        <circle cx="72" cy="72" r="68" stroke-width="1" stroke="url(#reflection)"/>
+        </g></svg>"#,
+    );
     let source: Arc<str> = svg.into();
     Canvas::new()
         .style(
