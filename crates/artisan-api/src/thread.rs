@@ -331,6 +331,23 @@ impl RunStatus {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TokenBucket {
+    pub at: Timestamp,
+    pub engine: EngineId,
+    pub account: Option<String>,
+    pub pooled: Option<crate::AccountId>,
+    pub model: Option<String>,
+    pub runs: u64,
+    pub input: u64,
+    pub cached: u64,
+    pub written: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub priced: u64,
+    pub cost_usd: Option<f64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     #[serde(default, skip_serializing_if = "is_zero")]

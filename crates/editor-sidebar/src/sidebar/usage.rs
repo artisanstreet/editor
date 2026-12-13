@@ -1,4 +1,5 @@
 pub mod controller;
+pub mod history;
 pub mod view;
 
 use artisan_api::{Timestamp, UsageCadence, UsageLimits, UsageWindow};

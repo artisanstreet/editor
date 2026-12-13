@@ -89,7 +89,8 @@ pub use source_index::{
     SourceIndexQuery, SourceIndexRange, SourceLeafDescriptor,
 };
 pub use thread::{
-    Continuation, Project, Run, RunAlreadyFinished, RunOutcome, RunState, RunStatus, Thread, Usage,
+    Continuation, Project, Run, RunAlreadyFinished, RunOutcome, RunState, RunStatus, Thread,
+    TokenBucket, Usage,
 };
 pub use tunnel::{
     BYTES_ENVELOPE_KEY, BodyDecodeError, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE, STREAM_EVENT_KEY,

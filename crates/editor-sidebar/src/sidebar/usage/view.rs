@@ -1,3 +1,6 @@
+mod story;
+use super::controller::History;
+use super::history::{Account, Period};
 use super::{
     METER_SEGMENTS, checked_label, controller::UsagePage, groups, lit_of, remaining_percent,
     reset_duration,
@@ -7,9 +10,7 @@ use aqua_ui::{
     element::{Container, Element, Scroll},
     style::{Length, Style},
 };
-use artisan_api::{
-    EngineId, EngineStatus, SignInState, SpendLine, Timestamp, UsageLimits, UsageSpend,
-};
+use artisan_api::{EngineId, SignInState, SpendLine, Timestamp, UsageLimits, UsageSpend};
 use editor_core::{Core, HostId, HostInstance};
 use editor_ui::{
     engine::{engine_accent, engine_icon},
@@ -25,6 +26,9 @@ const TRAILING_WIDTH: f32 = 56.0;
 
 #[derive(Clone, Debug)]
 pub enum Action {
+    Period(Period),
+    Account(Option<Account>),
+    Inspect(usize, bool),
     Refresh {
         host: HostId,
         instance: HostInstance,
@@ -33,6 +37,25 @@ pub enum Action {
 
 pub fn dispatch(page: &mut UsagePage, core: &Core, action: Action) -> bool {
     match action {
+        Action::Period(period) => {
+            page.period = period;
+            page.day = None;
+            true
+        }
+        Action::Account(account) => {
+            page.selected = account;
+            page.day = None;
+            true
+        }
+        Action::Inspect(day, inside) => {
+            let before = page.day;
+            if inside {
+                page.day = Some(day);
+            } else if page.day == Some(day) {
+                page.day = None;
+            }
+            before != page.day
+        }
         Action::Refresh { host, instance } if core.host_if_instance(&host, instance).is_some() => {
             page.refresh_host(core, &host)
         }
@@ -188,6 +211,10 @@ pub fn token_count(tokens: u64) -> String {
         _ if thousand_tenths < 10_000 => {
             format!("{}K tokens", editor_ui::locale::decimal(thousands, 1))
         }
+        999_950_000.. => format!(
+            "{}B tokens",
+            editor_ui::locale::decimal(tenths(1_000_000_000).1, 1)
+        ),
         _ => format!(
             "{}M tokens",
             editor_ui::locale::decimal(tenths(1_000_000).1, 1)
@@ -245,9 +272,14 @@ fn spend(theme: &ArtisanTheme, value: &UsageSpend) -> Vec<Element> {
     result
 }
 
-fn band(theme: &ArtisanTheme, status: &EngineStatus, now: Timestamp) -> Element {
-    let engine = status.engine;
-    let account = match &status.sign_in {
+fn band(
+    theme: &ArtisanTheme,
+    engine: EngineId,
+    sign_in: &SignInState,
+    limits: Option<&UsageLimits>,
+    now: Timestamp,
+) -> Element {
+    let account = match sign_in {
         SignInState::SignedIn {
             account: Some(account),
             ..
@@ -258,7 +290,7 @@ fn band(theme: &ArtisanTheme, status: &EngineStatus, now: Timestamp) -> Element 
         | SignInState::SignedIn { .. }
         | SignInState::Failed { .. } => None,
     };
-    let reading = status.usage.as_ref().map_or_else(
+    let reading = limits.map_or_else(
         || "No limits reported".to_owned(),
         |usage| {
             let value = checked_label(usage.read_at, now);
@@ -318,7 +350,7 @@ fn band(theme: &ArtisanTheme, status: &EngineStatus, now: Timestamp) -> Element 
                 ))
                 .build(),
         );
-    if let Some(usage) = &status.usage {
+    if let Some(usage) = limits {
         body = body.children(meters(theme, engine, usage, now));
         if let Some(value) = &usage.spend {
             body = body.children(spend(theme, value));
@@ -376,6 +408,28 @@ fn refresh_problem(
         .build()
 }
 
+fn account_limits(
+    theme: &ArtisanTheme,
+    host: &editor_core::HostData,
+    now: Timestamp,
+) -> Vec<Element> {
+    let mut blocks = Vec::new();
+    for status in host.engines.values() {
+        let seats = std::iter::once((&status.sign_in, status.usage.as_ref())).chain(
+            status
+                .accounts
+                .iter()
+                .map(|seat| (&seat.sign_in, seat.usage.as_ref())),
+        );
+        for (sign_in, limits) in seats {
+            if matches!(sign_in, SignInState::SignedIn { .. }) || limits.is_some() {
+                blocks.push(band(theme, status.engine, sign_in, limits, now));
+            }
+        }
+    }
+    blocks
+}
+
 pub fn build(
     controller: &UsagePage,
     core: &Core,
@@ -387,60 +441,59 @@ pub fn build(
         .width(Length::Pct(100.0))
         .padded(Space::S24)
         .style(Style::new().max_width(Length::Px(page::CONTENT_MAX_WIDTH)))
-        .child(
-            page::header(
-                theme,
-                "Usage",
-                "The limits and spend of every engine account on your Forges.",
-            )
-            .build(),
-        );
+        .child(story::build(controller, core, theme, now, emit));
     let mut count = 0;
+    let mut limits = false;
     for (_, host) in core.hosts() {
         count += 1;
-        let accounts: Vec<_> = host
-            .engines
-            .values()
-            .filter(|status| {
-                matches!(status.sign_in, SignInState::SignedIn { .. }) || status.usage.is_some()
-            })
-            .collect();
+        let mut blocks = account_limits(theme, host, now);
+        let history = controller.history.get(&(host.id.clone(), host.instance()));
+        if blocks.is_empty()
+            && !matches!(history, Some(History::Failed(_)))
+            && controller.error(&host.id, host.instance()).is_none()
+        {
+            continue;
+        }
+        if !limits {
+            content = content.child(
+                Container::column()
+                    .padded(Space::S16)
+                    .child(
+                        TextRole::Heading
+                            .text(theme, "Account limits and spend")
+                            .build(),
+                    )
+                    .build(),
+            );
+            limits = true;
+        }
         let refreshing = controller.refreshing(&host.id, host.instance());
-        let refresh = if accounts.is_empty() {
-            None
-        } else {
+        let refresh = host.is_live().then(|| {
             let callback = Rc::clone(emit);
             let id = host.id.clone();
             let instance = host.instance();
-            Some(
-                Button::text(
-                    format!("usage-refresh-{}", host.id.0),
-                    *theme,
-                    ButtonTone::Neutral,
-                    if refreshing {
-                        "Refreshing…"
-                    } else {
-                        "Refresh"
-                    },
-                )
-                .disabled(refreshing)
-                .on_activate(move |_| {
-                    callback(Action::Refresh {
-                        host: id.clone(),
-                        instance,
-                    });
-                })
-                .build(),
+            Button::text(
+                format!("usage-refresh-{}", host.id.0),
+                *theme,
+                ButtonTone::Neutral,
+                if refreshing {
+                    "Refreshing…"
+                } else {
+                    "Refresh"
+                },
             )
-        };
-        let blocks = if accounts.is_empty() {
-            vec![note(theme, "No engine is signed in on this Forge.")]
-        } else {
-            accounts
-                .into_iter()
-                .map(|status| band(theme, status, now))
-                .collect()
-        };
+            .disabled(refreshing)
+            .on_activate(move |_| {
+                callback(Action::Refresh {
+                    host: id.clone(),
+                    instance,
+                });
+            })
+            .build()
+        });
+        if blocks.is_empty() {
+            blocks.push(note(theme, "No account limits reported."));
+        }
         content = content.child(
             page::section_shell(
                 theme,
@@ -452,7 +505,9 @@ pub fn build(
             .build()
             .with_key(format!("usage-host-{}", host.id.0)),
         );
-        if let Some(error) = controller.error(&host.id, host.instance()) {
+        if let Some(History::Failed(error)) = history {
+            content = content.child(refresh_problem(theme, host, error, refreshing, emit));
+        } else if let Some(error) = controller.error(&host.id, host.instance()) {
             content = content.child(refresh_problem(theme, host, error, refreshing, emit));
         }
     }
@@ -463,12 +518,18 @@ pub fn build(
         ));
     }
     Scroll::new()
+        .preserve_offset(true)
+        .style(Style::new().column())
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .child(
             Container::new()
                 .width(Length::Pct(100.0))
-                .style(Style::new().justify(JustifyContent::CENTER))
+                .style(
+                    Style::new()
+                        .justify(JustifyContent::CENTER)
+                        .flex_shrink(0.0),
+                )
                 .child(content.build())
                 .build(),
         )

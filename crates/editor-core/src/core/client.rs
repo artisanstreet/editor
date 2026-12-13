@@ -1075,6 +1075,11 @@ impl ForgeClient {
             .await
     }
 
+    pub async fn token_history(&self) -> Result<Vec<artisan_api::TokenBucket>, CallError> {
+        self.call(self.request(reqwest::Method::GET, "/usage/tokens"))
+            .await
+    }
+
     pub async fn engine_action(
         &self,
         engine: EngineId,
