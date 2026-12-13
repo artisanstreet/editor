@@ -101,11 +101,9 @@ pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) ->
                         })
                         .build(),
                 )
-                .children(
-                    (share > 0.0).then(|| {
-                        progress::fill(theme, progress::Tone::Normal, share * 100.0, radius)
-                    }),
-                )
+                .children((share > 0.0).then(|| {
+                    progress::horizontal_fill(theme.colors.link_gradient, share * 100.0, radius)
+                }))
                 .build()
                 .exclude_from_hit_testing();
             Container::new().child(rail)
@@ -163,12 +161,21 @@ fn paint_fill(theme: &ArtisanTheme, bounds: Rect, axis: Axis, share: f32) -> Vec
         h: 16.0,
     };
     let radius = 5.0;
-    items.push(Face::pill(radius).item(thumb));
-    items.extend(
-        Outline::of(theme)
-            .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
-            .item(thumb, radius),
-    );
+    match axis {
+        Axis::Row => items.push(DisplayItem::BackgroundPaint {
+            bounds: thumb,
+            corners: CornerRadii::uniform(radius),
+            background: BackgroundPaint::Solid(theme.colors.white.to_reference_paint()),
+        }),
+        Axis::Column => {
+            items.push(Face::pill(radius).item(thumb));
+            items.extend(
+                Outline::of(theme)
+                    .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
+                    .item(thumb, radius),
+            );
+        }
+    }
     items
 }
 
