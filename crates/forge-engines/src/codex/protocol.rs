@@ -168,11 +168,14 @@ impl CodexError {
     pub(super) fn exceeds_context(&self) -> bool {
         self.codex_error_info.as_ref().and_then(Value::as_str) == Some("contextWindowExceeded")
     }
-    pub(super) fn is_refusal(&self) -> bool {
-        self.codex_error_info
-            .as_ref()
-            .and_then(Value::as_str)
-            .is_some_and(|code| code.ends_with("Policy") || code.ends_with("PolicyViolation"))
+    pub(super) fn refusal_policy(&self) -> Option<crate::safety::Policy> {
+        match self.codex_error_info.as_ref()?.as_str()? {
+            "cyberPolicy" | "cyberPolicyViolation" => Some(crate::safety::Policy::Cyber),
+            code if code.ends_with("Policy") || code.ends_with("PolicyViolation") => {
+                Some(crate::safety::Policy::Other)
+            }
+            _ => None,
+        }
     }
     pub(super) fn retry(&self) -> Option<crate::Retry> {
         let transient = |status: &Value| {

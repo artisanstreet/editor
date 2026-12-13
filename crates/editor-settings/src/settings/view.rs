@@ -48,6 +48,7 @@ pub enum ViewAction {
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
+    Manage(super::management::Action),
     AccountEdited,
     AccountPresentationChanged,
     AccountRequestLink,
@@ -106,7 +107,7 @@ pub enum ViewAction {
     SetShowAllModels(bool),
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
-    SetHighContrast(Option<bool>),
+    SetHighContrast(bool),
     ZoomMenu(bool),
     SetZoom(u32),
     StreamingMenu(bool),
@@ -242,6 +243,10 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             );
             controller.engine_action(core, engine, command);
         }
+        ViewAction::Manage(action) => {
+            controller.management.act(core, action);
+            return true;
+        }
         ViewAction::AccountRequestLink => controller.sign_in.request_link(core),
         ViewAction::AccountFinish => controller.sign_in.finish_sign_in(core),
         ViewAction::AccountDismiss => core.account_mut().dismiss_error(),
@@ -369,11 +374,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, "curated_models", curated.into());
         }
         ViewAction::SetHighContrast(choice) => {
-            controller.set_editor_setting(
-                core,
-                "high_contrast",
-                choice.map_or(serde_json::Value::Null, serde_json::Value::Bool),
-            );
+            controller.set_editor_setting(core, "high_contrast", choice.into());
         }
         ViewAction::SetZoom(percent) => {
             controller.set_editor_setting(core, artisan_api::ZOOM_KEY, percent.into());
@@ -767,7 +768,7 @@ fn settings_search(
         ),
         (
             "Performance",
-            Vec::from(performance_rows(controller, theme, core, Rc::clone(emit))),
+            performance_rows(controller, theme, core, Rc::clone(emit)),
         ),
     ] {
         let rows: Vec<_> = rows
@@ -1897,20 +1898,27 @@ fn performance_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 2] {
+) -> Vec<(&'static str, Element)> {
     let preferences = core.settings().preferences();
-    let refresh = Rc::clone(&emit);
-    let rates = SegmentedControl::new(
-        "settings-refresh-rate",
-        *theme,
-        "Refresh rate",
-        preferences.lower_refresh_rate.on(),
-        Segment::new(false, controller.display_rate.label()),
-    )
-    .options([Segment::new(true, "60 Hz")])
-    .carved()
-    .on_change(move |limited| refresh(ViewAction::SetFrameRate(limited)))
-    .build();
+    let mut rows = Vec::with_capacity(2);
+    if let Some([limit, native]) = controller.display_rate.choices() {
+        let refresh = Rc::clone(&emit);
+        let rates = SegmentedControl::new(
+            "settings-refresh-rate",
+            *theme,
+            "Refresh rate",
+            preferences.lower_refresh_rate.on(),
+            Segment::new(false, native),
+        )
+        .options([Segment::new(true, limit)])
+        .carved()
+        .on_change(move |limited| refresh(ViewAction::SetFrameRate(limited)))
+        .build();
+        rows.push((
+            "refresh rate display monitor fps 60 hz",
+            ui::row(theme, "Refresh rate", "", Some(rates)),
+        ));
+    }
     let vsync = Switch::new(
         "settings-switch-vsync",
         *theme,
@@ -1919,16 +1927,11 @@ fn performance_rows(
     )
     .on_change(move |on| emit(ViewAction::SetVsync(on)))
     .build();
-    [
-        (
-            "refresh rate display monitor fps 60 hz",
-            ui::row(theme, "Refresh rate", "", Some(rates)),
-        ),
-        (
-            "vsync v-sync vertical sync gpu",
-            ui::row(theme, "V-Sync", "", Some(vsync)),
-        ),
-    ]
+    rows.push((
+        "vsync v-sync vertical sync gpu",
+        ui::row(theme, "V-Sync", "", Some(vsync)),
+    ));
+    rows
 }
 
 fn streaming_entries() -> Vec<SelectEntry<&'static str>> {
@@ -2202,7 +2205,15 @@ fn appearance_rows(
     .on_change(move |font| font_send(ViewAction::SetFont(font)))
     .on_open_change(move |open| font_open(ViewAction::FontMenu(open)))
     .build();
-    let contrast_controls = contrast_switch(theme, preferences.high_contrast, &emit);
+    let contrast_emit = Rc::clone(&emit);
+    let contrast = Switch::new(
+        "settings-higher-contrast",
+        *theme,
+        preferences.high_contrast.on(),
+        "Higher contrast",
+    )
+    .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(enabled)))
+    .build();
     [
         (
             "theme dark light color",
@@ -2228,41 +2239,9 @@ fn appearance_rows(
         ),
         (
             "higher contrast borders accessibility",
-            ui::row(theme, "Higher contrast", "", Some(contrast_controls)),
+            ui::row(theme, "Higher contrast", "", Some(contrast)),
         ),
     ]
-}
-
-fn contrast_switch(
-    theme: &ArtisanTheme,
-    chosen: Option<bool>,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let contrast_emit = Rc::clone(emit);
-    let higher = Switch::new(
-        "settings-higher-contrast",
-        *theme,
-        chosen.unwrap_or(theme.colors.contrast == editor_ui::theme::Contrast::High),
-        "Higher contrast",
-    )
-    .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(Some(enabled))))
-    .build();
-    if chosen.is_some() {
-        let follow_system = Rc::clone(emit);
-        ui::actions()
-            .child(ui::button(
-                theme,
-                "settings-contrast-follow-system",
-                "Match system",
-                ButtonTone::Quiet,
-                false,
-                move || follow_system(ViewAction::SetHighContrast(None)),
-            ))
-            .child(higher)
-            .build()
-    } else {
-        higher
-    }
 }
 
 fn zoom_entries() -> Vec<SelectEntry<u32>> {
@@ -2353,8 +2332,8 @@ type BrowserSnapshot = (
 );
 
 type ShownPreferences = (
-    [bool; 5],
-    [Option<bool>; 2],
+    [bool; 6],
+    Option<bool>,
     editor_core::ThemePreference,
     u32,
     editor_core::Fonts,
@@ -2370,8 +2349,9 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
             preferences.graphics_vsync.on(),
             preferences.hide_bad_model_options.on(),
             preferences.show_all_models.on(),
+            preferences.high_contrast.on(),
         ],
-        [preferences.reduced_motion, preferences.high_contrast],
+        preferences.reduced_motion,
         preferences.theme,
         preferences.zoom_percent,
         preferences.fonts,

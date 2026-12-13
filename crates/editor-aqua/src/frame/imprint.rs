@@ -4,8 +4,7 @@ use crate::ui::kit::Radius;
 use crate::ui::theme::ThemeMode;
 use aqua::images::{DecodedImage, ImageAssetError, ImageAssets, ImageHandle};
 use aqua_core::{ImageRef, image::ImageFit};
-use aqua_ui::element::{Container, Element, Media};
-use aqua_ui::style::Length;
+use aqua_ui::element::{Element, Media};
 use editor_core::Artwork;
 use engraving::{Canvas, Picture};
 use std::sync::{Arc, mpsc};
@@ -212,22 +211,15 @@ impl Imprint {
 }
 
 #[must_use]
-pub(crate) fn layer(image: &Arc<ImageHandle>) -> Element {
+pub fn layer(image: &Arc<ImageHandle>) -> Element {
     let lease: Arc<dyn std::any::Any + Send + Sync> = Arc::<ImageHandle>::clone(image);
-    Container::new()
+    Media::new(ImageRef::with_lease(image.id(), lease))
         .style(
             Radius::Shell
                 .style()
                 .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
         )
-        .clip(true)
-        .child(
-            Media::new(ImageRef::with_lease(image.id(), lease))
-                .width(Length::Pct(100.0))
-                .height(Length::Pct(100.0))
-                .fit(ImageFit::Fill)
-                .build(),
-        )
+        .fit(ImageFit::Fill)
         .build()
         .with_key("artisan-displayed-artwork")
         .exclude_from_hit_testing()

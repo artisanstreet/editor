@@ -20,7 +20,12 @@ impl DisplayRate {
     }
 
     #[must_use]
-    pub fn label(self) -> String {
+    pub fn choices(self) -> Option<[String; 2]> {
+        let limit = Self::Hertz(60);
+        (self != limit).then(|| [limit.label(), self.label()])
+    }
+
+    fn label(self) -> String {
         match self {
             Self::Hertz(hertz) => format!("{hertz} Hz"),
             Self::Unknown => "Native".to_owned(),

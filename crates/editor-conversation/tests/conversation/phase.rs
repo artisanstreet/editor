@@ -101,3 +101,30 @@ fn a_stopped_run_reads_as_stopped_even_while_its_command_still_runs() {
     assert_eq!(section_title(phase, true, 3_000), "Stopped after 3s");
     assert_eq!(status_copy(phase), None);
 }
+
+#[test]
+fn safety_checks_clear_when_the_reply_starts_or_the_run_ends() {
+    let live = HashMap::<LiveTarget, crate::conversation::thread::LiveText>::new();
+    let check = item(
+        1,
+        Status::Done,
+        ItemKind::Notice {
+            kind: artisan_api::NoticeKind::Safety,
+            text: "Checking".into(),
+        },
+    );
+    let mut run = run();
+    assert_eq!(turn_phase(&run, &[&check], &live), Phase::SafetyCheck);
+    let mut answer = reply(2);
+    answer.status = Status::Running;
+    assert_eq!(turn_phase(&run, &[&check, &answer], &live), Phase::Replying);
+    run.state = RunState::Finished {
+        outcome: RunOutcome::Interrupted,
+        error: None,
+        ended_at: 10,
+    };
+    assert_eq!(
+        turn_phase(&run, &[&check], &live),
+        Phase::Settled(RunOutcome::Interrupted)
+    );
+}

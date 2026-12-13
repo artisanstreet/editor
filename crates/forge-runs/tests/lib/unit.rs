@@ -10,8 +10,6 @@ mod agent_spawn;
 mod agent_status;
 #[path = "../run/cancellation.rs"]
 mod cancellation;
-#[path = "../coordination/notifications.rs"]
-mod coordination;
 #[path = "../disk/guard.rs"]
 mod disk_guard;
 #[path = "../run/durability.rs"]

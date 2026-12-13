@@ -117,6 +117,10 @@ const PAIR_BODY_BYTES: usize = 4 * 1024;
 pub(crate) fn router(app: App) -> Router {
     let authorized = Router::new()
         .route("/state", get(state))
+        .route(
+            "/desktop",
+            post(crate::desktop::handle).layer(DefaultBodyLimit::max(65536)),
+        )
         .route("/database-rollback", delete(dismiss_database_rollback))
         .route("/events", get(events::stream))
         .route("/projects", post(create_project))

@@ -49,6 +49,36 @@ impl SectionViews for Probe {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn dragging_below_the_traffic_lights_stops_at_the_titlebar_edge_at_every_zoom() {
+    use aqua_protocol::chrome::{ClientChromeHit, client_chrome_hit};
+    use editor_aqua::shell::layout::TITLEBAR_HEIGHT;
+
+    let directory = tempfile::tempdir().unwrap();
+    let files = EditorFiles {
+        dir: directory.path().to_owned(),
+    };
+    let views = Probe {
+        scale_was_already_applied: Rc::default(),
+        runtime: Vec::new(),
+    };
+    let app = ShellApplication::new(files, ShellResources::new(1.0).unwrap(), views);
+    let mut window = ObservedWindowState::new(
+        AquaWindowId::new(3).unwrap(),
+        "drag".into(),
+        WindowOptions::default().inner_size,
+    );
+    for zoom in [0.67, 1.0, 1.5, 2.0] {
+        window.zoom = zoom;
+        let regions = app.chrome_regions(&window).unwrap();
+        let hit = |y| client_chrome_hit(&regions, window.inner_size.width / 2.0, y / zoom);
+        let edge = f64::from(TITLEBAR_HEIGHT);
+        assert_eq!(hit(edge - 1.0), ClientChromeHit::Drag);
+        assert_eq!(hit(edge + 1.0), ClientChromeHit::Client);
+    }
+}
+
 #[test]
 fn scale_change_reaches_layout_before_the_rebuild() {
     let directory = tempfile::tempdir().unwrap();

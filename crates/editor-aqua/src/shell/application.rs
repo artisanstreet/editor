@@ -1635,10 +1635,21 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.ui.ui().a11y_revision_for(id)
     }
     fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {
-        self.shell
+        let mut regions = self
+            .shell
             .titlebar
             .regions()
-            .or_else(|| self.ui.chrome_regions(window))
+            .or_else(|| self.ui.chrome_regions(window));
+        if cfg!(target_os = "macos") {
+            let regions = regions.get_or_insert_with(DragRegions::default);
+            regions.draggable.push((
+                0.0,
+                0.0,
+                window.inner_size.width,
+                f64::from(crate::shell::layout::TITLEBAR_HEIGHT) / window.zoom,
+            ));
+        }
+        regions
     }
     fn externals(&mut self, frame: &mut ExternalFrame<'_>) {
         let _tm = Tm::new("ext");

@@ -127,6 +127,58 @@ pub(crate) fn header(
     }
 }
 
+fn chain_summary(
+    categories: &[activity::ActivityCategory],
+    statuses: impl Iterator<Item = Status>,
+) -> String {
+    use activity::ActivityCategory;
+    let mut outcomes = [0_usize; 3];
+    for status in statuses {
+        match status {
+            Status::Failed => outcomes[0] += 1,
+            Status::Declined => outcomes[1] += 1,
+            Status::Cancelled => outcomes[2] += 1,
+            Status::Done | Status::AwaitingUser | Status::Running => {}
+        }
+    }
+    let mut text = activity::chain_clause(categories.iter().copied());
+    for (count, outcome) in outcomes
+        .into_iter()
+        .zip(["failed", "declined", "cancelled"])
+    {
+        if count == 0 {
+            continue;
+        }
+        if let [category] = categories {
+            let subject = match category {
+                ActivityCategory::Command => "Command",
+                ActivityCategory::Subagent => "Agent task",
+                ActivityCategory::FileCreate
+                | ActivityCategory::FileEdit
+                | ActivityCategory::FileDelete => "File change",
+                ActivityCategory::FileRead => "File read",
+                ActivityCategory::ImageView => "Image preview",
+                ActivityCategory::FolderList => "Directory listing",
+                ActivityCategory::FileSearch
+                | ActivityCategory::WebSearch
+                | ActivityCategory::ThreadSearch => "Search",
+                ActivityCategory::Message => "Message",
+                ActivityCategory::ThreadRead => "Thread lookup",
+                ActivityCategory::WebPage => "Page request",
+                ActivityCategory::Integration
+                | ActivityCategory::Artisan
+                | ActivityCategory::Tool => "Tool call",
+            };
+            return format!("{subject} {outcome}");
+        }
+        text.push_str(" · ");
+        text.push_str(&editor_ui::locale::integer(count as u64));
+        text.push(' ');
+        text.push_str(outcome);
+    }
+    text
+}
+
 pub(crate) fn chain(
     ids: &[ItemId],
     items: &HashMap<ItemId, std::sync::Arc<Item>>,
@@ -141,7 +193,11 @@ pub(crate) fn chain(
         ids.iter()
             .filter_map(|id| items.get(id).map(std::sync::Arc::as_ref)),
     );
-    let text = activity::chain_clause(categories.iter().copied());
+    let text = chain_summary(
+        &categories,
+        ids.iter()
+            .filter_map(|id| items.get(id).map(|item| item.status)),
+    );
     let icon = activity::chain_icon(categories.iter().copied());
     let color = if open {
         theme.colors.text
@@ -203,7 +259,14 @@ pub(crate) fn agent(
                 .min_width(Length::Pct(0.0)),
         )
         .child(label(
-            "Delegated",
+            match item.status {
+                Status::Running => "Agent working",
+                Status::AwaitingUser => "Agent waiting",
+                Status::Done => "Agent finished",
+                Status::Failed => "Agent failed",
+                Status::Declined => "Task declined",
+                Status::Cancelled => "Task cancelled",
+            },
             theme,
             theme.colors.text.to_reference_text_color(),
             false,
@@ -287,7 +350,12 @@ pub(crate) fn activity_row<E>(
                 .min_width(Length::Pct(0.0)),
         )
         .child(label(
-            words.verb,
+            match item.status {
+                Status::Failed => "Failed".to_owned(),
+                Status::Declined => "Declined".to_owned(),
+                Status::Cancelled => "Cancelled".to_owned(),
+                Status::Running | Status::Done | Status::AwaitingUser => words.verb,
+            },
             theme,
             theme.colors.text.to_reference_text_color(),
             false,
@@ -352,18 +420,24 @@ pub(crate) fn plan_entry(item: &Item, theme: &ArtisanTheme) -> Option<Element> {
     let ItemKind::Plan { approval, .. } = &item.kind else {
         return None;
     };
-    let mut content = Container::column().width(Length::Pct(100.0));
-    if let Some(decision) = approval.as_ref().and_then(|approval| approval.decision) {
-        let text = match decision {
-            artisan_api::Decision::AllowOnce => "You approved this request.",
-            artisan_api::Decision::AllowAlways => "You allowed this from now on.",
-            artisan_api::Decision::DenyOnce => "You denied this request.",
-            artisan_api::Decision::DenyAlways => "You denied this from now on.",
-            artisan_api::Decision::Cancelled => "Cancelled.",
-        };
-        content = content.child(TextRole::Label.text(theme, text).build());
-    }
-    Some(content.build())
+    let decision = approval.as_ref()?.decision;
+    let text = match decision {
+        Some(artisan_api::Decision::AllowOnce) => "Plan approved",
+        Some(artisan_api::Decision::AllowAlways) => "Plan approved for this and future requests",
+        Some(artisan_api::Decision::DenyOnce) => "Plan declined",
+        Some(artisan_api::Decision::DenyAlways) => "Plan declined for this and future requests",
+        Some(artisan_api::Decision::Cancelled) => "Plan review cancelled",
+        None => match item.status {
+            Status::Cancelled => "Plan review cancelled",
+            Status::Declined => "Plan declined",
+            Status::Failed => "Plan review failed",
+            Status::Done => "Plan review closed",
+            Status::Running | Status::AwaitingUser => return None,
+        },
+    };
+    Some(super::wrapped(TextRole::Label.text(theme, text).hsl_color(
+        theme.colors.text_muted.to_reference_text_color(),
+    )))
 }
 
 #[cfg(test)]

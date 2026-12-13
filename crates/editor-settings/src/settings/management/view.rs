@@ -1,0 +1,435 @@
+use super::super::{account_view::editor, controller::SettingsController, ui, view::ViewAction};
+use super::{Action, Edit, Form, Method};
+use aqua_ui::element::{Element, Media};
+use artisan_account::network::settings::{Deletion, Settings};
+use editor_core::{Core, account::AUTH_ORIGIN};
+use editor_ui::{
+    carved::button::{Content, Tone},
+    kit::ButtonTone,
+    theme::ArtisanTheme,
+};
+use std::rc::Rc;
+
+struct Page<'a> {
+    form: &'a Form,
+    core: &'a Core,
+    theme: &'a ArtisanTheme,
+    emit: &'a Rc<dyn Fn(ViewAction)>,
+}
+
+fn label(method: Method) -> &'static str {
+    match method {
+        Method::Email => "Email",
+        Method::Github => "GitHub",
+        Method::Google => "Google",
+    }
+}
+
+impl Page<'_> {
+    fn button(&self, id: &str, title: &str, tone: ButtonTone, action: ViewAction) -> Element {
+        let emit = Rc::clone(self.emit);
+        ui::button(
+            self.theme,
+            format!("account-{id}"),
+            title,
+            tone,
+            self.core.account().management().busy(),
+            move || emit(action.clone()),
+        )
+    }
+
+    fn action(&self, id: &str, title: &str, action: Action) -> Element {
+        self.button(id, title, ButtonTone::Neutral, ViewAction::Manage(action))
+    }
+
+    fn section(&self, title: &str, rows: Vec<Element>) -> Element {
+        ui::section(self.theme, title, None, ui::card(self.theme, rows))
+    }
+
+    fn profile(&self, hero: Element, settings: Option<&Settings>) -> Vec<Element> {
+        let profile = self
+            .core
+            .account()
+            .profile()
+            .expect("invariant: Account details require a signed-in profile");
+        let mut rows = vec![
+            hero,
+            ui::row(
+                self.theme,
+                "Email",
+                &profile.email,
+                Some(self.action("reload", "Refresh", Action::Reload)),
+            ),
+            ui::row(
+                self.theme,
+                "Username",
+                profile.username.as_deref().unwrap_or("Not set"),
+                Some(self.action("username", "Edit", Action::Open(Edit::Username))),
+            ),
+        ];
+        if let Some(details) = settings {
+            rows.push(ui::row(
+                self.theme,
+                "Phone number",
+                details.phone.as_deref().unwrap_or("Not set"),
+                Some(self.action("phone", "Edit", Action::Open(Edit::Phone))),
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        rows.push(ui::row(
+            self.theme,
+            "Profile picture",
+            "",
+            Some(self.action("picture", "Choose image", Action::Open(Edit::Picture))),
+        ));
+        if let Some(quota) = self.core.account().relay_quota() {
+            rows.push(ui::row(self.theme, "Plan", quota.plan.label(), None));
+        }
+        if let Some(feedback) = self.feedback() {
+            rows.push(ui::block(feedback));
+        }
+        rows
+    }
+
+    fn methods(&self, settings: &Settings, account: &str, email: &str) -> Element {
+        let mut rows = Vec::new();
+        for method in [Method::Email, Method::Google, Method::Github] {
+            let id = method.slug();
+            let (detail, button) = match settings.methods.iter().find(|item| item.kind == method) {
+                Some(link) => {
+                    let detail = if method == Method::Email {
+                        email.to_owned()
+                    } else {
+                        format!("Linked {}", link.created_at.format("%b %-d, %Y"))
+                    };
+                    let action = (settings.methods.len() > 1).then(|| {
+                        self.action(
+                            id,
+                            if method == Method::Email {
+                                "Turn off"
+                            } else {
+                                "Unlink"
+                            },
+                            Action::Open(Edit::Unlink(method)),
+                        )
+                    });
+                    (detail, action)
+                }
+                None if method == Method::Email => (
+                    "Off".into(),
+                    Some(self.action(id, "Turn on", Action::EnableEmail)),
+                ),
+                None => {
+                    let url = format!(
+                        "{AUTH_ORIGIN}/link?provider={id}&account={account}&return_to=%2Fauth%2Flink"
+                    );
+                    (
+                        "Not linked".into(),
+                        Some(self.button(
+                            id,
+                            "Link",
+                            ButtonTone::Neutral,
+                            ViewAction::OpenUrl(url),
+                        )),
+                    )
+                }
+            };
+            rows.push(ui::row(self.theme, label(method), detail, button));
+        }
+        self.section("Sign-in methods", rows)
+    }
+
+    fn sessions(&self, settings: &Settings) -> Element {
+        let mut rows = Vec::new();
+        for (index, session) in settings.sessions.iter().enumerate() {
+            let name = session.device.as_deref().unwrap_or(&session.device_name);
+            let mut title = session
+                .browser
+                .as_ref()
+                .map_or_else(|| name.to_owned(), |browser| format!("{browser} on {name}"));
+            if session.is_current {
+                title.push_str(" · This device");
+            }
+            let mut detail = session.last_seen_at.map_or_else(
+                || format!("Signed in {}", session.created_at.format("%b %-d, %Y")),
+                |when| format!("Last active {}", when.format("%b %-d, %Y at %H:%M %Z")),
+            );
+            if let Some(country) = &session.country_code {
+                detail.push_str(" · ");
+                detail.push_str(country);
+            }
+            let action = if session.is_current {
+                self.button(
+                    "current",
+                    "Sign out",
+                    ButtonTone::Quiet,
+                    ViewAction::AccountSignOut,
+                )
+            } else {
+                self.action(
+                    &format!("session-{index}"),
+                    "Sign out",
+                    Action::Revoke(session.id.clone()),
+                )
+            };
+            rows.push(ui::row(self.theme, title, detail, Some(action)));
+        }
+        rows.push(ui::row(
+            self.theme,
+            "All sessions",
+            "Includes this device.",
+            Some(self.action("all", "Sign out everywhere", Action::Open(Edit::SignOutAll))),
+        ));
+        self.section("Sessions", rows)
+    }
+
+    fn danger(&self, deletion: &Deletion) -> Element {
+        let delete = match deletion {
+            Deletion::Pending { purge_after } => ui::row(
+                self.theme,
+                "Deletion scheduled",
+                format!(
+                    "Your account will be deleted on {}.",
+                    purge_after.format("%b %-d, %Y")
+                ),
+                Some(self.action("keep", "Cancel deletion", Action::Keep)),
+            ),
+            Deletion::None | Deletion::Cancelled => ui::row(
+                self.theme,
+                "Delete account",
+                "Schedule permanent deletion in 30 days.",
+                Some(self.action("delete", "Delete…", Action::Open(Edit::Delete))),
+            ),
+            Deletion::Done => ui::row(self.theme, "Account deleted", "", None),
+        };
+        self.section(
+            "Account access",
+            vec![
+                ui::row(
+                    self.theme,
+                    "Disable account",
+                    "Sign in again to reactivate your account.",
+                    Some(self.action("disable", "Disable…", Action::Open(Edit::Disable))),
+                ),
+                delete,
+            ],
+        )
+    }
+
+    fn feedback(&self) -> Option<Element> {
+        self.form
+            .error
+            .as_ref()
+            .or_else(|| self.core.account().management().problem())
+            .or_else(|| self.core.account().last_error())
+            .map(|problem| ui::problem(self.theme, "account-management-error", problem).build())
+    }
+
+    fn labels(edit: Edit) -> (&'static str, &'static str, &'static str) {
+        match edit {
+            Edit::Name => (
+                "Display name",
+                "How people see your name across Artisan Street.",
+                "Save",
+            ),
+            Edit::Username => (
+                "Username",
+                "Use letters, numbers, underscores or hyphens.",
+                "Save",
+            ),
+            Edit::Phone => (
+                "Phone number",
+                "Include the country code or leave blank to remove the number.",
+                "Save",
+            ),
+            Edit::Picture => ("Profile picture", "Adjust the crop before saving.", "Save"),
+            Edit::Enroll => (
+                "Set up two-step sign-in",
+                "Scan this code in your authenticator, save the recovery codes somewhere safe, then enter the six-digit code.",
+                "Verify",
+            ),
+            Edit::TurnOff => (
+                "Turn off two-step sign-in?",
+                "Enter the six-digit code from your authenticator.",
+                "Turn off",
+            ),
+            Edit::Unlink(method) => (
+                label(method),
+                "You won’t be able to use this method to sign in until you link it again.",
+                "Remove",
+            ),
+            Edit::SignOutAll => (
+                "Sign out everywhere?",
+                "This ends every session, including this one.",
+                "Sign out everywhere",
+            ),
+            Edit::Disable => (
+                "Disable account?",
+                "You’ll be signed out on all devices. Sign in again to reactivate your account.",
+                "Disable account",
+            ),
+            Edit::Delete => (
+                "Delete account?",
+                "Your account and its data will be permanently removed in 30 days. You can cancel before then.",
+                "Schedule deletion",
+            ),
+        }
+    }
+
+    fn edit(&self, edit: Edit) -> Element {
+        let (title, description, save) = Self::labels(edit);
+        let mut body = vec![ui::desc(self.theme, description)];
+        if let Some(image) = &self.form.preview {
+            body.push(Media::new(image.clone()).width(232.0).height(232.0).build());
+        }
+        if edit == Edit::Picture {
+            let mut controls = ui::actions();
+            for (id, name, x, y, z) in [
+                ("left", "←", -10, 0, 0),
+                ("right", "→", 10, 0, 0),
+                ("up", "↑", 0, -10, 0),
+                ("down", "↓", 0, 10, 0),
+                ("out", "−", 0, 0, -2),
+                ("in", "+", 0, 0, 2),
+            ] {
+                controls = controls.child(self.action(id, name, Action::Crop(x, y, z)));
+            }
+            body.push(controls.build());
+        }
+        let enrollment = self.core.account().management().enrollment();
+        if let Some(enrollment) = enrollment {
+            body.push(ui::label(self.theme, "Recovery codes"));
+            body.push(ui::desc(self.theme, enrollment.recovery_codes.join("    ")));
+            body.push(self.button(
+                "copy-codes",
+                "Copy recovery codes",
+                ButtonTone::Neutral,
+                ViewAction::CopyText(enrollment.recovery_codes.join("\n")),
+            ));
+        }
+        let ready = edit != Edit::Enroll || enrollment.is_some();
+        if let Some(field) = &self.form.field
+            && ready
+        {
+            body.push(ui::input(
+                self.theme,
+                editor(
+                    true,
+                    Rc::clone(field),
+                    "account-field",
+                    match edit {
+                        Edit::Name => "Display name",
+                        Edit::Username => "Username",
+                        Edit::Phone => "+47 123 45 678",
+                        Edit::Enroll | Edit::TurnOff | Edit::Delete | Edit::Unlink(_) => {
+                            "Authenticator code"
+                        }
+                        Edit::Picture | Edit::SignOutAll | Edit::Disable => {
+                            unreachable!("invariant: this action has no text field")
+                        }
+                    },
+                    ViewAction::Manage(Action::Save),
+                    self.theme,
+                    Rc::clone(self.emit),
+                ),
+            ));
+        }
+        body.extend(self.feedback());
+        let mut controls = ui::actions().child(self.action("cancel", "Cancel", Action::Cancel));
+        if ready {
+            let submit = Rc::clone(self.emit);
+            let tone = match edit {
+                Edit::SignOutAll
+                | Edit::Disable
+                | Edit::Delete
+                | Edit::Unlink(_)
+                | Edit::TurnOff => Tone::Danger,
+                Edit::Name | Edit::Username | Edit::Phone | Edit::Picture | Edit::Enroll => {
+                    Tone::Horizon
+                }
+            };
+            controls = controls.child(ui::carved(
+                self.theme,
+                "account-save",
+                tone,
+                Content::Label(save.to_owned()),
+                self.core.account().management().busy(),
+                move || submit(ViewAction::Manage(Action::Save)),
+            ));
+        }
+        body.push(controls.build());
+        self.section(title, vec![ui::form_block(self.theme, body)])
+    }
+}
+
+pub(crate) fn editing(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Option<Element> {
+    let page = Page {
+        form: &controller.management,
+        core,
+        theme,
+        emit,
+    };
+    page.form.edit.map(|edit| page.edit(edit))
+}
+
+pub(crate) fn profile_rows(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+    hero: Element,
+) -> Vec<Element> {
+    let page = Page {
+        form: &controller.management,
+        core,
+        theme,
+        emit,
+    };
+    page.profile(hero, core.account().management().settings())
+}
+
+pub(crate) fn sections(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Vec<Element> {
+    let page = Page {
+        form: &controller.management,
+        core,
+        theme,
+        emit,
+    };
+    let account = core.account();
+    let management = account.management();
+    let profile = account
+        .profile()
+        .expect("invariant: the signed-in Account page has a profile");
+    let details = management.settings();
+    let mut sections = Vec::new();
+    let (status, action, title) = if profile.totp_enrolled {
+        ("On", Edit::TurnOff, "Turn off")
+    } else {
+        ("Off", Edit::Enroll, "Set up")
+    };
+    sections.push(page.section(
+        "Security",
+        vec![ui::row(
+            theme,
+            "Two-step sign-in",
+            status,
+            Some(page.action("totp", title, Action::Open(action))),
+        )],
+    ));
+    if let Some(settings) = details {
+        sections.push(page.methods(settings, &profile.account_id, &profile.email));
+        sections.push(page.sessions(settings));
+        sections.push(page.danger(&settings.deletion));
+    }
+    sections
+}

@@ -45,7 +45,7 @@ Group "Artisan Editor"
         Label "Delegated a task"
     ListItem
       Button "Open agent"
-        Label "Delegated"
+        Label "Agent finished"
         Label "Port the parser"
         Label "on Studio"
   ComboBox "No model" [collapsed]

@@ -10,7 +10,7 @@ use artisan_api::{ProjectId, ThreadId};
 use editor_assets::AssetId;
 
 use super::{
-    controller::{PickerIdentity, Sidebar, ThreadMenu},
+    controller::{PickerIdentity, Sidebar, ThreadMenu, ThreadTarget},
     geometry::ThreadPane,
     row::{MenuAction, menu_actions},
 };
@@ -99,7 +99,7 @@ pub enum ViewAction {
         instance: HostInstance,
         pane: ThreadPane,
         viewport: aqua_ui::collection_runtime::CollectionViewport,
-        visible_projects: Vec<ProjectId>,
+        visible_projects: Vec<(HostId, ProjectId)>,
     },
     ThreadWheel {
         host: HostId,
@@ -181,10 +181,9 @@ pub(super) fn visible_state(sidebar: &Sidebar, core: &Core) -> impl PartialEq + 
     )
 }
 
-fn editable(sidebar: &Sidebar, core: &Core, host: &HostId, instance: HostInstance) -> bool {
-    sidebar.host_data(core).is_some_and(|current| {
-        current.id == *host && current.instance() == instance && !super::machines::offline(current)
-    })
+fn editable(core: &Core, host: &HostId, instance: HostInstance) -> bool {
+    core.host_if_instance(host, instance)
+        .is_some_and(|current| !super::machines::offline(current))
 }
 
 pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
@@ -223,7 +222,7 @@ pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> b
             instance,
             position,
         } => {
-            if editable(sidebar, core, &payload.host, *instance) {
+            if editable(core, &payload.host, *instance) {
                 sidebar.drag = Some((payload.host.clone(), *instance, payload.thread.clone()));
                 sidebar
                     .effects
@@ -329,9 +328,16 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             thread,
             position,
         } => {
-            if editable(sidebar, core, &host, instance) {
+            if editable(core, &host, instance) {
                 sidebar.menu_generation = sidebar.menu_generation.wrapping_add(1);
-                sidebar.menu = Some(ThreadMenu { thread, position });
+                sidebar.menu = Some(ThreadMenu {
+                    target: ThreadTarget {
+                        host,
+                        instance,
+                        thread,
+                    },
+                    position,
+                });
             }
         }
         ViewAction::DismissThreadMenu => sidebar.menu = None,
@@ -341,10 +347,9 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             generation,
         } => {
             if sidebar.menu_generation == generation
-                && sidebar
-                    .host_data(core)
-                    .map(|current| (&current.id, current.instance()))
-                    == Some((&host, instance))
+                && sidebar.menu.as_ref().is_some_and(|menu| {
+                    menu.target.host == host && menu.target.instance == instance
+                })
             {
                 sidebar.menu = None;
             }
@@ -356,25 +361,29 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             generation,
             action,
         } => {
-            if sidebar
-                .host_data(core)
-                .map(|current| (&current.id, current.instance()))
-                != Some((&host, instance))
-                || core.active_host().map(editor_core::HostData::instance) != Some(instance)
-                || sidebar.menu_generation != generation
-                || sidebar.menu.as_ref().map(|menu| &menu.thread) != Some(&thread)
+            use editor_core::ThreadEdit;
+            let target = ThreadTarget {
+                host,
+                instance,
+                thread,
+            };
+            if sidebar.menu_generation != generation
+                || sidebar.menu.as_ref().map(|menu| &menu.target) != Some(&target)
+                || !editable(core, &target.host, instance)
             {
                 return false;
             }
             sidebar.menu = None;
             match action {
-                MenuAction::Settle { observed_seq } => sidebar.settle(core, &thread, observed_seq),
+                MenuAction::Settle { observed_seq } => {
+                    sidebar.edit(core, &target, ThreadEdit::Settle { observed_seq });
+                }
                 MenuAction::Rename => {
                     sidebar.rename_generation = sidebar.rename_generation.wrapping_add(1);
-                    sidebar.rename = Some(thread);
+                    sidebar.rename = Some(target);
                 }
-                MenuAction::MarkUnread => sidebar.mark_unread(core, &thread),
-                MenuAction::Archive => sidebar.archive(core, &thread),
+                MenuAction::MarkUnread => sidebar.edit(core, &target, ThreadEdit::MarkUnread),
+                MenuAction::Archive => sidebar.edit(core, &target, ThreadEdit::Archive),
             }
         }
         ViewAction::SubmitRename(text) => sidebar.submit_rename(core, &text),
@@ -385,12 +394,14 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             generation,
             text,
         } => {
-            if sidebar.rename.as_ref() == Some(&thread)
+            if sidebar.rename.as_ref()
+                == Some(&ThreadTarget {
+                    host: host.clone(),
+                    instance,
+                    thread,
+                })
                 && sidebar.rename_generation == generation
-                && sidebar
-                    .host_data(core)
-                    .map(|current| (&current.id, current.instance()))
-                    == Some((&host, instance))
+                && editable(core, &host, instance)
             {
                 sidebar.submit_rename(core, &text);
             }
@@ -403,11 +414,13 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             generation,
         } => {
             if sidebar.rename_generation == generation
-                && sidebar.rename.as_ref() == Some(&thread)
-                && sidebar
-                    .host_data(core)
-                    .map(|current| (&current.id, current.instance()))
-                    == Some((&host, instance))
+                && sidebar.rename.as_ref()
+                    == Some(&ThreadTarget {
+                        host: host.clone(),
+                        instance,
+                        thread,
+                    })
+                && editable(core, &host, instance)
             {
                 sidebar.rename = None;
             }
@@ -469,8 +482,8 @@ pub(crate) fn thread_menu(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<(Element, PopupOptions)> {
     let menu = sidebar.menu.as_ref()?;
-    let host = sidebar.host_data(core)?;
-    let thread = host.threads.get(&menu.thread)?;
+    let host = menu.target.owner(core)?;
+    let thread = host.threads.get(&menu.target.thread)?;
     let row = sidebar
         .lists
         .inbox
@@ -482,7 +495,7 @@ pub(crate) fn thread_menu(
                 .iter()
                 .flat_map(|group| group.rows.iter()),
         )
-        .find(|row| row.id == menu.thread)?;
+        .find(|row| row.host == host.id && row.id == menu.target.thread)?;
     let actions = menu_actions(row, thread);
     let mut content = Container::column().style(Style::new().width(Length::Px(THREAD_MENU_WIDTH)));
     for action in actions {
@@ -519,7 +532,7 @@ pub(crate) fn thread_menu(
             Hover::Destructive => theme.colors.destructive_text,
             Hover::Neutral => theme.colors.text_muted,
         };
-        let selected_thread = menu.thread.clone();
+        let selected_thread = menu.target.thread.clone();
         let selected_host = host.id.clone();
         let selected_instance = host.instance();
         let generation = sidebar.menu_generation;
@@ -574,8 +587,9 @@ pub(crate) fn rename_editor(
         mount::{EditorController, EditorEvent},
     };
 
-    let thread = sidebar.rename.clone()?;
-    let host = sidebar.host_data(core)?;
+    let target = sidebar.rename.as_ref()?;
+    let host = target.owner(core)?;
+    let thread = target.thread.clone();
     let title = host
         .threads
         .get(&thread)
@@ -634,8 +648,9 @@ pub(crate) fn rename_dialog(
     editor: &editor_ui::text::mount::EditorController,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Option<editor_ui::dialog::Dialog> {
-    let thread = sidebar.rename.clone()?;
-    let host = sidebar.host_data(core)?;
+    let target = sidebar.rename.as_ref()?;
+    let host = target.owner(core)?;
+    let thread = target.thread.clone();
     let host_id = host.id.clone();
     let instance = host.instance();
     let generation = sidebar.rename_generation;
@@ -882,7 +897,7 @@ fn thread_entries(
                 let visible_projects = viewport_entries[start..end]
                     .iter()
                     .filter_map(|entry| match entry {
-                        Entry::Thread(row, _) => Some(row.project.clone()),
+                        Entry::Thread(row, _) => Some((row.host.clone(), row.project.clone())),
                         Entry::Hit(_)
                         | Entry::Project { .. }
                         | Entry::History
@@ -951,6 +966,8 @@ pub type ThreadVisualFactory = Rc<
 
 #[derive(Clone)]
 struct ThreadMetadata {
+    instance: HostInstance,
+    offline: bool,
     icon: Option<std::sync::Arc<aqua::images::ImageHandle>>,
     forge: editor_ui::project_mark::Forge,
     drag: Option<editor_core::DraggedThread>,
@@ -1003,33 +1020,43 @@ pub fn thread_entries_view(
         .position(|entry| matches!(entry, Entry::History));
     let metadata: HashMap<_, _> = entries
         .iter()
-        .filter_map(|entry| {
+        .enumerate()
+        .filter_map(|(index, entry)| {
             let Entry::Thread(row, _) = entry else {
                 return None;
             };
+            let host = core.host(&row.host)?;
             let thread = host.threads.get(&row.id)?;
+            let offline = super::machines::offline(host);
             Some((
-                row.id.clone(),
+                index,
                 ThreadMetadata {
+                    instance: host.instance(),
+                    offline,
                     icon: editor_ui::project_mark::icon(host, &row.project, theme.colors.mode),
                     forge: editor_ui::project_mark::Forge::of(
                         host.repository(&row.project),
                         theme.colors.mode,
                     ),
-                    drag: super::row::drag(host.id.clone(), thread),
+                    drag: if offline {
+                        None
+                    } else {
+                        super::row::drag(host.id.clone(), thread)
+                    },
                 },
             ))
         })
         .collect();
     let project_marks: HashMap<_, _> = entries
         .iter()
-        .filter_map(|entry| {
-            let Entry::Project { id, .. } = entry else {
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let Entry::Project { host, id, .. } = entry else {
                 return None;
             };
             Some((
-                id.clone(),
-                editor_ui::project_mark::Mark::of(host, id, theme.colors.mode),
+                index,
+                editor_ui::project_mark::Mark::of(core.host(host)?, id, theme.colors.mode),
             ))
         })
         .collect();
@@ -1041,16 +1068,21 @@ pub fn thread_entries_view(
         let theme = &row_theme;
         let content = match entry {
             Entry::Thread(data, layout) => {
-                let meta = metadata.get(&data.id).cloned().unwrap_or(ThreadMetadata {
-                    icon: None,
-                    forge: editor_ui::project_mark::Forge::Folder,
-                    drag: None,
-                });
+                let Some(meta) = metadata.get(&index).cloned() else {
+                    return Container::new().build().aria_hidden();
+                };
+                let grey;
+                let theme = if meta.offline {
+                    grey = super::machines::greyed(theme);
+                    &grey
+                } else {
+                    theme
+                };
                 let row_visuals = visuals(data, meta.icon, meta.forge);
                 super::row::build(
                     data,
-                    row_host.clone(),
-                    instance,
+                    data.host.clone(),
+                    meta.instance,
                     meta.drag,
                     row_visuals,
                     *layout,
@@ -1070,12 +1102,12 @@ pub fn thread_entries_view(
                     });
                 })
             }
-            Entry::Project { id, label } => project_header(
+            Entry::Project { id, label, .. } => project_header(
                 theme,
                 id,
                 label.clone(),
                 project_marks
-                    .get(id)
+                    .get(&index)
                     .map(|mark| mark.view(theme.colors.text_muted)),
             ),
             Entry::Gap(_) | Entry::Spacer => Container::new().build().aria_hidden(),

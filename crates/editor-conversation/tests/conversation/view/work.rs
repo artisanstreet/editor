@@ -62,3 +62,19 @@ fn stored_failures_keep_their_source_until_the_collapse_finishes() {
         assert_eq!(opened.get(), expected);
     }
 }
+
+#[test]
+fn the_chain_reports_declined_and_failed_actions_without_calling_them_successful() {
+    use activity::ActivityCategory::Command;
+    assert_eq!(
+        chain_summary(&[Command], [Status::Declined].into_iter()),
+        "Command declined"
+    );
+    assert_eq!(
+        chain_summary(
+            &[Command; 3],
+            [Status::Failed, Status::Done, Status::Failed].into_iter()
+        ),
+        "Ran 3 commands · 2 failed"
+    );
+}

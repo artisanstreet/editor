@@ -90,7 +90,7 @@ async fn a_batch_answers_its_malformed_requests_and_not_its_notifications() {
 struct NeverFails;
 
 impl forge_mcp::ToolError for NeverFails {
-    fn failure(&self) -> forge_mcp::Failure<'_> {
+    fn failure(&self) -> forge_mcp::Failure {
         forge_mcp::Failure::Broken
     }
 }

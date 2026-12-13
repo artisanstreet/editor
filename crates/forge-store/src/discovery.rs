@@ -1,6 +1,6 @@
+use crate::Store;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
-use crate::{Store, coordination::Record};
 use artisan_api::{Project, ProjectId, Run, Thread, ThreadCursor, ThreadId};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,6 @@ pub struct Worker {
     pub project: Project,
     pub latest_run: Option<Run>,
     pub awaiting_user: bool,
-    pub work: Option<Record>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -75,8 +74,8 @@ impl Store {
         self.read(move |conn| {
             let limit = limit.clamp(1, 200) as usize;
             let mut statement = conn
-                .prepare(include_str!("sql/coordination/files.sql"))
-                .at("coordination/files.sql")?;
+                .prepare(include_str!("sql/files.sql"))
+                .at("files.sql")?;
             let rows = statement
                 .query_map(
                     params![
@@ -104,10 +103,8 @@ impl Store {
                         ))
                     },
                 )
-                .at("coordination/files.sql")?;
-            let mut entries = rows
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .at("coordination/files.sql")?;
+                .at("files.sql")?;
+            let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>().at("files.sql")?;
             let next_cursor = if entries.len() > limit {
                 entries.truncate(limit);
                 entries
@@ -132,8 +129,8 @@ impl Store {
         self.read(move |conn| {
             let limit = query.limit.clamp(1, 200) as usize;
             let mut statement = conn
-                .prepare(include_str!("sql/coordination/discovery.sql"))
-                .at("coordination/discovery.sql")?;
+                .prepare(include_str!("sql/discovery.sql"))
+                .at("discovery.sql")?;
             let rows = statement
                 .query_map(
                     params![
@@ -157,21 +154,18 @@ impl Store {
                             row.get::<_, String>(1)?,
                             row.get::<_, Option<String>>(2)?,
                             row.get::<_, bool>(3)?,
-                            row.get::<_, Option<String>>(4)?,
                         ))
                     },
                 )
-                .at("coordination/discovery.sql")?;
+                .at("discovery.sql")?;
             let mut workers = rows
                 .map(|row| {
-                    let (thread, project, run, awaiting_user, work) =
-                        row.at("coordination/discovery.sql")?;
+                    let (thread, project, run, awaiting_user) = row.at("discovery.sql")?;
                     Ok(Worker {
                         thread: crate::read::from_body(&thread)?,
                         project: crate::read::from_body(&project)?,
                         latest_run: run.map(|s| crate::read::from_body(&s)).transpose()?,
                         awaiting_user,
-                        work: work.map(|s| crate::read::from_body(&s)).transpose()?,
                     })
                 })
                 .collect::<Result<Vec<_>, StorageError>>()?;

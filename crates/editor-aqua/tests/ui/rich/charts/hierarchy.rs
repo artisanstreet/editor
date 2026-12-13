@@ -62,7 +62,7 @@ fn hierarchy_labels_grow_with_the_text_size() {
             theme: ThemeMode::Dark,
             fonts: FontSet::Spline,
             reduced_motion: None,
-            high_contrast: None,
+            high_contrast: false,
             zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,
             streaming: editor_aqua::ui::preferences::StreamingMode::Smooth,
             lower_frame_rate: false,

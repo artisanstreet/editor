@@ -72,7 +72,96 @@ pub(crate) static EMPTY_BODY: DraftBody = DraftBody {
     follow_ups: Vec::new(),
 };
 
+fn reconcile<'a, T: PartialEq + ?Sized>(base: &T, local: &'a T, remote: &'a T) -> Option<&'a T> {
+    if local == base {
+        Some(remote)
+    } else if remote == base || local == remote {
+        Some(local)
+    } else {
+        None
+    }
+}
+
+fn merge_attachments<T: Clone + Eq>(base: &[T], local: &[T], remote: &[T]) -> Option<Vec<T>> {
+    if let Some(items) = reconcile(base, local, remote) {
+        return Some(items.to_vec());
+    }
+    let additions = local.strip_prefix(base)?;
+    remote.strip_prefix(base)?;
+    let mut merged = remote.to_vec();
+    for item in additions {
+        if !merged.contains(item) {
+            merged.push(item.clone());
+        }
+    }
+    Some(merged)
+}
+
+struct Edit<'a> {
+    start: usize,
+    end: usize,
+    replacement: &'a str,
+}
+
+fn changed_span<'a>(base: &str, edited: &'a str) -> Edit<'a> {
+    let start = base
+        .chars()
+        .zip(edited.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    let suffix = base[start..]
+        .chars()
+        .rev()
+        .zip(edited[start..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    Edit {
+        start,
+        end: base.len() - suffix,
+        replacement: &edited[start..edited.len() - suffix],
+    }
+}
+
+fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
+    if let Some(text) = reconcile(base, local, remote) {
+        return Some(text.to_owned());
+    }
+    let mut edits = [changed_span(base, local), changed_span(base, remote)];
+    edits.sort_unstable_by_key(|edit| edit.start);
+    let [first, second] = edits;
+    let gap = base.get(first.end..second.start)?;
+    if !gap.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(
+        [
+            &base[..first.start],
+            first.replacement,
+            gap,
+            second.replacement,
+            &base[second.end..],
+        ]
+        .concat(),
+    )
+}
+
 impl DraftBody {
+    pub(crate) fn merge(&self, local: &Self, remote: &Self) -> Option<Self> {
+        if local.project != remote.project {
+            return None;
+        }
+        Some(Self {
+            text: merge_text(&self.text, &local.text, &remote.text)?,
+            images: merge_attachments(&self.images, &local.images, &remote.images)?,
+            files: merge_attachments(&self.files, &local.files, &remote.files)?,
+            config: reconcile(&self.config, &local.config, &remote.config)?.clone(),
+            project: local.project.clone(),
+            follow_ups: reconcile(&self.follow_ups, &local.follow_ups, &remote.follow_ups)?.clone(),
+        })
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.text.is_empty()
             && self.images.is_empty()

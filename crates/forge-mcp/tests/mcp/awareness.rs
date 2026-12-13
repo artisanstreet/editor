@@ -87,11 +87,7 @@ async fn fixture() -> Fixture {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one call per advertised discovery and coordination tool"
-)]
-async fn discovery_and_coordination_results_keep_the_contract_they_advertise() {
+async fn discovery_results_keep_the_contract_they_advertise() {
     let Fixture {
         _directory,
         hub,
@@ -126,31 +122,6 @@ async fn discovery_and_coordination_results_keep_the_contract_they_advertise() {
         .collect();
     let [me, peer] = [&threads[0], &threads[1]];
     let calls = [
-        (
-            peer,
-            "publish_work",
-            json!({"objective":"gradients","worktree":"/repo","state":"completed"}),
-        ),
-        (
-            me,
-            "publish_work",
-            json!({"objective":"diagrams","worktree":"/repo","state":"running","dependencies":[peer]}),
-        ),
-        (me, "get_work", json!({})),
-        (me, "list_coordination_messages", json!({})),
-        (
-            me,
-            "get_coordination_record",
-            json!({"id":format!("work:{me}")}),
-        ),
-        (
-            me,
-            "wait_for_work",
-            json!({"thread":peer,"timeout_seconds":0}),
-        ),
-        (me, "list_coordination_events", json!({"after":0})),
-        (me, "list_relevant_agents", json!({})),
-        (me, "list_relevant_threads", json!({})),
         (me, "list_agents", json!({})),
         (me, "list_threads", json!({})),
         (me, "list_active_agents", json!({})),
@@ -182,26 +153,46 @@ async fn discovery_and_coordination_results_keep_the_contract_they_advertise() {
         .remove("thread");
     assert!(validate(&schemas["list_agents"], &nameless, "list_agents", 0).is_err());
 
-    let mut unranked = results["list_relevant_agents"].clone();
-    unranked["workers"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("relevance");
-    assert!(
-        validate(
-            &schemas["list_relevant_agents"],
-            &unranked,
-            "list_relevant_agents",
-            0
-        )
-        .is_err()
-    );
-
-    let mut wordy = results["publish_work"].clone();
-    wordy["record"]["revision"] = json!("1");
-    assert!(validate(&schemas["publish_work"], &wordy, "publish_work", 0).is_err());
-
     let mut unscoped = results["list_threads"].clone();
     unscoped.as_object_mut().unwrap().remove("scope");
     assert!(validate(&schemas["list_threads"], &unscoped, "list_threads", 0).is_err());
+}
+
+#[tokio::test]
+async fn a_thread_cannot_restart_an_unrelated_conversation() {
+    let Fixture {
+        _directory,
+        hub,
+        mcp,
+        threads,
+        ..
+    } = fixture().await;
+    let caller = forge_runs::GatewayCaller {
+        thread: threads[0].clone(),
+        ended: tokio_util::sync::CancellationToken::new(),
+        acting: forge_runs::Acting::Run {
+            stopped: tokio_util::sync::CancellationToken::new(),
+        },
+    };
+    let peer = &threads[1];
+    for (name, field) in [
+        ("message_thread", "thread"),
+        ("thread_send", "thread"),
+        ("message_agent", "agent"),
+        ("agent_message", "agent"),
+        ("send_coordination_message", "recipient"),
+    ] {
+        let reply = handle(
+            &mcp,
+            &caller,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{(field):peer,"text":"Continue"}}}),
+        ).await.unwrap();
+        assert!(
+            reply["error"]["code"] == -32602 || reply["result"]["isError"] == true,
+            "{name}: {reply}"
+        );
+        assert!(!hub.store().has_runnable_input(peer).await.unwrap());
+        assert!(hub.store().latest_run(peer).await.unwrap().is_none());
+    }
+    hub.shutdown();
 }

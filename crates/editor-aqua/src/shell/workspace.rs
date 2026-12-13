@@ -57,6 +57,7 @@ impl SettingsPlatformEffect {
             | ViewAction::OpenApiKey
             | ViewAction::CancelApiKey
             | ViewAction::SaveApiKey
+            | ViewAction::Manage(_)
             | ViewAction::AccountEdited
             | ViewAction::AccountPresentationChanged
             | ViewAction::AccountRequestLink

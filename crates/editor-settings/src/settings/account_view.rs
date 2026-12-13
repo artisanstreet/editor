@@ -46,7 +46,7 @@ fn line(theme: &ArtisanTheme, title: impl Into<String>, detail: impl Into<String
         .child(text(theme, title, false))
         .child(text(theme, detail, true))
 }
-fn editor(
+pub(super) fn editor(
     bare: bool,
     state: Rc<std::cell::RefCell<editor_ui::text::Editor>>,
     key: &'static str,
@@ -539,16 +539,20 @@ fn machines(
 }
 
 fn stacked_pair(theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
-    let dashboard = Rc::clone(emit);
+    let rename = Rc::clone(emit);
     let sign_out = Rc::clone(emit);
     let top = CarvedButton::new(
-        "account-dashboard",
+        "account-edit",
         *theme,
         Tone::Secondary,
-        Content::Icon(Icon::Gear, "Open Artisan dashboard".to_owned()),
+        Content::Icon(Icon::Gear, "Edit display name".to_owned()),
     )
     .size(38.0, 34.0)
-    .on_activate(move |_| dashboard(ViewAction::OpenUrl(AccountLink::Dashboard.url())))
+    .on_activate(move |_| {
+        rename(ViewAction::Manage(super::management::Action::Open(
+            super::management::Edit::Name,
+        )));
+    })
     .build();
     let bottom = CarvedButton::new(
         "account-sign-out",
@@ -581,6 +585,9 @@ pub(crate) fn page(
             ),
         );
     };
+    if let Some(edit) = super::management::editing(controller, core, theme, emit) {
+        return edit;
+    }
     let username = profile
         .username
         .as_deref()
@@ -636,8 +643,12 @@ pub(crate) fn page(
             theme,
             "Profile",
             None,
-            ui::card(theme, vec![hero]),
+            ui::card(
+                theme,
+                super::management::profile_rows(controller, core, theme, emit, hero),
+            ),
         ))
+        .children(super::management::sections(controller, core, theme, emit))
         .child(ui::section(
             theme,
             "Policies",

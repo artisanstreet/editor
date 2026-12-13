@@ -176,6 +176,8 @@ impl RowFactory {
                 | Row::Text { .. }
                 | Row::Prompt(_)
                 | Row::Compaction(_)
+                | Row::Failure(..)
+                | Row::Notice(..)
                 | Row::Image(_)
                 | Row::Unread
                 | Row::Status(_)
@@ -233,6 +235,29 @@ impl RowFactory {
                 ..
             } => self.prose_row(cx, out, id, *slot, *block),
             Row::Prompt(id) => self.prompt_row(cx, out, id),
+            Row::Notice(id, notice) => {
+                let item = row
+                    .model
+                    .items
+                    .get(id)
+                    .ok_or(RealizeRowError::Unavailable(Part::Item))?;
+                let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
+                Ok(Some(self.system_card(item, notice, expanded)))
+            }
+            Row::Failure(id, state) => {
+                let item = row
+                    .model
+                    .items
+                    .get(id)
+                    .ok_or(RealizeRowError::Unavailable(Part::Item))?;
+                let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
+                Ok(Some(self.failure_card(
+                    item,
+                    row.model.author,
+                    *state,
+                    expanded,
+                )))
+            }
             Row::Image(id) => self.image_row(cx, id),
             Row::Compaction(id) => self.compaction_row(cx, id),
             Row::Unread => Ok(Some(super::super::unread::divider(&self.theme))),
@@ -680,9 +705,10 @@ impl RowFactory {
                 return Err(RealizeRowError::Changed(Part::Item));
             };
             let phase = match item.status {
+                Status::Failed => return Ok(Some(self.compaction_warning())),
                 Status::Running => CompactionPhase::Running,
                 Status::Done => CompactionPhase::Done,
-                Status::AwaitingUser | Status::Failed | Status::Declined | Status::Cancelled => {
+                Status::AwaitingUser | Status::Declined | Status::Cancelled => {
                     CompactionPhase::Stopped
                 }
             };
@@ -729,8 +755,9 @@ impl RowFactory {
             };
             Some(match section {
                 PlainSection::Error => super::super::wrapped(
-                    editor_ui::kit::TextRole::Label
+                    editor_ui::kit::TextRole::Code
                         .text(&self.theme, text.to_owned())
+                        .selectable(true)
                         .hsl_color(self.theme.colors.text.to_reference_text_color()),
                 ),
             })
@@ -793,7 +820,11 @@ impl RowFactory {
                 let (id, standalone) = match row.model.row.semantic() {
                     Row::WorkEntry { id, .. } => (Some(id), false),
                     Row::Chain { ids, .. } => (Some(ids.first()), false),
-                    Row::Prompt(id) | Row::Image(id) | Row::AgentResult(id) => (Some(id), true),
+                    Row::Prompt(id)
+                    | Row::Failure(id, _)
+                    | Row::Notice(id, _)
+                    | Row::Image(id)
+                    | Row::AgentResult(id) => (Some(id), true),
                     Row::Text {
                         id, slot, block: 0, ..
                     } if slot.is_card() => (Some(id), true),
@@ -882,6 +913,8 @@ impl RowFactory {
             Row::Projected { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Unread
             | Row::AgentResult(_)

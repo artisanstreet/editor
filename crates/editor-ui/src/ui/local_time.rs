@@ -2,6 +2,16 @@ use crate::ui::locale::{self, Formats};
 use artisan_api::Timestamp;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 
+#[must_use]
+pub fn date_and_time(at: Timestamp) -> Option<String> {
+    let local = DateTime::from_timestamp_millis(at)?
+        .with_timezone(&Local)
+        .naive_local();
+    Some(locale::with_system(|formats| {
+        format!("{} at {}", formats.date(local.date()), formats.clock(local))
+    }))
+}
+
 pub(crate) fn occasion(at: Timestamp) -> String {
     let Some(local) = DateTime::from_timestamp_millis(at).map(|at| at.with_timezone(&Local)) else {
         return String::new();

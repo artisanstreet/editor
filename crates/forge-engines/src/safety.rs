@@ -1,7 +1,21 @@
-pub(crate) fn declined(engine: &str, reason: Option<&str>) -> String {
-    match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
-        Some(reason) => format!("{engine} declined this request. {reason}"),
-        None => format!("{engine} declined this request."),
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Policy {
+    Cyber,
+    Other,
+}
+
+impl Policy {
+    pub(crate) fn refusal(self, reason: Option<&str>) -> String {
+        let summary = match self {
+            Self::Cyber => {
+                "The model’s safeguards flagged this request because it could help someone carry out a cyberattack."
+            }
+            Self::Other => "The model’s safeguards flagged this request.",
+        };
+        match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+            Some(reason) => format!("{summary}\n\n{reason}"),
+            None => summary.to_owned(),
+        }
     }
 }
 

@@ -268,7 +268,7 @@ fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
         theme: ThemeMode::Dark,
         fonts: FontSet::Spline,
         reduced_motion: None,
-        high_contrast: None,
+        high_contrast: false,
         zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,

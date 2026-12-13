@@ -156,7 +156,7 @@ pub(crate) enum ServeDirectError {
 enum Client {
     Awaiting,
     Verifying,
-    Verified { account: String },
+    Verified { account: String, plus: bool },
 }
 
 struct Channel {
@@ -280,6 +280,7 @@ struct Stream {
 }
 
 struct Connection {
+    carrier: Carrier,
     channels: HashMap<ChannelId, Channel>,
     reassembly: Reassembly,
     admissions: tokio::task::JoinSet<Admission>,
@@ -426,6 +427,7 @@ async fn serve_frames(
 ) -> Result<(), ServeChannelError> {
     let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<(ChannelId, StreamMsg)>(256);
     let mut connection = Connection {
+        carrier,
         channels: HashMap::new(),
         reassembly: Reassembly::new(),
         admissions: tokio::task::JoinSet::new(),
@@ -731,6 +733,7 @@ async fn admit(
         .noise
         .emit_responder_confirm(&connection.machine_secret)?;
     channel.client = Client::Verified {
+        plus: peer.plus,
         account: peer.account_id,
     };
     send_frame(sink, id, FrameKind::Noise, reply).await?;
@@ -774,7 +777,7 @@ async fn dispatch_app_bytes(
                 .channels
                 .get_mut(&id)
                 .ok_or(ChannelError::Unknown { channel: id })?;
-            let Client::Verified { account } = &channel.client else {
+            let Client::Verified { account, plus } = &channel.client else {
                 unreachable!(
                     "invariant: channel {id} dispatches calls only once Core confirmed its client"
                 )
@@ -782,7 +785,9 @@ async fn dispatch_app_bytes(
             let auth = crate::routes::TunnelAuth {
                 account: account.clone(),
             };
-            let router = crate::routes::router(connection.app.clone());
+            let router = crate::routes::router(connection.app.clone()).layer(axum::Extension(
+                crate::desktop::Access::for_tunnel(connection.carrier == Carrier::Relay, *plus),
+            ));
             let outbound = connection.outbound.clone();
             let request_id = request.id.clone();
             let (clean_path, compress) = strip_zstd_query(&request.path);

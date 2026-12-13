@@ -1,5 +1,4 @@
 mod awareness;
-mod coordination;
 mod forge;
 mod format;
 pub mod machines;
@@ -12,7 +11,6 @@ mod transcript;
 mod validation;
 
 pub use awareness::AwarenessError;
-pub use coordination::{CoordinationError, ListRecordsError};
 pub use forge::ForgeError;
 pub use server::{Content, Failure, StructuredError, Tool, ToolError, ToolResult, ToolSet};
 pub use tools::{CallToolError, read_for_peer};
@@ -22,19 +20,14 @@ use artisan_api::ThreadId;
 use forge_runs::{Hub, Refused};
 use serde_json::Value;
 
-const INSTRUCTIONS: &str = "Artisan is this workspace's collaboration interface. \
-Before overlapping edits or investigating unexplained changes, use list_relevant_agents or \
-list_relevant_threads; they rank dependencies, declared scope, and project activity. \
-Publish your objective, exact worktree and intended scope with publish_work. Negotiate \
-boundaries with send_coordination_message; delivery is not agreement, so acknowledge requests \
-and state the actual agreement. Publish completion with evidence; watch_work delivers dependency results even after \
-this turn ends. Use search_threads and read_thread for past decisions. Discovery defaults to \
+const INSTRUCTIONS: &str = "Artisan provides access to this workspace. \
+Use search_threads and read_thread for past decisions. Discovery defaults to \
 the caller's project on this Forge; scope=host explicitly broadens it. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
 asked for. navigate_user is false unless navigation was requested. User questions and approvals \
 can only be answered by the user. Memory is shared by every harness: call recall at the start \
 of a task, remember facts that matter in future conversations, forget wrong ones. \
-Legacy tool names remain callable for existing sessions.";
+Use the tools listed for this session.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArtisanError {
@@ -49,28 +42,18 @@ pub enum ArtisanError {
     #[error(transparent)]
     Awareness(#[from] AwarenessError),
     #[error(transparent)]
-    Coordination(#[from] CoordinationError),
-    #[error(transparent)]
     Tool(#[from] CallToolError),
     #[error(transparent)]
     Structured(#[from] StructuredError),
     #[error("{field} is required")]
     Missing { field: &'static str },
-    #[error("send the message to thread {thread}")]
-    Send {
-        thread: ThreadId,
-        #[source]
-        source: forge_runs::SendAsAgentError,
-    },
 }
 
 impl ToolError for ArtisanError {
-    fn failure(&self) -> Failure<'_> {
+    fn failure(&self) -> Failure {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
-            Self::Send { source, .. } => Failure::classified(source.class(), source),
             Self::Awareness(error) => error.failure(),
-            Self::Coordination(error) => error.failure(),
             Self::Tool(error) => error.failure(),
             Self::Caller { .. } | Self::Structured(_) | Self::Missing { .. } => Failure::Broken,
         }
@@ -114,37 +97,12 @@ impl ArtisanMcp {
             return Ok(ToolResult::structured(value)?);
         }
         let canonical = names::canonical(name);
-        if let Some(value) =
-            coordination::call(&self.hub, caller, canonical, arguments.clone()).await?
-        {
-            return Ok(ToolResult::structured(value)?);
-        }
-        if matches!(canonical, "read_agent" | "message_agent")
-            && !matches!(name, "agent_read" | "agent_message")
-        {
+        if canonical == "read_agent" && name != "agent_read" {
             let agent = arguments
                 .get("agent")
                 .and_then(Value::as_str)
                 .ok_or(ArtisanError::Missing { field: "agent" })?;
             let thread = awareness::resolve_agent(&self.hub, agent).await?;
-            if canonical == "message_agent" {
-                let text = arguments
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .ok_or(ArtisanError::Missing { field: "text" })?
-                    .to_owned();
-                let item = self
-                    .hub
-                    .send_as_agent(caller, &thread, text)
-                    .await
-                    .map_err(|source| ArtisanError::Send {
-                        thread: thread.clone(),
-                        source,
-                    })?;
-                return Ok(ToolResult::structured(
-                    serde_json::json!({"delivered_item":item.id,"thread":thread,"acknowledged":false}),
-                )?);
-            }
             arguments
                 .as_object_mut()
                 .expect("invariant: arguments with an agent field are an object")
@@ -195,7 +153,6 @@ impl ToolSet for ArtisanMcp {
         let mut tools = tools::tools();
         tools.retain(|tool| !core.iter().any(|new| new.name == tool.name));
         core.into_iter()
-            .chain(coordination::tools())
             .chain(memory::tools())
             .chain(tools)
             .collect()

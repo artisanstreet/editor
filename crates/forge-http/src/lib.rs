@@ -1,5 +1,6 @@
 mod account_service;
 pub mod core;
+mod desktop;
 pub mod endpoints;
 mod events;
 mod extensions;

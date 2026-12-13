@@ -7,7 +7,7 @@ fn preferences(system: SystemAccess) -> Preferences {
         theme: ThemeMode::Light,
         fonts: FontSet::Spline,
         reduced_motion: None,
-        high_contrast: None,
+        high_contrast: false,
         zoom: Zoom::ACTUAL,
         streaming: StreamingMode::Smooth,
         lower_frame_rate: false,
@@ -21,22 +21,21 @@ fn preferences(system: SystemAccess) -> Preferences {
 fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
     let system = SystemAccess {
         reduced_motion: true,
-        high_contrast: true,
         text_scale: 1.5,
         ..SystemAccess::default()
     };
     let followed = preferences(system).theme();
-    assert_eq!(followed.colors.contrast, Contrast::High);
+    assert_eq!(followed.colors.contrast, Contrast::Standard);
     assert_eq!(followed.interaction.motion, Motion::Reduced);
     assert!((followed.typography.scale - 1.5).abs() < f32::EPSILON);
     let overridden = Preferences {
         reduced_motion: Some(false),
-        high_contrast: Some(false),
+        high_contrast: true,
         zoom: Zoom::from_percent(150),
         ..preferences(system)
     }
     .theme();
-    assert_eq!(overridden.colors.contrast, Contrast::Standard);
+    assert_eq!(overridden.colors.contrast, Contrast::High);
     assert_eq!(overridden.interaction.motion, Motion::Full);
     assert!(
         (overridden.typography.scale - 1.5).abs() < f32::EPSILON,
@@ -69,7 +68,7 @@ fn zoom_steps_walk_the_offered_scalings_and_stop_at_either_end() {
 }
 
 #[test]
-fn windows_text_size_and_high_contrast_reach_the_theme() {
+fn windows_text_size_and_motion_apply_without_enabling_higher_contrast() {
     use aqua::prelude::{OsPreferences, PrefState, PreferenceSource, TextScale};
     let os = OsPreferences {
         reduce_motion: PrefState::On,
@@ -80,7 +79,7 @@ fn windows_text_size_and_high_contrast_reach_the_theme() {
         source: PreferenceSource::WindowsSystem,
     };
     let theme = preferences(SystemAccess::from_os(&os)).theme();
-    assert_eq!(theme.colors.contrast, Contrast::High);
+    assert_eq!(theme.colors.contrast, Contrast::Standard);
     assert_eq!(theme.interaction.motion, Motion::Reduced);
     assert!((theme.typography.scale - 1.5).abs() < f32::EPSILON);
 }

@@ -304,6 +304,8 @@ impl std::fmt::Debug for RelayTicket {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct RelayPeer {
+    #[serde(default)]
+    pub(crate) plus: bool,
     pub(crate) account_id: String,
 }
 

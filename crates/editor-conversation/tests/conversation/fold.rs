@@ -326,6 +326,8 @@ fn row_shape(rows: &[Row]) -> Vec<String> {
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::AgentResult(_)
             | Row::AgentStatus(..)) => other.anchor().map_or("-", |id| id.as_str()).to_owned(),
@@ -849,6 +851,8 @@ fn every_turn_without_tools_gets_its_header_right_after_its_prompt() {
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
+            | Row::Failure(..)
+            | Row::Notice(..)
             | Row::Image(_)
             | Row::Unread
             | Row::Status(_)
@@ -1011,4 +1015,232 @@ fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
             [Row::Image(id)] if *id == image_id
         ));
     }
+}
+
+#[test]
+fn only_a_provider_retry_can_resolve_the_previous_error() {
+    use super::Recovery;
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    view.remember_run(run_with("a", RunStatus::Failed, 1, 2, None));
+    let failure = Item {
+        kind: ItemKind::Error {
+            kind: ErrorKind::Api,
+            message: "Provider overloaded".into(),
+            retryable: true,
+        },
+        status: Status::Failed,
+        ..reply_in("a", 1)
+    };
+    let id = failure.id.clone();
+    assert!(view.apply_item(failure, None), "the failure should appear");
+    for (continuation, status, expected) in [
+        (None, RunStatus::Done, Recovery::Failed),
+        (
+            Some(Continuation::Background),
+            RunStatus::Done,
+            Recovery::Failed,
+        ),
+        (
+            Some(Continuation::Overloaded),
+            RunStatus::Running,
+            Recovery::Retrying,
+        ),
+        (
+            Some(Continuation::UsageLimit),
+            RunStatus::Done,
+            Recovery::Recovered,
+        ),
+        (
+            Some(Continuation::Overloaded),
+            RunStatus::Failed,
+            Recovery::Retried,
+        ),
+    ] {
+        let next = run_with("b", status, 3, 4, continuation);
+        let folded = fold(&view, Some(&next), None);
+        if expected == Recovery::Recovered {
+            let recovered = Row::Failure(id.clone(), expected);
+            assert!(!expanded_rows(&view, Some(&next)).contains(&recovered));
+            view.work_open.make_mut().insert(RunId("a".into()), true);
+            assert!(expanded_rows(&view, Some(&next)).contains(&recovered));
+            continue;
+        }
+        assert!(
+            folded.rows.contains(&Row::Failure(id.clone(), expected)),
+            "unexpected state for {next:?}: {:?}",
+            folded.rows
+        );
+    }
+}
+
+#[test]
+fn expanding_a_large_failure_pages_its_text_unless_it_contains_credentials() {
+    for (suffix, visible) in [
+        ("more context", true),
+        ("Authorization: Bearer secret", false),
+    ] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        let failure = Item {
+            kind: ItemKind::Error {
+                kind: ErrorKind::Execution,
+                message: format!("{}{suffix}", "trace ".repeat(300)).into(),
+                retryable: false,
+            },
+            status: Status::Failed,
+            ..reply_in("a", 1)
+        };
+        let id = failure.id.clone();
+        assert!(
+            view.apply_item(failure, None),
+            "the failed item should appear"
+        );
+        for open in [false, true, false] {
+            view.ui.make_mut().entry(id.clone()).or_default().expanded = Some(open);
+            let folded = fold(&view, None, None);
+            let rows = expanded(&view, folded.rows, &folded.runs);
+            assert_eq!(
+                rows.iter().any(|(row, _)| matches!(
+                    row,
+                    Row::Text {
+                        slot: super::Slot::Plain(_),
+                        ..
+                    }
+                )),
+                open && visible,
+                "the trace should only be loaded when it can be shown"
+            );
+        }
+    }
+}
+
+#[test]
+fn notices_keep_their_meaning_when_work_is_collapsed() {
+    use super::SystemNotice;
+    use artisan_api::NoticeKind;
+    for (kind, text, expected) in [
+        (
+            NoticeKind::DiskLow {
+                free_bytes: 10_307_921_510,
+            },
+            "/project",
+            Some(SystemNotice::DiskLow("9.6 GiB".into())),
+        ),
+        (
+            NoticeKind::Info,
+            "Disk low: 9.6 GiB free on /project. Asked the agent to free space; runs stop below 3 GiB.",
+            Some(SystemNotice::DiskLow("9.6 GiB".into())),
+        ),
+        (
+            NoticeKind::Info,
+            "Disk low: unknown GiB free on /project. Asked the agent to free space; runs stop below 3 GiB.",
+            None,
+        ),
+        (
+            NoticeKind::ImageUnavailable,
+            "image read failure",
+            Some(SystemNotice::ImageUnavailable),
+        ),
+        (
+            NoticeKind::UnsupportedInput,
+            "Which workspace?",
+            Some(SystemNotice::UnsupportedInput),
+        ),
+        (
+            NoticeKind::ProviderWarning,
+            "Disk almost full",
+            Some(SystemNotice::ProviderWarning),
+        ),
+        (
+            NoticeKind::Reroute {
+                model: " gpt-5.6 ".into(),
+            },
+            "Reason",
+            Some(SystemNotice::SwitchedModel("gpt-5.6".into())),
+        ),
+        (
+            NoticeKind::Goal {
+                state: "complete".into(),
+            },
+            "Verify the layout",
+            Some(SystemNotice::Goal(super::GoalEvent::Complete)),
+        ),
+        (NoticeKind::Safety, "Safety check", None),
+        (NoticeKind::Info, "  ", None),
+    ] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        let item = Item {
+            kind: ItemKind::Notice {
+                kind,
+                text: text.into(),
+            },
+            ..reply_in("a", 1)
+        };
+        let id = item.id.clone();
+        assert!(view.apply_item(item, None));
+        let folded = fold(&view, None, None);
+        assert_eq!(
+            folded.rows.iter().find_map(|row| {
+                if let Row::Notice(_, notice) = row {
+                    Some(notice.clone())
+                } else {
+                    None
+                }
+            }),
+            expected,
+            "{text}"
+        );
+        if text.trim().is_empty() {
+            assert!(!folded.rows.iter().any(|row| row.anchor() == Some(&id)));
+        }
+    }
+}
+
+#[test]
+fn long_warnings_page_only_after_disclosure_and_keep_distinct_row_keys() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let item = Item {
+        kind: ItemKind::Notice {
+            kind: artisan_api::NoticeKind::ProviderWarning,
+            text: "diagnostic ".repeat(400).into(),
+        },
+        ..reply_in("a", 1)
+    };
+    let id = item.id.clone();
+    assert!(view.apply_item(item, None));
+    for open in [false, true, false] {
+        view.ui.make_mut().entry(id.clone()).or_default().expanded = Some(open);
+        let rows = expanded_rows(&view, None);
+        let notice = rows
+            .iter()
+            .find(|row| matches!(row, Row::Notice(..)))
+            .unwrap();
+        let details = rows.iter().find(|row| {
+            matches!(
+                row,
+                Row::Text {
+                    slot: super::Slot::Plain(_),
+                    ..
+                }
+            )
+        });
+        assert_eq!(details.is_some(), open);
+        if let Some(details) = details {
+            assert_ne!(notice.key(), details.key());
+        }
+    }
+}
+
+#[test]
+fn only_receipts_disappear_from_peer_messages() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let mut receipt = peer_message_in("a", 1);
+    receipt.id = ItemId("coordination-receipt:1".into());
+    let update = peer_message_in("a", 2);
+    let keep = update.id.clone();
+    let hide = receipt.id.clone();
+    assert!(view.apply_item(receipt, None));
+    assert!(view.apply_item(update, None));
+    let rows = expanded_rows(&view, None);
+    assert!(rows.iter().any(|row| row.anchor() == Some(&keep)));
+    assert!(!rows.iter().any(|row| row.anchor() == Some(&hide)));
 }

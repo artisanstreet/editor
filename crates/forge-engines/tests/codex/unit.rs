@@ -199,6 +199,7 @@ fn a_turn_failed_at_capacity_can_be_retried() {
 
 #[test]
 fn a_turn_failed_on_the_usage_limit_waits_for_the_reset() {
+    assert!(replay("usage-limit").iter().any(|step| matches!(step, Step::Event(event) if matches!(event.as_ref(), EngineEvent::Item { kind: artisan_api::ItemKind::Error { kind: artisan_api::ErrorKind::UsageLimit { resets_at: None }, .. }, .. }))));
     let outcome = turn_end("usage-limit");
     assert_eq!(
         outcome.run_outcome().status(),

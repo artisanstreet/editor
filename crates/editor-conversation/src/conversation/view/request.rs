@@ -5,13 +5,11 @@ use aqua_ui::style::{Length, Style};
 use artisan_api::{
     Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, ToolKind,
 };
-use editor_ui::kit::{Button, ButtonTone, IconSize, RowKind, Space, Spaced, Surface, TextRole};
+use editor_ui::kit::{Button, ButtonTone, IconSize, Space, Spaced, TextRole};
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
 pub(crate) type Dispatch = Rc<dyn Fn(Action)>;
-
-const CARD: Surface = Surface::Card;
 
 pub(crate) const fn field_role(mono: bool) -> TextRole {
     if mono {
@@ -37,7 +35,6 @@ fn body(text: impl Into<String>, theme: &ArtisanTheme, muted: bool, mono: bool) 
 fn card(theme: &ArtisanTheme, title: &str, details: Element) -> Element {
     let block = Container::column()
         .width(Length::Pct(100.0))
-        .padded(RowKind::Form.pad().y)
         .spaced(Space::S8)
         .style(TextRole::Label.inherit(theme))
         .child(super::wrapped(
@@ -45,7 +42,7 @@ fn card(theme: &ArtisanTheme, title: &str, details: Element) -> Element {
         ))
         .child(details)
         .build();
-    CARD.build(theme, vec![block]).style(
+    super::factory::decision_card(theme, block).style(
         Style::new()
             .width(Length::Pct(100.0))
             .min_width(Length::Pct(0.0)),
@@ -141,7 +138,6 @@ pub(crate) fn approval<E>(
             }
         }
         ApprovalRequest::FileChange => {
-            details = details.child(body("Apply these file changes?", theme, false, false));
             for file in files {
                 details = details.child(body(file, theme, false, true));
             }
@@ -199,16 +195,11 @@ pub(crate) fn approval<E>(
     if let Some(error) = error {
         details = details.child(body(error, theme, true, false));
     }
-    let title = if matches!(
-        &item.kind,
-        ItemKind::Plan {
-            proposal: Some(_),
-            ..
-        }
-    ) {
-        "Approve this plan?"
-    } else {
-        "Approval requested"
+    let title = match (&item.kind, &approval.request) {
+        (ItemKind::Plan { .. }, _) => "Approve this plan?",
+        (_, ApprovalRequest::Command { .. }) => "Allow this command to run?",
+        (_, ApprovalRequest::FileChange) => "Allow these file changes?",
+        (_, ApprovalRequest::Action { .. }) => "Allow this action?",
     };
     Ok(Some(card(theme, title, details.build())))
 }

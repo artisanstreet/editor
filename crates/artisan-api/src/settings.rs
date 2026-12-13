@@ -450,10 +450,10 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "high_contrast",
         owner: SettingOwner::Editor,
-        kind: SettingKind::SystemSwitch,
-        default: "null",
-        label: "High contrast",
-        description: "Draw text, borders and focus rings with stronger contrast; null follows the system's contrast setting.",
+        kind: SettingKind::Bool,
+        default: "false",
+        label: "Higher contrast",
+        description: "Draw text, borders and focus rings with stronger contrast.",
         needs_approval: false,
     },
     SettingDecl {

@@ -35,8 +35,15 @@ impl Probe {
 }
 
 pub(crate) enum Alarm {
-    Low { path: PathBuf, free: u64 },
-    Full { path: PathBuf, free: u64 },
+    Low {
+        path: PathBuf,
+        free: u64,
+        stop_below: u64,
+    },
+    Full {
+        path: PathBuf,
+        free: u64,
+    },
 }
 
 pub(crate) struct Watch {
@@ -101,7 +108,11 @@ impl Watch {
             self.warned = false;
         }
         if free < WARN && !self.warned {
-            return Some(Alarm::Low { path, free });
+            return Some(Alarm::Low {
+                path,
+                free,
+                stop_below,
+            });
         }
         None
     }
@@ -111,7 +122,7 @@ impl Watch {
     }
 }
 
-pub(crate) fn steer(path: &Path, free: u64) -> String {
+pub(crate) fn steer(path: &Path, free: u64, stop_below: u64) -> String {
     format!(
         "Disk low: {} has {} free. Forge stops runs on this disk below {}. Free space \
          before you continue. Delete only build outputs, caches and dependency folders \
@@ -121,16 +132,16 @@ pub(crate) fn steer(path: &Path, free: u64) -> String {
          unsure about something, leave it and say so.",
         path.display(),
         gib(free),
-        gib(STOP),
+        gib(stop_below),
     )
 }
 
-pub(crate) fn notice(path: &Path, free: u64) -> String {
+pub(crate) fn notice(path: &Path, free: u64, stop_below: u64) -> String {
     format!(
-        "Disk low: {} free on {}. Asked the agent to free space; runs stop below {}.",
-        gib(free),
+        "{}\n\n{} free. This run stops if available space falls below {}.",
         path.display(),
-        gib(STOP),
+        gib(free),
+        gib(stop_below),
     )
 }
 

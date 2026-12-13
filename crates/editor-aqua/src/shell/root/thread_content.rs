@@ -498,28 +498,27 @@ impl RootViews {
                 let window = view.window();
                 window.in_flight || window.oldest.is_none() && !window.exhausted
             });
-            let body = match &workspace.conversation.load_error {
-                Some(_) => {
-                    self.thread_loading.reset();
-                    view::centered_body(aqua_ui::element::Container::new().build())
-                }
-                None if loading => view::centered_body(self.thread_loading.build(
+            let body = if loading && workspace.conversation.load_error.is_none() {
+                self.thread_loading.build(
                     theme,
                     core.clock(),
                     reduced_motion,
                     "conversation-loading",
-                )),
-                None if unavailable.is_some() => {
-                    self.thread_loading.reset();
-                    view::centered_body(aqua_ui::element::Container::new().build())
-                }
-                None => {
-                    self.thread_loading.reset();
-                    view::conversation_notice(theme, "No messages yet.".to_owned())
-                }
+                )
+            } else {
+                self.thread_loading.reset();
+                aqua_ui::element::Container::new().build()
             };
+            let body = view::centered_body(body);
             view::conversation_body(workspace, core, theme, width, body, Vec::new(), parts)?
         } else {
+            let top_color = match theme.colors.mode {
+                crate::ui::theme::ThemeMode::Light => theme
+                    .colors
+                    .white
+                    .at(crate::ui::theme::Opacity::ScrollEdgeTint),
+                crate::ui::theme::ThemeMode::Dark => theme.colors.background,
+            };
             let mut overlays = vec![
                 self.scroll
                     .transcript_edges
@@ -528,7 +527,7 @@ impl RootViews {
                         crate::frame::seam::outline::LIFT,
                         crate::frame::seam::fade(
                             Rc::clone(&self.sidebar_views.seam),
-                            theme.colors.background.to_reference_paint(),
+                            top_color.to_reference_paint(),
                             reduced_motion,
                         ),
                     )

@@ -1,4 +1,4 @@
-use super::{declined, rerouted};
+use super::{Policy, rerouted};
 
 #[test]
 fn codex_and_claude_reroutes_read_the_same() {
@@ -18,10 +18,13 @@ fn codex_and_claude_reroutes_read_the_same() {
 }
 
 #[test]
-fn a_refusal_names_the_engine_and_keeps_its_reason() {
-    assert_eq!(declined("Codex", Some(" ")), "Codex declined this request.");
+fn a_refusal_preserves_the_explanation_without_guessing_a_policy() {
     assert_eq!(
-        declined("Claude", Some("Cyber safeguards flagged this message.")),
-        "Claude declined this request. Cyber safeguards flagged this message."
+        Policy::Other.refusal(Some(" ")),
+        "The model’s safeguards flagged this request."
+    );
+    assert_eq!(
+        Policy::Cyber.refusal(Some("  Blocked by policy  ")),
+        "The model’s safeguards flagged this request because it could help someone carry out a cyberattack.\n\nBlocked by policy"
     );
 }
