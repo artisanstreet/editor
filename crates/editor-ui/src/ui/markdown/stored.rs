@@ -599,7 +599,7 @@ pub struct StoredOwner {
     generation: u64,
     capacity: Arc<Semaphore>,
     prepared_capacity: Arc<Semaphore>,
-    worker: Result<tokio::sync::mpsc::Sender<WorkerJob>, String>,
+    worker: Option<Result<tokio::sync::mpsc::Sender<WorkerJob>, String>>,
     delivery: Delivery<Completion>,
     vocabulary: Arc<artisan_mentions::MessageVocabulary>,
     budget: usize,
@@ -628,7 +628,7 @@ impl StoredOwner {
             generation: 0,
             capacity: Arc::new(Semaphore::new(budget)),
             prepared_capacity: Arc::new(Semaphore::new(budget)),
-            worker: preparation_worker(),
+            worker: None,
             delivery: Delivery::new(
                 const {
                     NonZeroUsize::new(MAX_PENDING_JOBS)
@@ -1346,7 +1346,7 @@ impl StoredOwner {
         ) {
             return false;
         }
-        let queue = match &self.worker {
+        let queue = match self.worker.get_or_insert_with(preparation_worker) {
             Ok(queue) => queue.clone(),
             Err(error) => return refuse(entry, error),
         };

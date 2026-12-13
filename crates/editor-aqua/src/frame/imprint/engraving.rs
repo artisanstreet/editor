@@ -61,14 +61,16 @@ impl Picture {
     }
 
     fn mean(&self, columns: &Range<usize>, rows: &Range<usize>) -> f32 {
-        let mut total = 0.0;
+        let mut total = 0_u64;
         for y in rows.clone() {
             let start = y * pixels(self.luma.width());
             for &value in &self.luma.as_raw()[start + columns.start..start + columns.end] {
-                total += f64::from(intensity(value));
+                total += u64::from(value);
             }
         }
-        narrow(total / crate::measure::index(columns.len() * rows.len()))
+        let count = u64::try_from(columns.len() * rows.len())
+            .expect("invariant: a sampled engraving box fits the source pixel count");
+        narrow(crate::measure::ratio(total, 255 * count))
     }
 
     fn leveled(&self, luma: f32) -> f32 {
