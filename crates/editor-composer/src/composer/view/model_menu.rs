@@ -15,7 +15,7 @@ use aqua_ui::{
 };
 use editor_assets::{AssetId, Presentation};
 use editor_ui::{
-    carved::{Carve, lamp::Lamp, tabs::selection},
+    carved::{Carve, lamp::Lamp, tabs::selection, well::sunken},
     chrome::glide::{CubicBezier, Glide, Transition},
     kit::{Divider, Hover, IconSize, Link, LinkTone, Picker, Spaced, Surface, Underlay, live},
     theme::{ArtisanTheme, Opacity},
@@ -257,7 +257,6 @@ impl PickerMotion {
 struct PickerPalette {
     shell: Oklch,
     pane: Oklch,
-    well: Oklch,
     ink: Oklch,
     ink_dim: Oklch,
     ink_faint: Oklch,
@@ -267,9 +266,8 @@ impl PickerPalette {
     fn of(theme: &ArtisanTheme) -> Self {
         let surfaces = editor_ui::chrome::card::Surfaces::of(theme);
         Self {
-            shell: Underlay::Card.floating_fill(&surfaces).to_paint(),
-            pane: Underlay::Inset.floating_fill(&surfaces).to_paint(),
-            well: theme.colors.frame.to_paint(),
+            shell: Underlay::Inset.floating_fill(&surfaces).to_paint(),
+            pane: Underlay::Card.floating_fill(&surfaces).to_paint(),
             ink: surfaces.ink.to_paint(),
             ink_dim: surfaces.ink_dim.to_paint(),
             ink_faint: theme.colors.text_faint.to_paint(),
@@ -419,7 +417,7 @@ fn model_engine_bar(
             })
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
-            .background(palette.pane)
+            .background(palette.shell)
             .shadows(editor_ui::chrome::card::rest_shadows(theme))
             .align(AlignItems::CENTER),
     );
@@ -815,19 +813,16 @@ fn vertical_track(
     thumb_index: Option<f32>,
     dispatch: &Dispatch,
 ) -> Element {
-    let outline = editor_ui::carved::face::Outline::of(theme);
+    let carve = Carve::of(theme);
     let mut track = Container::column().style(
-        Style::new()
+        sunken(&carve, TRACK_RADIUS)
             .width(Length::Pct(100.0))
-            .padding(Length::Px(TRACK_PADDING))
-            .radius(Length::Px(TRACK_RADIUS))
-            .background(palette.well)
-            .shadows(Carve::of(theme).inset()),
+            .padding(Length::Px(TRACK_PADDING)),
     );
     let divider = divider_index(options);
     if let Some(position) = thumb_index {
         let thumb = selection(
-            &Carve::of(theme),
+            &carve,
             THUMB_RADIUS,
             Style::new()
                 .absolute_at(
@@ -895,7 +890,6 @@ fn vertical_track(
         track = track.child(button);
     }
     track
-        .child(outline.layer(TRACK_RADIUS))
         .build()
         .with_key(format!("composer-tuning-{axis:?}"))
         .role(Role::RadioGroup)
@@ -955,19 +949,16 @@ fn horizontal_track(
     let col_width = column_width(count);
     let compact = axis == super::super::picker::Axis::Speed && count > 2;
     let mono = axis == super::super::picker::Axis::Context;
-    let outline = editor_ui::carved::face::Outline::of(theme);
+    let carve = Carve::of(theme);
     let mut track = Container::row().style(
-        Style::new()
+        sunken(&carve, TRACK_RADIUS)
             .width(Length::Pct(100.0))
             .padding(Length::Px(TRACK_PADDING))
-            .radius(Length::Px(TRACK_RADIUS))
-            .background(palette.well)
-            .shadows(Carve::of(theme).inset())
             .align(AlignItems::CENTER),
     );
     if let Some(position) = thumb_index {
         let thumb = selection(
-            &Carve::of(theme),
+            &carve,
             THUMB_RADIUS,
             Style::new()
                 .absolute_at(Some(TRACK_PADDING), Some(TRACK_PADDING), None, None)
@@ -1037,7 +1028,6 @@ fn horizontal_track(
         });
     }
     track
-        .child(outline.layer(TRACK_RADIUS))
         .build()
         .with_key(format!("composer-tuning-{axis:?}"))
         .role(Role::RadioGroup)
