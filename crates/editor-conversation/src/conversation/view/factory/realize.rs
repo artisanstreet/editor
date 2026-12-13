@@ -242,7 +242,10 @@ impl RowFactory {
                     .get(id)
                     .ok_or(RealizeRowError::Unavailable(Part::Item))?;
                 let expanded = row.model.ui.get(id).and_then(|ui| ui.expanded) == Some(true);
-                Ok(Some(self.system_card(item, notice, expanded)))
+                let width = super::super::reading_width(
+                    cx.content_width.ok_or(RealizeRowError::Unmeasured)?,
+                );
+                Ok(Some(self.system_card(item, notice, width, expanded)))
             }
             Row::Failure(id, state) => {
                 let item = row

@@ -279,6 +279,34 @@ impl MediaFrame {
         Self::thumb_content_style()
     }
 
+    pub fn unavailable(theme: &ArtisanTheme, retry: Option<Element>) -> Element {
+        use super::kit::{IconSize, Space, Spaced, TextRole};
+        Container::column()
+            .width(Length::Pct(100.0))
+            .height(Length::Pct(100.0))
+            .spaced(Space::S8)
+            .style(
+                Style::new()
+                    .align(aqua_ui::AlignItems::CENTER)
+                    .justify(aqua_ui::JustifyContent::CENTER)
+                    .background_paint(BackgroundPaint::Solid(
+                        theme.colors.surface.to_reference_paint(),
+                    )),
+            )
+            .child(IconSize::Lg.glyph(
+                editor_assets::AssetId::TABLER_FILE_OFF,
+                theme.colors.text_muted.to_reference_paint(),
+            ))
+            .child(
+                TextRole::Label
+                    .text(theme, "Couldn’t load image")
+                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                    .build(),
+            )
+            .children(retry)
+            .build()
+    }
+
     pub fn placeholder(theme: &ArtisanTheme) -> Element {
         Container::new()
             .width(Length::Pct(100.0))

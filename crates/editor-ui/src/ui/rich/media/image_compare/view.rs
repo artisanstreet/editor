@@ -653,10 +653,11 @@ fn image_layer(
         };
         panel = panel
             .child(IconSize::Lg.glyph(icon, theme.colors.text_muted.to_reference_paint()))
-            .child(text(error.title().to_owned(), theme.colors.text))
-            .child(text(source.trim().to_owned(), theme.colors.text_muted));
+            .child(text(error.title().to_owned(), theme.colors.text));
         if let Some(hint) = hint {
-            panel = panel.child(text(hint.to_owned(), theme.colors.text_muted));
+            panel = panel
+                .child(text(source.trim().to_owned(), theme.colors.text_muted))
+                .child(text(hint.to_owned(), theme.colors.text_muted));
         }
         panel = panel.children(retry);
     } else {
