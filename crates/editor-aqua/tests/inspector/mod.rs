@@ -90,11 +90,12 @@ fn terminal_colors_apply_contrast_inverse_and_dim_in_reference_order() {
         ui::markdown::terminal::{TerminalColor, TerminalLine, TerminalRun, TerminalStyle},
     };
     let palette = TerminalPalette {
+        link: [210.0, 0.8, 0.6, 1.0],
         base: [[0.0, 0.0, 0.0, 1.0]; 16],
         dim: [0.0, 0.0, 0.5, 1.0],
     };
     let line = TerminalLine {
-        text: "abc".into(),
+        text: "abcde".into(),
         runs: vec![
             TerminalRun {
                 range: 0..1,
@@ -119,6 +120,21 @@ fn terminal_colors_apply_contrast_inverse_and_dim_in_reference_order() {
                     ..TerminalStyle::default()
                 },
             },
+            TerminalRun {
+                range: 3..4,
+                style: TerminalStyle {
+                    link: Some("https://example.com".into()),
+                    underline: true,
+                    ..TerminalStyle::default()
+                },
+            },
+            TerminalRun {
+                range: 4..5,
+                style: TerminalStyle {
+                    underline: true,
+                    ..TerminalStyle::default()
+                },
+            },
         ],
     };
     let white = [0.0, 0.0, 1.0, 1.0];
@@ -128,6 +144,9 @@ fn terminal_colors_apply_contrast_inverse_and_dim_in_reference_order() {
         white,
         [0.0, 0.0, 0.0, 0.0],
     );
+    assert_eq!(spans[3].source_color_hsla, Some(palette.link));
+    assert!(!spans[3].style.underline);
+    assert!(spans[4].style.underline);
     assert_eq!(spans[0].source_color_hsla, Some(white));
     assert_eq!(spans[1].source_color_hsla, Some([0.0, 0.0, 0.0, 0.0]));
     assert!(spans[1].background.is_some());

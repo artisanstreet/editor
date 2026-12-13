@@ -1,8 +1,7 @@
 # Artisan first-party artwork — provenance notes
 
 Scope: `crates/editor-assets/svg/artisan/*` (`starburst.svg`,
-`wordmark-stacked.svg` and the `rail-*.svg` layers) and
-`crates/editor-assets/art/mountain.png`.
+`wordmark-stacked.svg` and the `rail-*.svg` layers).
 
 - `wordmark-stacked.svg` (136.675×225.15): the stacked AR/TIS/AN company
   wordmark as outlines, laid out exactly as the legacy `artisan-logo.svelte`
@@ -17,10 +16,6 @@ Scope: `crates/editor-assets/svg/artisan/*` (`starburst.svg`,
   The pen, page, bag, handle and level-cell paths are cut unchanged from
   Tabler Icons' `edit`, `shopping-bag` and `chart-column` (MIT, see
   `tabler-MIT.txt`); the bag's three items (dot, spark, gem) are first-party.
-
-- `art/mountain.png` (1983×793): the mountain artwork behind the sign-in card,
-  copied unchanged from the auth site (`web/apps/auth/static/images/art/
-  mountain-1.png`). The Editor dithers it at runtime exactly as the site does.
 
 Licence: first-party code and artwork in this repository are licensed under
 the BSD-3-Clause licence in `LICENSE.md`. The exceptions above keep their own

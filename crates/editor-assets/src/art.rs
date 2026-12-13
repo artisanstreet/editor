@@ -1,5 +1,3 @@
-pub const MOUNTAIN: &[u8] = include_bytes!("../art/mountain.png");
-
 pub mod displayed {
     #[derive(Clone, Copy, Debug)]
     pub struct Artwork {

@@ -110,6 +110,13 @@ impl Entry {
                         ));
                     }
                 }
+                Event::Hover(page, inside) => {
+                    if inside {
+                        self.sign_in.hovered = Some(page);
+                    } else if self.sign_in.hovered == Some(page) {
+                        self.sign_in.hovered = None;
+                    }
+                }
                 Event::Edited => {
                     self.sign_in.problem = None;
                     match core.account().phase() {

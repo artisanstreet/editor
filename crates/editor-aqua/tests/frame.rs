@@ -10,12 +10,8 @@ mod scramble;
 mod search;
 #[path = "frame/sign_in/card.rs"]
 mod sign_in_card;
-#[path = "frame/sign_in/dither.rs"]
-mod sign_in_dither;
 #[path = "frame/sign_in/model.rs"]
 mod sign_in_model;
-#[path = "frame/sign_in/pattern.rs"]
-mod sign_in_pattern;
 #[path = "frame/strip.rs"]
 mod strip;
 #[path = "frame/wordmark.rs"]

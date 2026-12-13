@@ -1,7 +1,5 @@
-use crate::frame::sign_in::model::{Feedback, Link, Provider, View, page_of};
-use crate::frame::sign_in::{
-    CODE_PAGE, EMAIL_PAGE, Event, PAGE, REVEAL, SWAP, SignIn, Slot, pattern,
-};
+use crate::frame::sign_in::model::{Feedback, Link, Page, Provider, View, cancellable, page_of};
+use crate::frame::sign_in::{CODE_PAGE, EMAIL_PAGE, Event, PAGE, REVEAL, SWAP, SignIn, Slot};
 use crate::ui::chrome::card::{
     POLAR_BLUE, POLAR_EDGE, POLAR_HAZE, POLAR_HIGHLIGHT, POLAR_INK, POLAR_NAVY, POLAR_SHADE,
     POLAR_SKY, hex,
@@ -12,9 +10,9 @@ use crate::ui::kit::{
     Surface, TextRole,
 };
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::{CursorIcon, DisplayItem, ImageRef, Role, Transform2D, image::ImageFit};
+use aqua_core::{CursorIcon, DisplayItem, Role, Transform2D};
 use aqua_text::StyledSpan;
-use aqua_ui::element::{Canvas, Container, Element, Media};
+use aqua_ui::element::{Canvas, Container, Element};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
@@ -37,7 +35,6 @@ const ICON_BLUR: f32 = 2.0;
 const ICON_START: f32 = 0.25;
 const FEEDBACK_SHIFT: f32 = 4.0;
 const FEEDBACK_BLUR: f32 = 2.0;
-const PATTERN_ALPHA: f32 = 0.02;
 
 const GOOGLE: &str = include_str!("providers/google.svg");
 const GITHUB: &str = include_str!("providers/github.svg");
@@ -61,11 +58,8 @@ impl std::fmt::Debug for Props<'_> {
 
 #[must_use]
 pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
-    let header = header(
-        AlignItems::START,
-        vec![wordmark(theme), artwork(props.sign_in.art())],
-    );
-    let inner = vec![pattern_layer(theme), pages(theme, props)];
+    let header = header(AlignItems::START, vec![wordmark(theme)]);
+    let inner = vec![pages(theme, props)];
     Container::column()
         .width(WIDTH)
         .child(framed(theme, header, inner))
@@ -128,77 +122,10 @@ pub(crate) fn wordmark(theme: &ArtisanTheme) -> Element {
         .aria_label("Artisan")
 }
 
-fn artwork(art: Option<Arc<aqua::images::ImageHandle>>) -> Element {
-    let (width, height) = crate::frame::sign_in::ART_BOX;
-    let frame = Container::new()
-        .width(width)
-        .height(height)
-        .style(Style::new().absolute_at(
-            None,
-            None,
-            Some(-CARD.padding_px()),
-            Some(-CARD_GAP.px()),
-        ));
-    match art {
-        Some(image) => {
-            let lease: Arc<dyn std::any::Any + Send + Sync> =
-                Arc::<aqua::images::ImageHandle>::clone(&image);
-            frame
-                .child(
-                    Media::new(ImageRef::with_lease(image.id(), lease))
-                        .width(width)
-                        .height(height)
-                        .fit(ImageFit::Fill)
-                        .build(),
-                )
-                .build()
-        }
-        None => frame.build(),
-    }
-    .exclude_from_hit_testing()
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the sign-in pattern is a painted texture whose cells fade by strength"
-)]
-fn pattern_layer(theme: &ArtisanTheme) -> Element {
-    let ink = theme.colors.text;
-    Canvas::new()
-        .style(
-            Style::new()
-                .absolute_at(Some(0.0), None, Some(0.0), Some(0.0))
-                .height(Length::Pct(pattern::COVERAGE * 100.0)),
-        )
-        .on_paint(move |bounds| {
-            pattern::cells(bounds.w, bounds.h)
-                .into_iter()
-                .map(|cell| DisplayItem::Rect {
-                    bounds: aqua_core::Rect::from_edges(
-                        bounds.x + cell.x,
-                        bounds.y + cell.y,
-                        (bounds.x + cell.x + pattern::CELL.0).min(bounds.x + bounds.w),
-                        bounds.y + cell.y + pattern::CELL.1,
-                    ),
-                    radius: 0.0,
-                    fill: ink.with_alpha(PATTERN_ALPHA * cell.strength).to_paint(),
-                    border_width: 0.0,
-                    border_color: aqua_core::Oklch::TRANSPARENT,
-                    shadow: None,
-                })
-                .collect()
-        })
-        .build()
-        .exclude_from_hit_testing()
-}
-
 fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     let now = props.now;
     let progress = props.sign_in.motion.page.value(now, PAGE);
-    let code_shown = matches!(
-        page_of(props.view),
-        crate::frame::sign_in::model::Page::Code
-    );
+    let code_shown = matches!(page_of(props.view), Page::Code);
     let feedback = crate::frame::sign_in::model::feedback_of(props.view);
     let (email_feedback, code_feedback) = if code_shown {
         (Feedback::None, feedback)
@@ -208,6 +135,8 @@ fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     let busy_swap = Key {
         swap: props.sign_in.motion.busy.value(now, SWAP),
         reduced: props.sign_in.reduced,
+        hovered: props.sign_in.hovered == Some(page_of(props.view)),
+        cancellable: cancellable(props.view),
     };
     let email_reveal = props.sign_in.motion.email_feedback.value(now, REVEAL);
     let code_reveal = props.sign_in.motion.code_feedback.value(now, REVEAL);
@@ -221,7 +150,6 @@ fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
             props.email,
             busy_swap,
             props.busy,
-            crate::frame::sign_in::model::cancellable(props.view),
             &slot(props.sign_in, Slot::Email, email_reveal, &email_feedback),
             &props.emit,
         ),
@@ -303,27 +231,14 @@ fn email_page(
     editor: Element,
     key: Key,
     busy: bool,
-    cancellable: bool,
     feedback: &FeedbackSlot<'_>,
     emit: &Rc<dyn Fn(Event)>,
 ) -> Element {
-    let submit = Rc::clone(emit);
-    let note = if cancellable {
-        cancel_text(theme, emit)
-    } else {
-        legal(theme, emit)
-    };
     let entry = Container::column()
         .spaced(Space::S12)
         .child(
             Container::column()
-                .child(field(
-                    theme,
-                    editor,
-                    key,
-                    busy,
-                    Rc::new(move || submit(Event::SubmitEmail)),
-                ))
+                .child(field(theme, editor, key, busy, Page::Email, emit))
                 .child(feedback_line(theme, "email", feedback))
                 .build(),
         )
@@ -342,7 +257,7 @@ fn email_page(
     Container::column()
         .spaced(Space::S32)
         .child(entry)
-        .child(well(theme, note))
+        .child(well(theme, legal(theme, emit)))
         .build()
 }
 
@@ -354,7 +269,6 @@ fn code_page(
     feedback: &FeedbackSlot<'_>,
     emit: &Rc<dyn Fn(Event)>,
 ) -> Element {
-    let submit = Rc::clone(emit);
     let heading = Container::column()
         .spaced(Space::S2)
         .child(
@@ -376,17 +290,11 @@ fn code_page(
         .child(heading)
         .child(
             Container::column()
-                .child(field(
-                    theme,
-                    editor,
-                    key,
-                    busy,
-                    Rc::new(move || submit(Event::SubmitCode)),
-                ))
+                .child(field(theme, editor, key, busy, Page::Code, emit))
                 .child(feedback_line(theme, "code", feedback))
                 .build(),
         )
-        .child(well(theme, cancel_text(theme, emit)))
+        .child(well(theme, legal(theme, emit)))
         .build()
 }
 
@@ -395,9 +303,38 @@ fn field(
     editor: Element,
     key: Key,
     busy: bool,
-    submit: Rc<dyn Fn()>,
+    page: Page,
+    emit: &Rc<dyn Fn(Event)>,
 ) -> Element {
-    keyed_field(theme, editor, continue_key(theme, key, busy, submit))
+    let hover = Rc::clone(emit);
+    let button = continue_key(theme, key, busy, page, Rc::clone(emit))
+        .on_hover_change(move |inside| hover(Event::Hover(page, inside)));
+    let field = keyed_field(theme, editor, button);
+    if !busy && key.cancellable {
+        let cancel = Rc::clone(emit);
+        Container::row()
+            .spaced(Space::S8)
+            .child(
+                Container::column()
+                    .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+                    .child(field)
+                    .build(),
+            )
+            .child(
+                KitKey::new(
+                    "artisan-sign-in-cancel",
+                    *theme,
+                    "Cancel sign-in",
+                    KEY,
+                    KeyFace::Glyph(AssetId::TABLER_X),
+                )
+                .on_activate(move |_| cancel(Event::Cancel))
+                .build(),
+            )
+            .build()
+    } else {
+        field
+    }
 }
 
 #[must_use]
@@ -432,13 +369,21 @@ fn keyed_field(theme: &ArtisanTheme, content: Element, key: Element) -> Element 
 struct Key {
     swap: f32,
     reduced: bool,
+    hovered: bool,
+    cancellable: bool,
 }
 
 fn continue_key(
     theme: &ArtisanTheme,
-    Key { swap, reduced }: Key,
+    Key {
+        swap,
+        reduced,
+        hovered,
+        cancellable,
+    }: Key,
     busy: bool,
-    submit: Rc<dyn Fn()>,
+    page: Page,
+    emit: Rc<dyn Fn(Event)>,
 ) -> Element {
     let arrow: Arc<str> = continue_arrow().into();
     let spinner: Arc<str> = continue_spinner().into();
@@ -470,30 +415,40 @@ fn continue_key(
             .build()
             .with_key(key)
     };
-    let glyphs = Container::new()
-        .width(glyph)
-        .height(glyph)
-        .child(icon(arrow, 1.0 - swap, "artisan-sign-in-arrow"))
-        .child(crate::ui::motion::spinning(
-            icon(spinner, swap, "artisan-sign-in-spinner"),
-            glyph,
-            reduced || swap <= 0.0,
-        ))
-        .build();
+    let cancel = busy && cancellable;
+    let glyphs = if cancel && hovered {
+        IconSize::Md.glyph(AssetId::TABLER_X, POLAR_INK.to_reference_paint())
+    } else {
+        Container::new()
+            .width(glyph)
+            .height(glyph)
+            .child(icon(arrow, 1.0 - swap, "artisan-sign-in-arrow"))
+            .child(crate::ui::motion::spinning(
+                icon(spinner, swap, "artisan-sign-in-spinner"),
+                glyph,
+                reduced || swap <= 0.0,
+            ))
+            .build()
+    };
     field_key(
         theme,
         "artisan-sign-in-continue",
-        "Continue",
+        if cancel { "Cancel sign-in" } else { "Continue" },
         KEY,
-        if busy {
+        if busy && !cancel {
             CursorIcon::Progress
         } else {
             CursorIcon::Pointer
         },
         glyphs,
         Rc::new(move || {
-            if !busy {
-                submit();
+            if cancel {
+                emit(Event::Cancel);
+            } else if !busy {
+                emit(match page {
+                    Page::Email => Event::SubmitEmail,
+                    Page::Code => Event::SubmitCode,
+                });
             }
         }),
     )
@@ -689,7 +644,14 @@ fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlo
 }
 
 fn well(theme: &ArtisanTheme, content: Element) -> Element {
-    FIELD.build(theme, vec![content])
+    let carve = crate::ui::carved::Carve::of(theme);
+    Container::column()
+        .style(
+            crate::ui::carved::well::sunken(&carve, Radius::Field.px())
+                .padding(Length::Px(FIELD.padding_px())),
+        )
+        .child(content)
+        .build()
 }
 
 fn legal(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
@@ -708,26 +670,12 @@ fn legal(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
     )
 }
 
-fn cancel_text(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
-    linked(
-        theme,
-        &[
-            ("Click ", None),
-            ("here", Some(Event::Cancel)),
-            (" if you want to cancel.", None),
-        ],
-        Rc::clone(emit),
-    )
-}
-
 fn linked(
     theme: &ArtisanTheme,
     parts: &[(&str, Option<Event>)],
     emit: Rc<dyn Fn(Event)>,
 ) -> Element {
     let base = TextRole::Caption.style(theme);
-    let mut underlined = base.clone();
-    underlined.underline = true;
     let hsla = |color: Oklch| {
         let paint = color.to_reference_paint();
         [paint.h, paint.s, paint.l, paint.a]
@@ -739,7 +687,7 @@ fn linked(
         .map(|(words, event)| match event {
             Some(_) => {
                 index += 1;
-                StyledSpan::new(*words, underlined.clone())
+                StyledSpan::new(*words, base.clone())
                     .hsla_color(hsla(theme.colors.link))
                     .link(index - 1)
             }
