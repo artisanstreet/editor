@@ -74,18 +74,26 @@ fn ratio(value: u64, max: u64) -> f32 {
         / 10000.0
 }
 
-fn series(theme: &ArtisanTheme, index: usize) -> (Oklch, &'static str) {
-    let blues = [
-        theme.colors.action_top,
-        theme.colors.link_gradient[1],
-        theme.colors.link,
-        theme.colors.link_gradient[0],
-    ];
+fn series<'a>(
+    theme: &ArtisanTheme,
+    report: &'a Report,
+) -> impl Iterator<Item = (&'a Account, Oklch, &'static str)> {
     let patterns = ["none", "9 5", "1 5", "10 4 1 4", "4 4"];
-    (
-        blues[index % blues.len()],
-        patterns[index / blues.len() % patterns.len()],
-    )
+    let mut previous = None;
+    let mut index = 0;
+    report.accounts.keys().map(move |account| {
+        index = if previous == Some(account.engine) {
+            (index + 1) % patterns.len()
+        } else {
+            0
+        };
+        previous = Some(account.engine);
+        (
+            account,
+            engine_color(theme, account.engine),
+            patterns[index],
+        )
+    })
 }
 
 fn svg(bounds: aqua_core::Rect, body: &str) -> DisplayItem {
@@ -269,22 +277,16 @@ fn plot(
 }
 
 fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit) -> Element {
-    let lines: Vec<_> = report
-        .accounts
-        .keys()
-        .enumerate()
-        .filter(|(_, key)| report.selected.as_ref().is_none_or(|a| a == *key))
-        .map(|(i, key)| {
-            let (color, dash) = series(theme, i);
-            Line {
-                stroke: editor_ui::chrome::card::hex(color),
-                dash,
-                values: report
-                    .days
-                    .iter()
-                    .map(|d| d.split.get(key).copied().unwrap_or(0))
-                    .collect(),
-            }
+    let lines: Vec<_> = series(theme, report)
+        .filter(|(key, _, _)| report.selected.as_ref().is_none_or(|a| a == *key))
+        .map(|(key, color, dash)| Line {
+            stroke: editor_ui::chrome::card::hex(color),
+            dash,
+            values: report
+                .days
+                .iter()
+                .map(|d| d.split.get(key).copied().unwrap_or(0))
+                .collect(),
         })
         .collect();
     let peak = lines
@@ -387,16 +389,17 @@ fn accounts(
     report: &Report,
     day: Option<usize>,
     emit: &Emit,
+    compact: bool,
 ) -> Element {
     let mut list = Vec::new();
-    for (i, (account, total)) in report.accounts.iter().enumerate() {
+    for (i, (account, color, dash)) in series(theme, report).enumerate() {
         let selected = report.selected.as_ref() == Some(account);
         let name = label(core, account);
         let amount = day.map_or_else(
-            || total.tokens(),
+            || report.accounts[account].tokens(),
             |d| report.days[d].split.get(account).copied().unwrap_or(0),
         );
-        let (color, dash) = series(theme, i);
+        let hex_label = editor_ui::chrome::card::hex(color).to_ascii_uppercase();
         let callback = Rc::clone(emit);
         let next = (!selected).then(|| account.clone());
         let title = account.engine.display_name();
@@ -407,7 +410,22 @@ fn accounts(
                     .width(Length::Pct(100.0))
                     .align(AlignItems::CENTER),
             )
-            .child(swatch(color, dash))
+            .child(
+                if compact {
+                    Container::column().spaced(Space::S2)
+                } else {
+                    Container::row().spaced(Space::S8)
+                }
+                .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
+                .child(swatch(color, dash))
+                .child(
+                    Container::new()
+                        .width(TextRole::Caption.line_px(theme) * 3.75)
+                        .child(muted(theme, hex_label.clone()))
+                        .build(),
+                )
+                .build(),
+            )
             .child(IconSize::Sm.glyph(
                 engine_icon(theme, account.engine),
                 theme.colors.text.to_reference_paint(),
@@ -439,7 +457,7 @@ fn accounts(
                         format!("usage-account-{i}"),
                         theme,
                         Role::Button,
-                        format!("{title} {name}, {}", token_count(amount)),
+                        format!("{title} {name}, {hex_label}, {}", token_count(amount)),
                     )
                     .child(live::layer(
                         Hover::Neutral,
@@ -854,7 +872,7 @@ fn overview(
                 .build(),
         )
         .child(chart(theme, report, day, emit))
-        .child(accounts(theme, core, report, day, emit))
+        .child(accounts(theme, core, report, day, emit, compact))
         .build()
 }
 
