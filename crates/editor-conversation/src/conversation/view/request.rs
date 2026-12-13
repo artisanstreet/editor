@@ -51,9 +51,9 @@ fn card(theme: &ArtisanTheme, title: &str, details: Element) -> Element {
 
 fn decision_label(decision: Decision) -> &'static str {
     match decision {
-        Decision::AllowOnce => "Approve",
+        Decision::AllowOnce => "Allow once",
         Decision::AllowAlways => "Always allow",
-        Decision::DenyOnce => "Deny",
+        Decision::DenyOnce => "Decline",
         Decision::DenyAlways => "Always deny",
         Decision::Cancelled => "Cancel",
     }
@@ -61,7 +61,7 @@ fn decision_label(decision: Decision) -> &'static str {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one approval request card with its options, details and decided state"
+    reason = "one approval request with its options and details"
 )]
 pub(crate) fn approval<E>(
     item: &Item,
@@ -71,6 +71,9 @@ pub(crate) fn approval<E>(
     mut source: impl FnMut(SourceField) -> Result<Element, E>,
     dispatch: &Dispatch,
 ) -> Result<Option<Element>, E> {
+    if item.status != Status::AwaitingUser {
+        return Ok(None);
+    }
     let (approval, files) = match &item.kind {
         ItemKind::Tool { approval, tool, .. } => {
             let files = match tool {
@@ -113,26 +116,25 @@ pub(crate) fn approval<E>(
     };
     let mut details = Container::column()
         .width(Length::Pct(100.0))
+        .style(Style::new().min_width(Length::Pct(0.0)))
         .spaced(Space::S8);
+    let title = match &approval.request {
+        ApprovalRequest::Command { .. } => Some("Run this command?"),
+        ApprovalRequest::FileChange => Some("Apply these changes?"),
+        ApprovalRequest::Action { .. } if matches!(item.kind, ItemKind::Plan { .. }) => None,
+        ApprovalRequest::Action { .. } => Some("Allow this action?"),
+    };
+    if let Some(title) = title {
+        details = details.child(super::wrapped(TextRole::LabelStrong.text(theme, title)));
+    }
+    if let Some(reason) = &approval.reason
+        && !matches!(&approval.request, ApprovalRequest::Action { description } if description == reason)
+    {
+        details = details.child(source(SourceField::ApprovalReason)?);
+    }
     match &approval.request {
         ApprovalRequest::Command { cwd, .. } => {
-            let command = Container::row()
-                .width(Length::Pct(100.0))
-                .style(Style::new().min_width(Length::Pct(0.0)))
-                .child(
-                    field_role(true)
-                        .text(theme, "$ ".to_owned())
-                        .style(Style::new().flex_shrink(0.0))
-                        .build(),
-                )
-                .child(
-                    Container::column()
-                        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
-                        .child(source(SourceField::ApprovalCommand)?)
-                        .build(),
-                )
-                .build();
-            details = details.child(command);
+            details = details.child(source(SourceField::ApprovalCommand)?);
             if let Some(cwd) = cwd {
                 details = details.child(body(format!("in {cwd}"), theme, true, false));
             }
@@ -146,62 +148,43 @@ pub(crate) fn approval<E>(
             details = details.child(source(SourceField::ApprovalDescription)?);
         }
     }
-    if approval.reason.is_some() {
-        details = details.child(source(SourceField::ApprovalReason)?);
-    }
-    if item.status == Status::AwaitingUser {
-        let mut actions = Container::row()
-            .width(Length::Pct(100.0))
-            .spaced(Space::S8)
-            .style(Style::new().wrap(true));
-        for (index, decision) in approval.options.iter().copied().enumerate() {
-            let id = item.id.clone();
-            let dispatch = Rc::clone(dispatch);
-            let tone = match index {
-                0 => ButtonTone::Primary,
-                _ => ButtonTone::Neutral,
-            };
-            actions = actions.child(
-                Button::text(
-                    format!("approve-{}-{index}", item.id),
-                    *theme,
-                    tone,
-                    decision_label(decision),
-                )
-                .disabled(sending)
-                .on_activate(move |_| {
-                    dispatch(Action::Answer {
-                        id: id.clone(),
-                        answer: Answer::Approval { decision },
-                    });
-                })
-                .build(),
-            );
-        }
-        details = details.child(actions.build());
-    } else {
-        let outcome = approval.decision.map_or(
-            match item.status {
-                Status::Done => "Resolved",
-                Status::Declined => "Declined",
-                Status::Cancelled => "Cancelled",
-                Status::Failed => "Failed",
-                Status::Running | Status::AwaitingUser => "Pending",
-            },
-            decision_label,
+    let mut actions = Container::row()
+        .width(Length::Pct(100.0))
+        .spaced(Space::S8)
+        .style(Style::new().wrap(true));
+    for (index, decision) in approval.options.iter().copied().enumerate() {
+        let id = item.id.clone();
+        let dispatch = Rc::clone(dispatch);
+        let tone = match decision {
+            Decision::AllowOnce => ButtonTone::Primary,
+            Decision::AllowAlways => ButtonTone::Neutral,
+            Decision::DenyOnce | Decision::DenyAlways | Decision::Cancelled => ButtonTone::Quiet,
+        };
+        actions = actions.child(
+            Button::text(
+                format!("approve-{}-{index}", item.id),
+                *theme,
+                tone,
+                match (&item.kind, decision) {
+                    (ItemKind::Plan { .. }, Decision::AllowOnce) => "Approve plan",
+                    _ => decision_label(decision),
+                },
+            )
+            .disabled(sending)
+            .on_activate(move |_| {
+                dispatch(Action::Answer {
+                    id: id.clone(),
+                    answer: Answer::Approval { decision },
+                });
+            })
+            .build(),
         );
-        details = details.child(body(outcome, theme, true, false));
     }
+    details = details.child(actions.build());
     if let Some(error) = error {
         details = details.child(body(error, theme, true, false));
     }
-    let title = match (&item.kind, &approval.request) {
-        (ItemKind::Plan { .. }, _) => "Approve this plan?",
-        (_, ApprovalRequest::Command { .. }) => "Allow this command to run?",
-        (_, ApprovalRequest::FileChange) => "Allow these file changes?",
-        (_, ApprovalRequest::Action { .. }) => "Allow this action?",
-    };
-    Ok(Some(card(theme, title, details.build())))
+    Ok(Some(details.build()))
 }
 
 #[expect(
