@@ -1,8 +1,6 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
-const MIB: usize = 1024 * 1024;
-
 struct Image;
 impl ResourceLoader for Image {
     type Source = String;
@@ -213,18 +211,18 @@ fn the_least_recent_result_is_evicted_and_released_once() {
     let count = Count::default();
     let released = Count::default();
     let payload: Arc<[u8]> = Arc::from([0]);
-    for index in 0..32 {
+    for index in 0..u64::try_from(MAX_ENTRIES).unwrap() {
         let ticket = start::<Image>(&cache, &owner, &index.to_string(), 1, index, &count);
         assert!(ticket.publish(Arc::clone(&payload), 1, released.release()));
     }
-    assert_eq!(Arc::strong_count(&payload), 33);
+    assert_eq!(Arc::strong_count(&payload), MAX_ENTRIES + 1);
     assert!(matches!(
         cache.load::<Image>(&owner, &"0".into(), 1, 0, count.wake()),
         Load::Ready(_)
     ));
     let ticket = start::<Image>(&cache, &owner, "new", 1, 50, &count);
     assert_eq!(released.get(), 1);
-    assert_eq!(Arc::strong_count(&payload), 32);
+    assert_eq!(Arc::strong_count(&payload), MAX_ENTRIES);
     assert!(matches!(
         cache.load::<Image>(&owner, &"1".into(), 1, 1, count.wake()),
         Load::Start(_)
@@ -235,7 +233,7 @@ fn the_least_recent_result_is_evicted_and_released_once() {
     ));
     drop(ticket);
     cache.close();
-    assert_eq!(released.get(), 32);
+    assert_eq!(released.get(), MAX_ENTRIES);
     assert_eq!(Arc::strong_count(&payload), 1);
 }
 
@@ -247,7 +245,7 @@ fn a_result_larger_than_the_budget_fails_stably_instead_of_reloading() {
     let released = Count::default();
     let output: Arc<[u8]> = Arc::from([0]);
     let ticket = start::<Image>(&cache, &owner, "huge", 1, 1, &waiter);
-    assert!(ticket.publish(Arc::clone(&output), 64 * MIB, released.release()));
+    assert!(ticket.publish(Arc::clone(&output), MAX_BYTES, released.release()));
     assert_eq!(waiter.get(), 1);
     assert_eq!(released.get(), 1, "the oversized output is not kept");
     assert_eq!(Arc::strong_count(&output), 1);
@@ -258,7 +256,7 @@ fn a_result_larger_than_the_budget_fails_stably_instead_of_reloading() {
         ));
     }
     assert!(matches!(
-        cache.load::<Image>(&owner, &"source".into(), 64 * MIB, 2, waiter.wake()),
+        cache.load::<Image>(&owner, &"source".into(), MAX_BYTES, 2, waiter.wake()),
         Load::TooLarge
     ));
     assert_eq!(live(&cache), (1, 0));
@@ -271,13 +269,14 @@ fn publishing_keeps_unfinished_loads_and_its_own_result() {
     let count = Count::default();
     let runtime = runtime();
     let older = start::<Image>(&cache, &owner, "older", 1, 1, &count);
-    assert!(older.publish(Arc::from([1]), MIB, drop));
-    let unfinished = start::<Image>(&cache, &owner, "unfinished", 8 * MIB, 2, &count);
+    let pending_bytes = MAX_BYTES / 8;
+    assert!(older.publish(Arc::from([1]), pending_bytes, drop));
+    let unfinished = start::<Image>(&cache, &owner, "unfinished", pending_bytes, 2, &count);
     let task = runtime.spawn(std::future::pending::<()>());
     assert!(unfinished.attach(task.abort_handle()));
     let large = start::<Image>(&cache, &owner, "large", 1, 3, &count);
     let output: Arc<[u8]> = Arc::from([2]);
-    assert!(large.publish(Arc::clone(&output), 60 * MIB, drop));
+    assert!(large.publish(Arc::clone(&output), MAX_BYTES - pending_bytes / 2, drop));
     assert!(unfinished.current(), "the unfinished load keeps running");
     assert!(!task.is_finished());
     let Load::Ready(kept) = cache.load::<Image>(&owner, &"large".into(), 1, 3, count.wake()) else {
@@ -290,7 +289,7 @@ fn publishing_keeps_unfinished_loads_and_its_own_result() {
     ));
     assert!(unfinished.publish(Arc::from([3]), 1, drop));
     assert!(matches!(
-        cache.load::<Image>(&owner, &"unfinished".into(), 8 * MIB, 2, count.wake()),
+        cache.load::<Image>(&owner, &"unfinished".into(), pending_bytes, 2, count.wake()),
         Load::Ready(_)
     ));
 }
