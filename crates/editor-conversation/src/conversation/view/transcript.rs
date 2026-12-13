@@ -792,7 +792,7 @@ impl ObservedRead {
 }
 
 pub fn row_key_hash(key: &RowKey) -> aqua_ui::tree::KeyHash {
-    const LIMIT: usize = 65_536;
+    const LIMIT: usize = 2_048;
     thread_local! {
         static HASHES: RefCell<std::collections::HashMap<RowKey, aqua_ui::tree::KeyHash>> =
             RefCell::new(std::collections::HashMap::new());
@@ -804,6 +804,7 @@ pub fn row_key_hash(key: &RowKey) -> aqua_ui::tree::KeyHash {
         }
         if hashes.len() >= LIMIT {
             hashes.clear();
+            hashes.shrink_to_fit();
         }
         let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(format!("{key:?}")));
         hashes.insert(key.clone(), hash);

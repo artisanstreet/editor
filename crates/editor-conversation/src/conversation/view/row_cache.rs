@@ -74,7 +74,7 @@ pub struct RowCache {
 }
 
 impl RowCache {
-    const CAPACITY: usize = 128;
+    const CAPACITY: usize = 64;
 
     pub fn rebind(&mut self, scope: Option<PresentationScope>) {
         if self.scope != scope {

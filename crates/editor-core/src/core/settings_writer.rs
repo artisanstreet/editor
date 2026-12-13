@@ -205,7 +205,7 @@ impl SettingsSaves {
         self.settled_through = saved.through;
         let (changed, failure) = match saved.result {
             Ok(stored) => {
-                let validated = Settings::validated(stored);
+                let validated = Settings::validated_quiet(stored);
                 self.confirmed = validated.values();
                 if saved.through == self.latest {
                     let changed = settings.values() != self.confirmed;

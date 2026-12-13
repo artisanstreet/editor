@@ -1862,18 +1862,18 @@ pub(crate) struct Tm {
 const DEFAULT_THRESHOLD_MS: f64 = 3.0;
 
 impl Tm {
-    fn threshold_ms() -> f64 {
-        static VALUE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    fn threshold_ms() -> Option<f64> {
+        static VALUE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
         *VALUE.get_or_init(|| match std::env::var("AQUA_TM_MS") {
-            Err(std::env::VarError::NotPresent) => DEFAULT_THRESHOLD_MS,
+            Err(std::env::VarError::NotPresent) => None,
             Err(error) => {
                 tracing::warn!(%error, "AQUA_TM_MS is unreadable; timing spans over 3 ms");
-                DEFAULT_THRESHOLD_MS
+                Some(DEFAULT_THRESHOLD_MS)
             }
-            Ok(value) => value.parse().unwrap_or_else(|error| {
+            Ok(value) => Some(value.parse().unwrap_or_else(|error| {
                 tracing::warn!(%error, value, "AQUA_TM_MS is not a number; timing spans over 3 ms");
                 DEFAULT_THRESHOLD_MS
-            }),
+            })),
         })
     }
 
@@ -1897,7 +1897,7 @@ impl Drop for Tm {
                 aqua::profile::note(|| format!("{name}={ms:.2}ms/a{}", heap.allocs));
             }
         }
-        if ms > Self::threshold_ms() {
+        if Self::threshold_ms().is_some_and(|threshold| ms > threshold) {
             tracing::info!(target: "tm", what = self.name, ms);
         }
     }

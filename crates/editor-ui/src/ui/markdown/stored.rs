@@ -5,13 +5,13 @@ use artisan_api::{ContentRange, ContentRef, SourceIndexFormat, SourceIndexRange}
 
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const RANGE_BYTES: u32 = 65_536;
-const MAX_INDEX_ENTRIES: usize = 48;
+const MAX_INDEX_ENTRIES: usize = 16;
 pub const PAGE_LEAVES: usize = artisan_api::SOURCE_INDEX_PAGE_LEAVES as usize;
 const PAGES_PER_SOURCE: usize = 8;
-const MAX_CACHED_PAGES: usize = 64;
-const MAX_PREPARED_ENTRIES: usize = 128;
+const MAX_CACHED_PAGES: usize = 24;
+const MAX_PREPARED_ENTRIES: usize = 48;
 const MAX_PENDING_JOBS: usize = 48;
-pub(crate) const PREPARED_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const PREPARED_BYTES: usize = 4 * 1024 * 1024;
 const QUEUE_DEPTH: usize = 8;
 
 fn validate_page(

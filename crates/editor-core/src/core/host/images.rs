@@ -359,7 +359,7 @@ impl HostData {
         values.retained.remove(&shown);
         values.kept.insert(shown.clone(), image);
         self.images.order.push_back(shown);
-        while values.kept.len() > 32
+        while values.kept.len() > 16
             || values
                 .kept
                 .values()
@@ -368,7 +368,7 @@ impl HostData {
                     BlobImage::Loading | BlobImage::Failed(_) => None,
                 })
                 .sum::<u64>()
-                > 16 * 1024 * 1024
+                > 4 * 1024 * 1024
         {
             let Some(oldest) = self.images.order.pop_front() else {
                 break;

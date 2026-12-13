@@ -14,10 +14,10 @@ use crate::ui::theme::{ArtisanTheme, Contrast, Oklch, ThemeMode};
 
 pub(super) mod view;
 
-const MEMO_CAPACITY: usize = 32;
+const MEMO_CAPACITY: usize = 12;
 const MAX_SOURCE_BYTES: usize = 32 * 1024;
 const MAX_EDGE_PX: f32 = 8192.0;
-const MAX_MEMO_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MEMO_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SEPARATORS: usize = 512;
 const MAX_GRAPH_ITEMS: usize = 512;

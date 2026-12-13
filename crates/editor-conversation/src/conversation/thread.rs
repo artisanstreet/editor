@@ -11,8 +11,8 @@ mod summaries;
 
 pub(crate) const PAGE: u32 = 100;
 pub(crate) const ROWS_PAGE: u32 = 40;
-const WINDOW_MAX_BYTES: usize = 8 * 1024 * 1024;
-const WINDOW_KEEP_BYTES: usize = 6 * 1024 * 1024;
+const WINDOW_MAX_BYTES: usize = 3 * 1024 * 1024;
+const WINDOW_KEEP_BYTES: usize = 2 * 1024 * 1024;
 
 const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
