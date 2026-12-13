@@ -843,19 +843,29 @@ impl Preview {
             &emit,
             viewport,
         );
+        let close_icon = editor_assets::AssetId::TABLER_X;
         let close_button = Container::new()
-            .style(Style::new().absolute_at(None, Some(15.0), Some(16.0), None))
+            .style(Style::new().absolute_at(
+                None,
+                Some(Space::S12.px()),
+                Some(Space::S24.px()),
+                None,
+            ))
             .child(
-                Button::text(
+                IconButton::new(
                     "image-preview-close",
                     *theme,
-                    ButtonTone::Neutral,
+                    close_icon,
                     "Close preview",
+                    IconButtonSize::Lg,
+                    Finish::Floating(crate::ui::kit::Underlay::Frame),
                 )
-                .size(ButtonSize::Sm)
                 .within(FRAME)
                 .on_activate(move |_| close(Action::Close))
-                .build(),
+                .build_with_glyph(
+                    crate::ui::kit::IconSize::Lg
+                        .glyph(close_icon, theme.colors.text.to_reference_paint()),
+                ),
             )
             .build();
         let backdrop = Rc::clone(&emit);
