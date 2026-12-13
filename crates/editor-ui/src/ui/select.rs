@@ -691,6 +691,7 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
                 pictured_menu.then_some(index),
             )
             .trailing(check_mark(&theme, check, chosen))
+            .stacked()
             .selected(highlighted)
             .disabled(entry.disabled)
             .role(Role::Option);

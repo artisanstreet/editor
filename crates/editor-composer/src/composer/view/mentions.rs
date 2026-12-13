@@ -123,6 +123,7 @@ fn mention_menu(
             row.title.clone(),
         )
         .leading(leading)
+        .stacked()
         .selected(index == mentions.highlighted)
         .on_activate(move || action(ComposerAction::SelectMention(index)))
         .on_hover(move |inside| hover(ComposerAction::HoverMention(index, inside)));

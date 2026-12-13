@@ -11,7 +11,7 @@ use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Button, Canvas, Container, Element, Scroll, Text},
-    style::{Length, Style},
+    style::{Axis as LayoutAxis, Length, Style},
 };
 use editor_assets::{AssetId, Presentation};
 use editor_ui::{
@@ -115,6 +115,20 @@ impl Track {
 
 fn column_width(count: usize) -> f32 {
     TRACK_INNER_WIDTH / super::rows(count.max(1))
+}
+
+fn thumb_span(count: usize, size: f32) -> (f32, f32) {
+    let inset = if count > 1 { live::CHOICE_INSET } else { 0.0 };
+    (TRACK_PADDING + inset, 2.0f32.mul_add(-inset, size))
+}
+
+fn choice_hover(
+    theme: &ArtisanTheme,
+    radius: f32,
+    axis: LayoutAxis,
+    selected: bool,
+) -> Option<Element> {
+    (!selected).then(|| live::choice(Hover::Neutral, theme, radius, false, axis))
 }
 
 fn move_layer(app: &mut aqua::UiApp, key: &str, transform: Transform2D) -> bool {
@@ -494,7 +508,7 @@ pub(super) fn engine_tab(
                 .justify(JustifyContent::CENTER)
                 .opacity(opacity),
         )
-        .children((!active).then(|| live::layer(Hover::Neutral, theme, ENG_BTN_RADIUS, false)))
+        .children(choice_hover(theme, ENG_BTN_RADIUS, LayoutAxis::Row, active))
         .child(glyph(engine_icon(theme, engine), 16.0, palette.ink))
         .on_activate(move || action(ComposerAction::JumpEngine(engine)))
         .build()
@@ -826,17 +840,13 @@ fn vertical_track(
     );
     let divider = divider_index(options);
     if let Some(position) = thumb_index {
+        let (top, height) = thumb_span(options.len(), OPT_HEIGHT);
         let thumb = selection(
             &Carve::of(theme),
             THUMB_RADIUS,
             Style::new()
-                .absolute_at(
-                    Some(TRACK_PADDING),
-                    Some(TRACK_PADDING),
-                    Some(TRACK_PADDING),
-                    None,
-                )
-                .height(Length::Px(OPT_HEIGHT))
+                .absolute_at(Some(TRACK_PADDING), Some(top), Some(TRACK_PADDING), None)
+                .height(Length::Px(height))
                 .transform(Track::vertical(theme, divider).transform(position)),
         )
         .with_key(format!("composer-tuning-{axis:?}-thumb"));
@@ -871,9 +881,12 @@ fn vertical_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::START),
             )
-            .children(
-                (!option.selected).then(|| live::layer(Hover::Neutral, theme, THUMB_RADIUS, false)),
-            )
+            .children(choice_hover(
+                theme,
+                THUMB_RADIUS,
+                LayoutAxis::Column,
+                option.selected,
+            ))
             .child(
                 picker_text(theme, option.label.clone(), 12.5, 16.0, false, color)
                     .wrap(false)
@@ -966,12 +979,13 @@ fn horizontal_track(
             .align(AlignItems::CENTER),
     );
     if let Some(position) = thumb_index {
+        let (left, width) = thumb_span(count, col_width);
         let thumb = selection(
             &Carve::of(theme),
             THUMB_RADIUS,
             Style::new()
-                .absolute_at(Some(TRACK_PADDING), Some(TRACK_PADDING), None, None)
-                .width(Length::Px(col_width))
+                .absolute_at(Some(left), Some(TRACK_PADDING), None, None)
+                .width(Length::Px(width))
                 .height(Length::Px(OPT_HEIGHT))
                 .transform(Track::Horizontal { width: col_width }.transform(position)),
         )
@@ -1008,9 +1022,12 @@ fn horizontal_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::CENTER),
             )
-            .children(
-                (!option.selected).then(|| live::layer(Hover::Neutral, theme, THUMB_RADIUS, false)),
-            )
+            .children(choice_hover(
+                theme,
+                THUMB_RADIUS,
+                LayoutAxis::Row,
+                option.selected,
+            ))
             .child(match speed {
                 Some(level) => speed_icon(level, color),
                 None => picker_text(theme, option.label.clone(), 12.0, 16.0, mono, color)
