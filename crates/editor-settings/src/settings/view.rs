@@ -1,3 +1,4 @@
+pub use super::speech_view::speech_menu;
 use std::rc::Rc;
 
 use aqua_ui::{
@@ -102,6 +103,8 @@ pub enum ViewAction {
     RetryPrompt,
     ResolvePrompt(artisan_api::ResolvePrompt),
     FontMenu(bool),
+    SpeechMenu(bool),
+    Speak(editor_speech::Language),
     ShadingMenu(bool),
     SetFont(&'static str),
     SetDarkMode(bool),
@@ -359,6 +362,16 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             }
         }
         ViewAction::FontMenu(open) => controller.reported_menus.report(Menu::Font, open),
+        ViewAction::SpeechMenu(open) => controller.reported_menus.report(Menu::Speech, open),
+        ViewAction::Speak(language) => {
+            let preference = if controller.speech.predicted(core) == Some(language) {
+                "auto"
+            } else {
+                language.code()
+            };
+            controller.set_editor_setting(core, "speech_language", preference.into());
+            return true;
+        }
         ViewAction::ShadingMenu(open) => controller.reported_menus.report(Menu::Shading, open),
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
         ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),

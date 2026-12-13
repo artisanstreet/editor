@@ -102,6 +102,8 @@ impl SettingsPlatformEffect {
             | ViewAction::RetryPrompt
             | ViewAction::ResolvePrompt(_)
             | ViewAction::FontMenu(_)
+            | ViewAction::Speak(_)
+            | ViewAction::SpeechMenu(_)
             | ViewAction::ShadingMenu(_)
             | ViewAction::SetFont(_)
             | ViewAction::SetDarkMode(_)

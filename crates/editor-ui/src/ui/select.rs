@@ -457,26 +457,19 @@ impl<V: Clone + Eq + 'static> Select<V> {
         self
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one select build: trigger, menu and keyboard handling"
-    )]
     pub fn build(self) -> Element {
-        let disabled = self.disabled || self.entries.iter().all(|entry| entry.disabled);
-        self.state
-            .borrow_mut()
-            .reconcile(&self.entries, self.selected.as_ref(), disabled);
-        let open = self.state.borrow().open;
-        let selected = self
-            .entries
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| self.selected.as_ref() == Some(&entry.value));
-        let display = selected.map_or_else(|| self.label.clone(), |(_, entry)| entry.label.clone());
+        self.build_trigger(None)
+    }
+
+    pub fn build_with_trigger(self, button: Button) -> Element {
+        self.build_trigger(Some(button))
+    }
+
+    fn default_button(&self, display: &str, selected: Option<(usize, &SelectEntry<V>)>) -> Button {
         let theme = self.theme;
         let carve = super::carved::Carve::of(&theme);
         let label = super::carved::Type::sans(14.0, 21.0, 500)
-            .text(&theme, carve.ink, display.clone())
+            .text(&theme, carve.ink, display.to_owned())
             .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
             .style(
                 Style::new()
@@ -487,8 +480,6 @@ impl<V: Clone + Eq + 'static> Select<V> {
             .build();
         let icon =
             super::carved::glyph::glyph(super::carved::glyph::Icon::Selector, 13.0, carve.ink_dim);
-        let state = Rc::clone(&self.state);
-        let open_change = self.open_change.clone();
         let mut button = Button::builder()
             .width(Length::Pct(100.0))
             .height(super::carved::button::HEIGHT)
@@ -513,13 +504,35 @@ impl<V: Clone + Eq + 'static> Select<V> {
         {
             button = button.child(thumbnail(&theme, picture.clone(), index).aria_hidden());
         }
-        button = button
+        button
             .child(label)
             .child(icon)
             .child(super::carved::face::outline_layer(
                 &carve,
                 super::carved::RADIUS_MD,
-            ));
+            ))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one select build: trigger, menu and keyboard handling"
+    )]
+    fn build_trigger(self, button: Option<Button>) -> Element {
+        let disabled = self.disabled || self.entries.iter().all(|entry| entry.disabled);
+        self.state
+            .borrow_mut()
+            .reconcile(&self.entries, self.selected.as_ref(), disabled);
+        let open = self.state.borrow().open;
+        let selected = self
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| self.selected.as_ref() == Some(&entry.value));
+        let display = selected.map_or_else(|| self.label.clone(), |(_, entry)| entry.label.clone());
+        let theme = self.theme;
+        let state = Rc::clone(&self.state);
+        let open_change = self.open_change.clone();
+        let mut button = button.unwrap_or_else(|| self.default_button(&display, selected));
         if disabled {
             button = button.opacity(Opacity::Disabled.alpha());
         } else {

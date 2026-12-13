@@ -822,3 +822,121 @@ pub(crate) fn machine_row(
         }))
         .build()
 }
+
+pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
+    let carve = Carve::of(theme);
+    aqua_ui::element::Button::builder()
+        .child(
+            Type::sans(15.0, 20.0, 500)
+                .text(theme, carve.ink, name.to_owned())
+                .build(),
+        )
+        .child(
+            Container::new()
+                .height(1.0)
+                .fill(carve.ink.with_alpha(0.45).to_paint())
+                .style(Style::new().absolute_at(Some(0.0), None, Some(0.0), Some(0.0)))
+                .build(),
+        )
+}
+
+pub(crate) fn language_card(
+    theme: &ArtisanTheme,
+    select: Element,
+    body: &'static str,
+    flag: Option<(&aqua_core::ImageRef, &aqua_core::ImageRef, f32)>,
+) -> Element {
+    use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace};
+    use aqua_ui::element::Media;
+    const HEIGHT: f32 = 76.0;
+    let carve = Carve::of(theme);
+    let mut card = Container::column()
+        .width(Length::Pct(100.0))
+        .height(HEIGHT)
+        .fill(carve.card.to_paint())
+        .style(
+            Style::new()
+                .clip(true)
+                .radius(Length::Px(RADIUS_MD))
+                .shadows(carve.rest())
+                .flex_shrink(0.0),
+        );
+    if let Some((strip, field, aspect)) = flag {
+        let width = HEIGHT * aspect;
+        card = card
+            .child(
+                Media::new(strip.clone())
+                    .height(HEIGHT)
+                    .style(Style::new().absolute_at(
+                        Some(RADIUS_MD),
+                        Some(0.0),
+                        Some(width - RADIUS_MD),
+                        None,
+                    ))
+                    .build(),
+            )
+            .child(
+                Media::new(field.clone())
+                    .width(width)
+                    .height(HEIGHT)
+                    .style(
+                        Style::new()
+                            .corners(aqua_core::CornerRadii {
+                                top_right: RADIUS_MD,
+                                bottom_right: RADIUS_MD,
+                                ..aqua_core::CornerRadii::uniform(0.0)
+                            })
+                            .absolute_at(None, Some(0.0), Some(0.0), None),
+                    )
+                    .build(),
+            )
+            .child(
+                Container::new()
+                    .style(
+                        Style::new()
+                            .radius(Length::Px(RADIUS_MD))
+                            .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .background_paint(BackgroundPaint::LinearGradient {
+                                angle: 90.0,
+                                color_space: GradientColorSpace::Srgb,
+                                stops: [
+                                    BackgroundStop {
+                                        percentage: 0.30,
+                                        color: carve.card.to_reference_paint(),
+                                    },
+                                    BackgroundStop {
+                                        percentage: 0.94,
+                                        color: carve.card.with_alpha(0.0).to_reference_paint(),
+                                    },
+                                ],
+                            }),
+                    )
+                    .build(),
+            );
+    }
+    let muted = |text: &'static str| LABEL.text(theme, carve.ink_dim, text).build();
+    let mut title = Container::new().style(Style::new().align(AlignItems::CENTER));
+    if flag.is_some() {
+        title = title
+            .child(muted("You speak"))
+            .child(Container::new().width(4.0).build())
+            .child(select)
+            .child(muted("."));
+    } else {
+        title = title.child(select);
+    }
+    card.child(
+        stack_gap(3.0)
+            .style(Style::new().padding_insets(aqua_core::Insets {
+                left: PAD_X,
+                right: PAD_X,
+                top: 17.0,
+                bottom: 17.0,
+            }))
+            .child(title.build())
+            .child(desc(theme, body))
+            .build(),
+    )
+    .child(outline_layer(&carve, RADIUS_MD))
+    .build()
+}

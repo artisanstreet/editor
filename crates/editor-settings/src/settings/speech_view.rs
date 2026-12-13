@@ -6,7 +6,16 @@ use aqua_ui::element::Element;
 use artisan_account::network::CountryCode;
 use editor_core::Core;
 use editor_speech::{Country, Evidence, Language, Model, Prediction, ranked};
-use editor_ui::{carved::Carve, kit::ButtonTone, theme::ArtisanTheme};
+use editor_ui::{
+    carved::{
+        Carve,
+        button::{Content, Tone},
+        glyph::Icon,
+    },
+    select::{Select, SelectEntry, SelectMenu},
+    theme::ArtisanTheme,
+};
+mod flags;
 
 use super::ui::{self, Ink};
 
@@ -18,18 +27,29 @@ struct Signals {
     prompt: Option<u64>,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct SpeechCache(RefCell<Option<(Signals, Option<Prediction>)>>);
+#[derive(Default)]
+pub(crate) struct SpeechCache {
+    prediction: RefCell<Option<(Signals, Option<Language>)>>,
+    banner: Option<flags::Banner>,
+}
 
 impl SpeechCache {
-    fn prediction(&self, core: &Core) -> Option<Prediction> {
+    fn language(&self, core: &Core) -> Option<Language> {
+        core.settings()
+            .get("speech_language")
+            .and_then(serde_json::Value::as_str)
+            .and_then(Language::from_code)
+            .or_else(|| self.predicted(core))
+    }
+
+    pub(super) fn predicted(&self, core: &Core) -> Option<Language> {
         let signals = signals(core);
-        let mut cached = self.0.borrow_mut();
+        let mut cached = self.prediction.borrow_mut();
         match cached.as_ref() {
-            Some((seen, prediction)) if *seen == signals => prediction.clone(),
+            Some((seen, prediction)) if *seen == signals => *prediction,
             Some(_) | None => {
-                let prediction = predict(core, signals.country.as_ref());
-                *cached = Some((signals, prediction.clone()));
+                let prediction = predict(core, signals.country.as_ref()).map(|p| p.tongue);
+                *cached = Some((signals, prediction));
                 prediction
             }
         }
@@ -93,32 +113,82 @@ fn predict(core: &Core, country: Option<&CountryCode>) -> Option<Prediction> {
     editor_speech::predict(&evidence)
 }
 
-fn sources(prediction: &Prediction) -> String {
-    let phrases: Vec<&str> = prediction
-        .sources
-        .iter()
-        .map(|source| source.phrase())
-        .collect();
-    match phrases.as_slice() {
-        [] => "Guessed from what we know about this computer.".to_owned(),
-        [only] => format!("Guessed from your {only}."),
-        [head @ .., last] => format!("Guessed from your {} and {last}.", head.join(", ")),
-    }
+fn entries(predicted: Option<Language>) -> Vec<SelectEntry<Language>> {
+    let mut languages = Language::ALL.to_vec();
+    languages.sort_unstable_by_key(|language| (Some(*language) != predicted, language.name()));
+    languages
+        .into_iter()
+        .map(|language| {
+            let label = if Some(language) == predicted {
+                format!("{}  ·  Predicted", language.name())
+            } else {
+                language.name().to_owned()
+            };
+            SelectEntry::item(language, label)
+        })
+        .collect()
 }
 
-fn tongue(theme: &ArtisanTheme, prediction: Option<&Prediction>) -> Element {
-    let row = prediction.map_or_else(
-        || {
-            ui::row(
-                theme,
-                "Not sure yet",
-                "Choose a model by language coverage and download size.",
-                None,
-            )
-        },
-        |prediction| ui::row(theme, prediction.tongue.name(), sources(prediction), None),
-    );
-    ui::section(theme, "Your language", None, ui::card(theme, vec![row]))
+pub fn speech_menu(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> (Element, aqua_ui::popup::PopupOptions) {
+    let change = Rc::clone(&emit);
+    let (menu, mut options) = SelectMenu::new(
+        *theme,
+        controller.speech.language(core),
+        entries(controller.speech.predicted(core)),
+        Rc::clone(&controller.speech_select),
+        235.0,
+    )
+    .on_change(move |language| change(ViewAction::Speak(language)))
+    .on_open_change(move |open| emit(ViewAction::SpeechMenu(open)))
+    .into_parts();
+    options.placement.align = aqua_ui::overlay::Align::Start;
+    (menu, options)
+}
+
+fn tongue(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    language: Option<Language>,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let predicted = controller.speech.predicted(core);
+    let change = Rc::clone(emit);
+    let open = Rc::clone(emit);
+    let select = Select::new(
+        "settings-speech-language",
+        *theme,
+        language,
+        entries(predicted),
+        Rc::clone(&controller.speech_select),
+    )
+    .label("Speech language")
+    .on_change(move |language| change(ViewAction::Speak(language)))
+    .on_open_change(move |visible| open(ViewAction::SpeechMenu(visible)))
+    .build_with_trigger(ui::language_button(
+        theme,
+        language.map_or("Choose a language", Language::name),
+    ));
+    let body = match language {
+        None => "Which language do you speak?",
+        Some(chosen) if Some(chosen) == predicted => "Is that correct?",
+        Some(_) => "Because you said so.",
+    };
+    ui::language_card(
+        theme,
+        select,
+        body,
+        controller
+            .speech
+            .banner
+            .as_ref()
+            .map(|banner| (&banner.strip, &banner.field, banner.aspect)),
+    )
 }
 
 fn detail(theme: &ArtisanTheme, model: Model, tongue: Option<Language>) -> Element {
@@ -133,14 +203,15 @@ fn detail(theme: &ArtisanTheme, model: Model, tongue: Option<Language>) -> Eleme
             color.alpha,
         ])
     };
-    let mut spans = vec![
-        span(model.coverage.count().to_string(), carve.ink),
-        span(" languages in ".into(), carve.ink_dim),
-        span(((model.bytes + 500_000) / 1_000_000).to_string(), carve.ink),
-        span(" MB. From ".into(), carve.ink_dim),
-        span(model.lab.name().into(), carve.ink),
-        span(".".into(), carve.ink_dim),
-    ];
+    let mut spans = vec![span(
+        format!(
+            "{} languages in {} MB. From {}.",
+            model.coverage.count(),
+            (model.bytes + 500_000) / 1_000_000,
+            model.lab.name()
+        ),
+        carve.ink_dim,
+    )];
     if let Some(language) = tongue.filter(|language| model.coverage.supports(*language)) {
         spans.push(span(
             format!(" Supports your tongue, {}.", language.name()),
@@ -175,25 +246,29 @@ fn model_row(
         .child(detail(theme, model, tongue));
     let emit = Rc::clone(emit);
     #[cfg(not(target_arch = "wasm32"))]
-    let (label, disabled) = {
+    let (content, disabled) = {
         use super::downloads::Status;
         match controller.downloads.status(model.id) {
-            Status::Available => ("Download".to_owned(), false),
-            Status::Downloading(percent) => (format!("{percent}%"), true),
-            Status::Downloaded => ("Downloaded".to_owned(), true),
+            Status::Available => (Content::IconLabel(Icon::Download, "Download".into()), false),
+            Status::Downloading(percent) => (Content::Label(format!("{percent}%")), true),
+            Status::Downloaded => (Content::Label("Downloaded".into()), true),
             Status::Failed(message) => {
                 text = text.child(ui::typed(theme, ui::DESC, Ink::Danger, message));
-                ("Retry".to_owned(), false)
+                (Content::IconLabel(Icon::Download, "Retry".into()), false)
             }
         }
     };
     #[cfg(target_arch = "wasm32")]
-    let (label, disabled) = ("Download", false);
-    let button = ui::button(
+    let (content, disabled) = (Content::IconLabel(Icon::Download, "Download".into()), false);
+    let button = ui::carved(
         theme,
         format!("speech-download-{}", model.file),
-        label,
-        ButtonTone::Neutral,
+        if disabled {
+            Tone::Secondary
+        } else {
+            Tone::Horizon
+        },
+        content,
         disabled,
         move || {
             #[cfg(not(target_arch = "wasm32"))]
@@ -211,8 +286,7 @@ pub(super) fn page(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    let prediction = controller.speech.prediction(core);
-    let language = prediction.as_ref().map(|p| p.tongue);
+    let language = controller.speech.language(core);
     #[cfg(not(target_arch = "wasm32"))]
     let models = ranked(language, |model| controller.downloads.eligible(model));
     #[cfg(target_arch = "wasm32")]
@@ -248,7 +322,7 @@ pub(super) fn page(
         ));
     }
     ui::column()
-        .child(tongue(theme, prediction.as_ref()))
+        .child(tongue(controller, core, theme, language, emit))
         .child(ui::section(theme, "Models", None, ui::card(theme, rows)))
         .build()
 }

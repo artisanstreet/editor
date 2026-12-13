@@ -64,6 +64,9 @@ impl RootViews {
             workspace
                 .settings
                 .prepare_account_image(&shell.core, &app_media.image_assets);
+            workspace
+                .settings
+                .prepare_speech_flag(&shell.core, &app_media.image_assets);
             workspace.load_artwork_thumbnails(&app_media.image_assets, shell.preferences.artwork);
         }
         if self.workspace_key != Some(workspace.selections.key) {
