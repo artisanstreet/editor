@@ -208,7 +208,7 @@ fn detail(theme: &ArtisanTheme, model: Model, tongue: Option<Language>) -> Eleme
     if let Some(language) = tongue.filter(|language| model.coverage.supports(*language)) {
         spans.push(span(
             format!(" Supports your tongue, {}.", language.name()),
-            carve.ok,
+            carve.ink,
         ));
     }
     let text = spans
