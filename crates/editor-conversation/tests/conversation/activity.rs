@@ -41,3 +41,104 @@ fn an_edit_stored_apart_counts_its_files_in_singular_and_plural() {
     assert_eq!(object(1), "1 file");
     assert_eq!(object(3), "3 files");
 }
+
+fn call(tool: ToolKind, title: Option<&str>) -> Item {
+    test_support::items::item(
+        "call",
+        "thread",
+        1,
+        ItemKind::Tool {
+            tool,
+            title: title.map(str::to_owned),
+            output: None,
+            exit_code: None,
+            approval: None,
+        },
+    )
+}
+
+#[test]
+fn repeated_calls_across_engine_formats_count_together_and_keep_the_tool_identifier() {
+    let mut items = [
+        call(
+            ToolKind::Mcp {
+                server: "artisan".into(),
+                tool: "list_hosts".into(),
+                input: None,
+            },
+            None,
+        ),
+        call(
+            ToolKind::Other {
+                name: "call_mcp_tool".into(),
+                input: Some(r#"{"ServerName":"artisan","ToolName":"list_hosts"}"#.into()),
+            },
+            Some("MCP Tool list_hosts"),
+        ),
+        call(
+            ToolKind::Other {
+                name: "mcp__artisan__list_hosts".into(),
+                input: None,
+            },
+            None,
+        ),
+    ];
+    for item in &items {
+        let row = line(item, &HashMap::new());
+        assert_eq!(row.verb, "Called");
+        assert_eq!(row.object, "Artisan › list_hosts");
+    }
+    assert_eq!(
+        super::chain_clause(items.iter().filter_map(super::category)),
+        "Made 3 tool calls"
+    );
+    for item in &mut items {
+        item.status = Status::Running;
+    }
+    assert_eq!(
+        super::doing(&[&items[0]], &HashMap::new()).as_deref(),
+        Some("Calling Artisan › list_hosts")
+    );
+    assert_eq!(
+        super::doing(&items.iter().collect::<Vec<_>>(), &HashMap::new()).as_deref(),
+        Some("Making 3 tool calls")
+    );
+}
+
+#[test]
+fn unqualified_calls_keep_the_tool_name_without_exposing_arguments_or_guessing_a_server() {
+    for input in [None, Some("{".into()), Some(r#"{"args":"private"}"#.into())] {
+        let item = call(
+            ToolKind::Other {
+                name: "call_mcp_tool".into(),
+                input,
+            },
+            Some("MCP Tool recall"),
+        );
+        assert_eq!(line(&item, &HashMap::new()).object, "recall");
+    }
+}
+
+#[test]
+fn deep_paths_keep_the_parent_filename_and_range_on_both_platforms() {
+    for (path, expected) in [
+        (
+            "/home/user/.local/share/artisan-street/forge/data/engines/antigravity/settings.json",
+            "…/antigravity/settings.json:3-9",
+        ),
+        (
+            r"C:\Users\user\AppData\Local\Artisan Street\Forge\engines\config\résumé.toml",
+            r"…\config\résumé.toml:3-9",
+        ),
+        ("src/main.rs", "src/main.rs:3-9"),
+    ] {
+        let item = call(
+            ToolKind::Read {
+                path: path.into(),
+                range: Some((3, 9)),
+            },
+            None,
+        );
+        assert_eq!(line(&item, &HashMap::new()).object, expected);
+    }
+}

@@ -286,12 +286,17 @@ pub(crate) fn activity_row<E>(
                 .align(AlignItems::CENTER)
                 .min_width(Length::Pct(0.0)),
         )
-        .child(label(
-            words.verb,
-            theme,
-            theme.colors.text.to_reference_text_color(),
-            false,
-        ))
+        .child(
+            Container::row()
+                .style(Style::new().min_width(Length::Px(72.0)).flex_shrink(0.0))
+                .child(label(
+                    words.verb,
+                    theme,
+                    theme.colors.text.to_reference_text_color(),
+                    false,
+                ))
+                .build(),
+        )
         .child(truncate(
             words.object,
             theme.colors.text_muted.to_reference_text_color(),
