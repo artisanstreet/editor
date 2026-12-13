@@ -1954,6 +1954,7 @@ fn shape_source<'a>(
             seq,
             running: false,
         }),
+        (fold::Slot::Text(fold::TextSection::ToolImage), _) => None,
         (fold::Slot::Text(_), _) => slot.inline_text(item).map(|source| ShapeSource {
             text: ShapeText::Inline(source),
             revision: saved,

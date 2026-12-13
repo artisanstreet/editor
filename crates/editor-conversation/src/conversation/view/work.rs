@@ -7,13 +7,12 @@ use aqua_core::Role;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{Item, ItemId, ItemKind, RunId, Status, TextContent, Timestamp};
+use artisan_api::{Item, ItemId, ItemKind, RunId, TextContent, Timestamp};
 use editor_ui::kit::{HitArea, IconSize, Space, Spaced, TextRole};
 use editor_ui::theme::ArtisanTheme;
 use std::collections::HashMap;
 
 const HEADER_TAIL: Space = Space::S8;
-const FAILURE_TAIL: Space = Space::S4;
 
 pub(crate) const fn line_role(mono: bool) -> TextRole {
     if mono {
@@ -236,49 +235,34 @@ pub(crate) fn agent(
     ))
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Details {
-    Closed,
-    Closing,
-    Open,
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the activity row takes the item, its agents, and the truncate, failure and details builders"
-)]
-pub(crate) fn activity_row<E>(
+pub(crate) fn activity_row(
     item: &Item,
-    state: Details,
+    expanded: bool,
     agents: &HashMap<ItemId, String>,
     theme: &ArtisanTheme,
     truncate: impl FnOnce(String, aqua::style::HslTextColor, bool) -> Element,
     dispatch: Dispatch,
-    stored_failure: impl FnOnce() -> Result<Element, E>,
-    details: impl FnOnce(Element) -> Element,
-) -> Result<Option<Element>, E> {
-    if activity::category(item).is_none() {
-        return Ok(None);
-    }
+) -> Option<Element> {
+    activity::category(item)?;
     let words = activity::line(item, agents);
-    let failure = match &item.kind {
-        ItemKind::Tool {
-            output: Some(output),
-            ..
-        } if item.status == Status::Failed && output.text.byte_len() > 0 => Some(&output.text),
-        ItemKind::UserMessage { .. }
-        | ItemKind::AssistantMessage { .. }
-        | ItemKind::Tool { .. }
-        | ItemKind::Agent { .. }
-        | ItemKind::Question { .. }
-        | ItemKind::Plan { .. }
-        | ItemKind::Image { .. }
-        | ItemKind::Compaction { .. }
-        | ItemKind::Notice { .. }
-        | ItemKind::Error { .. } => None,
+    let image = activity::image_path(item);
+    let target = match image {
+        Some(_) => TextRole::Prose
+            .inheriting_color(theme, words.object)
+            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+            .style(
+                Style::new()
+                    .min_width(Length::Px(0.0))
+                    .flex_grow(1.0)
+                    .text_wrap(false),
+            )
+            .build(),
+        None => truncate(
+            words.object,
+            theme.colors.text_muted.to_reference_text_color(),
+            words.code,
+        ),
     };
-    let has_details = failure.is_some()
-        || activity::agent_message(item).is_some_and(|message| message.text.byte_len() > 0);
     let line = Container::row()
         .spaced(Space::S8)
         .style(
@@ -297,26 +281,24 @@ pub(crate) fn activity_row<E>(
                 ))
                 .build(),
         )
-        .child(truncate(
-            words.object,
-            theme.colors.text_muted.to_reference_text_color(),
-            words.code,
-        ))
+        .child(target)
         .build();
-    let sentence = if has_details {
+    let sentence = if let Some(path) = image {
         let id = item.id.clone();
-        activator(
-            theme,
+        HitArea::new(
             format!("work-item-{id}"),
-            "Toggle details",
-            line,
-            move || {
-                dispatch(Action::ToggleItem {
-                    id: id.clone(),
-                    expanded: !matches!(state, Details::Open),
-                });
-            },
+            theme,
+            Role::Button,
+            format!("{} image {path}", if expanded { "Hide" } else { "Show" }),
         )
+        .child(line)
+        .on_activate(move || {
+            dispatch(Action::ToggleItem {
+                id: id.clone(),
+                expanded: !expanded,
+            });
+        })
+        .build_text_row(theme)
     } else {
         Container::new()
             .width(Length::Pct(100.0))
@@ -324,33 +306,7 @@ pub(crate) fn activity_row<E>(
             .child(line)
             .build()
     };
-    Ok(
-        match failure.filter(|_| !matches!(state, Details::Closed)) {
-            Some(error) => Some(
-                Container::column()
-                    .width(Length::Pct(100.0))
-                    .child(sentence)
-                    .child(details(
-                        Container::column()
-                            .width(Length::Pct(100.0))
-                            .child(match error {
-                                TextContent::Stored(_) => stored_failure()?,
-                                TextContent::Inline(error) => super::wrapped(
-                                    TextRole::Label
-                                        .text(theme, error.trim().to_owned())
-                                        .hsl_color(
-                                            theme.colors.destructive_text.to_reference_text_color(),
-                                        ),
-                                ),
-                            })
-                            .child(spacer(FAILURE_TAIL))
-                            .build(),
-                    ))
-                    .build(),
-            ),
-            None => Some(sentence),
-        },
-    )
+    Some(sentence)
 }
 
 pub(crate) fn plan_entry(item: &Item, theme: &ArtisanTheme) -> Option<Element> {
@@ -370,7 +326,3 @@ pub(crate) fn plan_entry(item: &Item, theme: &ArtisanTheme) -> Option<Element> {
     }
     Some(content.build())
 }
-
-#[cfg(test)]
-#[path = "../../../tests/conversation/view/work.rs"]
-mod tests;

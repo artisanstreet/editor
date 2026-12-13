@@ -102,6 +102,20 @@ fn edit_op(changes: &artisan_api::Collection<artisan_api::FileChange>) -> Option
         .then_some(first)
 }
 
+pub(crate) fn image_path(item: &Item) -> Option<&str> {
+    if let ItemKind::Tool {
+        tool: ToolKind::Read { path, .. } | ToolKind::ViewImage { path },
+        ..
+    } = &item.kind
+        && category(item) == Some(ActivityCategory::ImageView)
+        && !path.trim().is_empty()
+    {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 fn is_image_path(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()

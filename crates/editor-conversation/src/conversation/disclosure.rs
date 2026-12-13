@@ -138,8 +138,8 @@ impl DisclosureState {
             Row::Work { members, .. } => members.entries().iter().cloned().collect(),
             Row::WorkHeader(_) => HashSet::new(),
             Row::Chain { ids, .. } => ids.iter().cloned().collect(),
+            Row::WorkEntry { id, .. } => HashSet::from([id.clone()]),
             Row::Projected { .. }
-            | Row::WorkEntry { .. }
             | Row::Text { .. }
             | Row::Prompt(_)
             | Row::Compaction(_)
