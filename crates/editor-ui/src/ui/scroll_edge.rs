@@ -1,5 +1,5 @@
 use super::motion::MotionDuration;
-use super::theme::Oklch;
+use super::theme::{ArtisanTheme, Oklch, Opacity, ThemeMode};
 use aqua_core::NodeId;
 use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::style::{LayoutStyle, Length, Style};
@@ -28,12 +28,11 @@ pub enum EdgePaint {
 }
 
 #[must_use]
-pub fn inset_shadow_color(theme: &super::theme::ArtisanTheme) -> Oklch {
-    let shade = match theme.colors.mode {
-        super::theme::ThemeMode::Light => super::theme::Opacity::ScrollEdgeShadeLight,
-        super::theme::ThemeMode::Dark => super::theme::Opacity::ScrollEdgeShade,
-    };
-    theme.colors.black.at(shade)
+pub fn inset_shadow_color(theme: &ArtisanTheme) -> Oklch {
+    match theme.colors.mode {
+        ThemeMode::Light => theme.colors.white.at(Opacity::ScrollEdgeTint),
+        ThemeMode::Dark => theme.colors.black.at(Opacity::ScrollEdgeShade),
+    }
 }
 
 #[must_use]
