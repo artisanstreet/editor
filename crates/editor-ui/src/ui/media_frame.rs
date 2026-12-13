@@ -206,6 +206,63 @@ impl MediaFrame {
             .build()
     }
 
+    pub(crate) fn bordered(
+        theme: &ArtisanTheme,
+        width: f32,
+        height: f32,
+        layers: impl IntoIterator<Item = Element>,
+    ) -> Element {
+        use aqua_core::{
+            Point, Size,
+            vector::PathCommand::{Arc, Close, Line, Move},
+        };
+        let r = PHOTO_RADIUS.min(width * 0.5).min(height * 0.5);
+        let arc = |x, y| Arc {
+            radii: Point::new(r, r),
+            rotation_radians: 0.0,
+            large: false,
+            sweep: true,
+            to: Point::new(x, y),
+        };
+        let clip = aqua_ui::style::ClipPath {
+            size: Size::new(width, height),
+            commands: vec![
+                Move(Point::new(r, 0.0)),
+                Line(Point::new(width - r, 0.0)),
+                arc(width, r),
+                Line(Point::new(width, height - r)),
+                arc(width - r, height),
+                Line(Point::new(r, height)),
+                arc(0.0, height - r),
+                Line(Point::new(0.0, r)),
+                arc(r, 0.0),
+                Close,
+            ]
+            .into(),
+        };
+        Container::new()
+            .width(width)
+            .height(height)
+            .style(Style::new().clip_path(clip))
+            .children(layers)
+            .child(
+                Container::new()
+                    .style(
+                        Style::new()
+                            .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .radius(Length::Px(r))
+                            .hsla_border(
+                                Insets::uniform(EDGE),
+                                theme.colors.line.to_reference_paint(),
+                                false,
+                            ),
+                    )
+                    .build()
+                    .exclude_from_hit_testing(),
+            )
+            .build()
+    }
+
     pub(crate) fn picture(
         theme: &ArtisanTheme,
         surface: ImageSurface,
@@ -213,28 +270,13 @@ impl MediaFrame {
         height: f32,
         content: Element,
     ) -> Element {
-        let frame = Container::new().width(width).height(height).child(content);
         match surface {
-            ImageSurface::Unframed => frame.build(),
-            ImageSurface::Opaque => frame
-                .radius(PHOTO_RADIUS)
-                .clip(true)
-                .child(
-                    Container::new()
-                        .style(
-                            Style::new()
-                                .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                                .radius(Length::Px(PHOTO_RADIUS))
-                                .hsla_border(
-                                    Insets::uniform(EDGE),
-                                    theme.colors.line.to_reference_paint(),
-                                    false,
-                                ),
-                        )
-                        .build()
-                        .exclude_from_hit_testing(),
-                )
+            ImageSurface::Unframed => Container::new()
+                .width(width)
+                .height(height)
+                .child(content)
                 .build(),
+            ImageSurface::Opaque => Self::bordered(theme, width, height, [content]),
         }
     }
 
