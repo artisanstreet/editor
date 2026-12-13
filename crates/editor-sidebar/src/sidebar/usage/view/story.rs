@@ -74,20 +74,18 @@ fn ratio(value: u64, max: u64) -> f32 {
         / 10000.0
 }
 
-fn pattern(report: &Report, account: &Account) -> &'static str {
-    let index = report
-        .accounts
-        .keys()
-        .take_while(|a| *a != account)
-        .filter(|a| a.engine == account.engine)
-        .count();
-    match index % 5 {
-        0 => "none",
-        1 => "9 5",
-        2 => "1 5",
-        3 => "10 4 1 4",
-        _ => "4 4",
-    }
+fn series(theme: &ArtisanTheme, index: usize) -> (Oklch, &'static str) {
+    let blues = [
+        theme.colors.action_top,
+        theme.colors.link_gradient[1],
+        theme.colors.link,
+        theme.colors.link_gradient[0],
+    ];
+    let patterns = ["none", "9 5", "1 5", "10 4 1 4", "4 4"];
+    (
+        blues[index % blues.len()],
+        patterns[index / blues.len() % patterns.len()],
+    )
 }
 
 fn svg(bounds: aqua_core::Rect, body: &str) -> DisplayItem {
@@ -196,20 +194,56 @@ fn plot(
     let mut body = String::new();
     let width = bounds.w;
     let height = bounds.h - 16.0;
-    let x = |i: usize| {
-        (f32::from(u8::try_from(i).expect("invariant: at most 90 days")) + 0.5) * width
-            / f32::from(u8::try_from(lines[0].values.len()).expect("invariant: at most 90 days"))
-    };
+    let last = lines[0].values.len() - 1;
+    let position = |i: usize| f32::from(u8::try_from(i).expect("invariant: at most 90 days"));
+    let x = |i: usize| position(i) * width / position(last);
     let y = |value| (1.0 - ratio(value, max)).mul_add(height, 8.0);
     let grid = hex(theme.colors.line);
     for j in 0..=4u8 {
         let at = f32::from(j).mul_add(height / 4.0, 8.0);
         write!(
             body,
-            r#"<path d="M0 {at} H{width}" stroke="{grid}" stroke-dasharray="2 4"/>"#
+            r#"<path d="M0 {at} H{width}" stroke="{grid}" stroke-opacity="0.65"/>"#
         )
         .expect("invariant: string formatting");
     }
+    let mut outlines = String::new();
+    for (
+        index,
+        Line {
+            stroke,
+            dash,
+            values,
+        },
+    ) in lines.iter().enumerate()
+    {
+        let mut curve = format!("M0 {}", y(values[0]));
+        for (i, value) in values.iter().enumerate().skip(1) {
+            let mid = x(i - 1).midpoint(x(i));
+            write!(
+                curve,
+                " C{mid} {} {mid} {} {} {}",
+                y(values[i - 1]),
+                y(*value),
+                x(i),
+                y(*value)
+            )
+            .expect("invariant: string formatting");
+        }
+        write!(
+            body,
+            r#"<defs><linearGradient id="area{index}" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stop-color="{stroke}" stop-opacity="0.44"/>
+            <stop offset="1" stop-color="{stroke}" stop-opacity="0.025"/>
+            </linearGradient></defs>
+            <path d="{curve} V{} H0 Z" fill="url(#area{index})"/>"#,
+            y(0)
+        )
+        .expect("invariant: string formatting");
+        write!(outlines, r#"<path d="{curve}" fill="none" stroke="{stroke}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="{dash}"/>"#)
+            .expect("invariant: string formatting");
+    }
+    body.push_str(&outlines);
     if let Some(i) = day {
         write!(
             body,
@@ -219,39 +253,17 @@ fn plot(
             hex(theme.colors.text_muted)
         )
         .expect("invariant: string formatting");
-    }
-    for Line {
-        stroke,
-        dash,
-        values,
-    } in lines
-    {
-        write!(body,r#"<path fill="none" stroke="{stroke}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="{dash}" d="M{} {}"#,x(0),y(values[0])).expect("invariant: string formatting");
-        for (i, value) in values.iter().enumerate().skip(1) {
-            let mid = x(i - 1).midpoint(x(i));
+        for line in lines {
             write!(
                 body,
-                " C{mid} {} {mid} {} {} {}",
-                y(values[i - 1]),
-                y(*value),
+                r#"<circle cx="{}" cy="{}" r="5" fill="{}" stroke="{}" stroke-width="2"/>"#,
                 x(i),
-                y(*value)
+                y(line.values[i]),
+                line.stroke,
+                hex(theme.colors.background)
             )
             .expect("invariant: string formatting");
         }
-        body.push_str(r#""/>"#);
-    }
-    for line in lines {
-        let i = day.unwrap_or(line.values.len() - 1);
-        write!(
-            body,
-            r#"<circle cx="{}" cy="{}" r="5" fill="{}" stroke="{}" stroke-width="2"/>"#,
-            x(i),
-            y(line.values[i]),
-            line.stroke,
-            hex(theme.colors.background)
-        )
-        .expect("invariant: string formatting");
     }
     svg(bounds, &body)
 }
@@ -260,15 +272,19 @@ fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit)
     let lines: Vec<_> = report
         .accounts
         .keys()
-        .filter(|key| report.selected.as_ref().is_none_or(|a| a == *key))
-        .map(|key| Line {
-            stroke: editor_ui::chrome::card::hex(engine_color(theme, key.engine)),
-            dash: pattern(report, key),
-            values: report
-                .days
-                .iter()
-                .map(|d| d.split.get(key).copied().unwrap_or(0))
-                .collect(),
+        .enumerate()
+        .filter(|(_, key)| report.selected.as_ref().is_none_or(|a| a == *key))
+        .map(|(i, key)| {
+            let (color, dash) = series(theme, i);
+            Line {
+                stroke: editor_ui::chrome::card::hex(color),
+                dash,
+                values: report
+                    .days
+                    .iter()
+                    .map(|d| d.split.get(key).copied().unwrap_or(0))
+                    .collect(),
+            }
         })
         .collect();
     let peak = lines
@@ -291,9 +307,14 @@ fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit)
     let row = row.children(report.days.iter().enumerate().map(|(i, point)| {
         let send = Rc::clone(emit);
         let choose = Rc::clone(emit);
+        let weight = if i == 0 || i + 1 == report.days.len() {
+            0.5
+        } else {
+            1.0
+        };
         Container::new()
             .width(Length::Pct(0.0))
-            .style(flexible())
+            .style(flexible().flex_grow(weight))
             .child(
                 HitArea::new(
                     format!("usage-day-{i}"),
@@ -375,7 +396,7 @@ fn accounts(
             || total.tokens(),
             |d| report.days[d].split.get(account).copied().unwrap_or(0),
         );
-        let color = engine_color(theme, account.engine);
+        let (color, dash) = series(theme, i);
         let callback = Rc::clone(emit);
         let next = (!selected).then(|| account.clone());
         let title = account.engine.display_name();
@@ -386,7 +407,7 @@ fn accounts(
                     .width(Length::Pct(100.0))
                     .align(AlignItems::CENTER),
             )
-            .child(swatch(color, pattern(report, account)))
+            .child(swatch(color, dash))
             .child(IconSize::Sm.glyph(
                 engine_icon(theme, account.engine),
                 theme.colors.text.to_reference_paint(),
