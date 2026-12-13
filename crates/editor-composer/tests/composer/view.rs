@@ -972,6 +972,13 @@ fn card_with(attachments: Option<Element>) -> Element {
                 .build()
                 .with_key("typed-text")
                 .focusable(true),
+            edges: editor_ui::scroll_edge::InsetBands {
+                scroll: super::PROMPT_SCROLL,
+                top: super::PROMPT_EDGE_TOP,
+                bottom: super::PROMPT_EDGE_BOTTOM,
+                color: editor_ui::scroll_edge::inset_shadow_color(&ArtisanTheme::resolved()),
+                edges: editor_ui::scroll_edge::ScrollEdges::default(),
+            },
             prompt_alignment: aqua_ui::AlignSelf::END,
             primary: block("send"),
             questionnaires: None,
@@ -1007,6 +1014,87 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
         typing,
         "the attachment strip appearing must not remount the prompt the user is typing in"
     );
+}
+
+fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
+    use crate::composer::{
+        controller::ComposerTarget,
+        persistence::DraftSessions,
+        spool::{DraftSpool, LocalDisk},
+    };
+
+    let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+        projects.directory.path(),
+        LocalDisk::shared(),
+    ));
+    super::ComposerOwner::new(
+        &projects.core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: projects.id.clone(),
+            project: None,
+        },
+        Rc::new(|_| {}),
+    )
+}
+
+#[test]
+fn scrolling_a_draft_with_images_shades_the_card_past_the_send_button() {
+    use editor_ui::scroll_edge::keyed;
+
+    let projects = ProjectsHost::with_projects(0);
+    let owner = draft_owner(&projects);
+    owner
+        .editor
+        .state()
+        .borrow_mut()
+        .set_text(&"Long draft line\n".repeat(80));
+    let theme = ArtisanTheme::resolved();
+    let attachments = Container::new().width(64.0).height(64.0).build();
+    let mut mounted = Mounted::new(|_| {
+        owner.card(
+            &theme,
+            projects.host(),
+            true,
+            "",
+            None,
+            Some(attachments),
+            None,
+            None,
+        )
+    });
+    let app = &mut mounted.app;
+    let prompt = keyed(app, "composer-prompt").unwrap();
+    owner.editor.sync(app.tree_mut(), prompt);
+    app.build_frame().unwrap();
+    let scroll = app
+        .tree()
+        .rect(keyed(app, super::PROMPT_SCROLL).unwrap())
+        .unwrap();
+    let card = app.tree().rect(keyed(app, "composer").unwrap()).unwrap();
+    for (y, above, below) in [
+        (-10000.0, false, true),
+        (120.0, true, true),
+        (10000.0, true, false),
+    ] {
+        app.handle_input(&InputEvent::Scroll {
+            at: scroll.center(),
+            delta: aqua_core::ScrollDelta { x: 0.0, y },
+        });
+        app.build_frame().unwrap();
+        owner.advance_edges(app, &theme, true, std::time::Instant::now());
+        for (key, visible) in [
+            (super::PROMPT_EDGE_TOP, above),
+            (super::PROMPT_EDGE_BOTTOM, below),
+        ] {
+            let edge = keyed(app, key).unwrap();
+            assert_eq!(app.tree().rect(edge).unwrap(), card);
+            assert_eq!(
+                app.tree().paint(edge).unwrap().hsla_shadows[0].color.a > 0.0,
+                visible
+            );
+        }
+    }
 }
 
 #[test]

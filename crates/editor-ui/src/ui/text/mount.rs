@@ -12,7 +12,6 @@ use aqua_ui::tree::UiCommand;
 
 use super::editor::{CommandOutcome, EditOutcome, Editor, Mode, PasteOutcome, utf8_range_to_utf16};
 use super::metrics::EditorMetrics;
-use crate::ui::scroll_edge::EdgeBands;
 use crate::ui::theme::ArtisanTheme;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -545,20 +544,27 @@ impl EditorController {
         self.keyed(key.into(), theme, placeholder, placeholder, framing, None)
     }
 
-    pub fn prompt_with_scroll_edges(
+    pub fn prompt_with_scroll_key(
         &self,
         key: impl Into<aqua_ui::element::Key>,
         theme: &ArtisanTheme,
         name: &str,
         placeholder: &str,
-        edges: &EdgeBands,
+        scroll_key: &'static str,
     ) -> Element {
         let framing = Framing {
             mode: Mode::Prompt,
             bare: false,
             inset: false,
         };
-        self.keyed(key.into(), theme, name, placeholder, framing, Some(edges))
+        self.keyed(
+            key.into(),
+            theme,
+            name,
+            placeholder,
+            framing,
+            Some(scroll_key),
+        )
     }
 
     fn keyed(
@@ -568,7 +574,7 @@ impl EditorController {
         name: &str,
         placeholder: &str,
         Framing { mode, bare, inset }: Framing,
-        edges: Option<&EdgeBands>,
+        scroll_key: Option<&'static str>,
     ) -> Element {
         *self.text_key.borrow_mut() = Some(key.clone());
         let show_notice = self.state.borrow().limit_notice();
@@ -588,7 +594,7 @@ impl EditorController {
                 bare,
                 inset,
                 self.state.borrow().shown_suggestion().map(str::to_owned),
-                edges,
+                scroll_key,
             ));
         if show_notice {
             root = root.child(
@@ -833,7 +839,7 @@ fn wrap_prompt_scroll(
     bare: bool,
     inset: bool,
     suggestion: Option<String>,
-    edges: Option<&EdgeBands>,
+    scroll_key: Option<&'static str>,
 ) -> Element {
     if mode != Mode::Prompt {
         return leaf;
@@ -850,8 +856,8 @@ fn wrap_prompt_scroll(
         )
         .child(leaf)
         .build();
-    let scroll = match edges {
-        Some(edges) => scroll.with_key(edges.scroll),
+    let scroll = match scroll_key {
+        Some(key) => scroll.with_key(key),
         None => scroll,
     };
     let wrapper = Container::new().style(
@@ -887,9 +893,5 @@ fn wrap_prompt_scroll(
                     .aria_label("Tab"),
             );
     }
-    wrapper
-        .child(hint.build())
-        .child(scroll)
-        .children(edges.map(EdgeBands::bands).into_iter().flatten())
-        .build()
+    wrapper.child(hint.build()).child(scroll).build()
 }

@@ -95,12 +95,12 @@ impl ComposerOwner {
         prompt | self.advance_picker_edges(app, theme, reduced, now)
     }
 
-    pub(super) fn prompt_edges(&self, theme: &ArtisanTheme) -> editor_ui::scroll_edge::EdgeBands {
-        editor_ui::scroll_edge::EdgeBands {
+    pub(super) fn prompt_edges(&self, theme: &ArtisanTheme) -> editor_ui::scroll_edge::InsetBands {
+        editor_ui::scroll_edge::InsetBands {
             scroll: PROMPT_SCROLL,
             top: PROMPT_EDGE_TOP,
             bottom: PROMPT_EDGE_BOTTOM,
-            color: editor_ui::chrome::card::Surfaces::of(theme).inner,
+            color: editor_ui::scroll_edge::inset_shadow_color(theme),
             edges: self.prompt_edges.clone(),
         }
     }

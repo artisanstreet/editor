@@ -21,9 +21,9 @@ use editor_ui::{
 use std::{cell::RefCell, rc::Rc};
 
 const ACTION_CARD_RADIUS: f32 = Radius::Field.px();
-const FACE_PADDING: Space = Space::S2;
+pub(super) const FACE_PADDING: Space = Space::S2;
 const ACTION_CARD_MARGIN: f32 = 3.0;
-const FACE_RADIUS: f32 = ACTION_CARD_RADIUS + ACTION_CARD_MARGIN + FACE_PADDING.px();
+pub(super) const FACE_RADIUS: f32 = ACTION_CARD_RADIUS + ACTION_CARD_MARGIN + FACE_PADDING.px();
 const SHELL_RADIUS: f32 = FACE_RADIUS + TAB_CARD_PADDING_PX;
 
 #[expect(
@@ -91,7 +91,6 @@ fn composer_shell(
     let surfaces = Surfaces::of(theme);
     let text_card = Container::column()
         .width(Length::Pct(100.0))
-        .padded(FACE_PADDING)
         .style(
             Style::new()
                 .radius(Length::Px(FACE_RADIUS))
@@ -435,19 +434,19 @@ impl ComposerOwner {
         drop(pending);
         let edges = self.prompt_edges(theme);
         let prompt = match pending_text {
-            Some(_) => self.pending_editor.prompt_with_scroll_edges(
+            Some(_) => self.pending_editor.prompt_with_scroll_key(
                 "composer-pending-prompt",
                 theme,
                 PROMPT_NAME,
                 placeholder,
-                &edges,
+                edges.scroll,
             ),
-            None => self.editor.prompt_with_scroll_edges(
+            None => self.editor.prompt_with_scroll_key(
                 "composer-prompt",
                 theme,
                 PROMPT_NAME,
                 placeholder,
-                &edges,
+                edges.scroll,
             ),
         };
         composer_card(
@@ -455,6 +454,7 @@ impl ComposerOwner {
             nested,
             CardParts {
                 prompt,
+                edges,
                 prompt_alignment: AlignSelf::CENTER,
                 primary: primary(theme, face, swap, now, disabled, Rc::clone(&self.dispatch)),
                 questionnaires,

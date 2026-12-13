@@ -342,7 +342,7 @@ pub fn keyed(ui: &aqua::UiApp, key: &str) -> Option<NodeId> {
 }
 
 #[derive(Debug, Clone)]
-pub struct EdgeBands {
+pub struct InsetBands {
     pub scroll: &'static str,
     pub top: &'static str,
     pub bottom: &'static str,
@@ -350,7 +350,7 @@ pub struct EdgeBands {
     pub edges: ScrollEdges,
 }
 
-impl EdgeBands {
+impl InsetBands {
     pub fn advance(&self, ui: &mut aqua::UiApp, reduced: bool, now: Instant) -> bool {
         EdgeSurface {
             edges: &self.edges,
@@ -359,16 +359,18 @@ impl EdgeBands {
             bottom: self.bottom,
             top_color: self.color,
             bottom_color: self.color,
-            paint: EdgePaint::Gradient,
+            paint: EdgePaint::InsetShadow,
         }
         .advance(ui, reduced, now)
     }
 
     #[must_use]
-    pub(crate) fn bands(&self) -> [Element; 2] {
+    pub fn bands(&self, radius: f32) -> [Element; 2] {
         [
-            self.edges.band(self.top, Edge::Top, self.color),
-            self.edges.band(self.bottom, Edge::Bottom, self.color),
+            self.edges
+                .inset_band(self.top, Edge::Top, self.color, radius),
+            self.edges
+                .inset_band(self.bottom, Edge::Bottom, self.color, radius),
         ]
     }
 }
