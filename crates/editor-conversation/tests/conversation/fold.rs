@@ -224,6 +224,27 @@ fn thread_with(runs: Vec<Run>) -> ThreadView {
 }
 
 #[test]
+fn an_open_reply_keeps_the_status_at_the_tail_until_the_run_ends() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let mut reply = reply_in("audit", 2);
+    reply.status = Status::Running;
+    assert!(view.apply_item(prompt_in("audit", 1), None));
+    assert!(view.apply_item(reply, None));
+
+    let running = run("audit", RunStatus::Running, 1_000, false);
+    let active = fold(&view, Some(&running), None);
+    assert_eq!(active.rows.last(), Some(&Row::Status(running.id.clone())));
+    assert_eq!(
+        crate::conversation::phase::status_copy(active.runs[&running.id].phase),
+        Some("Thinking")
+    );
+
+    let finished = run("audit", RunStatus::Done, 1_000, false);
+    let ended = fold(&view, Some(&finished), None);
+    assert!(!ended.rows.contains(&Row::Status(finished.id)));
+}
+
+#[test]
 fn a_continuation_started_in_the_same_millisecond_carries_on_the_stopped_turn() {
     let view = thread_with(vec![
         run("run-a", RunStatus::Cancelled, 1_000, false),
