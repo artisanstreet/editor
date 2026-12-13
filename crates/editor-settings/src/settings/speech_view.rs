@@ -118,14 +118,7 @@ fn entries(predicted: Option<Language>) -> Vec<SelectEntry<Language>> {
     languages.sort_unstable_by_key(|language| (Some(*language) != predicted, language.name()));
     languages
         .into_iter()
-        .map(|language| {
-            let label = if Some(language) == predicted {
-                format!("{}  ·  Predicted", language.name())
-            } else {
-                language.name().to_owned()
-            };
-            SelectEntry::item(language, label)
-        })
+        .map(|language| SelectEntry::item(language, language.name()))
         .collect()
 }
 
@@ -249,7 +242,10 @@ fn model_row(
     let (content, disabled) = {
         use super::downloads::Status;
         match controller.downloads.status(model.id) {
-            Status::Available => (Content::IconLabel(Icon::Download, "Download".into()), false),
+            Status::Available => (
+                Content::Icon(Icon::Download, format!("Download {}", model.name)),
+                false,
+            ),
             Status::Downloading(percent) => (Content::Label(format!("{percent}%")), true),
             Status::Downloaded => (Content::Label("Downloaded".into()), true),
             Status::Failed(message) => {
@@ -259,7 +255,10 @@ fn model_row(
         }
     };
     #[cfg(target_arch = "wasm32")]
-    let (content, disabled) = (Content::IconLabel(Icon::Download, "Download".into()), false);
+    let (content, disabled) = (
+        Content::Icon(Icon::Download, format!("Download {}", model.name)),
+        false,
+    );
     let button = ui::carved(
         theme,
         format!("speech-download-{}", model.file),
