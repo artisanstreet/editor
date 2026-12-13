@@ -2,7 +2,7 @@ pub mod engraving;
 
 use crate::ui::kit::Radius;
 use crate::ui::theme::ThemeMode;
-use aqua::images::{DecodedImage, ImageAssetError, ImageAssets, ImageHandle};
+use aqua::images::{DecodedImage, ImageAssetError, ImageAssets, ImageHandle, MonochromeImage};
 use aqua_core::{ImageRef, image::ImageFit};
 use aqua_ui::element::{Element, Media};
 use editor_core::Artwork;
@@ -18,8 +18,8 @@ pub struct Wanted {
 
 struct Rendered {
     wanted: Wanted,
-    picture: Arc<Picture>,
-    pixels: image::RgbaImage,
+    picture: Picture,
+    pixels: MonochromeImage,
 }
 
 enum Work {
@@ -62,7 +62,6 @@ pub struct Imprint {
     wanted: Option<Wanted>,
     work: Work,
     shown: Option<Shown>,
-    picture: Option<(Artwork, Arc<Picture>)>,
 }
 
 impl std::fmt::Debug for Imprint {
@@ -80,7 +79,6 @@ impl Default for Imprint {
             wanted: None,
             work: Work::Idle,
             shown: None,
-            picture: None,
         }
     }
 }
@@ -109,7 +107,7 @@ impl Imprint {
         {
             return Ok(false);
         }
-        self.start(wanted)?;
+        self.start(wanted, None)?;
         Ok(false)
     }
 
@@ -125,38 +123,33 @@ impl Imprint {
             }
         };
         self.work = Work::Idle;
-        self.picture = Some((rendered.wanted.artwork, rendered.picture));
-        let changed = if self.wanted == Some(rendered.wanted) {
-            self.show(rendered.wanted, rendered.pixels, assets)?;
-            true
-        } else {
-            false
+        let Some(wanted) = self.wanted else {
+            return Ok(false);
         };
-        match self.wanted {
-            Some(wanted)
-                if self
-                    .shown
-                    .as_ref()
-                    .is_none_or(|shown| shown.wanted != wanted) =>
-            {
-                self.start(wanted)?;
-            }
-            Some(_) | None => {}
+        if wanted == rendered.wanted {
+            self.show(rendered.wanted, rendered.pixels, assets)?;
+            return Ok(true);
         }
-        Ok(changed)
+        if self
+            .shown
+            .as_ref()
+            .is_none_or(|shown| shown.wanted != wanted)
+        {
+            let cached = (rendered.wanted.artwork == wanted.artwork).then_some(rendered.picture);
+            self.start(wanted, cached)?;
+        }
+        Ok(false)
     }
 
     fn show(
         &mut self,
         wanted: Wanted,
-        pixels: image::RgbaImage,
+        pixels: MonochromeImage,
         assets: &ImageAssets,
     ) -> Result<(), ImprintError> {
         let (width, height) = pixels.dimensions();
-        let decoded = DecodedImage::from_rgba(width, height, pixels.into_raw())
-            .expect("invariant: an engraving holds one RGBA pixel per canvas pixel");
         let image = assets
-            .insert(decoded)
+            .insert_monochrome(pixels)
             .map_err(|source| ImprintError::Upload {
                 artwork: wanted.artwork,
                 width,
@@ -170,17 +163,12 @@ impl Imprint {
         Ok(())
     }
 
-    fn start(&mut self, wanted: Wanted) -> Result<(), ImprintError> {
-        let cached = self
-            .picture
-            .as_ref()
-            .filter(|(artwork, _)| *artwork == wanted.artwork)
-            .map(|(_, picture)| Arc::clone(picture));
+    fn start(&mut self, wanted: Wanted, cached: Option<Picture>) -> Result<(), ImprintError> {
         let (send, done) = mpsc::channel();
         std::thread::Builder::new()
             .name("artisan-imprint".to_owned())
             .spawn(move || {
-                let picture = cached.unwrap_or_else(|| Arc::new(Picture::of(wanted.artwork)));
+                let picture = cached.unwrap_or_else(|| Picture::of(wanted.artwork));
                 let dots = engraving::dots(&picture, wanted.canvas, wanted.mode);
                 let pixels = engraving::paint(&dots, wanted.canvas, wanted.mode);
                 if send

@@ -3,16 +3,14 @@ use editor_aqua::ui::theme::ThemeMode;
 
 const SIDE: u32 = 96;
 
-fn picture(luma: impl Fn(u32, u32) -> f32) -> Picture {
-    let pixels = (0..SIDE)
-        .flat_map(|y| (0..SIDE).map(move |x| (x, y)))
-        .map(|(x, y)| match x {
-            0 | 1 => 0.0,
-            x if x >= SIDE - 2 => 1.0,
+fn picture(luma: impl Fn(u32, u32) -> u8) -> Picture {
+    Picture::from_luma(image::GrayImage::from_fn(SIDE, SIDE, |x, y| {
+        image::Luma([match x {
+            0 | 1 => 0,
+            x if x >= SIDE - 2 => 255,
             x => luma(x, y),
-        })
-        .collect::<Vec<_>>();
-    Picture::from_luma(SIDE, SIDE, &pixels)
+        }])
+    }))
 }
 
 const CANVAS: Canvas = Canvas {
@@ -37,8 +35,76 @@ fn density(dots: &Dots, columns: std::ops::Range<u32>, rows: std::ops::Range<u32
 }
 
 #[test]
+fn isolated_extremes_do_not_change_the_engraved_midtones_at_the_percentile_boundary() {
+    let levels = |tails| {
+        Picture::from_luma(image::GrayImage::from_fn(100, 100, |x, y| {
+            image::Luma([match x {
+                0 if tails => 0,
+                99 if tails && y > 0 => 255,
+                0..=9 => 48,
+                90..=99 => 192,
+                _ => 120,
+            }])
+        }))
+    };
+    let canvas = Canvas {
+        width: 100,
+        height: 100,
+        cell: 1,
+    };
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        assert!(
+            dots(&levels(false), canvas, mode) == dots(&levels(true), canvas, mode),
+            "{mode:?} dots stay stable when values outside the black and white points change"
+        );
+    }
+}
+
+#[test]
+fn downsampling_averages_each_source_box_and_keeps_partial_device_cells() {
+    let canvas = Canvas {
+        width: 167,
+        height: 91,
+        cell: 2,
+    };
+    let levels = |x: u32, y: u32| match x {
+        0..=3 => 0,
+        80.. => 255,
+        _ if (x + y).is_multiple_of(2) => 85,
+        _ => 170,
+    };
+    let original = Picture::from_luma(image::GrayImage::from_fn(168, 92, |x, y| {
+        let value = levels(x / 2, y / 2);
+        image::Luma([match value {
+            0 | 255 => value,
+            _ if x % 2 == y % 2 => value - 34,
+            _ => value + 34,
+        }])
+    }));
+    let averaged = Picture::from_luma(image::GrayImage::from_fn(84, 46, |x, y| {
+        image::Luma([levels(x, y)])
+    }));
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let expected = dots(&averaged, canvas, mode);
+        let painted = paint(&dots(&original, canvas, mode), canvas, mode);
+        for y in 0..canvas.height {
+            for x in 0..canvas.width {
+                assert_eq!(
+                    painted
+                        .pixel_at(x, y)
+                        .expect("a device pixel in the canvas")[3]
+                        > 0,
+                    expected.inked(x / 2, y / 2),
+                    "{mode:?} ink at ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_sky_brighter_than_the_cutoff_stays_blank_while_the_land_below_is_engraved() {
-    let scene = picture(|_, y| if y < SIDE / 2 { 1.0 } else { 0.55 });
+    let scene = picture(|_, y| if y < SIDE / 2 { 255 } else { 140 });
     let engraved = dots(&scene, CANVAS, ThemeMode::Dark);
 
     assert_eq!(
@@ -54,7 +120,7 @@ fn a_sky_brighter_than_the_cutoff_stays_blank_while_the_land_below_is_engraved()
 
 #[test]
 fn light_panels_engrave_the_dark_half_of_a_picture_and_dark_panels_the_bright_half() {
-    let scene = picture(|x, _| if x < SIDE / 2 { 0.35 } else { 0.65 });
+    let scene = picture(|x, _| if x < SIDE / 2 { 89 } else { 166 });
     let lower = SIDE / 2..SIDE;
     let (shadow, light) = (4..SIDE / 2 - 4, SIDE / 2 + 4..SIDE - 4);
 
@@ -73,7 +139,7 @@ fn light_panels_engrave_the_dark_half_of_a_picture_and_dark_panels_the_bright_ha
 
 #[test]
 fn the_imprint_fades_in_from_the_top_of_the_panel() {
-    let scene = picture(|_, _| 0.6);
+    let scene = picture(|_, _| 153);
     let engraved = dots(&scene, CANVAS, ThemeMode::Dark);
 
     let top = density(&engraved, 4..SIDE - 4, 0..SIDE / 8);
@@ -86,7 +152,7 @@ fn the_imprint_fades_in_from_the_top_of_the_panel() {
 
 #[test]
 fn each_dot_covers_a_whole_cell_of_device_pixels_in_the_theme_ink() {
-    let scene = picture(|_, y| if y < SIDE / 2 { 1.0 } else { 0.55 });
+    let scene = picture(|_, y| if y < SIDE / 2 { 255 } else { 140 });
     let canvas = Canvas {
         width: SIDE * 2,
         height: SIDE * 2,
@@ -100,12 +166,14 @@ fn each_dot_covers_a_whole_cell_of_device_pixels_in_the_theme_ink() {
             .find(|&(column, row)| engraved.inked(column, row))
             .expect("the land is engraved");
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            let pixel = pixels.get_pixel(column * 2 + dx, row * 2 + dy);
-            assert_eq!(pixel.0[0], colour, "{mode:?} dots use the theme ink");
-            assert!(pixel.0[3] > 0, "{mode:?} dots are visible");
+            let pixel = pixels
+                .pixel_at(column * 2 + dx, row * 2 + dy)
+                .expect("a pixel inside the engraved dot");
+            assert_eq!(pixel[0], colour, "{mode:?} dots use the theme ink");
+            assert!(pixel[3] > 0, "{mode:?} dots are visible");
         }
         assert_eq!(
-            pixels.get_pixel(SIDE, 4).0[3],
+            pixels.pixel_at(SIDE, 4).expect("a pixel in the sky")[3],
             0,
             "{mode:?} panels stay bare where the sky was cut"
         );
