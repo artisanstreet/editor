@@ -90,3 +90,103 @@ fn destroying_the_window_drops_pending_routes() {
     );
     assert!(seen.borrow().is_empty());
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn viewer_close_owns_the_window_close_region_until_dismissed() {
+    use aqua::Application;
+    use aqua_core::{InputEvent, PointerButton, PointerEvent, PointerKind};
+    use aqua_protocol::chrome::{ClientChromeHit, client_chrome_hit};
+    use editor_aqua::shell::application::SectionViews;
+    use editor_aqua::ui::{
+        media::preview::{Action, Preview},
+        theme::ArtisanTheme,
+    };
+    use test_support::editor::shell::{Motion, ThreadShell};
+    let mut opened = ThreadShell::open("preview", "close", Motion::Reduced);
+    let window = opened.window("preview");
+    let image = opened
+        .resources
+        .images
+        .insert(aqua_media::decode::DecodedImage::from_rgba(2, 1, vec![255; 8]).unwrap())
+        .unwrap();
+    let now = opened.shell.core.clock().now();
+    let preview = Preview::from_ready(
+        1,
+        opened.host.id.clone(),
+        opened.shell.core.host(&opened.host.id).unwrap().instance(),
+        image,
+        "image".into(),
+        now,
+    );
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().to_owned(),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.shell = opened.shell;
+    let closed = Rc::new(std::cell::Cell::new(false));
+    let sink = Rc::clone(&closed);
+    let overlay = preview.view(
+        &ArtisanTheme::resolved(),
+        app.ui.ui().viewport(),
+        now,
+        true,
+        Rc::new(move |_, action| sink.set(matches!(action, Action::Close))),
+    );
+    let body = app
+        .views
+        .build(&mut app.shell, app.ui.ui_mut(), &window)
+        .unwrap();
+    app.ui
+        .ui_mut()
+        .mount(|_| {
+            aqua_ui::element::Container::new()
+                .width(1000.0)
+                .height(700.0)
+                .child(body)
+                .child(overlay)
+                .build()
+        })
+        .unwrap();
+    app.ui.ui_mut().build_frame().unwrap();
+    let tree = app.ui.ui().tree();
+    let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("image-preview-close"));
+    let rect = tree
+        .visual_rect(tree.sole_node_with_key(key).unwrap())
+        .unwrap();
+    let position = aqua_core::Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let hit = |app: &ShellApplication<RootViews>| {
+        client_chrome_hit(
+            &app.chrome_regions(&window).unwrap(),
+            f64::from(position.x),
+            f64::from(position.y),
+        )
+    };
+    assert_eq!(hit(&app), ClientChromeHit::Client);
+    let pointer = |buttons| PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position,
+        buttons,
+    };
+    app.ui
+        .ui_mut()
+        .handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
+    app.ui
+        .ui_mut()
+        .handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
+    assert!(closed.get());
+    let body = app
+        .views
+        .build(&mut app.shell, app.ui.ui_mut(), &window)
+        .unwrap();
+    app.ui.ui_mut().refresh(vec![body]).unwrap();
+    app.ui.ui_mut().build_frame().unwrap();
+    assert_eq!(
+        hit(&app),
+        ClientChromeHit::Caption(aqua::prelude::CaptionControl::Close)
+    );
+}

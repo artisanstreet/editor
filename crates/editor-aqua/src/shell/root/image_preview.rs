@@ -79,7 +79,7 @@ impl RootViews {
         self.media_views.preview_actions.borrow_mut().clear();
     }
 
-    pub(super) fn preview_root(ui: &UiApp) -> Option<aqua_core::NodeId> {
+    pub(crate) fn preview_root(ui: &UiApp) -> Option<aqua_core::NodeId> {
         let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("image-preview"));
         ui.tree().sole_node_with_key(key)
     }
