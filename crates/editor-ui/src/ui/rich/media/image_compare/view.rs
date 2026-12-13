@@ -464,7 +464,6 @@ impl CompareState {
             after: model.after.label_or("After"),
             emit,
         };
-        let dragging = matches!(self.gesture, Gesture::Dragging { .. });
         let mut layers = vec![
             Container::new()
                 .width(width * (1.0 - position.x))
@@ -492,8 +491,6 @@ impl CompareState {
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
                 .child(self.layer(Side::Before, theme, id, width, height, &interaction.emit))
                 .build(),
-            corner(theme, interaction.before.clone(), true, dragging, width),
-            corner(theme, interaction.after.clone(), false, dragging, width),
         ];
         layers.extend(divider(theme, position, width, height));
         frame(theme, width, aspect, layers, interaction).with_key(format!("{id}-frame"))
@@ -663,37 +660,6 @@ fn image_layer(
         panel = panel.child(text("Loading image…".to_owned(), theme.colors.text_muted));
     }
     panel.build()
-}
-
-fn pill(theme: &crate::ui::theme::ArtisanTheme, text: String) -> aqua_ui::element::Element {
-    let height = 2.0f32.mul_add(
-        Surface::Pill(0.0).padding_px(),
-        TextRole::Caption.line_px(theme),
-    );
-    Surface::Pill(height).build(
-        theme,
-        vec![TextRole::Caption.text(theme, text).wrap(false).build()],
-    )
-}
-
-fn corner(
-    theme: &crate::ui::theme::ArtisanTheme,
-    text: String,
-    left: bool,
-    hidden: bool,
-    _width: f32,
-) -> aqua_ui::element::Element {
-    use aqua_ui::{element::Container, style::Style};
-    Container::new()
-        .opacity(if hidden { 0.0 } else { 1.0 })
-        .style(Style::new().absolute_at(
-            left.then(|| Space::S8.px()),
-            Some(Space::S8.px()),
-            if left { None } else { Some(Space::S8.px()) },
-            None,
-        ))
-        .child(pill(theme, text))
-        .build()
 }
 
 fn grip_y(fraction: f32, height: f32) -> f32 {
