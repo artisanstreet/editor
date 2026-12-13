@@ -30,6 +30,7 @@ const CLOSE: &str = "artisan-desktop-titlebar-close";
 pub struct Titlebar {
     regions: Rc<RefCell<Option<DragRegions>>>,
     actions: Rc<RefCell<VecDeque<CaptionControl>>>,
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
     hovered: Rc<Cell<Option<CaptionControl>>>,
     changed: Rc<Cell<bool>>,
 }
