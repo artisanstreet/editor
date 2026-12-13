@@ -124,6 +124,7 @@ pub(crate) fn approval<E>(
     let Some(approval) = approval else {
         return Ok(None);
     };
+    let plan = matches!(item.kind, ItemKind::Plan { .. });
     let title = match (&item.kind, &approval.request) {
         (ItemKind::Plan { .. }, _) => "Approve this plan?",
         (_, ApprovalRequest::Command { .. }) => "Run this command?",
@@ -139,7 +140,8 @@ pub(crate) fn approval<E>(
         )
         .spaced(Space::S12)
         .child(approval_text(TextRole::Heading.text(theme, title)));
-    if let Some(reason) = &approval.reason
+    if !plan
+        && let Some(reason) = &approval.reason
         && !matches!(&approval.request, ApprovalRequest::Action { description } if description == reason)
     {
         details = details.child(source(SourceField::ApprovalReason)?);
@@ -160,6 +162,7 @@ pub(crate) fn approval<E>(
                 details = details.child(approval_text(TextRole::Code.text(theme, file)));
             }
         }
+        ApprovalRequest::Action { .. } if plan => {}
         ApprovalRequest::Action { .. } => {
             details = details.child(source(SourceField::ApprovalDescription)?);
         }
@@ -172,11 +175,16 @@ pub(crate) fn approval<E>(
                 .wrap(true)
                 .justify(aqua_ui::JustifyContent::CENTER),
         );
-    for (index, decision) in approval.options.iter().copied().enumerate() {
+    let options =
+        approval.options.iter().copied().filter(|decision| {
+            !plan || matches!(decision, Decision::AllowOnce | Decision::DenyOnce)
+        });
+    for (index, decision) in options.enumerate() {
         let id = item.id.clone();
         let dispatch = Rc::clone(dispatch);
         let tone = match decision {
             Decision::AllowOnce => ButtonTone::Primary,
+            Decision::DenyOnce if plan => ButtonTone::Neutral,
             Decision::AllowAlways => ButtonTone::Neutral,
             Decision::DenyOnce | Decision::DenyAlways | Decision::Cancelled => ButtonTone::Quiet,
         };
@@ -185,8 +193,9 @@ pub(crate) fn approval<E>(
                 format!("approve-{}-{index}", item.id),
                 *theme,
                 tone,
-                match (&item.kind, decision) {
-                    (ItemKind::Plan { .. }, Decision::AllowOnce) => "Approve plan",
+                match decision {
+                    Decision::AllowOnce if plan => "Yes",
+                    Decision::DenyOnce if plan => "No",
                     _ => decision_label(decision),
                 },
             )

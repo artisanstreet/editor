@@ -438,3 +438,50 @@ fn a_declined_plan_keeps_the_proposal_without_a_second_decision_row() {
     assert!(words.contains("Check the layout."), "{words}");
     assert!(!words.contains("declined") && !words.contains("Start work"));
 }
+
+#[test]
+fn plan_approval_only_answers_for_the_current_plan() {
+    use crate::conversation::adapter::Action;
+    let mut plan = item(
+        "review",
+        "bounded-thread",
+        2,
+        ItemKind::Plan {
+            proposal: Some("Update the layout.".into()),
+            steps: Collection::Inline(Vec::new()),
+            approval: Some(Approval {
+                request: ApprovalRequest::Action {
+                    description: "Start work on this plan.".into(),
+                },
+                reason: None,
+                options: vec![
+                    Decision::AllowOnce,
+                    Decision::AllowAlways,
+                    Decision::DenyOnce,
+                ],
+                decision: None,
+            }),
+        },
+    );
+    plan.run_id = Some(RunId("bounded-run".into()));
+    plan.status = Status::AwaitingUser;
+    let mut shown = show(plan);
+    let words = shown.transcript.texts().join(" ");
+    assert!(
+        words.contains("Update the layout.") && words.contains("Approve this plan?"),
+        "{words}"
+    );
+    assert!(
+        !words.contains("Start work") && !words.contains("Always allow"),
+        "{words}"
+    );
+    for (index, expected) in [Decision::AllowOnce, Decision::DenyOnce]
+        .into_iter()
+        .enumerate()
+    {
+        let actions = shown.transcript.click(&format!("approve-review-{index}"));
+        assert!(
+            matches!(actions.as_slice(), [Action::Answer { id, answer: artisan_api::Answer::Approval { decision } }] if id.as_str() == "review" && *decision == expected)
+        );
+    }
+}
