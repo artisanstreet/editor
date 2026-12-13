@@ -314,3 +314,44 @@ fn a_long_selected_title_leaves_room_for_its_own_thumbnail_and_the_selector() {
     assert!(image.w > 0.0 && image.x + image.w <= label.x);
     assert!(label.w > 0.0 && label.x + label.w < trigger.x + trigger.w);
 }
+
+#[test]
+fn select_shadows_follow_hidden_options_and_clear_when_the_list_fits() {
+    use aqua_protocol::{A11yAction, A11yActionData};
+
+    let theme = ArtisanTheme::resolved();
+    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
+    let mut app = mounted(menu(&state));
+    let paints = |app: &aqua::UiApp| {
+        [TOP, BOTTOM].map(|key| {
+            let band = super::super::scroll_edge::keyed(app, key).unwrap();
+            app.tree().paint(band).unwrap()
+        })
+    };
+    let clear = paints(&app);
+    let advance = |app: &mut aqua::UiApp| {
+        state
+            .borrow()
+            .advance_edges(app, &theme, true, Instant::now());
+        let shown = paints(app);
+        [shown[0] != clear[0], shown[1] != clear[1]]
+    };
+    assert_eq!(advance(&mut app), [false, true]);
+    for (y, expected) in [(64.0, [true, true]), (10000.0, [true, false])] {
+        assistive_scroll(
+            &mut app,
+            A11yAction::SetScrollOffset,
+            A11yActionData::ScrollOffset { x: 0.0, y },
+        );
+        app.build_frame().unwrap();
+        assert_eq!(advance(&mut app), expected);
+    }
+    app.refresh(vec![menu_in(
+        &theme,
+        vec![SelectEntry::item(0, "Only option")],
+        &state,
+    )])
+    .unwrap();
+    app.build_frame().unwrap();
+    assert_eq!(advance(&mut app), [false, false]);
+}

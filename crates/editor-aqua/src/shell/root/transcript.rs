@@ -163,6 +163,9 @@ impl RootViews {
         }
         .advance(ui, reduced, now);
         if matches!(shell.core.screen(), Screen::Settings(_)) {
+            moving |= workspace
+                .settings
+                .advance_select_edges(ui, &theme, reduced, now);
             moving |= EdgeSurface {
                 edges: &workspace.settings.scroll_edges,
                 scroller: "settings-main-scroll",
