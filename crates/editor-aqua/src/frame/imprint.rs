@@ -207,7 +207,8 @@ pub fn layer(image: &Arc<ImageHandle>) -> Element {
                 .style()
                 .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
         )
-        .fit(ImageFit::Fill)
+        .fit(ImageFit::Cover)
+        .position(aqua_core::Point::new(1.0, 0.5))
         .build()
         .with_key("artisan-displayed-artwork")
         .exclude_from_hit_testing()

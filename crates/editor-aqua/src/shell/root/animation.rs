@@ -21,11 +21,7 @@ impl RootViews {
                 .find_debug_selector(crate::frame::seam::SHEET)
                 .and_then(|node| ui.tree().rect(node))
                 .and_then(|sheet| {
-                    crate::frame::imprint::engraving::Canvas::of_panel(
-                        sheet.w,
-                        sheet.h,
-                        self.imprint_scale,
-                    )
+                    crate::frame::imprint::engraving::Canvas::of_sheet(sheet, self.imprint_scale)
                 })
                 .map(|canvas| {
                     Some(crate::frame::imprint::Wanted {

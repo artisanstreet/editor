@@ -96,9 +96,10 @@ pub struct Canvas {
 
 impl Canvas {
     #[must_use]
-    pub(crate) fn of_panel(width: f32, height: f32, scale: f32) -> Option<Self> {
-        let device = |logical: f32| saturate((logical * scale).round());
-        let (width, height) = (device(width), device(height));
+    pub fn of_sheet(sheet: aqua_core::Rect, scale: f32) -> Option<Self> {
+        let width = sheet.right() - crate::frame::sidebar::COLLAPSED_WIDTH;
+        let height = saturate((sheet.h * scale).round());
+        let width = saturate((width * exact(height) / sheet.h).ceil());
         (width > 0 && height > 0).then(|| Self {
             width,
             height,
