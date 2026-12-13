@@ -1,10 +1,7 @@
 use artisan_api::ThreadId;
 use editor_ui::motion::Typewriter;
 use std::collections::HashMap;
-use std::time::Duration;
 use web_time::Instant;
-
-const REVEAL: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct Titles {
@@ -23,7 +20,7 @@ impl Titles {
             return;
         };
         if let Some(phase @ Phase::Waiting) = self.pending.get_mut(id) {
-            *phase = Phase::Typing(Typewriter::new(title.to_owned(), now, REVEAL));
+            *phase = Phase::Typing(Typewriter::new(title.to_owned(), now));
         }
     }
 

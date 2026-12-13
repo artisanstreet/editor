@@ -21,7 +21,6 @@ struct Chevron {
     started: Instant,
 }
 
-const SWAP: std::time::Duration = std::time::Duration::from_millis(120);
 const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(350);
 const ARRIVAL_BLUR: f32 = 4.0;
 
@@ -169,7 +168,7 @@ impl RowMotion {
             return;
         }
         if state.text() != label {
-            *state = StatusLabel::Typing(Typewriter::new(label.clone(), now, SWAP));
+            *state = StatusLabel::Typing(Typewriter::new(label.clone(), now));
         }
         if let StatusLabel::Typing(typing) = state {
             typing.reveal(label, now);

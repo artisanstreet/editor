@@ -5,21 +5,21 @@ use web_time::Instant;
 
 pub struct Typewriter {
     started: Instant,
-    duration: Duration,
     ends: Vec<usize>,
     text: String,
 }
 
 impl Typewriter {
+    const DURATION: Duration = Duration::from_millis(500);
+
     #[must_use]
-    pub fn new(text: String, started: Instant, duration: Duration) -> Self {
+    pub fn new(text: String, started: Instant) -> Self {
         let ends = text
             .grapheme_indices(true)
             .map(|(at, cluster)| at + cluster.len())
             .collect();
         Self {
             started,
-            duration,
             ends,
             text,
         }
@@ -32,7 +32,7 @@ impl Typewriter {
 
     #[must_use]
     pub fn active(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.started) < self.duration
+        now.saturating_duration_since(self.started) < Self::DURATION
     }
 
     pub fn reveal(&self, text: &mut String, now: Instant) {
@@ -40,7 +40,7 @@ impl Typewriter {
             return;
         }
         let elapsed = now.saturating_duration_since(self.started);
-        let index = elapsed.as_nanos() * self.ends.len() as u128 / self.duration.as_nanos();
+        let index = elapsed.as_nanos() * self.ends.len() as u128 / Self::DURATION.as_nanos();
         if let Ok(index) = usize::try_from(index)
             && let Some(end) = self.ends.get(index)
         {

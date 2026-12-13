@@ -403,22 +403,22 @@ fn status_labels_type_only_replacements_and_cancel_interrupted_reveals() {
         Some("Thinking")
     );
     assert_eq!(show(Some("👩‍💻 Read"), 10, false).as_deref(), Some("👩‍💻"));
-    assert_eq!(show(Some("👩‍💻 Read"), 70, false).as_deref(), Some("👩‍💻 Re"));
-    assert_eq!(show(Some("Working"), 80, false).as_deref(), Some("W"));
+    assert_eq!(show(Some("👩‍💻 Read"), 260, false).as_deref(), Some("👩‍💻 Re"));
+    assert_eq!(show(Some("Working"), 280, false).as_deref(), Some("W"));
     assert_eq!(
-        show(Some("Working"), 200, false).as_deref(),
+        show(Some("Working"), 780, false).as_deref(),
         Some("Working")
     );
-    assert_eq!(show(Some("Reading"), 210, false).as_deref(), Some("R"));
-    assert_eq!(show(Some("Reading"), 220, true).as_deref(), Some("Reading"));
+    assert_eq!(show(Some("Reading"), 810, false).as_deref(), Some("R"));
+    assert_eq!(show(Some("Reading"), 820, true).as_deref(), Some("Reading"));
     assert_eq!(
-        show(Some("Reading"), 230, false).as_deref(),
+        show(Some("Reading"), 830, false).as_deref(),
         Some("Reading")
     );
-    assert_eq!(show(Some("Thinking"), 240, false).as_deref(), Some("T"));
-    assert_eq!(show(None, 250, false), None);
+    assert_eq!(show(Some("Thinking"), 840, false).as_deref(), Some("T"));
+    assert_eq!(show(None, 850, false), None);
     assert_eq!(
-        show(Some("Writing"), 260, false).as_deref(),
+        show(Some("Writing"), 860, false).as_deref(),
         Some("Writing")
     );
 }
