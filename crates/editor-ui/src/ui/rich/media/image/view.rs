@@ -50,13 +50,19 @@ pub(crate) enum Action {
     },
 }
 
+#[derive(Default)]
+struct Interaction {
+    anchor: Cell<Option<aqua_core::Point>>,
+    pressed: Cell<Option<u64>>,
+}
+
 pub(crate) struct ImageState {
     loader: Images,
     fetcher: MediaFetcher,
     sources: Vec<MediaSource>,
     size: ImageSize,
     loaded: Vec<Loaded>,
-    anchors: Vec<Rc<Cell<Option<aqua_core::Point>>>>,
+    interactions: Vec<Rc<Interaction>>,
     waiters: Vec<u64>,
     wake: aqua::mailbox::Mailbox<()>,
 }
@@ -70,7 +76,10 @@ impl ImageState {
     ) -> Self {
         let sources: Vec<_> = block.images.iter().map(|image| image.src.clone()).collect();
         let loading = sources.iter().map(|_| Loaded::Loading).collect();
-        let anchors = sources.iter().map(|_| Rc::new(Cell::new(None))).collect();
+        let interactions = sources
+            .iter()
+            .map(|_| Rc::new(Interaction::default()))
+            .collect();
         let waiters = sources
             .iter()
             .map(|_| NEXT_WAITER.fetch_add(1, Ordering::Relaxed))
@@ -81,7 +90,7 @@ impl ImageState {
             sources,
             size,
             loaded: loading,
-            anchors,
+            interactions,
             waiters,
             wake: aqua::mailbox::Mailbox::new(NonZeroUsize::MIN),
         };
@@ -234,23 +243,23 @@ impl ImageState {
                     Loaded::Loading | Loaded::Failed(_) => None,
                 };
                 let opens_on_press = matches!(loaded, Loaded::Ready(..));
-                let pressed = Rc::new(Cell::new(None));
-                let down = Rc::clone(&pressed);
-                let anchor = Rc::clone(&self.anchors[index]);
-                let key_anchor = Rc::clone(&anchor);
-                let entered = Rc::clone(&anchor);
+                let interaction = &self.interactions[index];
+                let down = Rc::clone(interaction);
+                let menu = Rc::clone(interaction);
+                let key_anchor = Rc::clone(interaction);
+                let entered = Rc::clone(interaction);
                 let keyed = Rc::clone(emit);
                 let requested = Rc::clone(emit);
                 let copied = Rc::clone(emit);
                 frame =
                     frame
                         .on_input(InputKind::PointerEnter, EventPhase::Bubble, move |event| {
-                            entered.set(Some(menu_anchor(event.bounds)));
+                            entered.anchor.set(Some(menu_anchor(event.bounds)));
                             InputResponse::default()
                         })
                         .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
                             let position = menu_anchor(event.bounds);
-                            key_anchor.set(Some(position));
+                            key_anchor.anchor.set(Some(position));
                             let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
                                 return InputResponse::default();
                             };
@@ -281,7 +290,7 @@ impl ImageState {
                             if request == AccessibilityRequest::ShowContextMenu {
                                 requested(Action::CopyPath {
                                     index: slot,
-                                    position: anchor.get().unwrap_or(aqua_core::Point::ZERO),
+                                    position: menu.anchor.get().unwrap_or(aqua_core::Point::ZERO),
                                 });
                             }
                         })
@@ -304,10 +313,11 @@ impl ImageState {
                                     pointer,
                                     PointerButton::Primary,
                                 )) if opens_on_press => {
-                                    down.set(Some(pointer.contact));
+                                    down.pressed.set(Some(pointer.contact));
                                     InputResponse {
                                         focus: aqua_ui::input::FocusRequest::Focus,
-                                        ..InputResponse::capture()
+                                        stop_propagation: true,
+                                        ..InputResponse::handled()
                                     }
                                 }
                                 RoutedInput::ClipboardPaste(_)
@@ -331,7 +341,9 @@ impl ImageState {
                 match loaded {
                     Loaded::Ready(image, _) => {
                         let image = image.handle.clone();
-                        let cancelled = Rc::clone(&pressed);
+                        let cancelled = Rc::clone(interaction);
+                        let left = Rc::clone(interaction);
+                        let released = Rc::clone(interaction);
                         let activate = Rc::clone(emit);
                         let access = Rc::clone(emit);
                         let accessible_image = image.clone();
@@ -346,15 +358,16 @@ impl ImageState {
                                     image: accessible_image.clone(),
                                 });
                             })
+                            .on_input(InputKind::PointerLeave, EventPhase::Bubble, move |_| {
+                                left.pressed.set(None);
+                                InputResponse::default()
+                            })
                             .on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
-                                cancelled.set(None);
-                                InputResponse {
-                                    pointer_capture: aqua_ui::input::CaptureRequest::Release,
-                                    ..InputResponse::default()
-                                }
+                                cancelled.pressed.set(None);
+                                InputResponse::default()
                             })
                             .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
-                                let pressed = pressed.take();
+                                let pressed = released.pressed.take();
                                 if let RoutedInput::Native(InputEvent::PointerUp(
                                     pointer,
                                     PointerButton::Primary,
@@ -366,11 +379,9 @@ impl ImageState {
                                         index: slot,
                                         image: image.clone(),
                                     });
+                                    return InputResponse::handled();
                                 }
-                                InputResponse {
-                                    pointer_capture: aqua_ui::input::CaptureRequest::Release,
-                                    ..InputResponse::default()
-                                }
+                                InputResponse::default()
                             });
                     }
                     Loaded::Failed(ImageError::NeedsConsent) => {
