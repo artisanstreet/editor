@@ -296,11 +296,15 @@ impl Images {
         for job in jobs {
             if let Phase::Decoding(image) = job.phase {
                 if matches!(image.status(), ImageStatus::Ready { .. }) {
-                    let bytes = image.decoded_bytes().map_or(usize::MAX, |bytes| {
-                        usize::try_from(bytes).expect(
-                            "invariant: a decoded preview fits in the image cache's address space",
-                        )
-                    });
+                    let bytes = if image.is_animated() {
+                        size_of::<PreviewImage>()
+                    } else {
+                        image.decoded_bytes().map_or(usize::MAX, |bytes| {
+                            usize::try_from(bytes).expect(
+                                "invariant: a decoded preview fits in the image cache's address space",
+                            )
+                        })
+                    };
                     let surface = ImageSurface::for_preview(Some(&image));
                     job.ticket.publish(
                         Ok(PreviewImage {

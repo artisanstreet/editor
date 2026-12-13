@@ -358,3 +358,51 @@ fn an_image_too_large_to_carry_says_so_and_offers_no_try_again() {
         );
     }
 }
+
+#[test]
+fn animation_larger_than_the_resource_cache_plays_until_its_message_is_released() {
+    let mut gif = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for shade in [0, 255] {
+            encoder
+                .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                    1,
+                    1,
+                    image::Rgba([shade, 0, 0, 255]),
+                )))
+                .unwrap();
+        }
+    }
+    gif[6..8].copy_from_slice(&2048_u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&1024_u16.to_le_bytes());
+    let bytes: Arc<[u8]> = gif.into();
+    let fetcher = MediaFetcher::new("test", move |_| {
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let loader = Images::new();
+    let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+    let source = MediaSource::from("demo.gif".to_owned());
+    let image = test_support::wait::wait_for(
+        "the animation to load",
+        test_support::wait::LIVENESS,
+        || {
+            loader.drain(&assets);
+            loader.request(
+                &fetcher,
+                &source,
+                "image",
+                ImageSize::Original,
+                1,
+                Arc::new(|| {}),
+            )
+        },
+    )
+    .unwrap();
+    assert!(image.is_animated());
+    drop(image);
+    fetcher.retain_resources(&[]);
+    assert_eq!(assets.stats().decoded_bytes, 0);
+}

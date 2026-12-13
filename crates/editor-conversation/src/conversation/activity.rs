@@ -120,6 +120,8 @@ fn is_image_path(path: &str) -> bool {
                     | "jpg"
                     | "jpeg"
                     | "gif"
+                    | "apng"
+                    | "avis"
                     | "webp"
                     | "bmp"
                     | "svg"
