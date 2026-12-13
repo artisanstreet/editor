@@ -54,12 +54,12 @@ fn check_thread_visuals(selected: bool) {
             .width(90.0)
             .layout("column")
             .child(visuals.title)
-            .child(visuals.dot.unwrap())
+            .child(visuals.dot.expect("a working thread has a status dot"))
             .build()
     })
-    .unwrap();
+    .expect("mount the thread title and working dot");
     app.set_viewport(90.0, 100.0, 1.0);
-    app.build_frame().unwrap();
+    app.build_frame().expect("lay out the narrow thread row");
     let run = app
         .scene()
         .ordered()
@@ -70,25 +70,34 @@ fn check_thread_visuals(selected: bool) {
                 None
             }
         })
-        .unwrap();
+        .expect("the thread title is painted");
     let registry = runs.lock();
     let layout = registry
         .resolve_expected(RunId(run.id), run.revision)
-        .unwrap()
+        .expect("resolve the painted thread title")
         .layout;
-    assert!(layout.display_text().ends_with('…'));
-    assert_eq!(layout.source_len(), row.title.len());
+    assert!(
+        layout.display_text().ends_with('…'),
+        "the narrow row should truncate its title (selected = {selected})"
+    );
+    assert_eq!(
+        layout.source_len(),
+        row.title.len(),
+        "truncation should preserve the full title (selected = {selected})"
+    );
     drop(registry);
     let scene = app.tree_mut().emit_scene();
     assert!(
         scene
             .iter()
-            .any(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_)))
+            .any(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_))),
+        "the working dot should pulse (selected = {selected})"
     );
     assert!(
         scene
             .iter()
-            .any(|(_, item)| matches!(item, DisplayItem::PopQuadPulse))
+            .any(|(_, item)| matches!(item, DisplayItem::PopQuadPulse)),
+        "the pulse should end after the working dot (selected = {selected})"
     );
 
     let reduced = sidebar.thread_visual_factory(&ArtisanTheme::resolved(), true)(
@@ -97,11 +106,14 @@ fn check_thread_visuals(selected: bool) {
         editor_ui::project_mark::Forge::Folder,
     );
     let mut reduced_app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    let dot = reduced.dot.expect("reduced motion keeps the working dot");
     reduced_app
-        .mount(|_| Container::new().child(reduced.dot.unwrap()).build())
-        .unwrap();
+        .mount(|_| Container::new().child(dot).build())
+        .expect("mount the reduced motion dot");
     reduced_app.set_viewport(90.0, 100.0, 1.0);
-    reduced_app.build_frame().unwrap();
+    reduced_app
+        .build_frame()
+        .expect("lay out the reduced motion dot");
     assert!(
         !reduced_app
             .tree_mut()
@@ -110,7 +122,8 @@ fn check_thread_visuals(selected: bool) {
             .any(|(_, item)| matches!(
                 item,
                 DisplayItem::PushQuadPulse(_) | DisplayItem::PopQuadPulse
-            ))
+            )),
+        "reduced motion should keep the working dot still (selected = {selected})"
     );
 }
 
@@ -274,6 +287,73 @@ fn project_threads_merge_across_forges_without_losing_ownership() {
     assert!(
         matches!(face_entries(&filtered.for_face(&mini,Face::Working)).as_slice(),[Entry::Project {..},Entry::Thread(row,_)] if row.host == desktop.host_id())
     );
+}
+
+#[test]
+fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
+    use aqua_core::DisplayItem;
+    use editor_aqua::core::CoreEvent;
+    use editor_aqua::shell::application::SectionViews;
+    use editor_aqua::shell::root::RootViews;
+    use test_support::editor::shell::{Motion, ThreadShell};
+
+    let mut opened = ThreadShell::open("desktop", "open", Motion::Full);
+    let mut window = opened.window("sidebar");
+    window.scale_factor = 1.25;
+    let ui = &mut opened.resources.ui;
+    ui.set_viewport(1000.0, 700.0, 1.25);
+    ui.tree_mut().set_layout_pixel_scale(Some(1.25));
+    let shell = &mut opened.shell;
+    let host = shell.core.host_mut(&opened.host.id).unwrap();
+    let project = Project {
+        id: ProjectId::scratch(),
+        name: "No project".into(),
+        path: "/scratch".into(),
+        seq: 1,
+        created_at: 0,
+        removed: false,
+    };
+    for (seq, title) in [
+        (3, "Review the conversation spacing and alignment"),
+        (2, "Review"),
+    ] {
+        let mut work = thread(&project.id, seq, 0);
+        work.title = Some(title.into());
+        work.background_work = true;
+        host.threads.insert(work.id.clone(), work);
+    }
+    host.projects.insert(project.id.clone(), project);
+    let workspace = shell.entry.workspace_mut().unwrap();
+    workspace.handle_event(&shell.core, &CoreEvent::ScreenChanged, false);
+    workspace.finish_events(&mut shell.core, ui);
+    let mut root = RootViews::default();
+    let element = root.build(shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+
+    let scene = ui.tree_mut().emit_scene();
+    let dots = scene
+        .split(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_)))
+        .skip(1)
+        .map(|pulse| {
+            let (node, _) = pulse
+                .iter()
+                .take_while(|(_, item)| !matches!(item, DisplayItem::PopQuadPulse))
+                .find(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { .. }))
+                .expect("the working dot is painted");
+            let dot = ui.tree().visual_rect(*node).unwrap();
+            let clip = ui.tree().observe_clip(*node);
+            assert!(
+                !dot.is_empty() && dot.right() <= clip.right(),
+                "{dot:?} exceeds {clip:?}"
+            );
+            dot.x
+        })
+        .collect::<Vec<_>>();
+    let [long, short] = dots.as_slice() else {
+        panic!("expected two working dots, found {dots:?}");
+    };
+    test_support::assert_near!(*long, *short);
 }
 
 #[test]
