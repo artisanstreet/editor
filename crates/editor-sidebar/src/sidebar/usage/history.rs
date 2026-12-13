@@ -3,23 +3,6 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike};
 use editor_core::HostId;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Period {
-    Week,
-    Month,
-    Quarter,
-}
-
-impl Period {
-    pub const fn days(self) -> usize {
-        match self {
-            Self::Week => 7,
-            Self::Month => 30,
-            Self::Quarter => 90,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Identity {
     Named(String),
@@ -94,19 +77,18 @@ pub struct Report {
     pub hours: [u64; 24],
     pub weekdays: [u64; 7],
     pub today: NaiveDate,
-    pub selected: Option<Account>,
+    pub selected: Option<EngineId>,
 }
 
 impl Report {
     pub fn collect<'a, Z: TimeZone>(
         now: &DateTime<Z>,
-        period: Period,
-        selected: Option<&Account>,
+        selected: Option<EngineId>,
         sources: impl Iterator<Item = (&'a HostId, &'a [TokenBucket])>,
     ) -> Self {
         let today = now.date_naive();
         let mut report = Self {
-            days: (0..period.days()).map(|_| Day::default()).collect(),
+            days: Vec::new(),
             accounts: BTreeMap::new(),
             models: BTreeMap::new(),
             totals: Totals::default(),
@@ -124,14 +106,12 @@ impl Report {
                 };
                 let local = at.with_timezone(&now.timezone());
                 let age = (today - local.date_naive()).num_days();
-                if age < 0 || row.at > now.timestamp_millis() {
+                if row.at < 0 || row.at > now.timestamp_millis() {
                     continue;
                 }
                 let age =
                     usize::try_from(age).expect("invariant: nonnegative date span fits usize");
-                if age >= period.days() {
-                    continue;
-                }
+
                 let account = Account::of(host, row);
                 let total = report.accounts.entry(account.clone()).or_default();
                 let before = total.tokens();
@@ -147,15 +127,20 @@ impl Report {
                 ));
             }
         }
-        report.selected = selected
-            .filter(|account| report.accounts.contains_key(*account))
-            .cloned();
+        let span = samples.iter().map(|sample| sample.2 + 1).max().unwrap_or(1);
+        report.days.resize_with(span, Day::default);
+        report.selected = selected.filter(|engine| {
+            report
+                .accounts
+                .keys()
+                .any(|account| account.engine == *engine)
+        });
         for (account, row, age, hour, weekday, tokens) in samples {
-            let day = &mut report.days[period.days() - 1 - age];
+            let day = &mut report.days[span - 1 - age];
             let included = report
                 .selected
                 .as_ref()
-                .is_none_or(|choice| choice == &account);
+                .is_none_or(|choice| *choice == account.engine);
             *day.split.entry(account).or_default() += tokens;
             if !included {
                 continue;
@@ -172,6 +157,20 @@ impl Report {
                 .or_default() += tokens;
         }
         report
+    }
+
+    pub fn interval(&self) -> usize {
+        self.days.len().div_ceil(120).max(1)
+    }
+
+    pub fn points(&self) -> std::slice::Chunks<'_, Day> {
+        self.days.chunks(self.interval())
+    }
+
+    pub fn point_dates(&self, index: usize) -> (NaiveDate, NaiveDate) {
+        let first = index * self.interval();
+        let end = (first + self.interval()).min(self.days.len());
+        (self.date(first), self.date(end - 1))
     }
 
     pub fn date(&self, index: usize) -> NaiveDate {

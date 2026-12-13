@@ -11,7 +11,7 @@ WITH samples AS (
            coalesce(json_extract(body, '$.usage.reasoning'), 0) AS reasoning,
            json_extract(body, '$.usage.cost_usd') AS cost
     FROM runs
-    WHERE json_extract(body, '$.started_at') BETWEEN ?1 AND ?2
+    WHERE json_extract(body, '$.started_at') BETWEEN 0 AND ?1
 )
 SELECT json_object(
     'at', bucket, 'engine', engine, 'account', account, 'pooled', pooled,

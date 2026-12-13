@@ -1,7 +1,7 @@
 use artisan_api::{AccountId, EngineId, TokenBucket};
 use chrono::{FixedOffset, TimeZone};
 use editor_core::HostId;
-use editor_sidebar::usage::history::{Account, Identity, Period, Report};
+use editor_sidebar::usage::history::{Account, Identity, Report};
 
 fn sample(at: i64, engine: EngineId) -> TokenBucket {
     TokenBucket {
@@ -39,7 +39,7 @@ fn combines_matching_accounts_across_machines_without_mixing_engines_or_anonymou
         sample(now.timestamp_millis(), EngineId::OpenCode),
     ];
     let sources = [(&a, left.as_slice()), (&b, right.as_slice())];
-    let all = Report::collect(&now, Period::Week, None, sources.into_iter());
+    let all = Report::collect(&now, None, sources.into_iter());
     assert_eq!(all.accounts.len(), 4);
     assert_eq!(all.totals.tokens(), 505);
     assert_eq!(all.models.len(), 2);
@@ -47,10 +47,11 @@ fn combines_matching_accounts_across_machines_without_mixing_engines_or_anonymou
         engine: EngineId::Codex,
         identity: Identity::Named("alex@example.com".into()),
     };
-    let selected = Report::collect(&now, Period::Week, Some(&choice), sources.into_iter());
-    assert_eq!(selected.totals.tokens(), 200);
-    assert_eq!(selected.days[6].tokens, 200);
-    assert_eq!(selected.totals.runs, 2);
+    let selected = Report::collect(&now, Some(EngineId::Codex), sources.into_iter());
+    assert_eq!(selected.accounts[&choice].tokens(), 200);
+    assert_eq!(selected.totals.tokens(), 400);
+    assert_eq!(selected.days[0].tokens, 400);
+    assert_eq!(selected.totals.runs, 4);
     assert_eq!(selected.models.len(), 1);
 }
 
@@ -63,15 +64,39 @@ fn counts_local_calendar_days_and_peak_hour_across_midnight_without_counting_fut
         let at = zone.with_ymd_and_hms(2026, 12, day, hour, 0, 0).unwrap();
         sample(at.timestamp_millis(), EngineId::Claude)
     });
-    let report = Report::collect(
-        &now,
-        Period::Week,
-        None,
-        [(&machine, rows.as_slice())].into_iter(),
-    );
+    let report = Report::collect(&now, None, [(&machine, rows.as_slice())].into_iter());
     assert_eq!(report.hours[3], 4);
-    assert_eq!(report.weekdays, [1, 1, 1, 0, 1, 0, 1]);
-    assert_eq!(report.streak(), 3);
-    assert_eq!(report.totals.tokens(), 500);
-    assert_eq!(report.date(0).to_string(), "2026-12-07");
+    assert_eq!(report.weekdays, [1, 1, 1, 0, 1, 0, 2]);
+    assert_eq!(report.streak(), 4);
+    assert_eq!(report.totals.tokens(), 600);
+    assert_eq!(report.date(0).to_string(), "2026-12-06");
+}
+
+#[test]
+fn lifetime_includes_old_runs_and_keeps_daily_streaks_across_chart_intervals() {
+    let now = chrono::DateTime::from_timestamp_millis(1_800_000_000_000).unwrap();
+    let machine = HostId("a".into());
+    let rows = [401, 398, 397, 0]
+        .map(|age| sample(now.timestamp_millis() - age * 86_400_000, EngineId::Claude));
+    let report = Report::collect(&now, None, [(&machine, rows.as_slice())].into_iter());
+    assert_eq!(report.totals.tokens(), 400);
+    assert_eq!(report.streak(), 2);
+    assert_eq!(
+        report.point_dates(0).0,
+        now.date_naive() - chrono::Days::new(401)
+    );
+    assert_eq!(
+        report.point_dates(report.points().len() - 1).1,
+        now.date_naive()
+    );
+    assert_eq!(
+        report
+            .points()
+            .next()
+            .unwrap()
+            .iter()
+            .map(|d| d.tokens)
+            .sum::<u64>(),
+        200
+    );
 }

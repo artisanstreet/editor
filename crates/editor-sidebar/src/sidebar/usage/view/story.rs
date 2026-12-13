@@ -1,5 +1,5 @@
 use super::{Action, History, UsagePage, text, token_count, truncated};
-use crate::sidebar::usage::history::{Account, Identity, Period, Report};
+use crate::sidebar::usage::history::{Account, Report};
 use aqua_core::{DisplayItem, Role};
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -11,13 +11,9 @@ use chrono::{DateTime, Local};
 use editor_core::Core;
 use editor_ui::{
     engine::{engine_color, engine_icon},
-    kit::{
-        Button, ButtonSize, ButtonTone, Divider, HitArea, Hover, IconSize, Radius, Space, Spaced,
-        TextRole, live,
-    },
+    kit::{Divider, HitArea, Hover, IconSize, Radius, Space, Spaced, TextRole, live},
     locale,
-    segmented_control::{Segment, SegmentedControl},
-    theme::{ArtisanTheme, Oklch},
+    theme::{ArtisanTheme, Oklch, Opacity},
 };
 use std::{fmt::Write as _, rc::Rc, sync::Arc};
 
@@ -43,9 +39,9 @@ fn heading(theme: &ArtisanTheme, words: impl Into<String>) -> Element {
     clippy::disallowed_methods,
     reason = "scale the headline metric relative to the user's heading size"
 )]
-fn display(theme: &ArtisanTheme, words: String) -> Element {
+fn headline(theme: &ArtisanTheme, words: String, scale: f32) -> Element {
     let mut style = TextRole::Heading.style(theme);
-    style.size_px *= 2.6;
+    style.size_px *= scale;
     style.weight = TextRole::Title.style(theme).weight;
     style.line_height_px = style.size_px * 1.24;
     TextRole::Heading
@@ -54,6 +50,10 @@ fn display(theme: &ArtisanTheme, words: String) -> Element {
         .wrap(true)
         .build()
         .role(Role::Heading(2))
+}
+
+fn display(theme: &ArtisanTheme, words: String) -> Element {
+    headline(theme, words, 2.6)
 }
 
 fn spread() -> Container {
@@ -109,43 +109,24 @@ fn svg(bounds: aqua_core::Rect, body: &str) -> DisplayItem {
     }
 }
 
-fn swatch(color: Oklch, pattern: &'static str) -> Element {
-    let ink = editor_ui::chrome::card::hex(color);
-    Canvas::new().style(Style::new().width(Length::Px(32.0)).height(Length::Px(12.0)))
-    .on_paint(move |bounds| vec![svg(bounds,&format!(r#"<path d="M2 6 H30" stroke="{ink}" stroke-width="3" stroke-linecap="round" stroke-dasharray="{pattern}"/>"#))]).build()
-}
-
-fn label(core: &Core, account: &Account) -> String {
-    match &account.identity {
-        Identity::Named(name) => name.clone(),
-        Identity::Seat(id, pooled) => {
-            let host = core
-                .host(id)
-                .expect("invariant: reports only include current hosts");
-            match pooled {
-                Some(seat) => format!("{} · Account {seat}", host.name),
-                None => format!("{} · Primary seat", host.name),
-            }
-        }
-    }
-}
-
-fn ranges(theme: &ArtisanTheme, period: Period, emit: &Emit) -> Element {
-    let emit = Rc::clone(emit);
-    SegmentedControl::new(
-        "usage-period",
-        *theme,
-        "History range",
-        period,
-        Segment::new(Period::Week, "7 days"),
-    )
-    .options([
-        Segment::new(Period::Month, "30 days"),
-        Segment::new(Period::Quarter, "90 days"),
-    ])
-    .carved()
-    .on_change(move |next| emit(Action::Period(next)))
-    .build()
+fn swatch(theme: &ArtisanTheme, color: Oklch, name: &str) -> Element {
+    let slot = '\u{2003}';
+    let paint = aqua_ui::tree::TextInlinePaint {
+        bytes: 0..slot.len_utf8(),
+        content: aqua_ui::tree::TextInlinePaintContent::Swatch {
+            fill: color.to_reference_paint(),
+            edge: theme
+                .colors
+                .text
+                .at(Opacity::SwatchEdge)
+                .to_reference_paint(),
+            centered: true,
+        },
+    };
+    TextRole::Label
+        .text(theme, format!("{slot} {name}"))
+        .inline_paints(vec![paint])
+        .build()
 }
 
 fn mark(color: Oklch, width: f32, height: f32) -> Element {
@@ -171,7 +152,7 @@ fn rect(bounds: aqua_core::Rect, color: Oklch, radius: f32) -> DisplayItem {
 }
 
 fn track(theme: &ArtisanTheme, color: Oklch, fraction: f32) -> Element {
-    let rail = theme.colors.text.at(editor_ui::theme::Opacity::MeterTrack);
+    let rail = theme.colors.text.at(Opacity::MeterTrack);
     let count = super::METER_SEGMENTS * 4;
     let lit = super::lit_of(f64::from(fraction) * 100.0, count);
     Container::row()
@@ -203,8 +184,15 @@ fn plot(
     let width = bounds.w;
     let height = bounds.h - 16.0;
     let last = lines[0].values.len() - 1;
-    let position = |i: usize| f32::from(u8::try_from(i).expect("invariant: at most 90 days"));
-    let x = |i: usize| position(i) * width / position(last);
+    let position =
+        |i: usize| f32::from(u8::try_from(i).expect("invariant: at most 120 chart points"));
+    let x = |i: usize| {
+        if last == 0 {
+            width * 0.5
+        } else {
+            position(i) * width / position(last)
+        }
+    };
     let y = |value| (1.0 - ratio(value, max)).mul_add(height, 8.0);
     let grid = hex(theme.colors.line);
     for j in 0..=4u8 {
@@ -226,6 +214,9 @@ fn plot(
     ) in lines.iter().enumerate()
     {
         let mut curve = format!("M0 {}", y(values[0]));
+        if last == 0 {
+            write!(curve, " H{width}").expect("invariant: string formatting");
+        }
         for (i, value) in values.iter().enumerate().skip(1) {
             let mid = x(i - 1).midpoint(x(i));
             write!(
@@ -278,14 +269,13 @@ fn plot(
 
 fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit) -> Element {
     let lines: Vec<_> = series(theme, report)
-        .filter(|(key, _, _)| report.selected.as_ref().is_none_or(|a| a == *key))
+        .filter(|(key, _, _)| report.selected.is_none_or(|a| a == key.engine))
         .map(|(key, color, dash)| Line {
             stroke: editor_ui::chrome::card::hex(color),
             dash,
             values: report
-                .days
-                .iter()
-                .map(|d| d.split.get(key).copied().unwrap_or(0))
+                .points()
+                .map(|days| days.iter().filter_map(|d| d.split.get(key)).sum())
                 .collect(),
         })
         .collect();
@@ -306,10 +296,10 @@ fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit)
             .build()
             .exclude_from_hit_testing(),
     );
-    let row = row.children(report.days.iter().enumerate().map(|(i, point)| {
+    let row = row.children(report.points().enumerate().map(|(i, point)| {
         let send = Rc::clone(emit);
         let choose = Rc::clone(emit);
-        let weight = if i == 0 || i + 1 == report.days.len() {
+        let weight = if i == 0 || i + 1 == report.points().len() {
             0.5
         } else {
             1.0
@@ -322,7 +312,7 @@ fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit)
                     format!("usage-day-{i}"),
                     theme,
                     Role::Button,
-                    format!("{}, {}", report.date(i), token_count(point.tokens)),
+                    readout(report, i, point.iter().map(|d| d.tokens).sum()),
                 )
                 .child(
                     Container::new()
@@ -340,11 +330,26 @@ fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit)
 }
 
 fn axes(theme: &ArtisanTheme, report: &Report, row: Container, max: u64) -> Element {
-    let last = report.days.len() - 1;
-    let dates = spread().children(
-        [0, last / 3, last * 2 / 3, last]
-            .map(|i| muted(theme, report.date(i).format("%b %-d").to_string())),
-    );
+    let last = report.points().len() - 1;
+    let ticks: Vec<usize> = if last < 3 {
+        (0..=last).collect()
+    } else {
+        vec![0, last / 3, last * 2 / 3, last]
+    };
+    let format = if report.days.len() > 365 {
+        "%b %Y"
+    } else {
+        "%b %-d"
+    };
+    let dates = spread().children(ticks.into_iter().map(|i| {
+        let (start, end) = report.point_dates(i);
+        muted(
+            theme,
+            if i == last { end } else { start }
+                .format(format)
+                .to_string(),
+        )
+    }));
     let scale = Container::column()
         .width(54.0)
         .height(240.0)
@@ -383,96 +388,40 @@ fn axes(theme: &ArtisanTheme, report: &Report, row: Container, max: u64) -> Elem
         .build()
 }
 
-fn accounts(
-    theme: &ArtisanTheme,
-    core: &Core,
-    report: &Report,
-    day: Option<usize>,
-    emit: &Emit,
-    compact: bool,
-) -> Element {
-    let mut list = Vec::new();
-    for (i, (account, color, dash)) in series(theme, report).enumerate() {
-        let selected = report.selected.as_ref() == Some(account);
-        let name = label(core, account);
-        let amount = day.map_or_else(
-            || report.accounts[account].tokens(),
-            |d| report.days[d].split.get(account).copied().unwrap_or(0),
-        );
-        let hex_label = editor_ui::chrome::card::hex(color).to_ascii_uppercase();
+fn legend(theme: &ArtisanTheme, report: &Report, emit: &Emit) -> Element {
+    let mut engines = report
+        .accounts
+        .keys()
+        .map(|account| account.engine)
+        .collect::<Vec<_>>();
+    engines.dedup();
+    let mut row = Container::row()
+        .spaced(Space::S12)
+        .style(Style::new().justify(JustifyContent::CENTER));
+    for engine in engines {
+        let selected = report.selected == Some(engine);
+        let next = (!selected).then_some(engine);
         let callback = Rc::clone(emit);
-        let next = (!selected).then(|| account.clone());
-        let title = account.engine.display_name();
+        let name = engine.display_name();
         let content = Container::row()
-            .spaced(Space::S12)
-            .style(
-                Style::new()
-                    .width(Length::Pct(100.0))
-                    .align(AlignItems::CENTER),
-            )
-            .child(
-                if compact {
-                    Container::column().spaced(Space::S2)
-                } else {
-                    Container::row().spaced(Space::S8)
-                }
-                .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
-                .child(swatch(color, dash))
-                .child(
-                    Container::new()
-                        .width(TextRole::Caption.line_px(theme) * 3.75)
-                        .child(muted(theme, hex_label.clone()))
-                        .build(),
-                )
-                .build(),
-            )
-            .child(IconSize::Sm.glyph(
-                engine_icon(theme, account.engine),
-                theme.colors.text.to_reference_paint(),
-            ))
-            .child(TextRole::Title.text(theme, title).build())
-            .child(
-                Container::row()
-                    .style(flexible())
-                    .child(truncated(
-                        theme,
-                        TextRole::Label,
-                        name.clone(),
-                        theme.colors.text_muted.to_reference_text_color(),
-                    ))
-                    .build(),
-            )
-            .child(
-                TextRole::LabelStrong
-                    .text(theme, token_count(amount))
-                    .build(),
-            )
+            .padded(Space::S4)
+            .child(swatch(theme, engine_color(theme, engine), name))
             .build();
-
-        list.push(
-            Container::new()
-                .height(32.0)
-                .child(live::track(
-                    HitArea::new(
-                        format!("usage-account-{i}"),
-                        theme,
-                        Role::Button,
-                        format!("{title} {name}, {hex_label}, {}", token_count(amount)),
-                    )
-                    .child(live::layer(
-                        Hover::Neutral,
-                        theme,
-                        Radius::Field.px(),
-                        selected,
-                    ))
-                    .child(content)
-                    .on_activate(move || callback(Action::Account(next.clone())))
-                    .build(),
+        row = row.child(live::track(
+            HitArea::new(format!("usage-harness-{name}"), theme, Role::Button, name)
+                .child(live::layer(
+                    Hover::Neutral,
+                    theme,
+                    Radius::Field.px(),
+                    selected,
                 ))
-                .build(),
-        );
+                .child(content)
+                .on_activate(move || callback(Action::Harness(next)))
+                .build_inline()
+                .aria_selected(selected),
+        ));
     }
-    super::bands(theme, list)
+    row.build()
 }
 
 fn hour_label(hour: usize) -> String {
@@ -802,77 +751,40 @@ fn records(theme: &ArtisanTheme, report: &Report) -> Element {
     column.build()
 }
 
-fn overview(
-    theme: &ArtisanTheme,
-    report: &Report,
-    day: Option<usize>,
-    core: &Core,
-    emit: &Emit,
-    compact: bool,
-) -> Element {
-    let (title, subtitle) = match day {
-        Some(index) => {
-            let point = &report.days[index];
-            (
-                token_count(point.tokens),
-                format!(
-                    "{}   ·   {}",
-                    report.date(index).format("%A, %b %-d"),
-                    locale::count(point.runs, "run", "runs")
-                ),
-            )
-        }
-        None => (
-            token_count(report.totals.tokens()),
-            format!(
-                "{} – {}   ·   {}   ·   {}",
-                report.date(0).format("%b %-d"),
-                report.today.format("%b %-d"),
-                locale::count(report.totals.runs, "run", "runs"),
-                report.selected.as_ref().map_or_else(
-                    || "All accounts".to_owned(),
-                    |account| format!(
-                        "{} · {}",
-                        account.engine.display_name(),
-                        label(core, account)
-                    )
-                )
-            ),
-        ),
-    };
-    let mut summary = if compact {
-        Container::column().spaced(Space::S8)
+fn readout(report: &Report, index: usize, tokens: u64) -> String {
+    let (start, end) = report.point_dates(index);
+    let date = if start == end {
+        start.format("%b %-d, %Y").to_string()
     } else {
-        spread()
-    }
-    .child(display(
-        theme,
-        if day.is_none() {
-            format!("{title} later…")
-        } else {
-            title
-        },
-    ));
-    if report.selected.is_some() {
-        let all = Rc::clone(emit);
-        summary = summary.child(
-            Button::text("usage-all", *theme, ButtonTone::Neutral, "All accounts")
-                .size(ButtonSize::Sm)
-                .on_activate(move |_| all(Action::Account(None)))
-                .build(),
-        );
-    }
-    Container::column()
-        .spaced(Space::S16)
-        .child(
-            Container::column()
-                .spaced(Space::S4)
-                .child(summary.build())
-                .child(muted(theme, subtitle))
-                .build(),
+        format!(
+            "{} – {}",
+            start.format("%b %-d, %Y"),
+            end.format("%b %-d, %Y")
         )
+    };
+    format!("{} · {date}", token_count(tokens))
+}
+
+fn overview(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit) -> Element {
+    let title = match day {
+        Some(i) => readout(
+            report,
+            i,
+            report
+                .points()
+                .nth(i)
+                .expect("invariant: the hovered interval is in range")
+                .iter()
+                .map(|d| d.tokens)
+                .sum(),
+        ),
+        None => format!("{} later…", token_count(report.totals.tokens())),
+    };
+    Container::column()
+        .spaced(Space::S12)
+        .child(headline(theme, title, 1.6))
         .child(chart(theme, report, day, emit))
-        .child(accounts(theme, core, report, day, emit, compact))
+        .child(legend(theme, report, emit))
         .build()
 }
 
@@ -909,18 +821,10 @@ pub(super) fn build(
             }
         }
     });
-    let report = Report::collect(
-        &now,
-        controller.period,
-        controller.selected.as_ref(),
-        sources,
-    );
-    let mut column = Container::column().spaced(Space::S32).child(
-        spread()
-            .child(heading(theme, "Usage").role(Role::Heading(1)))
-            .child(ranges(theme, controller.period, emit))
-            .build(),
-    );
+    let report = Report::collect(&now, controller.selected, sources);
+    let mut column = Container::column()
+        .spaced(Space::S32)
+        .child(heading(theme, "Usage").role(Role::Heading(1)));
     if pending > 0 {
         column = column.child(muted(theme, "Loading run history…"));
     }
@@ -934,7 +838,7 @@ pub(super) fn build(
         ));
     }
     if report.totals.runs > 0 {
-        let day = controller.day.filter(|d| *d < report.days.len());
+        let day = controller.day.filter(|d| *d < report.points().len());
         let explanation = "Includes cached tokens. Runs are grouped by local start time. Older runs without an account name stay with their original computer and seat.";
         let note = TextRole::Caption
             .text(theme, explanation)
@@ -942,7 +846,7 @@ pub(super) fn build(
             .wrap(true)
             .build();
         column = column
-            .child(overview(theme, &report, day, core, emit, compact))
+            .child(overview(theme, &report, day, emit))
             .child(Divider::Rule.build(theme, 0.0))
             .child(rhythm(theme, &report, compact))
             .child(Divider::Rule.build(theme, 0.0))
@@ -960,10 +864,10 @@ pub(super) fn build(
             .any(|h| matches!(h, History::Ready(_)))
     {
         column = column
-            .child(heading(theme, "No tokens reported in this period"))
+            .child(heading(theme, "No tokens reported yet"))
             .child(muted(
                 theme,
-                "Try a longer range or start a run on a connected computer.",
+                "Start a run on a connected computer to see your usage here.",
             ));
     }
     column.build()

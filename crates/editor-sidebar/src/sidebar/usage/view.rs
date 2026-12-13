@@ -1,6 +1,5 @@
 mod story;
 use super::controller::History;
-use super::history::{Account, Period};
 use super::{
     METER_SEGMENTS, checked_label, controller::UsagePage, groups, lit_of, remaining_percent,
     reset_duration,
@@ -26,8 +25,7 @@ const TRAILING_WIDTH: f32 = 56.0;
 
 #[derive(Clone, Debug)]
 pub enum Action {
-    Period(Period),
-    Account(Option<Account>),
+    Harness(Option<EngineId>),
     Inspect(usize, bool),
     Refresh {
         host: HostId,
@@ -37,13 +35,8 @@ pub enum Action {
 
 pub fn dispatch(page: &mut UsagePage, core: &Core, action: Action) -> bool {
     match action {
-        Action::Period(period) => {
-            page.period = period;
-            page.day = None;
-            true
-        }
-        Action::Account(account) => {
-            page.selected = account;
+        Action::Harness(engine) => {
+            page.selected = engine;
             page.day = None;
             true
         }

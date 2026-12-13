@@ -51,11 +51,25 @@ impl HitArea {
 
     #[must_use]
     pub fn build(self) -> Element {
-        let mut button = Button::builder().style(
+        self.build_with(
             Style::new()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0)),
-        );
+        )
+    }
+
+    #[must_use]
+    pub fn build_inline(self) -> Element {
+        self.build_with(
+            super::super::Radius::Field
+                .style()
+                .align(aqua_ui::AlignItems::CENTER)
+                .flex_shrink(0.0),
+        )
+    }
+
+    fn build_with(self, style: Style) -> Element {
+        let mut button = Button::builder().style(style);
         for child in self.children {
             button = button.child(child);
         }

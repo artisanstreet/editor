@@ -75,23 +75,22 @@ operation_error!(RemoteAgentsError(StorageError), "read the agents thread {threa
 operation_error!(LastReplyError(crate::ContentError), "read the last reply of thread {thread}", thread: ThreadId);
 operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} waits on the user", thread: ThreadId);
 
-operation_error!(TokenHistoryError(StorageError), "read token history since {since}", since: artisan_api::Timestamp);
+operation_error!(TokenHistoryError(StorageError), "read token history through {now}", now: artisan_api::Timestamp);
 
 impl Store {
     pub async fn token_history(&self) -> Result<Vec<artisan_api::TokenBucket>, TokenHistoryError> {
         let now = self.now();
-        let since = now.saturating_sub(92 * 86_400_000);
         self.read(move |conn| {
             read::many(
                 conn,
                 "runs/usage.sql",
                 include_str!("sql/runs/usage.sql"),
-                [since, now],
+                [now],
             )
         })
         .await
         .map_err(|cause| TokenHistoryError {
-            since,
+            now,
             cause: Box::new(cause),
         })
     }

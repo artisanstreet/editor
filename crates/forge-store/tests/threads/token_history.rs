@@ -36,7 +36,7 @@ async fn token_history_counts_the_latest_totals_once_and_keeps_the_original_acco
         usage: Usage::default(),
         session_id: None,
         seq: 0,
-        started_at: now - 60_000,
+        started_at: now - 400 * 86_400_000,
         continuation: None,
         seat: Seat::Primary,
     };

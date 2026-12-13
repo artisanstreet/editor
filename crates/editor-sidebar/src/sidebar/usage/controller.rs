@@ -1,4 +1,3 @@
-use super::history::{Account, Period};
 use artisan_api::{EngineCommand, EngineId, SignInState, TokenBucket};
 use editor_core::{
     Core, HostId, HostInstance, Screen, client::CallError, delivery::Delivery, runtime::runtime,
@@ -31,8 +30,7 @@ pub(super) enum History {
 #[derive(Debug)]
 pub struct UsagePage {
     shown: bool,
-    pub(super) period: Period,
-    pub(super) selected: Option<Account>,
+    pub(super) selected: Option<EngineId>,
     pub(super) day: Option<usize>,
     pub(super) history: HashMap<(HostId, HostInstance), History>,
     loading: HashSet<(HostId, HostInstance)>,
@@ -45,7 +43,6 @@ impl Default for UsagePage {
     fn default() -> Self {
         Self {
             shown: false,
-            period: Period::Month,
             selected: None,
             day: None,
             history: HashMap::new(),
