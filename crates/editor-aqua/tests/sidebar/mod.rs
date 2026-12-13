@@ -50,12 +50,12 @@ fn check_thread_visuals(selected: bool) {
             .width(90.0)
             .layout("column")
             .child(visuals.title)
-            .child(visuals.dot.unwrap())
+            .child(visuals.dot.expect("a working thread has a status dot"))
             .build()
     })
-    .unwrap();
+    .expect("mount the thread title and working dot");
     app.set_viewport(90.0, 100.0, 1.0);
-    app.build_frame().unwrap();
+    app.build_frame().expect("lay out the narrow thread row");
     let run = app
         .scene()
         .ordered()
@@ -66,25 +66,34 @@ fn check_thread_visuals(selected: bool) {
                 None
             }
         })
-        .unwrap();
+        .expect("the thread title is painted");
     let registry = runs.lock();
     let layout = registry
         .resolve_expected(RunId(run.id), run.revision)
-        .unwrap()
+        .expect("resolve the painted thread title")
         .layout;
-    assert!(layout.display_text().ends_with('…'));
-    assert_eq!(layout.source_len(), row.title.len());
+    assert!(
+        layout.display_text().ends_with('…'),
+        "the narrow row should truncate its title (selected = {selected})"
+    );
+    assert_eq!(
+        layout.source_len(),
+        row.title.len(),
+        "truncation should preserve the full title (selected = {selected})"
+    );
     drop(registry);
     let scene = app.tree_mut().emit_scene();
     assert!(
         scene
             .iter()
-            .any(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_)))
+            .any(|(_, item)| matches!(item, DisplayItem::PushQuadPulse(_))),
+        "the working dot should pulse (selected = {selected})"
     );
     assert!(
         scene
             .iter()
-            .any(|(_, item)| matches!(item, DisplayItem::PopQuadPulse))
+            .any(|(_, item)| matches!(item, DisplayItem::PopQuadPulse)),
+        "the pulse should end after the working dot (selected = {selected})"
     );
 
     let reduced = sidebar.thread_visual_factory(&ArtisanTheme::resolved(), true)(
@@ -93,11 +102,14 @@ fn check_thread_visuals(selected: bool) {
         editor_ui::project_mark::Forge::Folder,
     );
     let mut reduced_app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    let dot = reduced.dot.expect("reduced motion keeps the working dot");
     reduced_app
-        .mount(|_| Container::new().child(reduced.dot.unwrap()).build())
-        .unwrap();
+        .mount(|_| Container::new().child(dot).build())
+        .expect("mount the reduced motion dot");
     reduced_app.set_viewport(90.0, 100.0, 1.0);
-    reduced_app.build_frame().unwrap();
+    reduced_app
+        .build_frame()
+        .expect("lay out the reduced motion dot");
     assert!(
         !reduced_app
             .tree_mut()
@@ -106,7 +118,8 @@ fn check_thread_visuals(selected: bool) {
             .any(|(_, item)| matches!(
                 item,
                 DisplayItem::PushQuadPulse(_) | DisplayItem::PopQuadPulse
-            ))
+            )),
+        "reduced motion should keep the working dot still (selected = {selected})"
     );
 }
 
