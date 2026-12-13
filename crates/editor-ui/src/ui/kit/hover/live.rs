@@ -1,10 +1,9 @@
 use super::{Highlight, Hover};
-use crate::ui::kit::Space;
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{NodeId, Transform2D};
 use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse};
-use aqua_ui::style::{Axis, Length, Style};
+use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::{KeyHash, hash_key};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,7 +11,6 @@ use web_time::Instant;
 
 const LAYER: &str = "kit-hover-layer";
 const SELECTED: &str = "kit-hover-layer-selected";
-pub const CHOICE_INSET: f32 = Space::S2.px() / 2.0;
 
 thread_local! {
     static LIVE: RefCell<HashMap<NodeId, Highlight>> = RefCell::default();
@@ -67,33 +65,13 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
 }
 
 #[must_use]
-pub fn choice(
-    hover: Hover,
-    theme: &ArtisanTheme,
-    radius: f32,
-    selected: bool,
-    axis: Axis,
-) -> Element {
-    let (x, y) = match axis {
-        Axis::Row => (CHOICE_INSET, 0.0),
-        Axis::Column => (0.0, CHOICE_INSET),
-    };
-    layer(hover, theme, radius, selected).style(Style::new().absolute_at(
-        Some(x),
-        Some(y),
-        Some(x),
-        Some(y),
-    ))
-}
-
-#[must_use]
 pub fn track(element: Element) -> Element {
     element
-        .on_input(InputKind::PointerEnter, EventPhase::Capture, |event| {
+        .on_input(InputKind::PointerEnter, EventPhase::Bubble, |event| {
             light(event.current_target, true);
             InputResponse::default()
         })
-        .on_input(InputKind::PointerLeave, EventPhase::Capture, |event| {
+        .on_input(InputKind::PointerLeave, EventPhase::Bubble, |event| {
             light(event.current_target, false);
             InputResponse::default()
         })

@@ -28,7 +28,6 @@ pub fn project_menu(
         |key: String, title: String, leading: Element, chosen: bool, action: ComposerAction| {
             let dispatch = Rc::clone(dispatch);
             let mut item = RowItem::new(key, *theme, row, surface, title)
-                .stacked()
                 .leading(leading)
                 .on_activate(move || dispatch(action.clone()));
             if chosen {

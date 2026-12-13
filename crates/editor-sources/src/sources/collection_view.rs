@@ -111,7 +111,6 @@ impl<T: serde::de::DeserializeOwned + Send + 'static> CollectionSource for Rows<
             Surface::Inset,
             preview.label,
         )
-        .stacked()
         .selected(preview.selected)
         .disabled(preview.disabled)
         .on_activate(move || {

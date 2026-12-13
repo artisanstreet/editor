@@ -11,6 +11,7 @@ use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Button, Canvas, Container, Element, Scroll, Text},
+    input::{EventPhase, InputKind, InputResponse},
     style::{Axis as LayoutAxis, Length, Style},
 };
 use editor_assets::{AssetId, Presentation};
@@ -54,6 +55,7 @@ const TRACK_PADDING: f32 = 4.0;
 const TRACK_RADIUS: f32 = THUMB_RADIUS + TRACK_PADDING;
 const THUMB_RADIUS: f32 = 6.0;
 const OPT_HEIGHT: f32 = 28.0;
+const OPT_INSET: f32 = 1.0;
 const TRACK_INNER_WIDTH: f32 = RIGHT_WIDTH - 2.0 * RIGHT_PADDING - 2.0 * TRACK_PADDING;
 const CTRL_LABEL_HEIGHT: f32 = 15.0;
 const CTRL_GAP: f32 = 5.0;
@@ -118,17 +120,23 @@ fn column_width(count: usize) -> f32 {
 }
 
 fn thumb_span(count: usize, size: f32) -> (f32, f32) {
-    let inset = if count > 1 { live::CHOICE_INSET } else { 0.0 };
+    let inset = if count > 1 { OPT_INSET } else { 0.0 };
     (TRACK_PADDING + inset, 2.0f32.mul_add(-inset, size))
 }
 
-fn choice_hover(
-    theme: &ArtisanTheme,
-    radius: f32,
-    axis: LayoutAxis,
-    selected: bool,
-) -> Option<Element> {
-    (!selected).then(|| live::choice(Hover::Neutral, theme, radius, false, axis))
+fn option_hover(theme: &ArtisanTheme, axis: LayoutAxis, selected: bool) -> Option<Element> {
+    (!selected).then(|| {
+        let (x, y) = match axis {
+            LayoutAxis::Row => (OPT_INSET, 0.0),
+            LayoutAxis::Column => (0.0, OPT_INSET),
+        };
+        live::layer(Hover::Neutral, theme, THUMB_RADIUS, false).style(Style::new().absolute_at(
+            Some(x),
+            Some(y),
+            Some(x),
+            Some(y),
+        ))
+    })
 }
 
 fn move_layer(app: &mut aqua::UiApp, key: &str, transform: Transform2D) -> bool {
@@ -508,7 +516,7 @@ pub(super) fn engine_tab(
                 .justify(JustifyContent::CENTER)
                 .opacity(opacity),
         )
-        .children(choice_hover(theme, ENG_BTN_RADIUS, LayoutAxis::Row, active))
+        .children((!active).then(|| live::layer(Hover::Neutral, theme, ENG_BTN_RADIUS, false)))
         .child(glyph(engine_icon(theme, engine), 16.0, palette.ink))
         .on_activate(move || action(ComposerAction::JumpEngine(engine)))
         .build()
@@ -881,12 +889,7 @@ fn vertical_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::START),
             )
-            .children(choice_hover(
-                theme,
-                THUMB_RADIUS,
-                LayoutAxis::Column,
-                option.selected,
-            ))
+            .children(option_hover(theme, LayoutAxis::Column, option.selected))
             .child(
                 picker_text(theme, option.label.clone(), 12.5, 16.0, false, color)
                     .wrap(false)
@@ -938,8 +941,17 @@ impl TuningActions<'_> {
                 hovered,
             });
         };
+        let enter = explain.clone();
+        let leave = explain.clone();
         button
-            .on_hover_change(explain.clone())
+            .on_input(InputKind::PointerEnter, EventPhase::Capture, move |_| {
+                enter(true);
+                InputResponse::default()
+            })
+            .on_input(InputKind::PointerLeave, EventPhase::Capture, move |_| {
+                leave(false);
+                InputResponse::default()
+            })
             .on_focus_change(explain)
     }
 }
@@ -1022,12 +1034,7 @@ fn horizontal_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::CENTER),
             )
-            .children(choice_hover(
-                theme,
-                THUMB_RADIUS,
-                LayoutAxis::Row,
-                option.selected,
-            ))
+            .children(option_hover(theme, LayoutAxis::Row, option.selected))
             .child(match speed {
                 Some(level) => speed_icon(level, color),
                 None => picker_text(theme, option.label.clone(), 12.0, 16.0, mono, color)

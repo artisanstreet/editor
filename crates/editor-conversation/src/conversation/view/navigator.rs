@@ -90,7 +90,6 @@ pub fn panel(
                 marker.label.clone(),
             )
             .body(entry(&theme, index + 1, &marker.label, current, width))
-            .stacked()
             .selected(cursor == Some(*index))
             .on_activate(move || callback(Action::Jump(position)))
             .build()

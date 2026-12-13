@@ -36,7 +36,6 @@ pub fn host_menu(
             surface,
             host.name.clone(),
         )
-        .stacked()
         .leading(IconSize::Md.glyph(AssetId::TABLER_DEVICE_LAPTOP, muted))
         .on_activate(move || dispatch(ComposerAction::ChooseHost(id.clone())));
         if let Some(detail) = host.reach.detail() {

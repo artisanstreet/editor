@@ -107,55 +107,6 @@ fn a_long_menu_exposes_its_scroll_range_to_assistive_tech() {
 }
 
 #[test]
-fn hovering_the_next_option_keeps_the_keyboard_highlight_separate() {
-    use aqua_core::{Point, PointerButton, PointerEvent, PointerKind};
-    use std::cell::Cell;
-
-    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
-    arrow_down(&state, 1);
-    let picked = Rc::new(Cell::new(None));
-    let change = Rc::clone(&picked);
-    let mut app = mounted(
-        SelectMenu::new(ArtisanTheme::resolved(), Some(0), entries(), state, 240.0)
-            .on_change(move |value| change.set(Some(value)))
-            .build(),
-    );
-    let keyboard = node(&app, Role::Option, "Option 1");
-    let pointer = node(&app, Role::Option, "Option 2");
-    let target = app.tree().visual_rect(pointer.node).unwrap();
-    let edge = |buttons| PointerEvent {
-        contact: 0,
-        kind: PointerKind::Mouse,
-        position: Point::new(target.center().x, target.y + 0.5),
-        buttons,
-    };
-    app.handle_input(&InputEvent::PointerMove(edge(0)));
-    crate::kit::live::advance(&mut app, Instant::now(), true);
-    app.build_frame().unwrap();
-    let tree = app.tree();
-    let highlight = |option: SemanticNode| {
-        let layer = tree
-            .get(option.node)
-            .unwrap()
-            .children
-            .iter()
-            .copied()
-            .find(|child| tree.paint(*child).unwrap().opacity == Some(1.0))
-            .unwrap_or_else(|| panic!("no highlight on {}", option.label));
-        tree.visual_rect(layer).unwrap()
-    };
-    let keyed = highlight(keyboard);
-    let hovered = highlight(pointer);
-    assert!(
-        hovered.y - keyed.bottom() >= 1.0,
-        "keyboard highlight {keyed:?} touches hover {hovered:?}"
-    );
-    app.handle_input(&InputEvent::PointerDown(edge(1), PointerButton::Primary));
-    app.handle_input(&InputEvent::PointerUp(edge(0), PointerButton::Primary));
-    assert_eq!(picked.get(), Some(2), "the gap stays clickable");
-}
-
-#[test]
 fn the_keyboard_highlighted_option_is_the_triggers_active_descendant() {
     let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
     arrow_down(&state, 2);

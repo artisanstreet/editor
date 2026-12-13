@@ -7,7 +7,7 @@ use aqua_core::{CursorIcon, Insets, Role};
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Button, Container, Element, Key, Text};
-use aqua_ui::style::{Axis, Length, Style};
+use aqua_ui::style::{Length, Style};
 
 const HINT_DELAY: f64 = 0.5;
 
@@ -153,7 +153,6 @@ pub struct RowItem {
     body: Option<Element>,
     trailing: Option<Element>,
     selected: bool,
-    stacked: bool,
     disabled: bool,
     role: Role,
     on_activate: Option<Box<dyn Fn()>>,
@@ -193,7 +192,6 @@ impl RowItem {
             body: None,
             trailing: None,
             selected: false,
-            stacked: false,
             disabled: false,
             role: match row {
                 RowKind::Fixed(Row::MenuItem) => Role::MenuItem,
@@ -251,12 +249,6 @@ impl RowItem {
     #[must_use]
     pub fn trailing(mut self, element: Element) -> Self {
         self.trailing = Some(element);
-        self
-    }
-
-    #[must_use]
-    pub const fn stacked(mut self) -> Self {
-        self.stacked = true;
         self
     }
 
@@ -434,18 +426,14 @@ impl RowItem {
         if let Some(face) = self.face.take() {
             button = button.child(face);
         }
-        if !self.disabled {
-            button = button.child(if self.stacked {
-                live::choice(
-                    self.hover,
-                    &self.theme,
-                    self.radius,
-                    self.selected,
-                    Axis::Column,
-                )
-            } else {
-                live::layer(self.hover, &self.theme, self.radius, self.selected)
-            });
+        let lit = !self.disabled;
+        if lit {
+            button = button.child(live::layer(
+                self.hover,
+                &self.theme,
+                self.radius,
+                self.selected,
+            ));
         }
         if let Some(leading) = self.leading.take() {
             button = button.child(Self::leading_slot(leading));
@@ -468,14 +456,16 @@ impl RowItem {
             .role(self.role)
             .aria_selected(self.selected)
             .focusable(!self.disabled);
-        let element = if self.disabled {
-            element
-        } else {
-            live::track(
+        let element = match (self.disabled, lit) {
+            (true, _) => element,
+            (false, false) => element
+                .cursor(CursorIcon::Pointer)
+                .focus_visible_style(focus_ring(&self.theme)),
+            (false, true) => live::track(
                 element
                     .cursor(CursorIcon::Pointer)
                     .focus_visible_style(focus_ring(&self.theme)),
-            )
+            ),
         };
         match self.on_hover {
             Some(handler) => element.on_hover_change(handler),
