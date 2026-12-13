@@ -364,6 +364,7 @@ impl RowFactory {
         let key = format!("chain-{}", ids.key());
         work::chain(
             ids,
+            &row.model.items,
             open,
             &self.theme,
             |text, color| {

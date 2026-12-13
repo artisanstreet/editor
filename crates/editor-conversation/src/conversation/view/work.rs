@@ -181,6 +181,7 @@ fn chain_summary(
 
 pub(crate) fn chain(
     ids: &ActivityChain,
+    items: &HashMap<ItemId, std::sync::Arc<Item>>,
     open: bool,
     theme: &ArtisanTheme,
     phrase: impl FnOnce(String, aqua::style::HslTextColor) -> Element,
@@ -188,7 +189,12 @@ pub(crate) fn chain(
     dispatch: Dispatch,
 ) -> Element {
     let key = ids.key().clone();
-    let text = activity::chain_clause(ids.categories.iter().copied());
+    let text = chain_summary(
+        &ids.categories,
+        ids.as_slice()
+            .iter()
+            .filter_map(|id| items.get(id).map(|item| item.status)),
+    );
     let icon = activity::chain_icon(ids.categories.iter().copied());
     let color = if open {
         theme.colors.text
