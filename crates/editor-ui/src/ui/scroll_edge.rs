@@ -111,11 +111,11 @@ fn slot(edge: Edge) -> usize {
     }
 }
 
-fn gradient(edge: Edge, color: Oklch, shown: f32) -> Style {
-    let (solid, clear) = (color.fade(shown), color.fade(0.0));
+fn gradient(edge: Edge, color: Oklch) -> Style {
+    let clear = color.fade(0.0);
     let (top, bottom) = match edge {
-        Edge::Top => (solid, clear),
-        Edge::Bottom => (clear, solid),
+        Edge::Top => (color, clear),
+        Edge::Bottom => (clear, color),
     };
     Style::new().background_paint(aqua::style::BackgroundPaint::LinearGradient {
         angle: 180.0,
@@ -131,6 +131,24 @@ fn gradient(edge: Edge, color: Oklch, shown: f32) -> Style {
             },
         ],
     })
+}
+
+#[must_use]
+pub fn gradient_band(edge: Edge, color: Oklch, height: f32) -> Element {
+    let (top, bottom) = match edge {
+        Edge::Top => (Some(0.0), None),
+        Edge::Bottom => (None, Some(0.0)),
+    };
+    Container::new()
+        .width(Length::Pct(100.0))
+        .height(height)
+        .style(
+            gradient(edge, color)
+                .absolute_at(Some(0.0), top, Some(0.0), bottom)
+                .flex_shrink(0.0),
+        )
+        .build()
+        .exclude_from_hit_testing()
 }
 
 fn inset_shadow(edge: Edge, color: Oklch, shown: f32) -> Style {
@@ -151,7 +169,7 @@ fn inset_shadow(edge: Edge, color: Oklch, shown: f32) -> Style {
 fn edge_style(paint: EdgePaint, edge: Edge, color: Oklch, shown: f32) -> Style {
     match paint {
         EdgePaint::ContouredTop if edge == Edge::Top => Style::new().opacity(shown),
-        EdgePaint::Gradient | EdgePaint::ContouredTop => gradient(edge, color, shown),
+        EdgePaint::Gradient | EdgePaint::ContouredTop => gradient(edge, color.fade(shown)),
         EdgePaint::InsetShadow => inset_shadow(edge, color, shown),
     }
 }
@@ -240,25 +258,12 @@ impl ScrollEdges {
     }
 
     pub fn band(&self, key: impl Into<Key>, edge: Edge, color: Oklch) -> Element {
-        let placement = match edge {
-            Edge::Top => Some(0.0),
-            Edge::Bottom => None,
-        };
-        let bottom = match edge {
-            Edge::Top => None,
-            Edge::Bottom => Some(0.0),
-        };
-        Container::new()
-            .width(Length::Pct(100.0))
-            .height(SCROLL_EDGE_HEIGHT)
-            .style(
-                gradient(edge, color, self.fade(edge).shown())
-                    .absolute_at(Some(0.0), placement, Some(0.0), bottom)
-                    .flex_shrink(0.0),
-            )
-            .build()
-            .with_key(key)
-            .exclude_from_hit_testing()
+        gradient_band(
+            edge,
+            color.fade(self.fade(edge).shown()),
+            SCROLL_EDGE_HEIGHT,
+        )
+        .with_key(key)
     }
 
     pub fn inset_band(

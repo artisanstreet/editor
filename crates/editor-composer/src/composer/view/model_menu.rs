@@ -31,9 +31,8 @@ const SHELL_PADDING: f32 = 6.0;
 const SHELL_GAP: f32 = 6.0;
 const SHELL_RADIUS: f32 = 14.0;
 
-const ENG_BAR_MARGIN_TOP: f32 = 8.0;
-const ENG_BAR_MARGIN_X: f32 = 8.0;
-const ENG_BAR_MARGIN_BOTTOM: f32 = 4.0;
+const ENG_BAR_INSET: f32 = 8.0;
+const ENG_BAR_GAP: f32 = 4.0;
 const ENG_BAR_PADDING: f32 = 3.0;
 const ENG_BAR_RADIUS: f32 = 9.0;
 const ENG_BTN_WIDTH: f32 = 36.0;
@@ -41,9 +40,10 @@ const ENG_BTN_HEIGHT: f32 = 32.0;
 const ENG_BTN_RADIUS: f32 = 6.5;
 const ENG_BAR_HEIGHT: f32 = ENG_BTN_HEIGHT + 2.0 * ENG_BAR_PADDING;
 
+const ENG_BAR_SPACE: f32 = ENG_BAR_INSET + ENG_BAR_HEIGHT + ENG_BAR_GAP;
 const MODEL_LIST_HEIGHT: f32 = 286.0;
-const LEFT_HEIGHT: f32 =
-    ENG_BAR_MARGIN_TOP + ENG_BAR_HEIGHT + ENG_BAR_MARGIN_BOTTOM + MODEL_LIST_HEIGHT;
+const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
+const SHELL_MIN_HEIGHT: f32 = LEFT_HEIGHT + 2.0 * SHELL_PADDING;
 
 const RIGHT_WIDTH: f32 = 170.0;
 const RIGHT_PADDING: f32 = 10.0;
@@ -255,7 +255,7 @@ impl PickerMotion {
 
 #[derive(Clone, Copy)]
 struct PickerPalette {
-    shell: Oklch,
+    shell: editor_ui::theme::Oklch,
     pane: Oklch,
     well: Oklch,
     ink: Oklch,
@@ -267,7 +267,7 @@ impl PickerPalette {
     fn of(theme: &ArtisanTheme) -> Self {
         let surfaces = editor_ui::chrome::card::Surfaces::of(theme);
         Self {
-            shell: Underlay::Card.floating_fill(&surfaces).to_paint(),
+            shell: Underlay::Card.floating_fill(&surfaces),
             pane: Underlay::Inset.floating_fill(&surfaces).to_paint(),
             well: theme.colors.frame.to_paint(),
             ink: surfaces.ink.to_paint(),
@@ -410,13 +410,12 @@ fn model_engine_bar(
     let outline = editor_ui::carved::face::Outline::of(theme);
     let mut bar = Container::row().height(ENG_BAR_HEIGHT).style(
         Style::new()
-            .flex_shrink(0.0)
-            .margin_insets(Insets {
-                top: ENG_BAR_MARGIN_TOP,
-                right: ENG_BAR_MARGIN_X,
-                bottom: ENG_BAR_MARGIN_BOTTOM,
-                left: ENG_BAR_MARGIN_X,
-            })
+            .absolute_at(
+                Some(ENG_BAR_INSET),
+                Some(ENG_BAR_INSET),
+                Some(ENG_BAR_INSET),
+                None,
+            )
             .padding(Length::Px(ENG_BAR_PADDING))
             .radius(Length::Px(ENG_BAR_RADIUS))
             .background(palette.pane)
@@ -569,10 +568,10 @@ fn model_list_pane(
             .flex_shrink(0.0)
             .row_gap(ROW_GAP_PX)
             .padding_insets(Insets {
-                top: PADDING_TOP,
-                right: PADDING_X,
-                bottom: PADDING_BOTTOM,
-                left: PADDING_X,
+                top: SHELL_PADDING + ENG_BAR_SPACE + PADDING_TOP,
+                right: SHELL_PADDING + PADDING_X,
+                bottom: SHELL_PADDING + PADDING_BOTTOM,
+                left: SHELL_PADDING + PADDING_X,
             }),
     );
     let mut section = None;
@@ -772,7 +771,8 @@ fn model_list_pane(
         .clip(true)
         .style(
             Style::new()
-                .height(Length::Px(MODEL_LIST_HEIGHT))
+                .margin(Length::Px(-SHELL_PADDING))
+                .height(Length::Px(SHELL_MIN_HEIGHT))
                 .flex_grow(1.0)
                 .flex_shrink(0.0),
         )
@@ -784,17 +784,25 @@ fn model_list_pane(
                 .build()
                 .with_key(editor_ui::scroll::MODEL_MENU),
         )
+        .child(
+            editor_ui::scroll_edge::gradient_band(
+                editor_ui::scroll_edge::Edge::Top,
+                palette.shell,
+                SHELL_PADDING + ENG_BAR_INSET + ENG_BAR_HEIGHT / 2.0,
+            )
+            .style(Style::new().radius(Length::Px(SHELL_RADIUS))),
+        )
         .child(picker.model_edges.inset_band(
             MODEL_EDGE_TOP,
             editor_ui::scroll_edge::Edge::Top,
             editor_ui::scroll_edge::inset_shadow_color(theme),
-            0.0,
+            SHELL_RADIUS,
         ))
         .child(picker.model_edges.inset_band(
             MODEL_EDGE_BOTTOM,
             editor_ui::scroll_edge::Edge::Bottom,
             editor_ui::scroll_edge::inset_shadow_color(theme),
-            SHELL_RADIUS - SHELL_PADDING,
+            SHELL_RADIUS,
         ))
         .build()
 }
@@ -1248,15 +1256,6 @@ pub(crate) fn model_menu(
     let engines = super::super::picker::offered_engines(host);
     let left = Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-        .child(model_engine_bar(
-            theme,
-            palette,
-            &engines,
-            frame.spied,
-            frame.engine_pill_x,
-            tooltip_target,
-            dispatch,
-        ))
         .child(model_list_pane(
             theme,
             palette,
@@ -1264,6 +1263,15 @@ pub(crate) fn model_menu(
             picker,
             current,
             frame.scroll,
+            dispatch,
+        ))
+        .child(model_engine_bar(
+            theme,
+            palette,
+            &engines,
+            frame.spied,
+            frame.engine_pill_x,
+            tooltip_target,
             dispatch,
         ))
         .build();
@@ -1297,7 +1305,7 @@ pub(crate) fn model_menu(
             Style::new()
                 .width(Length::Pct(100.0))
                 .radius(Length::Px(SHELL_RADIUS))
-                .background(palette.shell),
+                .background(palette.shell.to_paint()),
         )
         .child(
             Scroll::new()
