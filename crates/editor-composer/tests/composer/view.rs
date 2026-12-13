@@ -527,21 +527,25 @@ fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
     );
 }
 
+fn speed_tiers() -> Vec<artisan_api::Speed> {
+    ["ultrafast", "standard", "priority"]
+        .map(|id| artisan_api::Speed {
+            id: id.into(),
+            label: id.into(),
+            description: None,
+            default: id == "standard",
+        })
+        .into()
+}
+
 #[test]
 fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     use crate::composer::picker::{Axis, PickerState};
-    use artisan_api::{EngineConfig, EngineId, Model, Speed};
+    use artisan_api::{EngineConfig, EngineId, Model};
 
     let model = Model {
         id: "gpt-6.2-sol".into(),
-        speeds: ["ultrafast", "standard", "priority"]
-            .map(|id| Speed {
-                id: id.into(),
-                label: id.into(),
-                description: None,
-                default: id == "standard",
-            })
-            .into(),
+        speeds: speed_tiers(),
         ..Model::default()
     };
     let mut picker = PickerState::default();
@@ -811,6 +815,68 @@ fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
     let small_tree = small.app.tree();
     let node = small_tree.find_by_key(page).unwrap();
     assert!(small_tree.scroll_limit(node).y > 0.0);
+}
+
+#[test]
+fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
+    use crate::composer::picker::{Axis, Menu, PickerState};
+    use aqua_core::{PointerEvent, PointerKind};
+    use artisan_api::EngineConfig;
+    use editor_ui::scroll_edge::keyed;
+
+    let mut fixture = ProjectsHost::with_projects(0);
+    let mut status = antigravity_with_two_models();
+    std::sync::Arc::make_mut(&mut status.models)[1].speeds = speed_tiers();
+    let current = EngineConfig {
+        model: Some(status.models[1].id.clone()),
+        effort: Some("medium".into()),
+        speed: Some("priority".into()),
+        ..EngineConfig::new(status.engine)
+    };
+    let host = fixture.core.host_mut(&fixture.id).unwrap();
+    host.engines.insert(status.engine, status);
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Model);
+    picker.refresh(host, Some(&current));
+    let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
+    let app = &mut mounted.app;
+    for (axis, index) in [
+        (Axis::Thinking, 2),
+        (Axis::Thinking, 0),
+        (Axis::Speed, 0),
+        (Axis::Speed, 2),
+    ] {
+        let button = keyed(app, &format!("composer-tuning-{axis:?}-{index}")).unwrap();
+        let thumb = keyed(app, &format!("composer-tuning-{axis:?}-thumb")).unwrap();
+        let target = app.tree().visual_rect(button).unwrap();
+        app.handle_input(&InputEvent::PointerMove(PointerEvent {
+            contact: 0,
+            kind: PointerKind::Mouse,
+            position: target.center(),
+            buttons: 0,
+        }));
+        editor_ui::kit::live::advance(app, web_time::Instant::now(), true);
+        app.build_frame().unwrap();
+        let tree = app.tree();
+        let hovered = tree
+            .get(button)
+            .unwrap()
+            .children
+            .iter()
+            .copied()
+            .find(|child| tree.paint(*child).unwrap().opacity == Some(1.0))
+            .unwrap_or_else(|| panic!("no hover on {axis:?} option {index}"));
+        let hover = tree.visual_rect(hovered).unwrap();
+        let chosen = tree.visual_rect(thumb).unwrap();
+        let gap = (hover.y - chosen.bottom())
+            .max(chosen.y - hover.bottom())
+            .max(hover.x - chosen.right())
+            .max(chosen.x - hover.right());
+        assert!(
+            gap >= 1.0,
+            "{axis:?} hover {hover:?} touches selection {chosen:?}"
+        );
+    }
 }
 
 fn mount_model_picker(

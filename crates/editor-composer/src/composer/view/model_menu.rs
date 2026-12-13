@@ -10,7 +10,8 @@ use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Button, Canvas, Container, Element, Scroll, Text},
-    style::{Length, Style},
+    input::{EventPhase, InputKind, InputResponse},
+    style::{Axis as LayoutAxis, Length, Style},
 };
 use editor_assets::{AssetId, Presentation};
 use editor_ui::{
@@ -56,6 +57,7 @@ const TRACK_PADDING: f32 = 4.0;
 const TRACK_RADIUS: f32 = THUMB_RADIUS + TRACK_PADDING;
 const THUMB_RADIUS: f32 = 6.0;
 const OPT_HEIGHT: f32 = 28.0;
+const OPT_INSET: f32 = 1.0;
 const TRACK_INNER_WIDTH: f32 = RIGHT_WIDTH - 2.0 * RIGHT_PADDING - 2.0 * TRACK_PADDING;
 const CTRL_LABEL_HEIGHT: f32 = 15.0;
 const CTRL_GAP: f32 = 5.0;
@@ -117,6 +119,26 @@ impl Track {
 
 fn column_width(count: usize) -> f32 {
     TRACK_INNER_WIDTH / super::rows(count.max(1))
+}
+
+fn thumb_span(count: usize, size: f32) -> (f32, f32) {
+    let inset = if count > 1 { OPT_INSET } else { 0.0 };
+    (TRACK_PADDING + inset, 2.0f32.mul_add(-inset, size))
+}
+
+fn option_hover(theme: &ArtisanTheme, axis: LayoutAxis, selected: bool) -> Option<Element> {
+    (!selected).then(|| {
+        let (x, y) = match axis {
+            LayoutAxis::Row => (OPT_INSET, 0.0),
+            LayoutAxis::Column => (0.0, OPT_INSET),
+        };
+        live::layer(Hover::Neutral, theme, THUMB_RADIUS, false).style(Style::new().absolute_at(
+            Some(x),
+            Some(y),
+            Some(x),
+            Some(y),
+        ))
+    })
 }
 
 fn move_layer(app: &mut aqua::UiApp, key: &str, transform: Transform2D) -> bool {
@@ -832,17 +854,13 @@ fn vertical_track(
     );
     let divider = divider_index(options);
     if let Some(position) = thumb_index {
+        let (top, height) = thumb_span(options.len(), OPT_HEIGHT);
         let thumb = selection(
             &carve,
             THUMB_RADIUS,
             Style::new()
-                .absolute_at(
-                    Some(TRACK_PADDING),
-                    Some(TRACK_PADDING),
-                    Some(TRACK_PADDING),
-                    None,
-                )
-                .height(Length::Px(OPT_HEIGHT))
+                .absolute_at(Some(TRACK_PADDING), Some(top), Some(TRACK_PADDING), None)
+                .height(Length::Px(height))
                 .transform(Track::vertical(theme, divider).transform(position)),
         )
         .with_key(format!("composer-tuning-{axis:?}-thumb"));
@@ -877,9 +895,7 @@ fn vertical_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::START),
             )
-            .children(
-                (!option.selected).then(|| live::layer(Hover::Neutral, theme, THUMB_RADIUS, false)),
-            )
+            .children(option_hover(theme, LayoutAxis::Column, option.selected))
             .child(
                 picker_text(theme, option.label.clone(), 12.5, 16.0, false, color)
                     .wrap(false)
@@ -930,8 +946,17 @@ impl TuningActions<'_> {
                 hovered,
             });
         };
+        let enter = explain.clone();
+        let leave = explain.clone();
         button
-            .on_hover_change(explain.clone())
+            .on_input(InputKind::PointerEnter, EventPhase::Capture, move |_| {
+                enter(true);
+                InputResponse::default()
+            })
+            .on_input(InputKind::PointerLeave, EventPhase::Capture, move |_| {
+                leave(false);
+                InputResponse::default()
+            })
             .on_focus_change(explain)
     }
 }
@@ -968,12 +993,13 @@ fn horizontal_track(
             .align(AlignItems::CENTER),
     );
     if let Some(position) = thumb_index {
+        let (left, width) = thumb_span(count, col_width);
         let thumb = selection(
             &carve,
             THUMB_RADIUS,
             Style::new()
-                .absolute_at(Some(TRACK_PADDING), Some(TRACK_PADDING), None, None)
-                .width(Length::Px(col_width))
+                .absolute_at(Some(left), Some(TRACK_PADDING), None, None)
+                .width(Length::Px(width))
                 .height(Length::Px(OPT_HEIGHT))
                 .transform(Track::Horizontal { width: col_width }.transform(position)),
         )
@@ -1010,9 +1036,7 @@ fn horizontal_track(
                     .align(AlignItems::CENTER)
                     .justify(JustifyContent::CENTER),
             )
-            .children(
-                (!option.selected).then(|| live::layer(Hover::Neutral, theme, THUMB_RADIUS, false)),
-            )
+            .children(option_hover(theme, LayoutAxis::Row, option.selected))
             .child(match speed {
                 Some(level) => speed_icon(level, color),
                 None => picker_text(theme, option.label.clone(), 12.0, 16.0, mono, color)
