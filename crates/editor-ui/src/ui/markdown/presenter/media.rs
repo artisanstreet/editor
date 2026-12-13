@@ -182,10 +182,6 @@ impl MarkdownPresenter {
                         refresh();
                     }
                 }
-                rich::media::image::Action::AllowRemote => {
-                    state.borrow_mut().allow_remote();
-                    refresh();
-                }
                 rich::media::image::Action::CopyPath { index, position } => {
                     let (_, sources) = state.borrow().preview_sources();
                     if let Some(source) = sources.get(index) {

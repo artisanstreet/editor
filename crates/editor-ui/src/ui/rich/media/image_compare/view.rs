@@ -26,7 +26,6 @@ pub enum Side {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Failure {
-    NeedsConsent,
     Invalid,
     Fetch(MediaFailure),
     Undecodable,
@@ -36,7 +35,6 @@ pub(crate) enum Failure {
 impl Failure {
     fn of(error: ImageError) -> Self {
         match error {
-            ImageError::NeedsConsent => Self::NeedsConsent,
             ImageError::Load(MediaLoadError::Invalid) => Self::Invalid,
             ImageError::Load(MediaLoadError::Fetch(error)) => Self::Fetch(error),
             ImageError::Load(MediaLoadError::TooLarge) => Self::TooLarge,
@@ -50,7 +48,6 @@ impl Failure {
 
     fn title(&self) -> &'static str {
         match self {
-            Self::NeedsConsent => "Remote image",
             Self::Invalid => "Not a valid image path",
             Self::Fetch(MediaFailure::Missing) => "File not found",
             Self::Fetch(MediaFailure::ForgeUnreachable(_)) => "Forge didn't answer",
@@ -81,7 +78,6 @@ pub enum Action {
 #[derive(Clone)]
 struct Interaction {
     split: f32,
-    consent: bool,
     before: String,
     after: String,
     emit: Rc<dyn Fn(Action)>,
@@ -214,12 +210,8 @@ impl CompareState {
                     }
                     continue;
                 }
-                ImageState::Failed(
-                    Failure::Invalid | Failure::Fetch(_) | Failure::Undecodable | Failure::TooLarge,
-                ) => continue,
-                ImageState::Decoding(..)
-                | ImageState::Loading
-                | ImageState::Failed(Failure::NeedsConsent) => {}
+                ImageState::Failed(_) => continue,
+                ImageState::Decoding(..) | ImageState::Loading => {}
             }
             let source = match side {
                 Side::Before => &self.before,
@@ -370,27 +362,7 @@ impl CompareState {
         frame_size(&self.images, model.hint).0
     }
 
-    fn waits_for_consent(&self) -> bool {
-        self.images
-            .iter()
-            .any(|image| matches!(image, ImageState::Failed(Failure::NeedsConsent)))
-    }
-
     pub(crate) fn dispatch(&mut self, action: Action) -> bool {
-        if self.waits_for_consent()
-            && matches!(
-                action,
-                Action::Press(_)
-                    | Action::Key {
-                        key: Key::Char(' ') | Key::Named(NamedKey::Enter),
-                        ..
-                    }
-            )
-        {
-            self.fetcher.allow_remote();
-            self.refresh();
-            return true;
-        }
         match action {
             Action::Retry(side) => self.retry(side),
             Action::Press(at) => {
@@ -457,7 +429,6 @@ impl CompareState {
         let position = self.position.get();
         let interaction = Interaction {
             split: position.x,
-            consent: self.waits_for_consent(),
             before: model.before.label_or("Before"),
             after: model.after.label_or("After"),
             emit,
@@ -573,7 +544,6 @@ impl CompareState {
         image_layer(
             &self.images[Self::index(side)],
             theme,
-            self.source(side).raw(),
             width,
             height,
             retry,
@@ -584,7 +554,6 @@ impl CompareState {
 fn image_layer(
     image: &ImageState,
     theme: &crate::ui::theme::ArtisanTheme,
-    source: &str,
     width: f32,
     height: f32,
     retry: Option<aqua_ui::element::Element>,
@@ -637,23 +606,12 @@ fn image_layer(
             .build()
     };
     if let Some(error) = status {
-        let (icon, hint) = match error {
-            Failure::NeedsConsent => (
-                editor_assets::AssetId::TABLER_WORLD,
-                Some("Load remote images"),
-            ),
-            Failure::Invalid | Failure::TooLarge | Failure::Fetch(_) | Failure::Undecodable => {
-                (editor_assets::AssetId::TABLER_FILE_OFF, None)
-            }
-        };
         panel = panel
-            .child(IconSize::Lg.glyph(icon, theme.colors.text_muted.to_reference_paint()))
+            .child(IconSize::Lg.glyph(
+                editor_assets::AssetId::TABLER_FILE_OFF,
+                theme.colors.text_muted.to_reference_paint(),
+            ))
             .child(text(error.title().to_owned(), theme.colors.text));
-        if let Some(hint) = hint {
-            panel = panel
-                .child(text(source.trim().to_owned(), theme.colors.text_muted))
-                .child(text(hint.to_owned(), theme.colors.text_muted));
-        }
         panel = panel.children(retry);
     } else {
         panel = panel.child(text("Loading image…".to_owned(), theme.colors.text_muted));
@@ -731,7 +689,6 @@ fn frame(
 ) -> aqua_ui::element::Element {
     use aqua_ui::input::EventPhase;
     let root = crate::ui::media_frame::MediaFrame::bordered(theme, width, width / aspect, layers);
-    let consent = interaction.consent;
     let root = described(root, &interaction);
     let emit = interaction.emit;
     let press = Rc::clone(&emit);
@@ -768,11 +725,7 @@ fn frame(
         });
     })
     .focusable(true)
-    .cursor(if consent {
-        aqua_core::CursorIcon::Pointer
-    } else {
-        aqua_core::CursorIcon::ColResize
-    })
+    .cursor(aqua_core::CursorIcon::ColResize)
     .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
         if !matches!(
             &event.input,
@@ -856,7 +809,6 @@ fn described(
 ) -> aqua_ui::element::Element {
     let Interaction {
         split,
-        consent,
         before,
         after,
         ..
@@ -868,16 +820,10 @@ fn described(
         value: percent,
         step: 5.0,
     };
-    match consent {
-        true => root
-            .role(aqua_core::Role::Button)
-            .aria_label(format!("Compare {before} and {after}. Load remote images")),
-        false => root
-            .role(aqua_core::Role::Slider)
-            .aria_label(format!("Split between {before} and {after}"))
-            .aria_range(range)
-            .aria_value(format!("{percent:.0}% {before}")),
-    }
+    root.role(aqua_core::Role::Slider)
+        .aria_label(format!("Split between {before} and {after}"))
+        .aria_range(range)
+        .aria_value(format!("{percent:.0}% {before}"))
 }
 
 #[cfg(test)]

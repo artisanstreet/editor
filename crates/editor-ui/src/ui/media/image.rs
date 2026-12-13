@@ -13,7 +13,6 @@ use editor_core::{delivery::OwnedDelivery, media_http, runtime};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ImageError {
-    NeedsConsent,
     Load(MediaLoadError),
     Decode,
 }
@@ -22,7 +21,6 @@ impl ImageError {
     #[must_use]
     pub(crate) const fn summary(&self) -> &'static str {
         match self {
-            Self::NeedsConsent => "Remote image",
             Self::Load(MediaLoadError::Invalid) => "Not a valid image path",
             Self::Load(MediaLoadError::TooLarge) => "Too large to preview",
             Self::Load(MediaLoadError::Fetch(source::MediaFailure::Missing)) => "File not found",
@@ -183,9 +181,6 @@ impl Images {
         wake: aqua::mailbox::Wake,
     ) -> Option<Result<PreviewImage, ImageError>> {
         self.discard_stale();
-        if fetcher.waits_for_consent(source) {
-            return Some(Err(ImageError::NeedsConsent));
-        }
         let key = cache_key(fetcher, source, part, size);
         let source_bytes = match source.parsed() {
             Parsed::Data(payload) => payload.bytes.len(),

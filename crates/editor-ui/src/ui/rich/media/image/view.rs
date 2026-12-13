@@ -43,7 +43,6 @@ pub(crate) enum Action {
         image: ImageHandle,
     },
     Retry(usize),
-    AllowRemote,
     CopyPath {
         index: usize,
         position: aqua_core::Point,
@@ -120,8 +119,8 @@ impl ImageState {
         for (index, source) in self.sources.iter().enumerate() {
             match &self.loaded[index] {
                 Loaded::Ready(_, asked) if asked.covers(self.size) => continue,
-                Loaded::Failed(ImageError::Load(_) | ImageError::Decode) => continue,
-                Loaded::Ready(..) | Loaded::Loading | Loaded::Failed(ImageError::NeedsConsent) => {}
+                Loaded::Failed(_) => continue,
+                Loaded::Ready(..) | Loaded::Loading => {}
             }
             let wake = crate::ui::media::wake_on(&self.wake);
             let answer = self.loader.preview(
@@ -149,11 +148,6 @@ impl ImageState {
             self.loaded[index] = next;
         }
         changed
-    }
-
-    pub(crate) fn allow_remote(&mut self) -> bool {
-        self.fetcher.allow_remote();
-        self.refresh()
     }
 
     pub(crate) fn retry(&mut self, index: usize) -> bool {
@@ -208,7 +202,6 @@ impl ImageState {
                         Loaded::Failed(error) => error.summary(),
                         Loaded::Ready(..) | Loaded::Loading => picture.src.raw(),
                     });
-                let path = picture.src.raw().to_owned();
                 let slot = index;
                 let retry =
                     matches!(loaded, Loaded::Failed(error) if error.retryable()).then(|| {
@@ -232,7 +225,7 @@ impl ImageState {
                     surface,
                     shown_width,
                     height,
-                    content(loaded, theme, &path, shown_width, height, retry),
+                    content(loaded, theme, shown_width, height, retry),
                 )
                 .with_key(format!("{id}-image-{index}"))
                 .role(aqua_core::Role::Image)
@@ -242,7 +235,6 @@ impl ImageState {
                         index: slot,
                         image: image.handle.clone(),
                     }),
-                    Loaded::Failed(ImageError::NeedsConsent) => Some(Action::AllowRemote),
                     Loaded::Loading | Loaded::Failed(_) => None,
                 };
                 let opens_on_press = matches!(loaded, Loaded::Ready(..));
@@ -387,30 +379,6 @@ impl ImageState {
                                 InputResponse::default()
                             });
                     }
-                    Loaded::Failed(ImageError::NeedsConsent) => {
-                        let click = Rc::clone(emit);
-                        let access = Rc::clone(emit);
-                        frame = frame
-                            .role(aqua_core::Role::Button)
-                            .aria_label(format!("{alt}. Load remote images"))
-                            .focusable(true)
-                            .cursor(aqua_core::CursorIcon::Pointer)
-                            .on_accessibility_activate(move || access(Action::AllowRemote))
-                            .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
-                                if matches!(
-                                    &event.input,
-                                    RoutedInput::Native(InputEvent::PointerUp(
-                                        _,
-                                        PointerButton::Primary
-                                    ))
-                                ) {
-                                    click(Action::AllowRemote);
-                                    InputResponse::handled()
-                                } else {
-                                    InputResponse::default()
-                                }
-                            });
-                    }
                     Loaded::Failed(
                         ImageError::Load(MediaLoadError::Fetch(_)) | ImageError::Decode,
                     ) => {
@@ -465,7 +433,6 @@ fn image_aspect(image: &Loaded, hint: super::super::SizeHint) -> f32 {
 fn content(
     image: &Loaded,
     theme: &ArtisanTheme,
-    source: &str,
     width: f32,
     height: f32,
     retry: Option<aqua_ui::element::Element>,
@@ -495,26 +462,12 @@ fn content(
             };
             if let Loaded::Failed(error) = image {
                 let title = error.summary();
-                let (icon, hint) = match error {
-                    ImageError::NeedsConsent => (
-                        editor_assets::AssetId::TABLER_WORLD,
-                        Some("Load remote images"),
-                    ),
-                    ImageError::Load(
-                        MediaLoadError::Invalid
-                        | MediaLoadError::TooLarge
-                        | MediaLoadError::Fetch(_),
-                    )
-                    | ImageError::Decode => (editor_assets::AssetId::TABLER_FILE_OFF, None),
-                };
                 panel = panel
-                    .child(IconSize::Lg.glyph(icon, theme.colors.text_muted.to_reference_paint()))
+                    .child(IconSize::Lg.glyph(
+                        editor_assets::AssetId::TABLER_FILE_OFF,
+                        theme.colors.text_muted.to_reference_paint(),
+                    ))
                     .child(text(title.to_owned(), theme.colors.text));
-                if let Some(hint) = hint {
-                    panel = panel
-                        .child(text(source.trim().to_owned(), theme.colors.text_muted))
-                        .child(text(hint.to_owned(), theme.colors.text_muted));
-                }
                 panel = panel.children(retry);
             } else {
                 panel = panel.child(text("Loading image…".to_owned(), theme.colors.text_muted));
