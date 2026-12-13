@@ -175,6 +175,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/blobs", put(put_blob))
         .route("/blobs/{hash}", get(get_blob))
         .route("/engines", get(engines))
+        .route("/usage/tokens", get(token_history))
         .route(
             "/engines/{engine}/commands",
             get(engine_commands).post(engine_action),
@@ -680,6 +681,7 @@ route_errors! {
     SetSetting(forge_store::SetSettingError) => |error| wire::setting(&error.cause),
     SettleThread(forge_store::SettleThreadError) => |error| wire::write(&error.cause),
     State(forge_store::StateError) => internal,
+    TokenHistory(forge_store::TokenHistoryError) => internal,
     TextSearch(forge_store::TextSearchError) => internal,
     TranscriptPage(forge_store::TranscriptPageError) => internal,
     TranscriptRows(forge_store::TranscriptRowsError) => internal,
@@ -1641,6 +1643,12 @@ async fn get_blob(
         bytes,
     )
         .into_response())
+}
+
+async fn token_history(
+    AppState(app): AppState<App>,
+) -> Result<Json<Vec<artisan_api::TokenBucket>>> {
+    Ok(Json(app.hub.store().token_history().await?))
 }
 
 async fn engines(

@@ -2591,6 +2591,7 @@ dependencies = [
  "aqua-ui",
  "artisan-api",
  "artisan-mentions",
+ "chrono",
  "diagnostics",
  "divan",
  "editor-assets",

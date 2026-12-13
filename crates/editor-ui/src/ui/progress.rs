@@ -38,6 +38,12 @@ fn fill(theme: &ArtisanTheme, tone: Tone, percent: f32, radius: f32) -> Element 
         Tone::Warning => theme.colors.banner_warning.text,
         Tone::Danger => theme.colors.banner_error.text,
     };
+    let (offsets, colors) = shades(theme, color);
+    meter_fill(percent, radius, offsets, colors)
+}
+
+#[must_use]
+pub fn shades(theme: &ArtisanTheme, color: Oklch) -> ([u8; 4], [String; 4]) {
     let stops = [
         color.animate_to(theme.colors.white, 0.44),
         color.animate_to(theme.colors.white, 0.16),
@@ -45,7 +51,7 @@ fn fill(theme: &ArtisanTheme, tone: Tone, percent: f32, radius: f32) -> Element 
         color.animate_to(theme.colors.black, 0.34),
     ]
     .map(crate::ui::chrome::card::hex);
-    meter_fill(percent, radius, [0, 30, 66, 100], stops)
+    ([0, 30, 66, 100], stops)
 }
 
 #[must_use]
@@ -57,7 +63,19 @@ pub fn bar(theme: &ArtisanTheme, percent: f64, height: f32) -> Element {
 }
 
 #[must_use]
-pub(crate) fn quota(theme: &ArtisanTheme, engine: artisan_api::EngineId, percent: f64) -> Element {
+pub fn tinted(theme: &ArtisanTheme, color: Oklch, percent: f64) -> Element {
+    let (offsets, colors) = shades(theme, color);
+    meter(
+        &Carve::of(theme),
+        theme.colors.frame,
+        percent,
+        HEIGHT,
+        |used, radius| meter_fill(used, radius, offsets, colors),
+    )
+}
+
+#[must_use]
+pub fn quota(theme: &ArtisanTheme, engine: artisan_api::EngineId, percent: f64) -> Element {
     let (offsets, colors) = quota_colors(engine, theme.colors.mode.is_dark());
     meter(
         &Carve::of(theme),
@@ -108,7 +126,8 @@ fn meter(
         })
 }
 
-fn quota_colors(engine: artisan_api::EngineId, dark: bool) -> ([u8; 4], [String; 4]) {
+#[must_use]
+pub fn quota_colors(engine: artisan_api::EngineId, dark: bool) -> ([u8; 4], [String; 4]) {
     use crate::ui::chrome::card::hex;
     use artisan_api::EngineId::{Antigravity, Claude, Codex, OpenCode};
 
@@ -147,13 +166,7 @@ fn quota_colors(engine: artisan_api::EngineId, dark: bool) -> ([u8; 4], [String;
 }
 
 fn meter_fill(used: f32, radius: f32, offsets: [u8; 4], colors: [String; 4]) -> Element {
-    use std::fmt::Write;
-
-    let mut stops = String::new();
-    for (offset, color) in offsets.into_iter().zip(colors) {
-        write!(stops, r#"<stop offset="{offset}%" stop-color="{color}"/>"#)
-            .expect("invariant: writing gradient stops to a String cannot fail");
-    }
+    let stops = gradient_stops(offsets, colors);
     rimmed_fill(
         used,
         radius,
@@ -161,6 +174,18 @@ fn meter_fill(used: f32, radius: f32, offsets: [u8; 4], colors: [String; 4]) -> 
             r#"<radialGradient id="fill" cx=".5" cy="1.15" r="1.5" gradientTransform="translate(0 1.15) scale(1 .86666667) translate(0 -1.15)">{stops}</radialGradient>"#
         ),
     )
+}
+
+#[must_use]
+pub fn gradient_stops(offsets: [u8; 4], colors: [String; 4]) -> String {
+    use std::fmt::Write;
+
+    let mut stops = String::new();
+    for (offset, color) in offsets.into_iter().zip(colors) {
+        write!(stops, r#"<stop offset="{offset}%" stop-color="{color}"/>"#)
+            .expect("invariant: writing gradient stops to a String cannot fail");
+    }
+    stops
 }
 
 #[must_use]

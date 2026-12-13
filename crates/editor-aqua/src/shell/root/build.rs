@@ -148,7 +148,7 @@ impl RootViews {
                         .build(&shell.core, &theme, &app_media.image_assets, card_width)
                 })
             }
-            Screen::Usage => workspace.usage_view(&shell.core, &theme),
+            Screen::Usage => workspace.usage_view(&shell.core, &theme, card_width),
             Screen::Thread { .. } => {
                 workspace.conversation.sync_screen(&mut shell.core);
                 if reduced {

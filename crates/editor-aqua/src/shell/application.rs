@@ -1366,6 +1366,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         refresh |= causes.note(Cause::ComposerStrip, composer_refresh);
         refresh |= causes.note(Cause::UsageClock, usage_elapsed);
         if usage_elapsed {
+            if let Some(workspace) = self.shell.entry.workspace_mut() {
+                workspace.usage.poll(&self.shell.core);
+            }
             self.usage_deadline =
                 Some(ctx.now() + crate::sidebar::usage::controller::CLOCK_INTERVAL);
         }

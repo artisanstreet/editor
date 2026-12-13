@@ -1,4 +1,4 @@
-use crate::ui::theme::{ArtisanTheme, ThemeMode};
+use crate::ui::theme::{ArtisanTheme, Oklch, ThemeMode};
 use artisan_api::EngineId;
 use editor_assets::AssetId;
 
@@ -13,11 +13,14 @@ pub fn engine_icon(theme: &ArtisanTheme, engine: EngineId) -> AssetId {
 }
 
 pub fn engine_accent(theme: &ArtisanTheme, engine: EngineId) -> aqua::style::Hsla {
+    engine_color(theme, engine).to_reference_paint()
+}
+
+pub fn engine_color(theme: &ArtisanTheme, engine: EngineId) -> Oklch {
     match engine {
         EngineId::Claude => theme.colors.claude,
         EngineId::Codex => theme.colors.text,
         EngineId::OpenCode => theme.colors.gray.step(9),
         EngineId::Antigravity => theme.colors.antigravity,
     }
-    .to_reference_paint()
 }

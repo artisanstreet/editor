@@ -438,10 +438,26 @@ impl Store {
     }
 
     pub async fn begin_run(&self, run: Run) -> Result<Run, BeginRunError> {
+        self.begin_run_for_account(run, None).await
+    }
+
+    pub async fn begin_run_for_account(
+        &self,
+        run: Run,
+        account: Option<String>,
+    ) -> Result<Run, BeginRunError> {
         let (id, thread) = (run.id.clone(), run.thread_id.clone());
         self.write(move |tx| {
             tx.take_continue(&run.thread_id)?;
-            tx.upsert_run(run)
+            let saved = tx.upsert_run(run)?;
+            if let Some(account) = account {
+                tx.execute(
+                    include_str!("sql/runs/account.sql"),
+                    params![saved.id.as_str(), account],
+                )
+                .at("runs/account.sql")?;
+            }
+            Ok(saved)
         })
         .await
         .map_err(|cause| BeginRunError {
