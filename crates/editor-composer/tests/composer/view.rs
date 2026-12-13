@@ -840,13 +840,14 @@ fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
     picker.refresh(host, Some(&current));
     let mut mounted = mount_model_picker(host, &picker, &current, 600.0);
     let app = &mut mounted.app;
-    for (axis, index) in [
-        (Axis::Thinking, 2),
-        (Axis::Thinking, 0),
-        (Axis::Speed, 0),
-        (Axis::Speed, 2),
+    for (axis, index, tooltip) in [
+        (Axis::Thinking, 2, None),
+        (Axis::Thinking, 0, None),
+        (Axis::Speed, 0, Some("Normal")),
+        (Axis::Speed, 2, Some("Superfast")),
     ] {
-        let button = keyed(app, &format!("composer-tuning-{axis:?}-{index}")).unwrap();
+        let anchor = format!("composer-tuning-{axis:?}-{index}");
+        let button = keyed(app, &anchor).unwrap();
         let thumb = keyed(app, &format!("composer-tuning-{axis:?}-thumb")).unwrap();
         let target = app.tree().visual_rect(button).unwrap();
         app.handle_input(&InputEvent::PointerMove(PointerEvent {
@@ -876,6 +877,16 @@ fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
             gap >= 1.0,
             "{axis:?} hover {hover:?} touches selection {chosen:?}"
         );
+        if let Some(label) = tooltip {
+            assert!(
+                mounted.actions.take().iter().any(|action| matches!(
+                    action,
+                    ComposerAction::TooltipHover { content: Some(content), hovered: true, .. }
+                        if content.anchor == anchor && content.text == label
+                )),
+                "hovering {anchor} should also show the {label} tooltip"
+            );
+        }
     }
 }
 

@@ -10,7 +10,6 @@ use aqua_text::{FontFamily, FontWeight, TextStyle, overflow::OverflowMode};
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Button, Canvas, Container, Element, Scroll, Text},
-    input::{EventPhase, InputKind, InputResponse},
     style::{Axis as LayoutAxis, Length, Style},
 };
 use editor_assets::{AssetId, Presentation};
@@ -946,17 +945,8 @@ impl TuningActions<'_> {
                 hovered,
             });
         };
-        let enter = explain.clone();
-        let leave = explain.clone();
         button
-            .on_input(InputKind::PointerEnter, EventPhase::Capture, move |_| {
-                enter(true);
-                InputResponse::default()
-            })
-            .on_input(InputKind::PointerLeave, EventPhase::Capture, move |_| {
-                leave(false);
-                InputResponse::default()
-            })
+            .on_hover_change(explain.clone())
             .on_focus_change(explain)
     }
 }
