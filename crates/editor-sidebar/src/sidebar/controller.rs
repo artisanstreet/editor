@@ -83,6 +83,7 @@ pub struct Sidebar {
     pub history_fraction: f32,
     pub thread_turn: super::faces::Turn,
     thread_gesture: super::faces::Gesture,
+    pub(super) thread_press: super::row::ThreadPress,
     history_motion: Option<(web_time::Instant, f32)>,
     motion_live: bool,
     pub(crate) rail_motion: super::rail::RailMotion,
@@ -118,7 +119,7 @@ pub struct Sidebar {
 pub enum SidebarEffect {
     ShowDragPreview {
         payload: editor_core::DraggedThread,
-        position: aqua_core::Point,
+        offset: aqua_core::Point,
     },
     HideDragPreview,
     Reveal(super::list::HitRow),
@@ -217,6 +218,7 @@ impl Sidebar {
             history_fraction: 0.0,
             thread_turn: super::faces::Turn::default(),
             thread_gesture: super::faces::Gesture::Idle,
+            thread_press: std::rc::Rc::default(),
             history_motion: None,
             motion_live: false,
             rail_motion: super::rail::RailMotion::default(),
@@ -329,6 +331,7 @@ impl Sidebar {
             self.thread_viewports = PaneViewports::default();
             self.thread_turn = super::faces::Turn::default();
             self.thread_gesture = super::faces::Gesture::Idle;
+            self.thread_press = std::rc::Rc::default();
             self.text_search.cancel();
             self.text_results = TextResults::Idle;
             self.actions.renew();
@@ -667,25 +670,44 @@ impl Sidebar {
         bounds: aqua_core::Rect,
     ) -> super::faces::GestureHandling {
         use super::faces::{GestureHandling, GestureStep, Turn};
+        use super::row::Press;
+        let contact = self.thread_gesture.contact();
+        let mut press = self.thread_press.borrow_mut();
+        let draggable = matches!(*press, Press::Held(_));
         let step = self.thread_gesture.offer(
             input,
             bounds,
             core.clock().now(),
             matches!(self.thread_turn, Turn::Rest(_)),
+            draggable,
         );
+        match (contact, self.thread_gesture.contact(), step) {
+            (None, Some(contact), _) => *press = Press::Waiting(contact),
+            (Some(contact), None, GestureStep::PickUp) => {
+                let Press::Held(grip) = std::mem::take(&mut *press) else {
+                    unreachable!("invariant: pointer {contact} can only pick up a held thread");
+                };
+                *press = Press::Dragging(grip);
+            }
+            (Some(_), None, _) => *press = Press::Idle,
+            (None, None, _) | (Some(_), Some(_), _) => {}
+        }
+        drop(press);
+        let owner = || contact.expect("invariant: a sidebar drag has a primary pointer");
         match step {
             GestureStep::Pass => GestureHandling::Pass,
             GestureStep::Hold => GestureHandling::Handled,
             GestureStep::Settle(direction) => {
                 self.settle_thread_face(core.clock().now(), direction);
-                GestureHandling::Handled
+                GestureHandling::Finish
             }
-            GestureStep::Track {
-                progress,
-                interrupt,
-            } => {
+            GestureStep::Track(progress) => {
                 self.thread_turn = self.thread_turn.drag(progress);
-                interrupt.map_or(GestureHandling::Handled, GestureHandling::CancelPress)
+                GestureHandling::Track(owner())
+            }
+            GestureStep::PickUp => {
+                self.thread_turn = Turn::Rest(self.thread_turn.origin());
+                GestureHandling::PickUp(owner())
             }
         }
     }

@@ -108,7 +108,7 @@ pub enum ViewAction {
     ThreadDragStarted {
         payload: editor_core::DraggedThread,
         instance: HostInstance,
-        position: Point,
+        offset: Point,
     },
     ThreadDragEnded {
         host: HostId,
@@ -220,7 +220,7 @@ pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> b
         ViewAction::ThreadDragStarted {
             payload,
             instance,
-            position,
+            offset,
         } => {
             if editable(core, &payload.host, *instance) {
                 sidebar.drag = Some((payload.host.clone(), *instance, payload.thread.clone()));
@@ -228,7 +228,7 @@ pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> b
                     .effects
                     .push(super::controller::SidebarEffect::ShowDragPreview {
                         payload: payload.clone(),
-                        position: *position,
+                        offset: *offset,
                     });
             }
             false
@@ -800,6 +800,58 @@ pub(crate) fn project_picker_dialog(
 
 pub const ROOT_KEY: &str = "sidebar-root";
 
+pub fn thread_drag(
+    sidebar: &Sidebar,
+    workspace: Element,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    use aqua_core::InputEvent;
+    use aqua_ui::input::{
+        DragPayload, DragRequest, EventPhase, InputKind, InputResponse, RoutedInput,
+    };
+
+    use super::row::Press;
+    let moving = Rc::clone(&sidebar.thread_press);
+    let start = Rc::clone(emit);
+    let end = Rc::clone(emit);
+    let finished = Rc::clone(&sidebar.thread_press);
+    workspace
+        .on_input(InputKind::PointerMove, EventPhase::Capture, move |event| {
+            let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input else {
+                return InputResponse::default();
+            };
+            let moving = moving.borrow();
+            let Press::Dragging(grip) = &*moving else {
+                return InputResponse::default();
+            };
+            if grip.contact != pointer.contact || pointer.buttons & 1 == 0 {
+                return InputResponse::default();
+            }
+            start(ViewAction::ThreadDragStarted {
+                payload: grip.payload.clone(),
+                instance: grip.instance,
+                offset: grip.offset,
+            });
+            InputResponse {
+                drag: DragRequest::Start(DragPayload::new(grip.payload.clone())),
+                ..InputResponse::handled()
+            }
+        })
+        .on_input(InputKind::DragEnd, EventPhase::Bubble, move |event| {
+            if let RoutedInput::DragEnd { payload, .. } = &event.input
+                && payload.get::<editor_core::DraggedThread>().is_some()
+                && let Press::Dragging(grip) = finished.take()
+            {
+                end(ViewAction::ThreadDragEnded {
+                    host: grip.payload.host,
+                    instance: grip.instance,
+                    thread: grip.payload.thread,
+                });
+            }
+            InputResponse::default()
+        })
+}
+
 pub fn thread_face_keys(sidebar: &Sidebar, area: Element, emit: Rc<dyn Fn(ViewAction)>) -> Element {
     use super::faces::Turn;
     use aqua_core::{InputEvent, Key, NamedKey};
@@ -1093,6 +1145,7 @@ pub fn thread_entries_view(
         })
         .collect();
     let row_entries = entries;
+    let press = Rc::clone(&sidebar.thread_press);
     let row_emit = Rc::clone(&emit);
     let row_host = host_id;
     let row_theme = *theme;
@@ -1115,7 +1168,7 @@ pub fn thread_entries_view(
                     data,
                     data.host.clone(),
                     meta.instance,
-                    meta.drag,
+                    meta.drag.map(|payload| (payload, Rc::clone(&press))),
                     row_visuals,
                     *layout,
                     theme,

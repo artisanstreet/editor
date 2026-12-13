@@ -197,23 +197,20 @@ impl RootViews {
             .find_debug_selector("sidebar-threads-hover-surface")
             .and_then(|node| ui.tree().visual_rect(node))?;
         let workspace = shell.entry.workspace_mut()?;
-        match workspace
+        let handling = workspace
             .sidebar
-            .offer_thread_turn(&shell.core, input, bounds)
-        {
+            .offer_thread_turn(&shell.core, input, bounds);
+        match handling {
             GestureHandling::Pass => None,
-            GestureHandling::Handled => {
+            GestureHandling::Handled => Some(true),
+            GestureHandling::Track(contact) | GestureHandling::PickUp(contact) => {
+                ui.tree_mut().take_press(contact);
                 self.noted.note(Cause::SidebarAnimation, true);
-                Some(true)
+                matches!(handling, GestureHandling::Track(_)).then_some(true)
             }
-            GestureHandling::CancelPress(contact) => {
-                aqua_ui::input::route_input(
-                    ui.tree_mut(),
-                    &InputEvent::PointerCancel { contact },
-                    |_, _| true,
-                );
+            GestureHandling::Finish => {
                 self.noted.note(Cause::SidebarAnimation, true);
-                Some(true)
+                None
             }
         }
     }

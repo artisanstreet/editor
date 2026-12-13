@@ -9,10 +9,10 @@ use aqua_ui::{
 use editor_core::{DraggedThread, HostInstance};
 use editor_ui::theme::ArtisanTheme;
 
-fn preview_position(snapshot: &DragSnapshot) -> Point {
+fn preview_position(snapshot: &DragSnapshot, offset: Point) -> Point {
     Point::new(
-        snapshot.pointer.position.x - snapshot.cursor_offset.x,
-        snapshot.pointer.position.y - snapshot.cursor_offset.y,
+        snapshot.pointer.position.x - offset.x,
+        snapshot.pointer.position.y - offset.y,
     )
 }
 
@@ -26,6 +26,7 @@ pub struct DragPreviewHost {
     source: NodeId,
     instance: HostInstance,
     payload: DraggedThread,
+    offset: Point,
     position: Point,
 }
 
@@ -35,12 +36,13 @@ impl DragPreviewHost {
         owner: NodeId,
         instance: HostInstance,
         snapshot: &DragSnapshot,
+        offset: Point,
         theme: &ArtisanTheme,
     ) -> Result<Option<Self>, String> {
         let Some(payload) = snapshot.payload.get::<DraggedThread>().cloned() else {
             return Ok(None);
         };
-        let position = preview_position(snapshot);
+        let position = preview_position(snapshot, offset);
         let mut options = PopupOptions::tooltip().at(position);
         options.kind = OverlayKind::Popover;
         options.dismiss = DismissPolicy::MANUAL;
@@ -61,6 +63,7 @@ impl DragPreviewHost {
             source: snapshot.source,
             instance,
             payload,
+            offset,
             position,
         }))
     }
@@ -86,7 +89,7 @@ impl DragPreviewHost {
         if !app.host().is_open(self.overlay) {
             return Ok(false);
         }
-        let position = preview_position(snapshot);
+        let position = preview_position(snapshot, self.offset);
         if position != self.position {
             app.set_popup_pointer_anchor(self.overlay, position)
                 .ok_or_else(|| "drag preview could not be moved".to_owned())?;
