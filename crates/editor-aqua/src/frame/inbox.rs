@@ -20,7 +20,7 @@ pub(crate) fn view(
     titles: &super::projects::Titles,
     core: &Core,
     mut theme: ArtisanTheme,
-    height: f32,
+    viewport: view::ThreadViewport,
     reduced: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
@@ -79,7 +79,7 @@ pub(crate) fn view(
             sidebar,
             core,
             &theme,
-            height,
+            viewport,
             entries,
             pane,
             visuals,
@@ -98,7 +98,12 @@ pub(crate) fn view(
                     .child(guidance(&theme, "No search results found.".to_owned()))
                     .build()
             }))
-            .children(notices)
+            .children((!notices.is_empty()).then(|| {
+                Container::column()
+                    .style(viewport.content_style())
+                    .children(notices)
+                    .build()
+            }))
             .children((side == face).then(|| {
                 sidebar.threads_edges.band(
                     "sidebar-threads-edge-top",
@@ -121,7 +126,7 @@ pub(crate) fn view(
         }
     };
     let area = Container::column()
-        .styles([grow.clone().clip(true)])
+        .styles([grow.clone().clip(true), viewport.frame_style()])
         .children(
             panels
                 .into_iter()
