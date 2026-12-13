@@ -3,6 +3,7 @@ use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
 use web_time::Instant;
 
+#[derive(Debug)]
 pub struct Typewriter {
     started: Instant,
     ends: Vec<usize>,
