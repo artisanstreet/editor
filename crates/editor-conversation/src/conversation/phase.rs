@@ -104,11 +104,11 @@ pub(crate) fn turn_phase<S: BuildHasher>(
 #[must_use]
 pub(crate) const fn status_copy(phase: Phase) -> Option<&'static str> {
     match phase {
-        Phase::Thinking => Some("Thinking"),
+        Phase::Thinking | Phase::Replying => Some("Thinking"),
         Phase::Working => Some("Working"),
         Phase::WaitingOnYou => Some("Waiting for you"),
         Phase::Background => Some("Waiting on background work"),
-        Phase::Unknown | Phase::Replying | Phase::Compacting | Phase::Settled(_) => None,
+        Phase::Unknown | Phase::Compacting | Phase::Settled(_) => None,
     }
 }
 
