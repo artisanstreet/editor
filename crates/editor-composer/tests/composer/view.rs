@@ -367,7 +367,6 @@ fn a_gated_engine_explains_itself_on_keyboard_focus_and_to_assistive_tech() {
 fn largest_text() -> ArtisanTheme {
     editor_ui::preferences::Preferences {
         theme: editor_ui::theme::ThemeMode::Dark,
-        surface_shading: editor_core::SurfaceShading::default(),
         fonts: editor_ui::theme::FontSet::Spline,
         reduced_motion: None,
         high_contrast: false,

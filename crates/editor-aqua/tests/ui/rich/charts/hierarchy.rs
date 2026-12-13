@@ -60,7 +60,6 @@ fn hierarchy_labels_grow_with_the_text_size() {
     let theme = |text_scale| {
         Preferences {
             theme: ThemeMode::Dark,
-            surface_shading: editor_core::SurfaceShading::default(),
             fonts: FontSet::Spline,
             reduced_motion: None,
             high_contrast: false,
