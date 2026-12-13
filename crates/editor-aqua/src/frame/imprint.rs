@@ -8,6 +8,7 @@ use aqua_ui::element::{Container, Element, Media};
 use aqua_ui::style::Length;
 use editor_core::Artwork;
 use engraving::{Canvas, Picture};
+use image::ImageEncoder as _;
 use std::sync::{Arc, mpsc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,8 +20,9 @@ pub struct Wanted {
 
 struct Rendered {
     wanted: Wanted,
-    picture: Arc<Picture>,
-    pixels: image::RgbaImage,
+    width: u32,
+    height: u32,
+    png: Vec<u8>,
 }
 
 enum Work {
@@ -63,7 +65,6 @@ pub struct Imprint {
     wanted: Option<Wanted>,
     work: Work,
     shown: Option<Shown>,
-    picture: Option<(Artwork, Arc<Picture>)>,
 }
 
 impl std::fmt::Debug for Imprint {
@@ -81,7 +82,6 @@ impl Default for Imprint {
             wanted: None,
             work: Work::Idle,
             shown: None,
-            picture: None,
         }
     }
 }
@@ -126,9 +126,14 @@ impl Imprint {
             }
         };
         self.work = Work::Idle;
-        self.picture = Some((rendered.wanted.artwork, rendered.picture));
         let changed = if self.wanted == Some(rendered.wanted) {
-            self.show(rendered.wanted, rendered.pixels, assets)?;
+            self.show(
+                rendered.wanted,
+                rendered.width,
+                rendered.height,
+                rendered.png,
+                assets,
+            )?;
             true
         } else {
             false
@@ -150,20 +155,17 @@ impl Imprint {
     fn show(
         &mut self,
         wanted: Wanted,
-        pixels: image::RgbaImage,
+        width: u32,
+        height: u32,
+        png: Vec<u8>,
         assets: &ImageAssets,
     ) -> Result<(), ImprintError> {
-        let (width, height) = pixels.dimensions();
-        let decoded = DecodedImage::from_rgba(width, height, pixels.into_raw())
-            .expect("invariant: an engraving holds one RGBA pixel per canvas pixel");
-        let image = assets
-            .insert(decoded)
-            .map_err(|source| ImprintError::Upload {
-                artwork: wanted.artwork,
-                width,
-                height,
-                source,
-            })?;
+        let image = assets.decode(png).map_err(|source| ImprintError::Upload {
+            artwork: wanted.artwork,
+            width,
+            height,
+            source,
+        })?;
         self.shown = Some(Shown {
             wanted,
             image: Arc::new(image),
@@ -172,23 +174,37 @@ impl Imprint {
     }
 
     fn start(&mut self, wanted: Wanted) -> Result<(), ImprintError> {
-        let cached = self
-            .picture
-            .as_ref()
-            .filter(|(artwork, _)| *artwork == wanted.artwork)
-            .map(|(_, picture)| Arc::clone(picture));
         let (send, done) = mpsc::channel();
         std::thread::Builder::new()
             .name("artisan-imprint".to_owned())
             .spawn(move || {
-                let picture = cached.unwrap_or_else(|| Arc::new(Picture::of(wanted.artwork)));
+                let picture = Picture::of(wanted.artwork);
                 let dots = engraving::dots(&picture, wanted.canvas, wanted.mode);
+                drop(picture);
                 let pixels = engraving::paint(&dots, wanted.canvas, wanted.mode);
+                drop(dots);
+                let (width, height) = pixels.dimensions();
+                let mut png = Vec::new();
+                let encoder = image::codecs::png::PngEncoder::new_with_quality(
+                    &mut png,
+                    image::codecs::png::CompressionType::Fast,
+                    image::codecs::png::FilterType::NoFilter,
+                );
+                encoder
+                    .write_image(
+                        pixels.as_raw(),
+                        width,
+                        height,
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .expect("invariant: encoding an engraving PNG into memory succeeds");
+                drop(pixels);
                 if send
                     .send(Rendered {
                         wanted,
-                        picture,
-                        pixels,
+                        width,
+                        height,
+                        png,
                     })
                     .is_err()
                 {
