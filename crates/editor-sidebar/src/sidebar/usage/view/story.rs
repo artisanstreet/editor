@@ -10,7 +10,7 @@ use artisan_api::Timestamp;
 use chrono::{DateTime, Local};
 use editor_core::Core;
 use editor_ui::{
-    engine::engine_icon,
+    engine::{engine_color, engine_icon},
     kit::{
         Button, ButtonSize, ButtonTone, Divider, HitArea, Hover, IconSize, Radius, Space, Spaced,
         TextRole, live,
@@ -45,12 +45,15 @@ fn heading(theme: &ArtisanTheme, words: impl Into<String>) -> Element {
 )]
 fn display(theme: &ArtisanTheme, words: String) -> Element {
     let mut style = TextRole::Heading.style(theme);
-    style.size_px *= 2.1;
+    style.size_px *= 2.6;
+    style.weight = TextRole::Title.style(theme).weight;
     style.line_height_px = style.size_px * 1.24;
     TextRole::Heading
         .text(theme, words)
         .text_style(style)
+        .wrap(true)
         .build()
+        .role(Role::Heading(2))
 }
 
 fn spread() -> Container {
@@ -71,18 +74,39 @@ fn ratio(value: u64, max: u64) -> f32 {
         / 10000.0
 }
 
-fn tint(theme: &ArtisanTheme, index: usize) -> Oklch {
-    let order = [0, 4, 3, 2, 6, 1, 7, 5];
-    theme.colors.palette[order[index % order.len()]]
-}
-
-fn account_color(theme: &ArtisanTheme, report: &Report, account: &Account) -> Oklch {
+fn pattern(report: &Report, account: &Account) -> &'static str {
     let index = report
         .accounts
         .keys()
-        .position(|a| a == account)
-        .expect("invariant: every series has an account");
-    tint(theme, index)
+        .take_while(|a| *a != account)
+        .filter(|a| a.engine == account.engine)
+        .count();
+    match index % 5 {
+        0 => "none",
+        1 => "9 5",
+        2 => "1 5",
+        3 => "10 4 1 4",
+        _ => "4 4",
+    }
+}
+
+fn svg(bounds: aqua_core::Rect, body: &str) -> DisplayItem {
+    let source = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{body}</svg>"#,
+        bounds.w, bounds.h
+    );
+    DisplayItem::SvgMask {
+        bounds,
+        source: source.into(),
+        tint: None,
+        opacity: 1.0,
+    }
+}
+
+fn swatch(color: Oklch, pattern: &'static str) -> Element {
+    let ink = editor_ui::chrome::card::hex(color);
+    Canvas::new().style(Style::new().width(Length::Px(32.0)).height(Length::Px(12.0)))
+    .on_paint(move |bounds| vec![svg(bounds,&format!(r#"<path d="M2 6 H30" stroke="{ink}" stroke-width="3" stroke-linecap="round" stroke-dasharray="{pattern}"/>"#))]).build()
 }
 
 fn label(core: &Core, account: &Account) -> String {
@@ -141,95 +165,132 @@ fn rect(bounds: aqua_core::Rect, color: Oklch, radius: f32) -> DisplayItem {
 }
 
 fn track(theme: &ArtisanTheme, color: Oklch, fraction: f32) -> Element {
-    let rail = theme.colors.line;
-    Canvas::new()
-        .style(
-            Style::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Px(6.0)),
+    let rail = theme.colors.text.at(editor_ui::theme::Opacity::MeterTrack);
+    let count = super::METER_SEGMENTS * 4;
+    let lit = super::lit_of(f64::from(fraction) * 100.0, count);
+    Container::row()
+        .width(Length::Pct(100.0))
+        .height(super::METER_HEIGHT)
+        .spaced(Space::S2)
+        .children(
+            (0..count)
+                .map(|i| super::segment(if i < lit { color } else { rail }.to_reference_paint())),
         )
-        .on_paint(move |bounds| {
-            let mut fill = bounds;
-            fill.w *= fraction;
-            vec![rect(bounds, rail, 3.0), rect(fill, color, 3.0)]
-        })
         .build()
 }
 
+struct Line {
+    stroke: String,
+    dash: &'static str,
+    values: Vec<u64>,
+}
+
+fn plot(
+    bounds: aqua_core::Rect,
+    lines: &[Line],
+    max: u64,
+    day: Option<usize>,
+    theme: &ArtisanTheme,
+) -> DisplayItem {
+    use editor_ui::chrome::card::hex;
+    let mut body = String::new();
+    let width = bounds.w;
+    let height = bounds.h - 16.0;
+    let x = |i: usize| {
+        (f32::from(u8::try_from(i).expect("invariant: at most 90 days")) + 0.5) * width
+            / f32::from(u8::try_from(lines[0].values.len()).expect("invariant: at most 90 days"))
+    };
+    let y = |value| (1.0 - ratio(value, max)).mul_add(height, 8.0);
+    let grid = hex(theme.colors.line);
+    for j in 0..=4u8 {
+        let at = f32::from(j).mul_add(height / 4.0, 8.0);
+        write!(
+            body,
+            r#"<path d="M0 {at} H{width}" stroke="{grid}" stroke-dasharray="2 4"/>"#
+        )
+        .expect("invariant: string formatting");
+    }
+    if let Some(i) = day {
+        write!(
+            body,
+            r#"<path d="M{} 0 V{}" stroke="{}"/>"#,
+            x(i),
+            bounds.h,
+            hex(theme.colors.text_muted)
+        )
+        .expect("invariant: string formatting");
+    }
+    for Line {
+        stroke,
+        dash,
+        values,
+    } in lines
+    {
+        write!(body,r#"<path fill="none" stroke="{stroke}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="{dash}" d="M{} {}"#,x(0),y(values[0])).expect("invariant: string formatting");
+        for (i, value) in values.iter().enumerate().skip(1) {
+            let mid = x(i - 1).midpoint(x(i));
+            write!(
+                body,
+                " C{mid} {} {mid} {} {} {}",
+                y(values[i - 1]),
+                y(*value),
+                x(i),
+                y(*value)
+            )
+            .expect("invariant: string formatting");
+        }
+        body.push_str(r#""/>"#);
+    }
+    for line in lines {
+        let i = day.unwrap_or(line.values.len() - 1);
+        write!(
+            body,
+            r#"<circle cx="{}" cy="{}" r="5" fill="{}" stroke="{}" stroke-width="2"/>"#,
+            x(i),
+            y(line.values[i]),
+            line.stroke,
+            hex(theme.colors.background)
+        )
+        .expect("invariant: string formatting");
+    }
+    svg(bounds, &body)
+}
+
 fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit) -> Element {
-    let peak = report.days.iter().map(|d| d.tokens).max().unwrap_or(0);
+    let lines: Vec<_> = report
+        .accounts
+        .keys()
+        .filter(|key| report.selected.as_ref().is_none_or(|a| a == *key))
+        .map(|key| Line {
+            stroke: editor_ui::chrome::card::hex(engine_color(theme, key.engine)),
+            dash: pattern(report, key),
+            values: report
+                .days
+                .iter()
+                .map(|d| d.split.get(key).copied().unwrap_or(0))
+                .collect(),
+        })
+        .collect();
+    let peak = lines
+        .iter()
+        .flat_map(|line| &line.values)
+        .copied()
+        .max()
+        .expect("invariant: a populated report has daily values");
     let step = peak.div_ceil(4).max(1);
     let unit = 10_u64.pow(step.ilog10());
     let max = step.div_ceil(unit).saturating_mul(unit).saturating_mul(4);
-    let grid = theme.colors.line;
-    let row = Container::row().height(220.0).style(flexible()).child(
+    let colors = *theme;
+    let row = Container::row().height(240.0).style(flexible()).child(
         Canvas::new()
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-            .on_paint(move |bounds| {
-                (0..=4u8)
-                    .map(|step| {
-                        let mut line = bounds;
-                        line.y += f32::from(step) * (bounds.h - 1.0) / 4.0;
-                        line.h = 1.0;
-                        rect(line, grid, 0.0)
-                    })
-                    .collect()
-            })
+            .on_paint(move |bounds| vec![plot(bounds, &lines, max, day, &colors)])
             .build()
             .exclude_from_hit_testing(),
     );
-    let gap = if report.days.len() > 30 { 1.0 } else { 3.0 };
     let row = row.children(report.days.iter().enumerate().map(|(i, point)| {
-        let values: Vec<_> = point
-            .split
-            .iter()
-            .filter(|(key, _)| {
-                report
-                    .selected
-                    .as_ref()
-                    .is_none_or(|account| account == *key)
-            })
-            .map(|(key, n)| {
-                let color = account_color(theme, report, key);
-                (
-                    ratio(*n, max),
-                    if day.is_some_and(|d| d != i) {
-                        color.fade(0.42)
-                    } else {
-                        color
-                    },
-                )
-            })
-            .collect();
         let send = Rc::clone(emit);
         let choose = Rc::clone(emit);
-        let draw = Canvas::new()
-            .style(
-                Style::new()
-                    .width(Length::Pct(100.0))
-                    .height(Length::Pct(100.0)),
-            )
-            .on_paint(move |bounds| {
-                let mut y = bounds.y + bounds.h;
-                let w = (bounds.w - gap * 2.0).clamp(1.0, 68.0);
-                let x = (bounds.w - w).mul_add(0.5, bounds.x);
-                let mut marks = Vec::new();
-                for (share, color) in &values {
-                    let h = share * bounds.h;
-                    let top = y - h;
-                    if h > 0.0 {
-                        marks.push(rect(
-                            aqua_core::Rect::from_edges(x, top, x + w, y - (h * 0.1).min(1.0)),
-                            *color,
-                            (h * 0.2).min(w * 0.25).min(3.0),
-                        ));
-                    }
-                    y = top;
-                }
-                marks
-            })
-            .build()
-            .exclude_from_hit_testing();
         Container::new()
             .width(Length::Pct(0.0))
             .style(flexible())
@@ -240,7 +301,12 @@ fn chart(theme: &ArtisanTheme, report: &Report, day: Option<usize>, emit: &Emit)
                     Role::Button,
                     format!("{}, {}", report.date(i), token_count(point.tokens)),
                 )
-                .child(draw)
+                .child(
+                    Container::new()
+                        .width(Length::Pct(100.0))
+                        .height(Length::Pct(100.0))
+                        .build(),
+                )
                 .on_activate(move || choose(Action::Inspect(i, true)))
                 .build()
                 .on_hover_change(move |inside| send(Action::Inspect(i, inside))),
@@ -258,7 +324,7 @@ fn axes(theme: &ArtisanTheme, report: &Report, row: Container, max: u64) -> Elem
     );
     let scale = Container::column()
         .width(54.0)
-        .height(220.0)
+        .height(240.0)
         .style(
             Style::new()
                 .justify(JustifyContent::SPACE_BETWEEN)
@@ -301,7 +367,7 @@ fn accounts(
     day: Option<usize>,
     emit: &Emit,
 ) -> Element {
-    let mut list = Container::column().spaced(Space::S4);
+    let mut list = Vec::new();
     for (i, (account, total)) in report.accounts.iter().enumerate() {
         let selected = report.selected.as_ref() == Some(account);
         let name = label(core, account);
@@ -309,7 +375,7 @@ fn accounts(
             || total.tokens(),
             |d| report.days[d].split.get(account).copied().unwrap_or(0),
         );
-        let color = tint(theme, i);
+        let color = engine_color(theme, account.engine);
         let callback = Rc::clone(emit);
         let next = (!selected).then(|| account.clone());
         let title = account.engine.display_name();
@@ -320,7 +386,7 @@ fn accounts(
                     .width(Length::Pct(100.0))
                     .align(AlignItems::CENTER),
             )
-            .child(mark(color, 10.0, 10.0))
+            .child(swatch(color, pattern(report, account)))
             .child(IconSize::Sm.glyph(
                 engine_icon(theme, account.engine),
                 theme.colors.text.to_reference_paint(),
@@ -344,7 +410,7 @@ fn accounts(
             )
             .build();
 
-        list = list.child(
+        list.push(
             Container::new()
                 .height(32.0)
                 .child(live::track(
@@ -367,7 +433,7 @@ fn accounts(
                 .build(),
         );
     }
-    list.build()
+    super::bands(theme, list)
 }
 
 fn hour_label(hour: usize) -> String {
@@ -379,7 +445,49 @@ fn hour_label(hour: usize) -> String {
     format!("{clock} {}", if hour < 12 { "am" } else { "pm" })
 }
 
-fn rhythm(theme: &ArtisanTheme, report: &Report) -> Element {
+fn clock(theme: &ArtisanTheme, hours: [u64; 24], peak: u64, hour: usize) -> Element {
+    use editor_ui::chrome::card::hex;
+    let mut body = String::new();
+    for slot in 0..24u8 {
+        let n = hours[usize::from(slot)];
+        let ink = if n == peak {
+            theme.colors.link
+        } else {
+            theme.colors.text
+        };
+        let angle = u16::from(slot) * 15;
+        let length = ratio(n, peak) * 64.0;
+        write!(body,r#"<g transform="rotate({angle} 140 140)" stroke-linecap="round"><path d="M140 74 V10" stroke="{}" stroke-width="10"/>"#,hex(theme.colors.line)).expect("invariant: string formatting");
+        if n > 0 {
+            write!(
+                body,
+                r#"<path d="M140 74 v-{length}" stroke="{}" stroke-width="10"/>"#,
+                hex(ink)
+            )
+            .expect("invariant: string formatting");
+        }
+        body.push_str("</g>");
+    }
+    let dial = Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_paint(move |bounds| vec![svg(bounds, &body)])
+        .build();
+    Container::column()
+        .width(280.0)
+        .height(280.0)
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER)
+                .flex_shrink(0.0),
+        )
+        .child(dial)
+        .child(heading(theme, hour_label(hour)))
+        .child(muted(theme, locale::count(peak, "run", "runs")))
+        .build()
+}
+
+fn rhythm(theme: &ArtisanTheme, report: &Report, compact: bool) -> Element {
     let hours = report.hours;
     let peak = hours.iter().copied().max().unwrap_or(0);
     let hour = hours
@@ -387,73 +495,63 @@ fn rhythm(theme: &ArtisanTheme, report: &Report) -> Element {
         .position(|value| *value == peak)
         .expect("invariant: there are 24 hours");
     let tie = hours.iter().filter(|value| **value == peak).count() > 1;
+    let at = hour_label(hour);
     let title = match (tie, hour) {
-        _ if report.totals.runs == 1 => format!("Your first run started at {}.", hour_label(hour)),
-        (true, _) => "Your day in runs".to_owned(),
-        (false, 0..=4) => format!("You hit your stride at {}.", hour_label(hour)),
-        (false, 5..=9) => format!("An early start. You peak at {}.", hour_label(hour)),
-        (false, 20..=23) => format!("You pick up speed after dark, around {}.", hour_label(hour)),
-        (false, _) => format!("Your busiest hour starts at {}.", hour_label(hour)),
-    };
-    let peak_label = if tie {
-        "Tied for the most starts"
-    } else {
-        "Most starts"
+        _ if report.totals.runs == 1 => format!("It started at {at}."),
+        (true, _) => "You’ve got a few favorite hours.".to_owned(),
+        (false, 0..=4) => format!("{at}. Still up?"),
+        (false, 5..=8) => format!("{at}. Before coffee?"),
+        (false, 9..=11) => format!("{at} is your power hour."),
+        (false, 12) => "Lunch break? What lunch break?".to_owned(),
+        (false, 13..=16) => format!("{at}. What afternoon slump?"),
+        (false, 17..=20) => format!("{at}. The evening shift."),
+        (false, _) => format!("{at}. Just one more run."),
     };
     let detail = format!(
-        "{peak_label} · {} between {} and {} local time",
+        "You started {} between {at} and {} local time. {}",
         locale::count(peak, "run", "runs"),
-        hour_label(hour),
-        hour_label((hour + 1) % 24)
+        hour_label((hour + 1) % 24),
+        if tie {
+            "That’s tied for your busiest hour."
+        } else if report.totals.runs == 1 {
+            ""
+        } else {
+            "More than any other hour."
+        }
     );
-    let colors = theme.colors.palette;
-    let drawing = Canvas::new()
-        .style(
-            Style::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Px(106.0)),
-        )
-        .on_paint(move |bounds| {
-            let mut marks = Vec::new();
-            let step = bounds.w / 24.0;
-            for slot in 0..24u8 {
-                let n = hours[usize::from(slot)];
-                let light = (1.0 - (f32::from(slot) - 13.0).abs() / 12.0).max(0.0);
-                let color = colors[4]
-                    .animate_to(colors[6], (light * 2.0).min(1.0))
-                    .animate_to(colors[2], (light * 2.0 - 1.0).max(0.0));
-                let x = f32::from(slot).mul_add(step, bounds.x);
-                let height = ratio(n, peak) * bounds.h;
-                for tick in 0..18u8 {
-                    let y = bounds.y + bounds.h - f32::from(tick) * bounds.h / 18.0;
-                    let active = height > f32::from(tick) * bounds.h / 18.0;
-                    let ink = if active {
-                        color.fade(if n == peak { 1.0 } else { 0.8 })
-                    } else {
-                        color.fade(0.095)
-                    };
-                    marks.push(rect(
-                        aqua_core::Rect::from_edges(x + 1.0, y - 4.0, x + step - 1.0, y),
-                        ink,
-                        1.0,
-                    ));
-                }
-            }
-            marks
+    let story = Container::column()
+        .style(if compact {
+            Style::new().width(Length::Pct(100.0))
+        } else {
+            flexible()
         })
-        .build()
-        .aria_label(detail.clone());
-    Container::column()
-        .spaced(Space::S8)
-        .child(heading(theme, title))
-        .child(muted(theme, detail))
-        .child(drawing)
-        .child(
-            spread()
-                .children(["Midnight", "6 am", "Noon", "6 pm", "Midnight"].map(|s| muted(theme, s)))
-                .build(),
-        )
-        .build()
+        .spaced(Space::S12)
+        .child(display(theme, title))
+        .child(TextRole::Prose.text(theme, detail).wrap(true).build())
+        .child(muted(
+            theme,
+            "Each spoke is an hour, clockwise from midnight.",
+        ))
+        .build();
+    if compact {
+        Container::column()
+    } else {
+        Container::row()
+    }
+    .style(Style::new().align(AlignItems::CENTER))
+    .spaced(Space::S24)
+    .child(story)
+    .child(clock(theme, hours, peak, hour))
+    .build()
+}
+
+fn category(theme: &ArtisanTheme, index: usize) -> Oklch {
+    [
+        theme.colors.text,
+        theme.colors.link,
+        theme.colors.text_faint,
+        theme.colors.text_muted,
+    ][index]
 }
 
 fn ring(theme: &ArtisanTheme, shares: &[(&str, u64)], total: u64) -> Element {
@@ -465,7 +563,7 @@ fn ring(theme: &ArtisanTheme, shares: &[(&str, u64)], total: u64) -> Element {
     for (i, (_, n)) in shares.iter().enumerate() {
         let length = circumference * ratio(*n, total);
         if length > 0.0 {
-            let stroke = editor_ui::chrome::card::hex(tint(theme, i));
+            let stroke = editor_ui::chrome::card::hex(category(theme, i));
             let arc = length - (length * 0.05).min(2.0);
             write!(svg,r#"<circle cx="72" cy="72" r="58" stroke="{stroke}" stroke-dasharray="{arc} {circumference}" stroke-dashoffset="-{offset}"/>"#).expect("invariant: writing to a String cannot fail");
             offset += length;
@@ -513,7 +611,7 @@ fn breakdown(theme: &ArtisanTheme, report: &Report) -> Element {
         let label = Container::row()
             .style(Style::new().align(AlignItems::CENTER))
             .spaced(Space::S8)
-            .child(mark(tint(theme, i), 10.0, 10.0))
+            .child(mark(category(theme, i), 10.0, 10.0))
             .child(TextRole::Label.text(theme, *name).build())
             .build();
         legend = legend.child(
@@ -525,6 +623,14 @@ fn breakdown(theme: &ArtisanTheme, report: &Report) -> Element {
     }
     let mut block = Container::column()
         .spaced(Space::S12)
+        .child(display(
+            theme,
+            if total.cached > 0 {
+                "Déjà vu.".into()
+            } else {
+                "The token split.".into()
+            },
+        ))
         .child(heading(theme, title))
         .child(
             Container::row()
@@ -551,7 +657,8 @@ fn models(theme: &ArtisanTheme, report: &Report) -> Element {
     models.sort_by_key(|(_, tokens)| std::cmp::Reverse(**tokens));
     let mut column = Container::column()
         .spaced(Space::S12)
-        .child(heading(theme, "Most used models"));
+        .child(display(theme, "On repeat.".into()))
+        .child(muted(theme, "Your most used models by token count"));
     for ((engine, model), tokens) in models {
         let label = Container::row()
             .spaced(Space::S8)
@@ -576,7 +683,7 @@ fn models(theme: &ArtisanTheme, report: &Report) -> Element {
             )
             .child(track(
                 theme,
-                theme.colors.link,
+                engine_color(theme, *engine),
                 ratio(*tokens, report.totals.tokens()),
             ));
     }
@@ -594,32 +701,36 @@ fn records(theme: &ArtisanTheme, report: &Report) -> Element {
     let streak = report.streak();
     let mut column = Container::column()
         .spaced(Space::S12)
-        .child(heading(
+        .child(muted(theme, "Longest streak"))
+        .child(display(
             theme,
-            if active == 1 {
-                "One active day".to_owned()
-            } else {
-                format!(
-                    "{active} active days. Longest streak of {}.",
-                    locale::count(streak, "day", "days")
-                )
+            match streak {
+                0 | 1 => "One day at a time.".into(),
+                7 => "A whole week straight.".into(),
+                _ => format!("{streak} days in a row."),
             },
         ))
-        .child(muted(
-            theme,
-            format!(
-                "Your biggest day was {} with {}.",
-                report.date(index).format("%A, %b %-d"),
-                token_count(peak.tokens)
-            ),
-        ));
+        .child(
+            TextRole::Prose
+                .text(
+                    theme,
+                    format!(
+                        "You showed up on {active} of {} days. Your biggest day was {} with {}.",
+                        report.days.len(),
+                        report.date(index).format("%A, %b %-d"),
+                        token_count(peak.tokens)
+                    ),
+                )
+                .wrap(true)
+                .build(),
+        );
     let max = report.weekdays.iter().copied().max().unwrap_or(0);
     for (name, count) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
         .into_iter()
         .zip(report.weekdays)
     {
         let color = if count == max {
-            theme.colors.palette[3]
+            theme.colors.link
         } else {
             theme.colors.text_muted
         };
@@ -658,6 +769,7 @@ fn overview(
     day: Option<usize>,
     core: &Core,
     emit: &Emit,
+    compact: bool,
 ) -> Element {
     let (title, subtitle) = match day {
         Some(index) => {
@@ -689,7 +801,19 @@ fn overview(
             ),
         ),
     };
-    let mut summary = spread().child(display(theme, title));
+    let mut summary = if compact {
+        Container::column().spaced(Space::S8)
+    } else {
+        spread()
+    }
+    .child(display(
+        theme,
+        if day.is_none() {
+            format!("{title} later…")
+        } else {
+            title
+        },
+    ));
     if report.selected.is_some() {
         let all = Rc::clone(emit);
         summary = summary.child(
@@ -719,7 +843,9 @@ pub(super) fn build(
     theme: &ArtisanTheme,
     now: Timestamp,
     emit: &Emit,
+    card_width: f32,
 ) -> Element {
+    let compact = card_width < TextRole::Heading.line_px(theme) * 26.0;
     let now = DateTime::from_timestamp_millis(now)
         .expect("invariant: the editor clock fits a calendar date")
         .with_timezone(&Local);
@@ -750,7 +876,7 @@ pub(super) fn build(
         controller.selected.as_ref(),
         sources,
     );
-    let mut column = Container::column().spaced(Space::S24).child(
+    let mut column = Container::column().spaced(Space::S32).child(
         spread()
             .child(heading(theme, "Usage").role(Role::Heading(1)))
             .child(ranges(theme, controller.period, emit))
@@ -777,12 +903,14 @@ pub(super) fn build(
             .wrap(true)
             .build();
         column = column
-            .child(overview(theme, &report, day, core, emit))
+            .child(overview(theme, &report, day, core, emit, compact))
             .child(Divider::Rule.build(theme, 0.0))
-            .child(rhythm(theme, &report))
+            .child(rhythm(theme, &report, compact))
+            .child(Divider::Rule.build(theme, 0.0))
             .child(records(theme, &report))
             .child(Divider::Rule.build(theme, 0.0))
             .child(breakdown(theme, &report))
+            .child(Divider::Rule.build(theme, 0.0))
             .child(models(theme, &report))
             .child(note);
     } else if connected > 0

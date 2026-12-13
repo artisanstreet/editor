@@ -436,12 +436,13 @@ pub fn build(
     theme: &ArtisanTheme,
     now: Timestamp,
     emit: &Rc<dyn Fn(Action)>,
+    card_width: f32,
 ) -> Element {
     let mut content = Container::column()
         .width(Length::Pct(100.0))
         .padded(Space::S24)
         .style(Style::new().max_width(Length::Px(page::CONTENT_MAX_WIDTH)))
-        .child(story::build(controller, core, theme, now, emit));
+        .child(story::build(controller, core, theme, now, emit, card_width));
     let mut count = 0;
     let mut limits = false;
     for (_, host) in core.hosts() {

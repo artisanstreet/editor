@@ -1681,6 +1681,7 @@ impl Workspace {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
+        card_width: f32,
     ) -> aqua_ui::element::Element {
         crate::sidebar::usage::view::build(
             &self.usage,
@@ -1688,6 +1689,7 @@ impl Workspace {
             theme,
             self.clock.timestamp(),
             &self.usage_emit(),
+            card_width,
         )
     }
 
