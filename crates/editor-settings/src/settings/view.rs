@@ -89,6 +89,7 @@ pub enum ViewAction {
     McpSignOut(String),
     PairBrowser(editor_core::HostInstance),
     RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
+    DownloadSpeech(editor_speech::ModelId),
     OpenUrl(String),
     ToggleLicence(usize),
     ExportDiagnostics,
@@ -174,6 +175,12 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
     }
     let before = ViewSnapshot::capture(controller, core);
     match action {
+        ViewAction::DownloadSpeech(id) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            return controller.downloads.start(id);
+            #[cfg(target_arch = "wasm32")]
+            unreachable!("native model download {id:?} dispatched in a browser");
+        }
         ViewAction::Navigate(screen) => {
             let cleared = controller.clear_search();
             core.navigate(screen);
@@ -635,7 +642,7 @@ pub fn build_with_account(
             super::account_view::page(controller, core, theme, account, &emit)
         }
         (SettingsPage::About, _) => about(controller, theme, build_info, &emit),
-        (SettingsPage::Speech, _) => super::speech_view::page(controller, core, theme),
+        (SettingsPage::Speech, _) => super::speech_view::page(controller, core, theme, &emit),
         (SettingsPage::Hosts, _) => hosts(controller, theme, core, &emit),
         _ => ui::section(
             theme,

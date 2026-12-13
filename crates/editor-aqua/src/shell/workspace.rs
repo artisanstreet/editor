@@ -42,6 +42,7 @@ impl SettingsPlatformEffect {
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
             ViewAction::Navigate(_)
+            | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
             | ViewAction::ToggleLicence(_)
             | ViewAction::DiagnosticsExported(_)

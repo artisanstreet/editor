@@ -2560,6 +2560,7 @@ version = "0.0.0"
 dependencies = [
  "aqua",
  "aqua-core",
+ "aqua-text",
  "aqua-ui",
  "artisan-account",
  "artisan-api",
@@ -2621,9 +2622,22 @@ dependencies = [
 name = "editor-speech"
 version = "0.0.0"
 dependencies = [
+ "artisan-paths",
+ "fs2",
+ "hex",
+ "http",
  "icu_locale_core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
  "sys-locale",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
  "tracing",
+ "url",
  "whatlang",
  "windows-registry",
 ]

@@ -129,11 +129,16 @@ pub struct SettingsController {
     tasks: Vec<runtime::AbortOnDropHandle<()>>,
     active_instance: Option<HostInstance>,
     pub display_rate: super::display::DisplayRate,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) downloads: super::downloads::Downloads,
     pub(crate) speech: super::speech_view::SpeechCache,
 }
 
 impl Default for SettingsController {
     fn default() -> Self {
+        let completion = OwnedDelivery::new(
+            NonZeroUsize::new(64).expect("invariant: the settings delivery capacity is non-zero"),
+        );
         Self {
             reported_prompt_dirty: false,
             reported_menus: OpenMenus::default(),
@@ -184,10 +189,9 @@ impl Default for SettingsController {
             editor_setting_error: None,
             parked_prompts: HashMap::new(),
             setting_writes: SettingWrites::default(),
-            completion: OwnedDelivery::new(
-                NonZeroUsize::new(64)
-                    .expect("invariant: the settings delivery capacity is non-zero"),
-            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            downloads: super::downloads::Downloads::new(completion.mailbox().sender()),
+            completion,
             tasks: Vec::new(),
             active_instance: None,
             display_rate: super::display::DisplayRate::Unknown,
@@ -302,6 +306,10 @@ impl SettingsController {
 
     pub fn sync(&mut self, core: &mut Core) {
         self.management.sync(core);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !matches!(core.screen(), Screen::Settings(SettingsPage::Speech)) {
+            self.downloads.invalidate();
+        }
         let instance = core.active_host().map(editor_core::HostData::instance);
         if self.active_instance != instance {
             self.active_instance = instance;
@@ -935,6 +943,8 @@ impl SettingsController {
     pub fn drain(&mut self, core: &mut Core) -> bool {
         let completions = self.completion.drain();
         let changed = !completions.is_empty();
+        #[cfg(not(target_arch = "wasm32"))]
+        let changed = self.downloads.drain() || changed;
         self.setting_writes
             .retain_instances(|id, instance| core.host_if_instance(id, instance).is_some());
         for completion in completions {
