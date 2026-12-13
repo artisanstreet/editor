@@ -17,6 +17,13 @@ impl std::fmt::Debug for Vault {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum SessionError {
+    #[cfg(target_os = "macos")]
+    #[error("suppress Keychain prompts while restoring the Editor session for {path}")]
+    Interaction {
+        path: std::path::PathBuf,
+        #[source]
+        source: security_framework::base::Error,
+    },
     #[error("open the Editor session credential for {path}")]
     Open {
         path: std::path::PathBuf,
@@ -71,6 +78,14 @@ impl Vault {
         server: &str,
         file: &mut AccountFile,
     ) -> Result<Option<SessionToken>, SessionError> {
+        if file.session_token.is_none() && !file.in_keychain {
+            return Ok(None);
+        }
+        #[cfg(target_os = "macos")]
+        let _interaction = match self {
+            Self::System => Some(silent_keychain(dir)?),
+            Self::Isolated(_) => None,
+        };
         if let Some(legacy) = file.session_token.take() {
             let session = SessionToken::new(legacy);
             self.save(dir, server, &session)?;
@@ -78,9 +93,6 @@ impl Vault {
             file.base_url = Some(server.to_owned());
             config_file::write(&dir.join("account.json"), file).map_err(SessionError::Migrate)?;
             return Ok(Some(session));
-        }
-        if !file.in_keychain {
-            return Ok(None);
         }
         match self.entry(dir, server)?.get_password() {
             Ok(token) => Ok(Some(SessionToken::new(token))),
@@ -115,4 +127,33 @@ impl Vault {
             }),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn silent_keychain(
+    dir: &Path,
+) -> Result<
+    (
+        Option<security_framework::os::macos::keychain::KeychainUserInteractionLock>,
+        std::sync::MutexGuard<'static, ()>,
+    ),
+    SessionError,
+> {
+    use security_framework::os::macos::keychain::SecKeychain;
+    use std::sync::Mutex;
+
+    static RESTORE: Mutex<()> = Mutex::new(());
+    let lock = RESTORE
+        .lock()
+        .expect("invariant: Keychain restore never panics");
+    let failure = |source| SessionError::Interaction {
+        path: dir.to_owned(),
+        source,
+    };
+    let guard = SecKeychain::user_interaction_allowed()
+        .map_err(failure)?
+        .then(SecKeychain::disable_user_interaction)
+        .transpose()
+        .map_err(failure)?;
+    Ok((guard, lock))
 }
