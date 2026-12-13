@@ -411,7 +411,8 @@ fn model_engine_bar(
 ) -> Element {
     let outline = editor_ui::carved::face::Outline::of(theme);
     let mut bar = Container::row().height(ENG_BAR_HEIGHT).style(
-        Depth::Raised.style(theme, palette.pane)
+        Depth::Raised
+            .style(theme, palette.pane)
             .absolute_at(
                 Some(ENG_BAR_INSET),
                 Some(ENG_BAR_INSET),
