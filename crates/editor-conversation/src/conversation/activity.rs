@@ -754,10 +754,6 @@ pub(crate) fn agent_message(item: &Item) -> Option<AgentMessage> {
     })
 }
 
-pub(crate) fn chain_categories<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<ActivityCategory> {
-    items.filter_map(category).collect()
-}
-
 pub(crate) fn chain_clause(categories: impl Iterator<Item = ActivityCategory>) -> String {
     let mut composition: Vec<(ActivityCategory, usize)> = Vec::new();
     for category in categories {

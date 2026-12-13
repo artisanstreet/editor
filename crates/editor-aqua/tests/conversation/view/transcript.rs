@@ -66,7 +66,7 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
         work: Vec::new(),
     };
     let reply = item("reply", "thread", 4, assistant_reply("Done."));
-    let mut tail = page(vec![step(3), reply.clone()], false);
+    let mut tail = page(vec![step(3), reply.clone()], true);
     tail.work.push(WorkSpan {
         first: 1,
         last: 2,
@@ -89,6 +89,7 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
         );
         observations.note_reader_direction(false);
         observe_short_thread(&mut conversation, &stub.core, &observations);
+        assert!(!conversation.view.as_ref().unwrap().viewport.in_flight);
         let request = stub.forge.take("GET", "/threads/thread/work");
         assert!(
             request
@@ -104,6 +105,13 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
     observations.note_reader_direction(false);
     observe_short_thread(&mut conversation, &stub.core, &observations);
     assert!(!conversation.work_in_flight());
+    assert!(
+        stub.forge
+            .take("GET", "/threads/thread/transcript")
+            .query()
+            .unwrap()
+            .contains("before=1")
+    );
     assert_eq!(
         conversation
             .items()
@@ -114,7 +122,146 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
 }
 
 #[test]
-fn scrolling_down_from_a_jump_loads_the_messages_after_the_gap() {
+fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
+    use test_support::items::read_tool;
+
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = Conversation::new(&stub.core);
+    let observations = TranscriptObservations::default();
+    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let page = |end: u64, limit: u64| ItemsPage {
+        items: (end + 1 - limit..=end)
+            .map(|index| item(format!("step-{index}"), "thread", index, read_tool("file")))
+            .collect(),
+        runs: Vec::new(),
+        work: Vec::new(),
+        more: true,
+    };
+    for (end, limit) in [(1000, 40), (960, 200)] {
+        let request = stub.forge.take("GET", "/threads/thread/transcript");
+        assert!(request.query().unwrap().contains(&format!("limit={limit}")));
+        if end < 1000 {
+            assert!(
+                request
+                    .query()
+                    .unwrap()
+                    .contains(&format!("before={}", end + 1))
+            );
+        }
+        request.respond(page(end, limit));
+        wait_until("the next part of the tail", LIVENESS, || {
+            conversation.drain(&mut stub.core)
+        });
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+    }
+    for _ in 0..10 {
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+    }
+    let view = conversation.view.as_ref().unwrap();
+    assert_eq!(view.viewport.oldest, Some(761));
+    assert!(view.viewport.state().is_following());
+    assert!(!view.viewport.in_flight);
+    observations.note_reader_direction(false);
+    observe_short_thread(&mut conversation, &stub.core, &observations);
+    let request = stub.forge.take("GET", "/threads/thread/transcript");
+    assert!(request.query().unwrap().contains("before=761"));
+    request.respond(page(760, 100));
+    wait_until("the requested history", LIVENESS, || {
+        conversation.drain(&mut stub.core)
+    });
+    for _ in 0..12 {
+        observations.note_wheel_glide();
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+    }
+    let view = conversation.view.as_ref().unwrap();
+    assert_eq!(view.viewport.oldest, Some(661));
+    assert!(!view.viewport.state().is_following());
+    assert!(!view.viewport.in_flight);
+    for end in [660, 560, 460, 360] {
+        observations.note_reader_direction(false);
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+        let request = stub.forge.take("GET", "/threads/thread/transcript");
+        assert!(
+            request
+                .query()
+                .unwrap()
+                .contains(&format!("before={}", end + 1))
+        );
+        request.respond(page(end, 100));
+        wait_until("more of the folded group", LIVENESS, || {
+            conversation.drain(&mut stub.core)
+        });
+        let view = conversation.view.as_ref().unwrap();
+        assert_eq!(view.viewport.oldest, Some(end - 99));
+        if end == 660 {
+            assert!(
+                view.items.contains_key(&1000),
+                "the already visible group stays intact while its prefix loads"
+            );
+        }
+        assert!(view.items.len() <= 500);
+    }
+    assert!(conversation.view.as_ref().unwrap().viewport.gap.is_some());
+}
+
+#[test]
+fn paging_through_packed_work_keeps_the_newest_visible_group_whole() {
+    use artisan_api::ItemKind;
+    use test_support::items::read_tool;
+
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = Conversation::new(&stub.core);
+    let observations = TranscriptObservations::default();
+    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let newest = 14 * 188 + 94;
+    let mut end = newest;
+    for count in [40, 200].into_iter().chain([100; 21]) {
+        if count == 100 {
+            conversation.landing = None;
+            observations.note_reader_direction(false);
+            observe_short_thread(&mut conversation, &stub.core, &observations);
+        }
+        let request = stub.forge.take("GET", "/threads/thread/transcript");
+        assert!(request.query().unwrap().contains(&format!("limit={count}")));
+        request.respond(ItemsPage {
+            items: (end + 1 - count..=end)
+                .map(|seq| {
+                    let kind = if seq % 188 == 0 {
+                        ItemKind::Compaction {
+                            summary: None,
+                            tokens_before: None,
+                            tokens_after: None,
+                            switch: None,
+                        }
+                    } else {
+                        read_tool("file")
+                    };
+                    item(format!("step-{seq}"), "thread", seq, kind)
+                })
+                .collect(),
+            runs: Vec::new(),
+            work: Vec::new(),
+            more: true,
+        });
+        wait_until("a page of grouped work", LIVENESS, || {
+            conversation.drain(&mut stub.core)
+        });
+        observe_short_thread(&mut conversation, &stub.core, &observations);
+        let view = conversation.view.as_ref().unwrap();
+        assert_eq!(view.viewport.oldest, Some(end + 1 - count));
+        assert_eq!(view.viewport.gap, None, "all rows still fit at {end}");
+        assert!(view.items.len() <= 500);
+        assert_eq!(view.items.keys().next_back(), Some(&newest));
+        end -= count;
+    }
+}
+
+#[test]
+fn scrolling_down_from_a_jump_restores_live_text_without_rebuilding_for_hidden_updates() {
+    use artisan_api::{Event, LiveCoverage, LiveTarget, Status};
+    use editor_aqua::conversation::adapter::row_model;
+    use editor_aqua::core::{CoreEvent, HostEvent};
+
     let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
     let mut conversation = Conversation::new(&stub.core);
     let observations = TranscriptObservations::default();
@@ -144,6 +291,28 @@ fn scrolling_down_from_a_jump_loads_the_messages_after_the_gap() {
         },
     );
     conversation.viewport(&stub.core, Input::EvictedNewer { last: 50 });
+    let previous = conversation.rows_epoch();
+    let target = LiveTarget::Text {
+        item_id: "reply-51".into(),
+    };
+    stub.forge.publish(Event::Live {
+        thread_id: "thread".into(),
+        target: target.clone(),
+        text: "New text".into(),
+        append: false,
+        coverage: LiveCoverage { start: 0, total: 8 },
+    });
+    wait_until("the live update beyond the gap", LIVENESS, || {
+        let mut seen = false;
+        stub.core.drain_with(|core, event| {
+            if matches!(&event, CoreEvent::Host { event: HostEvent::Live { target: arrived, .. }, .. } if arrived == &target) {
+                seen = true;
+                conversation.core_event(core, &event, true);
+            }
+        });
+        seen
+    });
+    assert_eq!(conversation.rows_epoch(), previous);
     observe_short_thread(&mut conversation, &stub.core, &observations);
     assert!(!conversation.view.as_ref().unwrap().viewport.in_flight);
     observations.note_reader_direction(false);
@@ -153,11 +322,15 @@ fn scrolling_down_from_a_jump_loads_the_messages_after_the_gap() {
     observe_short_thread(&mut conversation, &stub.core, &observations);
     let newer = stub.forge.take("GET", "/threads/thread/transcript");
     assert!(newer.query().unwrap().contains("after=50"));
-    newer.respond(message(51));
+    let mut next = message(51);
+    next.items[0].status = Status::Running;
+    newer.respond(next);
     wait_until("the following reply", LIVENESS, || {
         conversation.drain(&mut stub.core)
     });
     assert!(conversation.view.as_ref().unwrap().viewport.gap.is_none());
+    let row = row_model(&conversation, conversation.rows.len() - 1, None).unwrap();
+    assert_eq!(row.live[&target].to_string(), "New text");
     assert_eq!(
         conversation
             .rows

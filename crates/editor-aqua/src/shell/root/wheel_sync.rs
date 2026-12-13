@@ -59,7 +59,7 @@ impl RootViews {
     ) -> bool {
         let advance = self.scroll.wheel.advance(ui, ctx.now());
         if advance.transcript_moved {
-            self.transcript.observations.note_reader_move();
+            self.transcript.observations.note_wheel_glide();
         }
         if advance.threads_moved
             && let Some(workspace) = shell.entry.workspace_mut()
@@ -81,10 +81,15 @@ impl RootViews {
         if let Some(workspace) = shell.entry.workspace_mut() {
             self.scroll.frame_time = now;
             self.follow_tail_early(&mut workspace.conversation, ui, now);
+            if self.retained_rows == Some(workspace.conversation.rows_epoch()) {
+                self.transcript
+                    .observations
+                    .restore_reader(&workspace.conversation, ui);
+            }
         }
         let advance = self.scroll.wheel.advance(ui, now);
         if advance.transcript_moved {
-            self.transcript.observations.note_reader_move();
+            self.transcript.observations.note_wheel_glide();
         }
         if advance.threads_moved
             && let Some(workspace) = shell.entry.workspace_mut()

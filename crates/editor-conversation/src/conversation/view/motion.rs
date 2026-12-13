@@ -6,7 +6,7 @@ use artisan_api::ItemId;
 use editor_ui::chat_bubble::MessageArrival;
 use editor_ui::kit::TextRole;
 use editor_ui::motion::MotionCurve;
-use editor_ui::phrase::{PhraseMotion, PhraseOverflow, retained_phrase_or_text};
+use editor_ui::phrase::{PhraseFrame, PhraseMotion, PhraseOverflow, retained_phrase_or_text};
 use editor_ui::theme::ArtisanTheme;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -244,11 +244,10 @@ impl RowMotion {
         text: String,
         color: HslTextColor,
         theme: &ArtisanTheme,
-        now: f64,
-        reduced_motion: bool,
+        frame: PhraseFrame,
     ) -> Element {
         let phrase = self.phrases.entry(key.to_owned()).or_default();
-        let (words, _) = phrase.words(&text, now, reduced_motion);
+        let (words, _) = phrase.words(&text, frame);
         let overflow = PhraseOverflow {
             fit: phrase.fit(),
             refit: self.refit.clone(),

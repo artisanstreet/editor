@@ -51,6 +51,7 @@ struct RevealResources {
     >,
     live: HashMap<artisan_api::ItemId, crate::conversation::live::LiveBinding>,
     swift: bool,
+    immediate: bool,
 }
 
 enum RowSource {
@@ -254,6 +255,14 @@ pub type MediaLookup =
 
 type LiveText = (Arc<ropey::Rope>, Rc<str>);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Preparation {
+    #[default]
+    Ready,
+    Paint,
+    Layout,
+}
+
 pub struct RowFactory {
     rows: RowSource,
     scope: PresentationScope,
@@ -293,7 +302,7 @@ pub struct RowFactory {
     fingerprints: RefCell<HashMap<usize, (RowKey, Option<u64>)>>,
     live_texts: RefCell<HashMap<usize, LiveText>>,
     inline_texts: RefCell<HashMap<(artisan_api::ItemId, artisan_api::Seq), Rc<str>>>,
-    unsettled: Cell<bool>,
+    preparation: Cell<Preparation>,
     content_keyed: Cell<bool>,
 }
 
@@ -361,6 +370,14 @@ pub fn row_settles_statically(model: &RowModel, now: Instant) -> bool {
 }
 
 impl RowFactory {
+    fn instant_reveal(&self) -> bool {
+        self.reduced_motion
+            || self
+                .reveals
+                .as_ref()
+                .is_some_and(|reveals| reveals.immediate)
+    }
+
     pub const fn scope(&self) -> &PresentationScope {
         &self.scope
     }

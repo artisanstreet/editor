@@ -189,7 +189,7 @@ async fn long_turns(store: &Store, thread: &ThreadId) -> (RunId, RunId, Vec<Item
 }
 
 #[tokio::test]
-async fn a_long_turn_opens_as_its_rows_and_its_work_in_spans() {
+async fn opening_at_live_work_starts_at_the_tail_and_earlier_pages_reach_collapsed_turns() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let thread = thread(&store).await;
@@ -206,8 +206,26 @@ async fn a_long_turn_opens_as_its_rows_and_its_work_in_spans() {
         )
         .await
         .unwrap();
-    assert!(!tail.more, "five rows fit one page");
-    let rows: Vec<_> = tail
+    assert!(tail.more);
+    assert_eq!(tail.items, stored[stored.len() - 40..]);
+    assert!(tail.work.is_empty());
+    assert_eq!(tail.runs.len(), 1);
+    assert_eq!(tail.runs[0].id, live);
+    assert!(serde_json::to_vec(&tail).unwrap().len() < 64 * 1024);
+
+    let earlier = store
+        .transcript_rows(
+            &thread,
+            ItemsQuery {
+                before: Some(tail.items[0].position),
+                after: None,
+                limit: Some(120),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!earlier.more);
+    let rows: Vec<_> = earlier
         .items
         .iter()
         .filter(|item| !item.folds_into_work())
@@ -219,32 +237,22 @@ async fn a_long_turn_opens_as_its_rows_and_its_work_in_spans() {
         .map(|item| item.position)
         .collect();
     assert_eq!(rows, expected, "the messages, the question and the reply");
-    let finished: Vec<_> = tail
+    let finished: Vec<_> = earlier
         .work
         .iter()
         .filter(|span| span.run_id.as_ref() == Some(&done))
         .map(|span| (span.count, span.worked))
         .collect();
     assert_eq!(finished, [(300, true), (149, true)]);
-    let live_items: Vec<_> = tail
+    let live_items = earlier
         .items
         .iter()
         .filter(|item| item.run_id.as_ref() == Some(&live) && item.folds_into_work())
-        .collect();
-    assert_eq!(live_items.len(), 100);
-    let rest = tail
-        .work
-        .iter()
-        .find(|span| span.run_id.as_ref() == Some(&live))
-        .expect("the live turn's older work");
-    assert_eq!(rest.count, 50);
-    assert!(rest.last < live_items[0].position);
-    assert!(
-        serde_json::to_vec(&tail).unwrap().len() < 64 * 1024,
-        "opening reads a small page, not the turn"
-    );
+        .count();
+    assert_eq!(live_items, 110);
+    assert_eq!(earlier.items.last(), stored.get(stored.len() - 41));
 
-    let span = tail.work.iter().find(|span| span.count == 149).unwrap();
+    let span = earlier.work.iter().find(|span| span.count == 149).unwrap();
     let page = store
         .work_page(
             &thread,
@@ -285,10 +293,18 @@ async fn row_pages_cover_the_thread_once() {
         rows += page.items.len();
         counted += page.work.iter().map(|span| span.count).sum::<u32>();
         spans.extend(page.work.iter().map(|span| (span.first, span.last)));
-        let oldest = page.items.first().map(|item| item.position);
+        let oldest = page
+            .items
+            .first()
+            .map(|item| item.position)
+            .into_iter()
+            .chain(page.work.first().map(|span| span.first))
+            .min();
+        assert_eq!(page.items.len() + page.work.len(), 1);
         if !page.more {
             break;
         }
+        assert!(oldest.is_some() && (before.is_none() || oldest < before));
         before = oldest;
     }
     spans.sort_unstable();
@@ -507,10 +523,10 @@ async fn live_work_split_by_prompts_spends_one_page_on_the_newest_steps() {
         .filter(|item| matches!(item.kind, ItemKind::Tool { .. }))
         .map(|item| item.position)
         .collect();
-    let folded: u32 = page.work.iter().map(|span| span.count).sum();
-    assert_eq!(shipped, steps[steps.len() - 100..]);
-    assert_eq!(shipped.len() + folded as usize, steps.len());
-    assert!(page.work.iter().all(|span| span.last < shipped[0]));
+    assert_eq!(shipped, steps[steps.len() - 49..]);
+    assert!(page.more);
+    assert!(page.work.is_empty());
+    assert!(matches!(page.items[9].kind, ItemKind::UserMessage { .. }));
 
     run(&store, &thread, &live, RunStatus::Interrupted).await;
     let stopped = store
@@ -526,25 +542,75 @@ async fn live_work_split_by_prompts_spends_one_page_on_the_newest_steps() {
         .unwrap();
     assert_eq!(stopped.items, page.items);
     assert_eq!(stopped.work, page.work);
-    let boundary = stopped.work.last().unwrap();
     let earlier = store
-        .work_page(
+        .transcript_rows(
             &thread,
             ItemsQuery {
-                before: Some(boundary.last + 1),
-                after: Some(boundary.first - 1),
+                before: Some(stopped.items[0].position),
+                after: None,
                 limit: Some(100),
             },
         )
         .await
         .unwrap();
-    assert!(!earlier.more);
+    assert!(earlier.more);
     assert_eq!(
         earlier
             .items
             .iter()
             .map(|item| item.position)
             .collect::<Vec<_>>(),
-        steps[300..390],
+        steps[341..441],
     );
+}
+
+#[tokio::test]
+async fn compactions_stay_between_their_work_when_paging_in_either_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let live = RunId::from("live");
+    run(&store, &thread, &live, RunStatus::Running).await;
+    let mut stored = Vec::new();
+    for _ in 0..22 {
+        let compact = ItemKind::Compaction {
+            summary: None,
+            tokens_before: None,
+            tokens_after: None,
+            switch: None,
+        };
+        stored.push(put(&store, &thread, &live, Status::Done, compact).await);
+        for _ in 0..13 {
+            stored.push(put(&store, &thread, &live, Status::Done, shell("check")).await);
+        }
+    }
+    for forward in [false, true] {
+        let mut cursor = 0;
+        let mut expected = stored.as_slice();
+        while !expected.is_empty() {
+            let page = store
+                .transcript_rows(
+                    &thread,
+                    ItemsQuery {
+                        before: (!forward && cursor > 0).then_some(cursor),
+                        after: forward.then_some(cursor),
+                        limit: Some(40),
+                    },
+                )
+                .await
+                .unwrap();
+            let count = expected.len().min(40);
+            let (shown, rest) = if forward {
+                expected.split_at(count)
+            } else {
+                let (rest, shown) = expected.split_at(expected.len() - count);
+                (shown, rest)
+            };
+            assert_eq!(page.items, shown);
+            assert!(page.work.is_empty());
+            assert_eq!(page.more, !rest.is_empty());
+            cursor = shown[if forward { count - 1 } else { 0 }].position;
+            expected = rest;
+        }
+    }
 }

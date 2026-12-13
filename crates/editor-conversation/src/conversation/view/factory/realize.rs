@@ -4,7 +4,7 @@ use super::{
     message_author, plain_block, row_settles_statically, truncate, user_bubble,
 };
 use crate::conversation::disclosure::RowDisclosure;
-use crate::conversation::fold::{self, NonEmpty, PlainSection, Row, RowKey, Slot};
+use crate::conversation::fold::{self, ActivityChain, PlainSection, Row, RowKey, Slot};
 use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::StoredProof;
 use crate::conversation::view::reveal::{MountedReveal, RevealHandle};
@@ -78,7 +78,7 @@ impl RowFactory {
                 "row_realized"
             },
         );
-        self.unsettled.set(false);
+        self.preparation.set(super::Preparation::Ready);
         self.content_keyed.set(false);
         self.settled.borrow_mut().remove(key);
         let row_owner = self.row_cache.borrow().candidate(key);
@@ -188,7 +188,7 @@ impl RowFactory {
             let enabled = !admitted
                 && !crate::conversation::admission::immediate(semantic)
                 && !queue.rushed(position)
-                && !self.reduced_motion;
+                && !self.instant_reveal();
             queue.begin(key.clone(), (position, part, ordinal), enabled, self.now)
         })
     }
@@ -206,7 +206,7 @@ impl RowFactory {
                 members,
             } => self.work_header(cx, run.as_ref(), *segment, members.has_work()),
             Row::WorkHeader(run) => self.work_header(cx, Some(run), 0, false),
-            Row::Chain { ids, .. } => Ok(self.chain_row(cx, ids)),
+            Row::Chain { ids, .. } => Ok(Some(self.chain_row(cx, ids))),
             Row::WorkEntry { id, .. } => self.work_entry_row(cx, out, id),
             Row::Text {
                 id,
@@ -284,6 +284,15 @@ impl RowFactory {
         }
     }
 
+    fn phrase_frame(&self) -> editor_ui::phrase::PhraseFrame {
+        use editor_ui::phrase::PhraseFrame;
+        match (self.reduced_motion, self.instant_reveal()) {
+            (true, _) => PhraseFrame::Reduced,
+            (false, true) => PhraseFrame::Settled,
+            (false, false) => PhraseFrame::Animated(self.work.seconds),
+        }
+    }
+
     fn work_header(
         &self,
         cx: &RowContext<'_>,
@@ -313,8 +322,7 @@ impl RowFactory {
                     work::section_title(summary, work.timestamp),
                     self.theme.colors.text_muted.to_reference_text_color(),
                     &self.theme,
-                    work.seconds,
-                    self.reduced_motion,
+                    self.phrase_frame(),
                 );
                 work::header(
                     &self.theme,
@@ -340,24 +348,22 @@ impl RowFactory {
         })
     }
 
-    fn chain_row(&self, cx: &RowContext<'_>, ids: &NonEmpty<ItemId>) -> Option<Element> {
+    fn chain_row(&self, cx: &RowContext<'_>, ids: &ActivityChain) -> Element {
         let RowContext {
             row,
             owner: row_owner,
             ..
         } = *cx;
-        let work = &self.work;
         let dispatch = &self.dispatch;
         let open = row
             .model
             .ui
-            .get(ids.first())
+            .get(ids.key())
             .and_then(|ui| ui.chain_open)
             .unwrap_or(false);
-        let key = format!("chain-{}", ids.first());
+        let key = format!("chain-{}", ids.key());
         work::chain(
-            ids.as_slice(),
-            &row.model.items,
+            ids,
             open,
             &self.theme,
             |text, color| {
@@ -366,8 +372,7 @@ impl RowFactory {
                     text,
                     color,
                     &self.theme,
-                    work.seconds,
-                    self.reduced_motion,
+                    self.phrase_frame(),
                 )
             },
             |open, color| {
@@ -819,7 +824,7 @@ impl RowFactory {
             Some(element) => {
                 let (id, standalone) = match row.model.row.semantic() {
                     Row::WorkEntry { id, .. } => (Some(id), false),
-                    Row::Chain { ids, .. } => (Some(ids.first()), false),
+                    Row::Chain { ids, .. } => (Some(ids.key()), false),
                     Row::Prompt(id)
                     | Row::Failure(id, _)
                     | Row::Notice(id, _)
@@ -846,7 +851,7 @@ impl RowFactory {
                         key.clone(),
                         fresh,
                         live,
-                        self.reduced_motion,
+                        self.instant_reveal(),
                         self.now,
                     );
                     if row.disclosure.clip.is_some() {
@@ -898,7 +903,7 @@ impl RowFactory {
         let quiescent = self.content_keyed.get() || row_settles_statically(&row.model, self.now);
         let motionless = !row_owner.motion.borrow().animating();
         let disclosure_rest = row.disclosure == RowDisclosure::default();
-        let settled = !self.unsettled.get()
+        let settled = self.preparation.get() == super::Preparation::Ready
             && !work_settling
             && !row.held
             && disclosure_rest
@@ -922,7 +927,7 @@ impl RowFactory {
         });
         editor_core::diagnostics::rebuild_stats::record_event(match () {
             () if settled => "rz_settled",
-            () if self.unsettled.get() => "rz_why_pending",
+            () if self.preparation.get() != super::Preparation::Ready => "rz_why_pending",
             () if work_settling => "rz_why_entrance",
             () if row.held => "rz_why_held",
             () if !disclosure_rest => "rz_why_disclosure",
@@ -981,7 +986,7 @@ impl RowFactory {
                     }),
                 active: Rc::clone(&self.active),
                 revealed: !row.held && !row.disclosure.hidden,
-                preparing: self.unsettled.get(),
+                preparing: self.preparation.get() == super::Preparation::Layout,
                 reveal_ready: reveal.map(|(_, _, ready)| Rc::clone(ready)),
                 live: snapshot_live,
                 stored: stored_proof.map(|proof| (Rc::downgrade(&self.stored.owner), proof)),

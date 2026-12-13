@@ -327,6 +327,10 @@ struct Keys<'a> {
 }
 
 impl aqua::Application for Keys<'_> {
+    fn on_start(&mut self, ctx: &mut aqua::AppCtx<'_>, id: aqua::prelude::AquaWindowId) {
+        self.root.mounted(self.shell, self.ui, ctx, id);
+    }
+
     fn on_window_event(
         &mut self,
         _: &mut aqua::AppCtx<'_>,
@@ -400,9 +404,346 @@ fn keyed(ui: &aqua::UiApp, key: &str) -> Option<aqua_core::Rect> {
 }
 
 #[test]
-fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_messages() {
-    use aqua_core::{InputEvent, ScrollDelta};
+fn the_first_layout_lands_at_the_tail_and_prepending_keeps_the_readers_line() {
+    let page = |first: u64| artisan_api::ItemsPage {
+        items: (first..first + 40)
+            .map(|index| {
+                let text = "Check the renderer at this display scale. "
+                    .repeat(usize::try_from(index % 5 + 1).unwrap());
+                item(
+                    format!("prompt-{index}"),
+                    "thread",
+                    index,
+                    user_message(format!("{index} {text}")),
+                )
+            })
+            .collect(),
+        runs: Vec::new(),
+        work: Vec::new(),
+        more: true,
+    };
+    assert_stable_prepend(page, 350.0, Motion::Reduced);
+}
+
+#[test]
+fn a_clamped_scroll_into_a_partial_run_keeps_the_visible_chain_in_place() {
+    use artisan_api::{EngineId, ItemKind, Phase, Run, RunOutcome, RunState, Seat, Usage};
+    use test_support::items::read_tool;
+
+    let run = Run {
+        config: None,
+        id: "work".into(),
+        thread_id: "thread".into(),
+        engine: EngineId::Claude,
+        model: None,
+        input_cutoff: 0,
+        state: RunState::Finished {
+            outcome: RunOutcome::Interrupted,
+            error: None,
+            ended_at: 4000,
+        },
+        usage: Usage::default(),
+        session_id: None,
+        seq: 1,
+        started_at: 0,
+        continuation: None,
+        seat: Seat::Primary,
+    };
+    let page = |first: u64| artisan_api::ItemsPage {
+        items: (first..first + 40)
+            .map(|index| {
+                let kind = if index % 5 == 3 {
+                    let text = format!(
+                        "I have checked {index} paths. The next step is to compare the \
+                         layout at both scales before rerunning the checks."
+                    );
+                    ItemKind::AssistantMessage {
+                        text: text.into(),
+                        phase: Phase::Commentary,
+                    }
+                } else {
+                    read_tool("file")
+                };
+                let mut step = item(format!("step-{index}"), "thread", index, kind);
+                step.run_id = Some(run.id.clone());
+                step
+            })
+            .collect(),
+        runs: vec![run.clone()],
+        work: Vec::new(),
+        more: true,
+    };
+    assert_stable_prepend(page, 0.0, Motion::Full);
+}
+
+fn label_positions(ui: &aqua::UiApp, key: aqua_ui::tree::KeyHash) -> Vec<(String, f32)> {
+    let tree = ui.tree();
+    let mut pending = vec![tree.last_node_with_key(key).expect("the group is mounted")];
+    let mut positions = Vec::new();
+    while let Some(node) = pending.pop() {
+        let row = tree.get(node).unwrap();
+        if let aqua_ui::tree::NodeKind::Text(text) = &row.kind {
+            positions.push((
+                text.text().to_owned(),
+                tree.pre_transform_rect(node).unwrap().x,
+            ));
+        }
+        pending.extend(row.children.iter().copied());
+    }
+    positions
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one window from first layout through a history prepend"
+)]
+fn assert_stable_prepend(
+    page: impl Fn(u64) -> artisan_api::ItemsPage,
+    offset: f32,
+    motion: Motion,
+) {
+    use editor_aqua::conversation::view::transcript::row_key_hash;
     use test_support::editor::forge::{StubForge, empty_state};
+    use test_support::wait::{LIVENESS, wait_until};
+
+    let forge = editor_aqua::core::runtime::runtime()
+        .block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let mut opened = ThreadShell::open_stubbed(&forge, "host", "thread", motion);
+    let window = wide(&mut opened, 1120.0);
+    let ThreadShell {
+        mut shell,
+        mut resources,
+        ..
+    } = opened;
+    forge
+        .take("GET", "/threads/thread/transcript")
+        .respond(page(201));
+    let conversation = shell.entry.workspace_mut().unwrap().conversation_mut();
+    wait_until("the latest messages", LIVENESS, || {
+        conversation.drain(&mut shell.core)
+    });
+    let row = &conversation.rows.last().unwrap().0;
+    let tail = row_key_hash(&row.key());
+    let chain = matches!(row.semantic(), Row::Chain { .. });
+    let mut root = RootViews::default();
+    let ui = &mut resources.ui;
+    let element = root.build(&mut shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    let mut runtime = headless(window.clone());
+    runtime.dispatch_start(
+        &mut Keys {
+            root: &mut root,
+            shell: &mut shell,
+            ui,
+        },
+        window_id(),
+    );
+    ui.build_frame().unwrap();
+    let bounds = |ui: &aqua::UiApp, key| {
+        ui.tree()
+            .last_node_with_key(key)
+            .and_then(|node| ui.tree().pre_transform_rect(node))
+    };
+    let first = bounds(ui, tail).expect("the latest message is mounted on the very first frame");
+    let initial_label = chain.then(|| label_positions(ui, tail));
+    let clip = keyed(ui, "conversation-transcript").unwrap();
+    test_support::assert_near!(first.y + first.h, clip.y + clip.h);
+    for frame in 1..=4 {
+        runtime.dispatch_frame_completed(
+            &mut RootFrames {
+                root: &mut root,
+                shell: &mut shell,
+                ui,
+            },
+            window_id(),
+            frame,
+        );
+        rebuild(&mut root, &mut shell, ui, &window);
+        ui.build_frame().unwrap();
+        test_support::assert_near!(bounds(ui, tail).unwrap().y, first.y);
+    }
+    assert!(
+        !shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .conversation_mut()
+            .is_landing()
+    );
+    assert!(ui.pause_collection_following_tail("conversation-transcript"));
+    assert!(ui.scroll_collection_to(
+        "conversation-transcript",
+        aqua_core::Point::new(0.0, offset)
+    ));
+    root.reader_moved_transcript();
+    ui.build_frame().unwrap();
+    runtime.dispatch_frame_completed(
+        &mut RootFrames {
+            root: &mut root,
+            shell: &mut shell,
+            ui,
+        },
+        window_id(),
+        5,
+    );
+    let conversation = shell.entry.workspace_mut().unwrap().conversation_mut();
+    let (anchor, before) = conversation
+        .rows
+        .iter()
+        .find_map(|(row, _)| {
+            let key = row_key_hash(&row.key());
+            let rect = bounds(ui, key)?;
+            (matches!(row.semantic(), Row::Chain { .. } | Row::Text { .. })
+                && rect.y < clip.y + clip.h
+                && rect.y + rect.h > clip.y)
+                .then_some((key, rect.y))
+        })
+        .expect("a message or chain is visible");
+    let earlier = forge.take("GET", "/threads/thread/transcript");
+    assert!(earlier.query().unwrap().contains("before=201"));
+    earlier.respond(page(161));
+    wait_until("the earlier messages", LIVENESS, || {
+        conversation.drain(&mut shell.core)
+    });
+    for frame in 6..=9 {
+        let element = root.build(&mut shell, ui, &window).unwrap();
+        ui.refresh(vec![element]).unwrap();
+        root.advance_glides(
+            &mut shell,
+            ui,
+            aqua::Instant::from_nanos(frame * 16_000_000),
+        );
+        ui.build_frame().unwrap();
+        test_support::assert_near!(bounds(ui, anchor).unwrap().y, before);
+        runtime.dispatch_frame_completed(
+            &mut RootFrames {
+                root: &mut root,
+                shell: &mut shell,
+                ui,
+            },
+            window_id(),
+            frame,
+        );
+    }
+    if let Some(initial) = initial_label {
+        assert!(!initial.is_empty());
+        assert!(bounds(ui, tail).is_none(), "the old tail was virtualized");
+        assert!(editor_aqua::conversation::scroll::enter_tail(ui));
+        ui.build_frame().unwrap();
+        assert_eq!(
+            label_positions(ui, tail),
+            initial,
+            "the remounted count must use the same glyph positions as the first frame"
+        );
+    }
+}
+
+#[test]
+fn a_delayed_image_holds_the_landing_until_its_size_or_retry_control_is_ready() {
+    use artisan_api::{BlobHash, ItemKind, ItemsPage};
+    use editor_aqua::conversation::controller::Landing;
+    use test_support::editor::forge::{StubForge, empty_state, png};
+    use test_support::wait::{LIVENESS, wait_until};
+
+    for succeeds in [false, true] {
+        let forge = editor_aqua::core::runtime::runtime()
+            .block_on(StubForge::serve(empty_state(), axum::Router::new()));
+        let mut opened = ThreadShell::open_stubbed(&forge, "host", "thread", Motion::Reduced);
+        let window = opened.window("pending image");
+        let ThreadShell {
+            mut shell,
+            mut resources,
+            ..
+        } = opened;
+        forge
+            .take("GET", "/threads/thread/transcript")
+            .respond(ItemsPage {
+                items: vec![item(
+                    "image",
+                    "thread",
+                    1,
+                    ItemKind::Image {
+                        blob: BlobHash("picture".into()),
+                        caption: None,
+                    },
+                )],
+                runs: Vec::new(),
+                work: Vec::new(),
+                more: false,
+            });
+        let conversation = shell.entry.workspace_mut().unwrap().conversation_mut();
+        wait_until("the image row", LIVENESS, || {
+            conversation.drain(&mut shell.core)
+        });
+        conversation.landing = Some(Landing::Measuring);
+        let mut root = RootViews::default();
+        let ui = &mut resources.ui;
+        let element = root.build(&mut shell, ui, &window).unwrap();
+        ui.mount(|_| element).unwrap();
+        let mut runtime = headless(window.clone());
+        runtime.dispatch_start(
+            &mut Keys {
+                root: &mut root,
+                shell: &mut shell,
+                ui,
+            },
+            window_id(),
+        );
+        let mut scene = RootFrames {
+            root: &mut root,
+            shell: &mut shell,
+            ui,
+        };
+        for frame in 1..=4 {
+            scene.ui.build_frame().unwrap();
+            runtime.dispatch_frame_completed(&mut scene, window_id(), frame);
+            assert!(
+                scene
+                    .shell
+                    .entry
+                    .workspace_mut()
+                    .unwrap()
+                    .conversation_mut()
+                    .is_landing()
+            );
+            rebuild(scene.root, scene.shell, scene.ui, &window);
+        }
+        let request = forge.take("GET", "/blobs/picture");
+        if succeeds {
+            request.respond_bytes("image/png", png(24));
+        } else {
+            request.fail(
+                axum::http::StatusCode::NOT_FOUND,
+                "not_found",
+                "no such blob",
+            );
+        }
+        let mut frame = 4;
+        wait_until("landing after image preparation", LIVENESS, || {
+            frame += 1;
+            scene.shell.core.drain_with(|_, _| {});
+            rebuild(scene.root, scene.shell, scene.ui, &window);
+            scene.ui.build_frame().unwrap();
+            runtime.dispatch_frame_completed(&mut scene, window_id(), frame);
+            !scene
+                .shell
+                .entry
+                .workspace_mut()
+                .unwrap()
+                .conversation_mut()
+                .is_landing()
+        });
+        rebuild(scene.root, scene.shell, scene.ui, &window);
+        assert_eq!(keyed(scene.ui, "retry-image-picture").is_some(), !succeeds);
+    }
+}
+
+#[test]
+fn a_short_work_only_tail_waits_for_an_upward_wheel_and_stays_put_as_history_arrives() {
+    use aqua_core::{InputEvent, ScrollDelta};
+    use editor_aqua::conversation::view::transcript::row_key_hash;
+    use test_support::editor::forge::{StubForge, empty_state};
+    use test_support::items::read_tool;
     use test_support::wait::{LIVENESS, wait_until};
 
     let forge = editor_aqua::core::runtime::runtime()
@@ -417,12 +758,7 @@ fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_message
     forge
         .take("GET", "/threads/thread/transcript")
         .respond(artisan_api::ItemsPage {
-            items: vec![item(
-                "tail",
-                "thread",
-                50,
-                test_support::items::read_tool("file"),
-            )],
+            items: vec![item("tail", "thread", 50, read_tool("file"))],
             runs: Vec::new(),
             work: Vec::new(),
             more: true,
@@ -452,8 +788,16 @@ fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_message
         .conversation_mut();
     assert!(!conversation.is_landing());
     assert!(!conversation.view.as_ref().unwrap().viewport.in_flight);
+    let tail = row_key_hash(&conversation.rows.last().unwrap().0.key());
+    let bottom = |ui: &aqua::UiApp| {
+        let node = ui.tree().last_node_with_key(tail).unwrap();
+        let bounds = ui.tree().pre_transform_rect(node).unwrap();
+        bounds.y + bounds.h
+    };
     rebuild(scene.root, scene.shell, scene.ui, &window);
-    let at = keyed(scene.ui, "conversation-transcript").unwrap().center();
+    let clip = keyed(scene.ui, "conversation-transcript").unwrap();
+    let at = clip.center();
+    let original = bottom(scene.ui);
     for y in [48.0, -48.0] {
         runtime.dispatch_input(
             &mut Keys {
@@ -480,6 +824,20 @@ fn a_short_work_only_tail_waits_for_an_upward_wheel_before_loading_older_message
     }
     let older = forge.take("GET", "/threads/thread/transcript");
     assert!(older.query().unwrap().contains("before=50"));
+    older.respond(artisan_api::ItemsPage {
+        items: vec![item("prompt", "thread", 49, user_message("Read the file."))],
+        runs: Vec::new(),
+        work: Vec::new(),
+        more: false,
+    });
+    let workspace = scene.shell.entry.workspace_mut().unwrap();
+    wait_until("the first message", LIVENESS, || {
+        workspace.conversation_mut().drain(&mut scene.shell.core)
+    });
+    rebuild(scene.root, scene.shell, scene.ui, &window);
+    scene.ui.build_frame().unwrap();
+    test_support::assert_near!(bottom(scene.ui), original);
+    test_support::assert_near!(original, clip.y + clip.h);
 }
 
 #[test]

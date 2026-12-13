@@ -86,9 +86,20 @@ impl RowFactory {
             ),
         };
         let state = resources.images.lookup(hash, edge);
-        if !matches!(&state, Some(BlobImage::Ready(_))) {
-            self.unsettled.set(true);
-        }
+        let preparation = match &state {
+            Some(BlobImage::Failed(_)) => super::Preparation::Paint,
+            Some(BlobImage::Ready(image))
+                if !matches!(image.status(), aqua::images::ImageStatus::Pending) =>
+            {
+                super::Preparation::Ready
+            }
+            None | Some(BlobImage::Loading | BlobImage::Ready(_)) => match placement {
+                Placement::Attached { .. } => super::Preparation::Paint,
+                Placement::Message | Placement::Transcript { .. } => super::Preparation::Layout,
+            },
+        };
+        self.preparation
+            .set(self.preparation.get().max(preparation));
         let image = match &state {
             Some(BlobImage::Ready(image)) => Some((**image).clone()),
             _ => None,
@@ -97,7 +108,7 @@ impl RowFactory {
         let arrival = owner.motion.borrow_mut().arrival(
             format!("image-{hash}-{attachment:?}"),
             image.is_some(),
-            self.reduced_motion,
+            self.instant_reveal(),
             now,
         );
         let content = match (&state, &image) {

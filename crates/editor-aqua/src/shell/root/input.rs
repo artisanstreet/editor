@@ -61,7 +61,11 @@ impl RootViews {
         }
         self.scroll.smooth_scroll.cancel();
         if !toward_end {
-            crate::conversation::scroll::pause_tail(ui);
+            if edge.is_some_and(|viewport| viewport.distance_from_end <= 0.5) {
+                crate::conversation::scroll::leave_tail(ui);
+            } else {
+                crate::conversation::scroll::pause_tail(ui);
+            }
         }
         self.transcript
             .observations

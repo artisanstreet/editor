@@ -74,6 +74,33 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_kind_position", "SCAN items"],
     ),
     (
+        "transcript/rows_backward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/transcript/rows_backward.sql")
+        ),
+        "items_transcript_rows",
+        &["SCAN items", "SCAN work_spans", "TEMP B-TREE"],
+    ),
+    (
+        "transcript/rows_forward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/transcript/rows_forward.sql")
+        ),
+        "work_spans_last",
+        &["SCAN items", "SCAN work_spans", "TEMP B-TREE"],
+    ),
+    (
+        "transcript/work_forward.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/transcript/work_forward.sql")
+        ),
+        "items_work_spans",
+        &["SCAN items", "TEMP B-TREE"],
+    ),
+    (
         "transcript/work_page.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",

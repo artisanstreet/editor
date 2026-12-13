@@ -546,6 +546,16 @@ impl RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) {
+        if shell.entry.workspace().is_some_and(|workspace| {
+            workspace.conversation.is_landing()
+                && workspace
+                    .conversation
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.viewport.state().is_following())
+        }) {
+            crate::conversation::scroll::enter_tail(ui);
+        }
         self.sync_account_menu(shell, ui, ctx, window);
         self.sync_sign_in(shell, ui, ctx, window);
         self.sync_imprint(shell, ui, ctx, window);

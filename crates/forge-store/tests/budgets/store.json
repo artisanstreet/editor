@@ -6,5 +6,9 @@
   "inspector_refresh_steps_with_a_known_outline": {
     "limit": 800,
     "reason": "a refresh by an Editor that already holds the outline reads the outline revision instead of the outline, finds live terminals and workflows through the live-items index and the goal through the notice index, and takes the thread's latest seq from index maxima, so 600 earlier prompts cost nothing; measured 320 SQLite VM steps on a warm reader, where the uncapped outline and whole-thread scans took about 17,000"
+  },
+  "transcript_steps_across_live_work": {
+    "limit": 1200,
+    "reason": "forty commands from either end of a live run with 22 compactions should cost one indexed page without walking the other 1,368 commands"
   }
 }

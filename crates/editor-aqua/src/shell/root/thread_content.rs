@@ -142,6 +142,10 @@ impl RootViews {
                 .row_cache
                 .borrow_mut()
                 .retain_rows(&row_keys);
+            self.transcript
+                .row_settled
+                .borrow_mut()
+                .retain(|key, _| row_keys.contains(key));
             self.retained_rows = Some(rows_epoch);
         }
         let items_revision = workspace
@@ -329,7 +333,6 @@ impl RootViews {
         let viewport = factory.viewport_callback().map_err(BuildError::Rows)?;
         self.navigation_views.transcript_landing = Some(workspace.conversation.is_landing());
         if transcript_only {
-            let heights = workspace.conversation.row_heights.clone();
             let revisions = Rc::clone(&factory);
             let list = crate::conversation::view::transcript::layout_batched_list(
                 &workspace.conversation,
@@ -337,7 +340,7 @@ impl RootViews {
                 factory.layout_callback(),
                 Rc::new(move |index, key| revisions.revision(index, key)),
                 viewport,
-                Rc::new(move |_, key| heights.get(key).copied().unwrap_or(24.0)),
+                factory.initial_heights(&workspace.conversation),
             );
             self.transcript.replace_rows(Some(factory));
             return Ok(list);
@@ -481,7 +484,6 @@ impl RootViews {
             }
             Some(column.build())
         };
-        let heights = workspace.conversation.row_heights.clone();
         let (questionnaires, attachments) =
             workspace.composer_content(ui, theme, reduced_motion)?;
         let parts = view::ComposerParts {
@@ -590,9 +592,7 @@ impl RootViews {
                         Rc::new(move |index, key| revisions.revision(index, key))
                     },
                     viewport,
-                    initial_height: Rc::new(move |_, key| {
-                        heights.get(key).copied().unwrap_or(24.0)
-                    }),
+                    initial_height: factory.initial_heights(&workspace.conversation),
                     contour: crate::frame::seam::contour(Rc::clone(&self.sidebar_views.seam)),
                     overlays,
                     drawer,

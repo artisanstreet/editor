@@ -237,6 +237,6 @@ impl RowFactory {
         owner
             .motion
             .borrow_mut()
-            .outgoing_message(arrived, self.reduced_motion, self.now)
+            .outgoing_message(arrived, self.instant_reveal(), self.now)
     }
 }

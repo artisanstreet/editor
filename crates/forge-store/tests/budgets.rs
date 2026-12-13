@@ -206,6 +206,84 @@ async fn collapsed_work_costs_the_same_however_much_of_it_is_hidden() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_of_live_work_does_not_visit_the_rest_of_the_run() {
+    let name = "transcript_steps_across_live_work";
+    let budget = budget(name);
+    let counted = Counted::open();
+    let store = &counted.store;
+    let thread = thread(store).await;
+    let run = RunId::from("active");
+    store
+        .upsert_run(artisan_api::Run {
+            config: None,
+            id: run.clone(),
+            thread_id: thread.clone(),
+            engine: EngineId::Codex,
+            model: None,
+            input_cutoff: 0,
+            state: artisan_api::RunState::Running,
+            usage: artisan_api::Usage::default(),
+            session_id: None,
+            seq: 0,
+            started_at: 1,
+            continuation: None,
+            seat: artisan_api::Seat::Primary,
+        })
+        .await
+        .expect("start the run");
+    let mut first = None;
+    for _ in 0..22 {
+        let compaction = ItemKind::Compaction {
+            summary: None,
+            tokens_before: None,
+            tokens_after: None,
+            switch: None,
+        };
+        let label = store
+            .upsert_item(item(&thread, &run, compaction))
+            .await
+            .expect("store a compaction");
+        first.get_or_insert(label.position);
+        for _ in 0..64 {
+            store
+                .upsert_item(item(&thread, &run, shell()))
+                .await
+                .expect("store a command");
+        }
+    }
+    for after in [None, first] {
+        let query = ItemsQuery {
+            before: None,
+            after,
+            limit: Some(40),
+        };
+        store
+            .transcript_rows(
+                &thread,
+                ItemsQuery {
+                    limit: Some(1),
+                    ..query.clone()
+                },
+            )
+            .await
+            .expect("warm the connection without caching the requested tail");
+        let (steps, page) = counted
+            .steps_of(store.transcript_rows(&thread, query))
+            .await;
+        let page = page.expect("read the nearest commands");
+        assert!(page.more && page.work.is_empty());
+        assert_eq!(page.items.len(), 40);
+        assert!(
+            page.items
+                .iter()
+                .all(|item| matches!(item.kind, ItemKind::Tool { .. }))
+        );
+        assert!(steps > 0, "the page was served from the cache");
+        report(name, steps, &budget);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_inspector_refresh_costs_the_same_however_many_prompts_came_before() {
     const PROMPTS: usize = 600;
     let budget = budget("inspector_refresh_steps_with_a_known_outline");

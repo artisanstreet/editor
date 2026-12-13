@@ -268,7 +268,7 @@ impl RowFactory {
                 self.now,
                 streaming,
                 *is_fresh,
-                self.reduced_motion,
+                self.instant_reveal(),
                 resources.swift,
             );
             owner.set_paused(false);
@@ -465,7 +465,7 @@ impl RowFactory {
         };
         if let Some((owner, _, _)) = reveal {
             owner.mark_presented();
-            if !owner.fully_visible() && !self.reduced_motion {
+            if !owner.fully_visible() && !self.instant_reveal() {
                 use aqua_ui::element::Container;
                 use aqua_ui::style::{Length, Style};
                 Container::column()

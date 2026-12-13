@@ -138,6 +138,7 @@ impl RootViews {
         let sidebar = self.sync_sidebar(shell, ui, ctx, window);
         let connecting = self.lost.animating(reduced);
         let loading = self.thread_loading.animating(now, pause_thread_motion);
+        let previous_end = crate::conversation::adapter::transcript_end(self.composer_height);
         let composer_resized = if let Some(height) = self.composer_measurement.take()
             && self
                 .composer_height
@@ -178,6 +179,14 @@ impl RootViews {
         aqua_core::checkpoint::reach();
         let events = self.transcript.observations.drain();
         let painted_count = events.painted.len();
+        let landing_before = workspace.conversation.is_landing();
+        let projected =
+            landing_before && rows.publish_projections(&mut workspace.conversation, &shell.core);
+        let next_end = crate::conversation::adapter::transcript_end(self.composer_height);
+        let relayout = landing_before && (projected || (previous_end - next_end).abs() >= 0.5);
+        if relayout {
+            self.transcript.observations.invalidate_layout();
+        }
         #[cfg(feature = "qualification")]
         self.qualification_paint.begin_frame(rows.scope(), frame);
         if let Some(clip) = crate::shell::wheel::keyed_node(ui, "conversation-transcript")
@@ -266,7 +275,6 @@ impl RootViews {
                 candidate.acknowledge(&workspace.conversation, &mut shell.core, &markdown);
             }
             let _tm_viewports = crate::shell::application::Tm::new("fc.viewports");
-            let landing_before = workspace.conversation.landing.is_some();
             let latest = events
                 .viewports
                 .into_iter()
@@ -288,7 +296,8 @@ impl RootViews {
                 changed |= self.noted.note(Cause::Viewport, rebuild);
                 self.scroll.transcript_viewport = Some(event.viewport);
             }
-            if let Some(viewport) = self.scroll.transcript_viewport
+            if !relayout
+                && let Some(viewport) = self.scroll.transcript_viewport
                 && (latest.is_some()
                     || self
                         .transcript
@@ -366,7 +375,9 @@ impl RootViews {
         );
         changed |= self.noted.note(
             Cause::Projections,
-            rows.publish_projections(&mut workspace.conversation, &shell.core),
+            projected
+                || (!landing_before
+                    && rows.publish_projections(&mut workspace.conversation, &shell.core)),
         );
         let after_layout = rows.after_layout(ui);
         if after_layout.rebuild {

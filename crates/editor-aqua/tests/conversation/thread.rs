@@ -120,3 +120,140 @@ fn the_first_page_never_reverts_an_item_a_live_update_delivered_while_it_loaded(
     assert_eq!(view.item(&ItemId("item-5".into())).unwrap().seq, 9);
     assert_eq!(positions(&view), (1..=10).collect::<Vec<_>>());
 }
+
+#[test]
+fn a_live_thread_releases_old_history_and_stays_on_the_page_being_read() {
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    view.apply_page(Fetch::Tail, page(1..=40, 1, false));
+    for position in 41..=4000 {
+        view.apply_item(item(position, position), None);
+    }
+    let oldest = view.viewport.oldest.unwrap();
+    assert!(!view.viewport.exhausted);
+    assert!(oldest > 3800);
+    assert_eq!(positions(&view), (oldest..=4000).collect::<Vec<_>>());
+
+    for _ in 0..12 {
+        let before = view.viewport.oldest.unwrap();
+        send(
+            &mut view,
+            &Input::ScrolledAway {
+                anchor: before,
+                through: before + 8,
+            },
+        );
+        send(&mut view, &Input::TopReached);
+        view.apply_page(
+            Fetch::Older { before },
+            page(before - 40..=before - 1, 1, true),
+        );
+        assert_eq!(view.viewport.oldest, Some(before - 40));
+        assert!(view.items.contains_key(&(before + 8)));
+        assert!(view.items.len() <= 200);
+    }
+    let reading = positions(&view);
+    let after = view.viewport.gap.unwrap();
+    for position in 4001..=5000 {
+        assert!(!view.apply_item(item(position, position), None));
+    }
+    assert_eq!(positions(&view), reading);
+    assert_eq!(view.viewport.gap, Some(after));
+    assert_eq!(
+        send(&mut view, &Input::BottomReached),
+        [Effect::Fetch(Fetch::Newer { after })]
+    );
+    for _ in 0..20 {
+        let after = view.viewport.gap.unwrap();
+        send(
+            &mut view,
+            &Input::ScrolledAway {
+                anchor: after - 8,
+                through: after,
+            },
+        );
+        send(&mut view, &Input::BottomReached);
+        view.apply_page(
+            Fetch::Newer { after },
+            page(after + 1..=after + 40, 1, true),
+        );
+        assert!(view.items.contains_key(&(after - 8)));
+        assert_eq!(view.viewport.gap, Some(after + 40));
+        assert!(view.items.len() <= 200);
+    }
+    send(
+        &mut view,
+        &Input::Jump(editor_aqua::conversation::viewport::Jump::Latest),
+    );
+    view.apply_page(Fetch::Tail, page(4961..=5000, 2, true));
+    assert_eq!(positions(&view), (4961..=5000).collect::<Vec<_>>());
+    assert!(view.viewport.state().is_following());
+}
+
+#[test]
+fn paging_through_one_large_folded_row_still_slides_the_window() {
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    view.apply_page(Fetch::Tail, page(1961..=2000, 1, true));
+    for before in (1001..=1961).rev().step_by(40) {
+        let through = *view.items.keys().next_back().unwrap();
+        send(
+            &mut view,
+            &Input::ScrolledAway {
+                anchor: before,
+                through,
+            },
+        );
+        send(&mut view, &Input::TopReached);
+        view.apply_page(
+            Fetch::Older { before },
+            page(before - 40..=before - 1, 1, true),
+        );
+        assert_eq!(view.viewport.oldest, Some(before - 40));
+        assert!(view.items.contains_key(&before));
+        assert!(view.items.len() <= 160);
+    }
+    let after = view.viewport.gap.unwrap();
+    send(&mut view, &Input::BottomReached);
+    view.apply_page(
+        Fetch::Newer { after },
+        page(after + 1..=after + 40, 1, true),
+    );
+    assert!(view.items.contains_key(&after));
+    assert_eq!(view.viewport.gap, Some(after + 40));
+    assert!(view.items.len() <= 160);
+}
+
+#[test]
+fn a_live_update_during_forward_paging_does_not_bridge_missing_history() {
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    view.apply_page(Fetch::Tail, page(1..=40, 1, true));
+    send(
+        &mut view,
+        &Input::ScrolledAway {
+            anchor: 32,
+            through: 40,
+        },
+    );
+    send(&mut view, &Input::EvictedNewer { last: 40 });
+    send(&mut view, &Input::BottomReached);
+    view.apply_item(item(4000, 4001), None);
+    view.apply_item(item(60, 4002), None);
+    view.apply_page(Fetch::Newer { after: 40 }, page(41..=80, 1, true));
+    assert_eq!(positions(&view), (1..=80).collect::<Vec<_>>());
+    assert_eq!(view.items[&60].seq, 4002);
+    assert_eq!(view.viewport.gap, Some(80));
+    send(&mut view, &Input::BottomReached);
+    view.apply_item(item(101, 4003), None);
+    view.apply_page(Fetch::Newer { after: 80 }, page(81..=100, 1, false));
+    assert_eq!(positions(&view), (1..=101).collect::<Vec<_>>());
+    assert_eq!(view.viewport.gap, None);
+}
+
+#[test]
+fn an_old_tool_completion_while_opening_cannot_extend_the_tail_across_a_gap() {
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    view.apply_item(item(7, 1002), None);
+    view.apply_item(item(1001, 1003), None);
+    view.apply_page(Fetch::Tail, page(961..=1000, 1000, true));
+    assert_eq!(positions(&view), (961..=1001).collect::<Vec<_>>());
+    assert_eq!(view.viewport.oldest, Some(961));
+}

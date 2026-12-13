@@ -85,7 +85,7 @@ impl RowFactory {
             fingerprints: RefCell::default(),
             live_texts: RefCell::default(),
             inline_texts: RefCell::default(),
-            unsettled: Cell::new(false),
+            preparation: Cell::default(),
             content_keyed: Cell::new(false),
         }
     }
@@ -156,6 +156,11 @@ impl RowFactory {
             arrivals: Rc::clone(&conversation.arrivals),
             live,
             swift,
+            immediate: conversation.is_landing()
+                || conversation
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| !view.viewport.state().is_following()),
         });
         Ok(self)
     }
