@@ -765,6 +765,8 @@ impl Composer {
                                 | "jpg"
                                 | "jpeg"
                                 | "gif"
+                                | "apng"
+                                | "avis"
                                 | "bmp"
                                 | "webp"
                                 | "tif"
