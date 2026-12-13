@@ -187,6 +187,22 @@ pub(in crate::conversation::view) fn decision_card(
     card(theme, theme.colors.amber.text, content)
 }
 
+pub(in crate::conversation::view) fn approval_card(
+    theme: &ArtisanTheme,
+    content: Element,
+) -> Element {
+    card(
+        theme,
+        theme.colors.action_top,
+        Container::column().padded(Space::S8).child(content).build(),
+    )
+    .style(
+        Style::new()
+            .width(Length::Pct(100.0))
+            .min_width(Length::Pct(0.0)),
+    )
+}
+
 fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
     let radius = Surface::Card.radius_px();
     Container::column()
