@@ -297,29 +297,38 @@ fn mixed_gallery_preserves_aspects_and_source_order_across_width_changes() {
 
 #[test]
 fn png_and_webp_transparency_survives_the_gallery_cache() {
+    let wide = aqua_media::decode::Detail::STANDARD.long_side() + 1;
+    let rgba = |width, alpha| {
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            width,
+            3,
+            image::Rgba([3, 30, 90, alpha]),
+        ))
+    };
     let mut images = Vec::new();
+    let mut expected = Vec::new();
     for format in [image::ImageFormat::Png, image::ImageFormat::WebP] {
-        for picture in [
-            image::DynamicImage::new_rgb8(4, 3),
-            image::DynamicImage::new_rgba8(4, 3),
-            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-                4,
-                3,
-                image::Rgba([3, 30, 90, 255]),
-            )),
+        for (picture, surface) in [
+            (image::DynamicImage::new_rgb8(4, 3), ImageSurface::Opaque),
+            (rgba(4, 0), ImageSurface::Unframed),
+            (rgba(4, 255), ImageSurface::Opaque),
+            (rgba(wide, 255), ImageSurface::Opaque),
+            (rgba(wide, 128), ImageSurface::Unframed),
         ] {
             let mut encoded = std::io::Cursor::new(Vec::new());
             picture.write_to(&mut encoded, format).unwrap();
             images.push(Arc::<[u8]>::from(encoded.into_inner()));
+            expected.push(surface);
         }
     }
+    let block = ImageBlock::linked(
+        (0..images.len()).map(|index| (MediaSource::from(index.to_string()), String::new())),
+    );
     let fetcher = MediaFetcher::new("test", move |request| {
         let bytes = Arc::clone(&images[request.path.parse::<usize>().unwrap()]);
         Box::pin(async move { Ok(bytes) })
     })
     .owned_by(&[1], 1);
-    let block: ImageBlock =
-        serde_json::from_str(r#"{"images":["0","1","2","3","4","5"]}"#).unwrap();
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::default();
     for _ in 0..2 {
@@ -340,16 +349,6 @@ fn png_and_webp_transparency_survives_the_gallery_cache() {
                 Loaded::Loading | Loaded::Failed(_) => unreachable!("the gallery has settled"),
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            surfaces,
-            [
-                ImageSurface::Opaque,
-                ImageSurface::Unframed,
-                ImageSurface::Opaque,
-                ImageSurface::Opaque,
-                ImageSurface::Unframed,
-                ImageSurface::Opaque,
-            ]
-        );
+        assert_eq!(surfaces, expected);
     }
 }

@@ -215,7 +215,7 @@ pub(crate) async fn upload_image(
         .map_err(UploadImageError::Put)
 }
 
-const WAIT_BEFORE_SPINNER: std::time::Duration = std::time::Duration::from_secs(1);
+const WAIT_BEFORE_SHIMMER: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Attachment {
     pub(crate) const fn preparing(&self) -> bool {
@@ -223,7 +223,7 @@ impl Attachment {
     }
 
     pub(crate) fn waiting(&self, now: Instant) -> bool {
-        self.preparing() && now.saturating_duration_since(self.added) >= WAIT_BEFORE_SPINNER
+        self.preparing() && now.saturating_duration_since(self.added) >= WAIT_BEFORE_SHIMMER
     }
 }
 
@@ -428,7 +428,7 @@ impl Attachments {
         self.items
             .iter()
             .filter(|item| item.preparing())
-            .map(|item| item.added + WAIT_BEFORE_SPINNER)
+            .map(|item| item.added + WAIT_BEFORE_SHIMMER)
             .filter(|deadline| *deadline > now)
             .min()
     }

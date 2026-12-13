@@ -287,19 +287,20 @@ fn message_face(
 }
 
 #[must_use]
-pub(crate) fn message_clip(width: f32, height: f32) -> ClipPath {
+pub(crate) fn message_clip(width: f32, height: f32) -> Option<ClipPath> {
+    if width.min(height - MESSAGE_TAIL_HEIGHT) < 2.0 * MESSAGE_TAIL_HEIGHT {
+        return None;
+    }
     let bounds = Rect {
         x: 0.0,
         y: 0.0,
         w: width,
         h: height,
     };
-    ClipPath {
+    Some(ClipPath {
         size: aqua_core::Size::new(width, height),
-        commands: message_path(bounds, SegmentPosition::Single, 0.0, true)
-            .expect("invariant: a message image is wider and taller than the bubble's corners")
-            .into(),
-    }
+        commands: message_path(bounds, SegmentPosition::Single, 0.0, true)?.into(),
+    })
 }
 
 pub(crate) fn message_rim(theme: &ArtisanTheme) -> Element {

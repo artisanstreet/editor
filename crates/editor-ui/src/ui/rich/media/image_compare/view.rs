@@ -764,11 +764,9 @@ fn frame(
     layers: Vec<aqua_ui::element::Element>,
     interaction: Interaction,
 ) -> aqua_ui::element::Element {
-    use aqua_ui::{input::EventPhase, style::Style};
+    use aqua_ui::input::EventPhase;
     let root = Surface::Media(Media::Frame).build(theme, layers).style(
-        Style::new()
-            .width(aqua_ui::style::Length::Px(width))
-            .height(aqua_ui::style::Length::Px(width / aspect)),
+        crate::ui::media_frame::MediaFrame::frame_style(width, width / aspect),
     );
     let consent = interaction.consent;
     let root = described(root, &interaction);
