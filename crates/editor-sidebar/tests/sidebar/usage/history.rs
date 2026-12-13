@@ -11,6 +11,7 @@ fn sample(at: i64, engine: EngineId) -> TokenBucket {
         pooled: None,
         model: Some("shared".into()),
         runs: 1,
+        threads_started: 1,
         input: 30,
         cached: 40,
         written: 10,
@@ -60,13 +61,17 @@ fn counts_local_calendar_days_and_peak_hour_across_midnight_without_counting_fut
     let zone = FixedOffset::east_opt(19800).unwrap();
     let now = zone.with_ymd_and_hms(2026, 12, 13, 3, 30, 0).unwrap();
     let machine = HostId("a".to_owned());
-    let rows = [(6, 0), (7, 3), (8, 3), (9, 3), (11, 12), (13, 3), (13, 4)].map(|(day, hour)| {
-        let at = zone.with_ymd_and_hms(2026, 12, day, hour, 0, 0).unwrap();
-        sample(at.timestamp_millis(), EngineId::Claude)
-    });
+    let mut rows =
+        [(6, 0), (7, 3), (8, 3), (9, 3), (11, 12), (13, 3), (13, 4)].map(|(day, hour)| {
+            let at = zone.with_ymd_and_hms(2026, 12, day, hour, 0, 0).unwrap();
+            sample(at.timestamp_millis(), EngineId::Claude)
+        });
+    rows[4].runs = 25;
+    rows[4].threads_started = 0;
     let report = Report::collect(&now, None, [(&machine, rows.as_slice())].into_iter());
     assert_eq!(report.hours[3], 4);
-    assert_eq!(report.weekdays, [1, 1, 1, 0, 1, 0, 2]);
+    assert_eq!(report.hours[12], 0);
+    assert_eq!(report.weekdays, [1, 1, 1, 0, 25, 0, 2]);
     assert_eq!(report.streak(), 4);
     assert_eq!(report.totals.tokens(), 600);
     assert_eq!(report.date(0).to_string(), "2026-12-06");

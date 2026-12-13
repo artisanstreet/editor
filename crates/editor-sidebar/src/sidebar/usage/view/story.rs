@@ -430,7 +430,7 @@ fn hour_label(hour: usize) -> String {
     } else {
         hour % 12
     };
-    format!("{clock} {}", if hour < 12 { "am" } else { "pm" })
+    format!("{clock}{}", if hour < 12 { "am" } else { "pm" })
 }
 
 fn clock(theme: &ArtisanTheme, hours: [u64; 24], peak: u64, hour: usize) -> Element {
@@ -471,7 +471,7 @@ fn clock(theme: &ArtisanTheme, hours: [u64; 24], peak: u64, hour: usize) -> Elem
         )
         .child(dial)
         .child(heading(theme, hour_label(hour)))
-        .child(muted(theme, locale::count(peak, "run", "runs")))
+        .child(muted(theme, locale::count(peak, "thread", "threads")))
         .build()
 }
 
@@ -484,27 +484,41 @@ fn rhythm(theme: &ArtisanTheme, report: &Report, compact: bool) -> Element {
         .expect("invariant: there are 24 hours");
     let tie = hours.iter().filter(|value| **value == peak).count() > 1;
     let at = hour_label(hour);
-    let title = match (tie, hour) {
-        (true, _) => "Too close to call.",
-        (false, 0..=3) => "Yesterday ran late.",
-        (false, 4..=5) => "Early bird. Or late worm?",
-        (false, 6..=8) => "First one in.",
-        (false, 9..=11) => "Business hours. How civil.",
-        (false, 12..=13) => "A working lunch.",
-        (false, 14..=16) => "In broad daylight.",
-        (false, 17..=20) => "The second shift.",
-        (false, 21..=23) => "Just a quick fix.",
-        (false, _) => unreachable!("invariant: peak hour {hour} is a local clock hour"),
+    let (title, aside) = match hour {
+        0..=3 => (
+            "Yesterday ran late.",
+            "Was this supposed to take five minutes?",
+        ),
+        4..=5 => ("Early bird. Or late worm?", "Did you get a genius idea?"),
+        6..=8 => ("First one in.", "Did you beat the alarm?"),
+        9..=11 => (
+            "Business hours. How civil.",
+            "Is this the part before the first meeting?",
+        ),
+        12..=13 => ("A working lunch.", "What’s on the menu?"),
+        14..=16 => ("In broad daylight.", "Did someone cancel a meeting?"),
+        17..=20 => (
+            "The second shift.",
+            "Is this the project you actually wanted to work on?",
+        ),
+        21..=23 => ("Just a quick fix.", "How late did that one go?"),
+        _ => unreachable!("invariant: peak hour {hour} is a local clock hour"),
     };
-    let detail = format!(
-        "You started {} between {at} and {} local time.",
-        locale::count(peak, "run", "runs"),
-        hour_label((hour + 1) % 24),
-    );
-    let detail = match (tie, report.totals.runs) {
-        (true, _) => format!("{detail} That’s tied for your busiest hour."),
-        (false, 1) => detail,
-        (false, _) => format!("{detail} More than any other hour."),
+    let (title, detail) = if tie {
+        (
+            "Too close to call.",
+            format!("{at} is tied for your busiest hour to start a thread."),
+        )
+    } else if hours.iter().sum::<u64>() == 1 {
+        (
+            title,
+            format!("You started your first thread at {at}. {aside}"),
+        )
+    } else {
+        (
+            title,
+            format!("You are most likely to start a thread at {at}. {aside}"),
+        )
     };
     let story = Container::column()
         .style(if compact {
@@ -514,11 +528,13 @@ fn rhythm(theme: &ArtisanTheme, report: &Report, compact: bool) -> Element {
         })
         .spaced(Space::S12)
         .child(display(theme, title.to_owned()))
-        .child(TextRole::Prose.text(theme, detail).wrap(true).build())
-        .child(muted(
-            theme,
-            "Each spoke is an hour, clockwise from midnight.",
-        ))
+        .child(
+            TextRole::Prose
+                .text(theme, detail)
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                .wrap(true)
+                .build(),
+        )
         .build();
     if compact {
         Container::column()
@@ -837,6 +853,7 @@ pub(super) fn build(
         ));
     }
     if report.totals.runs > 0 {
+        let has_threads = report.hours.iter().any(|n| *n > 0);
         let day = controller.day.filter(|d| *d < report.points().len());
         let explanation = "Includes cached tokens. Runs are grouped by local start time. Older runs without an account name stay with their original computer and seat.";
         let note = TextRole::Caption
@@ -847,8 +864,8 @@ pub(super) fn build(
         column = column
             .child(overview(theme, &report, day, emit))
             .child(Divider::Rule.build(theme, 0.0))
-            .child(rhythm(theme, &report, compact))
-            .child(Divider::Rule.build(theme, 0.0))
+            .children(has_threads.then(|| rhythm(theme, &report, compact)))
+            .children(has_threads.then(|| Divider::Rule.build(theme, 0.0)))
             .child(records(theme, &report))
             .child(Divider::Rule.build(theme, 0.0))
             .child(breakdown(theme, &report))

@@ -54,6 +54,7 @@ async fn token_history_counts_the_latest_totals_once_and_keeps_the_original_acco
     run.finish(RunOutcome::Done, None, now).unwrap();
     store.upsert_run(run.clone()).await.unwrap();
     run.id = RunId::new();
+    run.started_at += 3_600_000;
     run.seat = Seat::Pooled {
         account: artisan_api::AccountId::new("other".into()),
     };
@@ -68,7 +69,9 @@ async fn token_history_counts_the_latest_totals_once_and_keeps_the_original_acco
         (named.input, named.cached, named.runs, named.priced),
         (71, 100, 1, 1)
     );
+    assert_eq!(named.threads_started, 1);
     assert_eq!(named.cost_usd, Some(0.125));
     let pooled = rows.iter().find(|row| row.account.is_none()).unwrap();
+    assert_eq!(pooled.threads_started, 0);
     assert_eq!(pooled.pooled.as_ref().unwrap().as_str(), "other");
 }

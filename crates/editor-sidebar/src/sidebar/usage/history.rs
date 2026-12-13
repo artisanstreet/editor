@@ -147,7 +147,7 @@ impl Report {
             }
             day.tokens += tokens;
             day.runs += row.runs;
-            report.hours[hour] += row.runs;
+            report.hours[hour] += row.threads_started;
             report.weekdays[weekday] += row.runs;
             report.totals.add(row);
             let model = row.model.as_deref().unwrap_or("Unspecified model");

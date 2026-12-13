@@ -338,6 +338,8 @@ pub struct TokenBucket {
     pub account: Option<String>,
     pub pooled: Option<crate::AccountId>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub threads_started: u64,
     pub runs: u64,
     pub input: u64,
     pub cached: u64,
