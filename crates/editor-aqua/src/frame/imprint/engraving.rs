@@ -19,7 +19,7 @@ const LIGHT_DEPTH: f32 = 18.0;
 pub struct Picture {
     width: u32,
     height: u32,
-    sums: Vec<f64>,
+    sums: Vec<u32>,
     low: f32,
     high: f32,
 }
@@ -32,14 +32,42 @@ impl Picture {
                 unreachable!("invariant: the bundled {artwork:?} picture decodes: {error}")
             })
             .to_luma8();
-        Self::from_luma(
-            luma.width(),
-            luma.height(),
-            &luma
-                .pixels()
-                .map(|pixel| f32::from(pixel.0[0]) / 255.0)
-                .collect::<Vec<_>>(),
-        )
+        let (width, height) = luma.dimensions();
+        let stride = pixels(width) + 1;
+        let mut sums = vec![0u32; stride * (pixels(height) + 1)];
+        let mut histogram = [0u32; 256];
+        let raw = luma.as_raw();
+        for y in 0..pixels(height) {
+            let mut row = 0u32;
+            let row_offset = y * pixels(width);
+            for x in 0..pixels(width) {
+                let sample = raw[row_offset + x];
+                histogram[usize::from(sample)] += 1;
+                row += u32::from(sample);
+                sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row;
+            }
+        }
+        let total = pixels(width) * pixels(height);
+        let at = |fraction: f32| {
+            let target = index(fraction, total);
+            let mut seen = 0usize;
+            for (value, count) in histogram.iter().enumerate() {
+                seen += *count as usize;
+                if seen > target {
+                    return exact(
+                        u32::try_from(value).expect("invariant: histogram index fits u32"),
+                    ) / 255.0;
+                }
+            }
+            1.0
+        };
+        Self {
+            width,
+            height,
+            sums,
+            low: at(LEVELS_LOW),
+            high: at(LEVELS_HIGH),
+        }
     }
 
     #[must_use]
@@ -50,11 +78,13 @@ impl Picture {
             "invariant: a {width}x{height} picture holds one luma per pixel"
         );
         let stride = pixels(width) + 1;
-        let mut sums = vec![0.0_f64; stride * (pixels(height) + 1)];
+        let mut sums = vec![0u32; stride * (pixels(height) + 1)];
         for y in 0..pixels(height) {
-            let mut row = 0.0_f64;
+            let mut row = 0u32;
             for x in 0..pixels(width) {
-                row += f64::from(luma[y * pixels(width) + x]);
+                row += u32::from(crate::measure::channel(
+                    (luma[y * pixels(width) + x].clamp(0.0, 1.0) * 255.0).round(),
+                ));
                 sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row;
             }
         }
@@ -77,10 +107,13 @@ impl Picture {
         let x1 = clamp(right.ceil(), self.width).max(x0 + 1);
         let y1 = clamp(bottom.ceil(), self.height).max(y0 + 1);
         let stride = pixels(self.width) + 1;
-        let total =
-            self.sums[y1 * stride + x1] - self.sums[y0 * stride + x1] - self.sums[y1 * stride + x0]
-                + self.sums[y0 * stride + x0];
-        narrow(total / crate::measure::index((x1 - x0) * (y1 - y0)))
+        let total = (u64::from(self.sums[y1 * stride + x1])
+            + u64::from(self.sums[y0 * stride + x0]))
+            - (u64::from(self.sums[y0 * stride + x1]) + u64::from(self.sums[y1 * stride + x0]));
+        narrow(
+            crate::measure::index(usize::try_from(total).expect("invariant: box sum fits usize"))
+                / (255.0 * crate::measure::index((x1 - x0) * (y1 - y0))),
+        )
     }
 
     fn leveled(&self, luma: f32) -> f32 {
