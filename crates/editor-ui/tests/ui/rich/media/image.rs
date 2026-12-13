@@ -141,7 +141,7 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
 }
 
 #[test]
-fn the_copy_path_menu_opens_from_the_keyboard_and_assistive_tech() {
+fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::{ActionEvent, ActionKind};
@@ -213,6 +213,36 @@ fn the_copy_path_menu_opens_from_the_keyboard_and_assistive_tech() {
     });
     assert_eq!(copies(&actions), 3);
     assert_eq!(actions.borrow().len(), 3);
+    actions.borrow_mut().clear();
+    let pointer = |buttons| aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: aqua_core::Point::new(100.0, 70.0),
+        buttons,
+    };
+    app.handle_input(&InputEvent::PointerMove(pointer(0)));
+    app.handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
+    app.refresh(vec![
+        state
+            .view(&block, &ArtisanTheme::resolved(), "gallery", 400.0, &emit)
+            .unwrap(),
+    ])
+    .unwrap();
+    app.build_frame().unwrap();
+    app.handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
+    assert!(matches!(
+        actions.borrow().as_slice(),
+        [Action::Open { index: 0, .. }]
+    ));
+    actions.borrow_mut().clear();
+    app.handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
+    app.handle_input(&InputEvent::PointerMove(aqua_core::PointerEvent {
+        position: aqua_core::Point::new(470.0, 350.0),
+        ..pointer(1)
+    }));
+    app.handle_input(&InputEvent::PointerMove(pointer(1)));
+    app.handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
+    assert!(actions.borrow().is_empty());
 }
 
 #[test]
