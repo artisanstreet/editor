@@ -125,12 +125,12 @@ pub struct SettingsController {
     pub(crate) editor_setting_error: Option<Problem>,
     parked_prompts: HashMap<String, (PromptForm, String)>,
     setting_writes: SettingWrites,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) downloads: super::downloads::Downloads,
     completion: OwnedDelivery<HostCompletion>,
     tasks: Vec<runtime::AbortOnDropHandle<()>>,
     active_instance: Option<HostInstance>,
     pub display_rate: super::display::DisplayRate,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) downloads: super::downloads::Downloads,
     pub(crate) speech: super::speech_view::SpeechCache,
 }
 
@@ -304,12 +304,7 @@ impl SettingsController {
         }
     }
 
-    pub fn sync(&mut self, core: &mut Core) {
-        self.management.sync(core);
-        #[cfg(not(target_arch = "wasm32"))]
-        if !matches!(core.screen(), Screen::Settings(SettingsPage::Speech)) {
-            self.downloads.invalidate();
-        }
+    fn sync_instance(&mut self, core: &Core) {
         let instance = core.active_host().map(editor_core::HostData::instance);
         if self.active_instance != instance {
             self.active_instance = instance;
@@ -321,6 +316,15 @@ impl SettingsController {
             self.prompt.sync_host(None);
             self.prompt_editor.borrow_mut().set_text("");
         }
+    }
+
+    pub fn sync(&mut self, core: &mut Core) {
+        self.management.sync(core);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !matches!(core.screen(), Screen::Settings(SettingsPage::Speech)) {
+            self.downloads.invalidate();
+        }
+        self.sync_instance(core);
         let host = core.active_host().map(|host| host.id.clone());
         let host_name = host.as_ref().map(|host| host.0.clone());
         if self.prompt.host != host_name {
