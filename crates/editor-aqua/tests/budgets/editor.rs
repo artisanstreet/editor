@@ -225,6 +225,7 @@ impl Editor {
         let before = allocated_here();
         self.aqua.dispatch_wake(&mut self.app, self.id);
         let now = self.aqua.clock();
+        aqua::run_headless_externals(&mut self.app, &self.observed, now);
         self.app.prepare_accessibility(&self.observed, now);
         let deadline = self.app.build_scene(&self.observed, now);
         self.aqua.flush_output(&mut self.app, self.id);
