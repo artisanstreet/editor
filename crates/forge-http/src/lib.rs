@@ -6,6 +6,7 @@ mod desktop;
 pub mod endpoints;
 mod events;
 mod extensions;
+mod folders;
 #[cfg(unix)]
 mod forwarded;
 mod gateway;
@@ -493,9 +494,11 @@ async fn start_services(
         repositories: Arc::new(repository::Repositories::new().map_err(StartError::Repositories)?),
         icons: Arc::default(),
         pair_limiter: Arc::default(),
+        folders: Arc::default(),
         browsers: browsers.clone(),
         updates: Arc::new(update::Updates::new(update::Detached)),
     };
+    tasks.spawn(Arc::clone(&routes_app.folders).expire(shutdown.clone()));
     let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;
     let app = routes::router(routes_app.clone()).merge(relay::local::router(
         routes_app.clone(),

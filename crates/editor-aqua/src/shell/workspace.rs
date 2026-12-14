@@ -299,8 +299,8 @@ impl Workspace {
             terminal_content: None,
             terminal_dismissed: Rc::new(Cell::new(false)),
             titles: crate::frame::projects::Titles::default(),
-            sidebar: crate::sidebar::controller::Sidebar::new(true),
-            settings_sidebar: crate::sidebar::controller::Sidebar::new(false),
+            sidebar: workspace_sidebar(true),
+            settings_sidebar: workspace_sidebar(false),
             usage: crate::sidebar::usage::controller::UsagePage::default(),
             usage_actions: Rc::new(RefCell::new(VecDeque::new())),
             conversation: crate::conversation::controller::Conversation::new(core),
@@ -871,6 +871,11 @@ impl Workspace {
                         &composer.picker,
                         composer.project(host).as_ref(),
                         viewport,
+                        if owner.popup_is_open(kind, ui) {
+                            crate::shell::wheel::kept_offset(ui, view::PROJECT_SCROLL)
+                        } else {
+                            aqua_core::Point::ZERO
+                        },
                         &emit,
                     ))
                 }
@@ -1869,7 +1874,9 @@ impl Workspace {
         }
         self.sync_question_pages(core);
         let now = self.clock.timestamp();
+        let revision = self.sidebar.picker_revision();
         let sidebar = self.sidebar.drain(core, now);
+        let picker_changed = revision != self.sidebar.picker_revision();
         let settings_sidebar = self.settings_sidebar.drain(core, now);
         let usage = self.usage.drain(core);
         let marketplace = self.marketplace.drain(core);
@@ -1884,7 +1891,7 @@ impl Workspace {
         causes.note(Cause::SidebarState, sidebar);
         causes.note(
             Cause::ScreenState,
-            settings_sidebar || usage || marketplace || settings || home,
+            picker_changed || settings_sidebar || usage || marketplace || settings || home,
         );
         causes
     }
@@ -2136,6 +2143,23 @@ fn keyed_descendant(
 }
 
 impl Workspace {}
+
+fn workspace_sidebar(background: bool) -> crate::sidebar::controller::Sidebar {
+    let sidebar = crate::sidebar::controller::Sidebar::new(background);
+    #[cfg(all(not(target_arch = "wasm32"), feature = "capture"))]
+    if std::env::var_os("ARTISAN_EDITOR_SCRIPT").is_some() {
+        return sidebar;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let sidebar = match std::env::current_exe() {
+        Ok(executable) => sidebar.with_system_dialogs(executable),
+        Err(error) => {
+            tracing::warn!(%error, "Could not locate the Editor to launch a project dialog");
+            sidebar
+        }
+    };
+    sidebar
+}
 
 fn popup_anchor(kind: crate::composer::view::PopupKind, ui: &aqua::UiApp) -> &'static str {
     use crate::composer::view::PopupKind;

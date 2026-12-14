@@ -73,6 +73,7 @@ image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "ti
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 artisan-updates.workspace = true
+artisan-folders = { workspace = true, features = ["desktop"] }
 workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
 tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 
@@ -81,7 +82,25 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Location", "Window"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "file_chooser"] }
+url.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSRunningApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "objc2-core-foundation"] }
+objc2-foundation = { workspace = true, features = ["NSString", "NSURL"] }
+
 [target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core.workspace = true
 windows-registry = "0.6"
 
 [target.'cfg(windows)'.dev-dependencies]

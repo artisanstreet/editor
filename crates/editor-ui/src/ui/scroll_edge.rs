@@ -383,47 +383,51 @@ pub struct InsetSection<'a> {
     pub bottom: &'a str,
     pub color: Oklch,
     pub viewport_height: f32,
-    pub bleed: aqua_core::Insets,
-    pub top_radius: f32,
+    pub offset: aqua_core::Point,
+    pub surface: super::kit::Surface,
+    pub row_top: f32,
+    pub row_inset: f32,
 }
 
 impl InsetSection<'_> {
     #[must_use]
-    pub fn build(self, rows: Container) -> Element {
+    pub fn build(self, rows: Container, header: Element) -> Element {
+        let radius = self.surface.radius_px();
+        let pad = self.surface.padding_px();
+        let rows = rows
+            .style(Style::new().padding_insets(aqua_core::Insets {
+                top: self.row_top,
+                left: self.row_inset,
+                right: self.row_inset,
+                bottom: pad,
+            }))
+            .build();
         Container::new()
             .clip(true)
             .style(
                 Style::new()
-                    .corners(aqua_core::CornerRadii {
-                        top_left: self.top_radius,
-                        top_right: self.top_radius,
-                        bottom_right: 0.0,
-                        bottom_left: 0.0,
-                    })
-                    .margin_insets(aqua_core::Insets {
-                        left: -self.bleed.left,
-                        right: -self.bleed.right,
-                        top: -self.bleed.top,
-                        bottom: -self.bleed.bottom,
-                    }),
+                    .radius(Length::Px(radius))
+                    .margin_insets(aqua_core::Insets::uniform(-pad)),
             )
             .child(
                 aqua_ui::element::Scroll::new()
+                    .offset(self.offset)
                     .width(Length::Pct(100.0))
-                    .height(self.viewport_height + self.bleed.top + self.bleed.bottom)
+                    .height(self.viewport_height)
                     .style(Style::new().column())
-                    .child(rows.style(Style::new().padding_insets(self.bleed)).build())
+                    .child(rows)
                     .build()
                     .with_key(self.scroller),
             )
             .child(
                 self.edges
-                    .inset_band(self.top, Edge::Top, self.color, self.top_radius),
+                    .inset_band(self.top, Edge::Top, self.color, radius),
             )
             .child(
                 self.edges
-                    .inset_band(self.bottom, Edge::Bottom, self.color, 0.0),
+                    .inset_band(self.bottom, Edge::Bottom, self.color, radius),
             )
+            .child(header.style(Style::new().absolute_at(Some(pad), Some(pad), Some(pad), None)))
             .build()
     }
 }

@@ -3,6 +3,7 @@ members = [
     "crates/ae",
     "crates/artisan-account",
     "crates/artisan-api",
+    "crates/artisan-folders",
     "crates/artisan-markdown-index",
     "crates/artisan-paths",
     "crates/artisan-payload",
@@ -52,6 +53,7 @@ version = "0.0.0"
 [workspace.dependencies]
 artisan-account = { path = "crates/artisan-account" }
 artisan-api = { path = "crates/artisan-api" }
+artisan-folders = { path = "crates/artisan-folders" }
 artisan-markdown-index = { path = "crates/artisan-markdown-index" }
 artisan-mentions = { path = "crates/artisan-mentions" }
 artisan-paths = { path = "crates/artisan-paths" }
@@ -88,6 +90,13 @@ palette = "0.7"
 rustix = "=1.1.6"
 notify = "=8.2.0"
 windows = "=0.62.2"
+windows-core = "=0.62.2"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
+xmlwriter = "=0.1.0"
+percent-encoding = "=2.3.2"
+httpdate = "=1.0.3"
 addr2line = { version = "=0.27.1", default-features = false, features = ["std", "loader"] }
 backtrace = "=0.3.76"
 libc = "=0.2.189"

@@ -496,6 +496,7 @@ fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
             &picker,
             None,
             aqua_core::Size::new(420.0, 600.0),
+            aqua_core::Point::ZERO,
             &dispatch,
         )
     });
@@ -1143,12 +1144,11 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
                 &owner.controller.borrow().picker,
                 None,
                 aqua_core::Size::new(420.0, 600.0),
+                aqua_core::Point::ZERO,
                 &dispatch,
             )
         });
-        let surface = editor_ui::chrome::card::Surfaces::of(theme)
-            .inner
-            .to_reference_paint();
+        let surface = theme.colors.surface.to_reference_paint();
         let check_edge = |app: &aqua::UiApp, edge: Edge, visible: bool| {
             let key = match edge {
                 Edge::Top => super::PROJECT_EDGE_TOP,
@@ -1194,66 +1194,139 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
 }
 
 #[test]
-fn project_picker_scroll_edges_bleed_to_the_menu_edges_and_divider() {
+fn projects_scroll_behind_the_actions_inside_the_menu_and_return_to_the_top() {
     use crate::composer::picker::{Menu, PickerState};
-    use editor_ui::kit::{Picker, Surface};
+    use aqua_core::{PointerButton, PointerEvent, PointerKind};
     use editor_ui::scroll_edge::keyed;
-
-    let projects = ProjectsHost::with_projects(14);
-    let host = projects.host();
+    let mut projects = ProjectsHost::with_projects(14);
+    let scratch = artisan_api::ProjectId::scratch();
+    let host = projects.core.host_mut(&projects.id).unwrap();
+    let mut project = host.projects.values().next().unwrap().clone();
+    project.id = scratch.clone();
+    project.name = "No project".into();
+    host.projects.insert(scratch, project);
     let mut picker = PickerState::default();
     picker.menu = Some(Menu::Project);
     picker.refresh(host, None);
     let theme = ArtisanTheme::resolved();
-    let mounted = Mounted::new(|dispatch| {
+    let mount = |offset| {
+        Mounted::new(|dispatch| {
+            super::project_menu(
+                &theme,
+                host,
+                &picker,
+                None,
+                aqua_core::Size::new(420.0, 360.0),
+                offset,
+                &dispatch,
+            )
+        })
+    };
+    let mut mounted = mount(aqua_core::Point::ZERO);
+    let app = &mut mounted.app;
+    let rect =
+        |app: &aqua::UiApp, key: &str| app.tree().visual_rect(keyed(app, key).unwrap()).unwrap();
+    let actions = |app: &aqua::UiApp| {
+        [
+            rect(app, "composer-project-No project"),
+            rect(app, "composer-project-New project"),
+        ]
+    };
+    let before = actions(app);
+    let list = rect(app, "composer-project-menu");
+    let card = rect(app, super::PROJECT_ACTIONS);
+    let first = rect(app, "composer-project-project-0");
+    assert!(list.y < card.y && list.x < card.x && card.right() < list.right());
+    assert!(before[0].bottom() < before[1].y && card.bottom() <= first.y);
+    assert!(first.bottom() <= list.bottom() && list.h < 360.0);
+    let scroll = |app: &mut aqua::UiApp, y| {
+        assert!(aqua_ui::events::dispatch_scroll(
+            app.tree_mut(),
+            first.center(),
+            aqua_core::ScrollDelta { x: 0.0, y },
+        ));
+        app.build_frame().unwrap();
+    };
+    scroll(app, first.center().y - before[1].center().y);
+    let scrolled = rect(app, "composer-project-project-0");
+    assert!(
+        before[1].contains(scrolled.center()),
+        "the first row should have moved beneath New project"
+    );
+    let click = |app: &mut aqua::UiApp, position| {
+        let pointer = |buttons| PointerEvent {
+            contact: 1,
+            kind: PointerKind::Mouse,
+            position,
+            buttons,
+        };
+        app.handle_input(&InputEvent::PointerDown(pointer(1), PointerButton::Primary));
+        app.handle_input(&InputEvent::PointerUp(pointer(0), PointerButton::Primary));
+        std::mem::take(&mut *mounted.actions.borrow_mut())
+    };
+    assert_eq!(click(app, scrolled.center()), [ComposerAction::NewProject]);
+    assert_eq!(actions(app), before);
+    let offset = app
+        .tree()
+        .scroll_offset(keyed(app, super::PROJECT_SCROLL).unwrap())
+        .unwrap();
+    let refreshed = mount(offset);
+    assert_eq!(rect(&refreshed.app, "composer-project-project-0"), scrolled);
+    assert_eq!(actions(&refreshed.app), before);
+    scroll(app, -1000.0);
+    assert_eq!(rect(app, "composer-project-project-0"), first);
+    assert_eq!(
+        click(app, first.center()),
+        [ComposerAction::ChooseProject(artisan_api::ProjectId(
+            "project-0".into()
+        ))],
+    );
+    for key in [super::PROJECT_EDGE_TOP, super::PROJECT_EDGE_BOTTOM] {
+        let edge = rect(app, key);
+        test_support::assert_near!(edge.x, list.x);
+        test_support::assert_near!(edge.right(), list.right());
+        if key == super::PROJECT_EDGE_TOP {
+            test_support::assert_near!(edge.y, list.y);
+        } else {
+            test_support::assert_near!(edge.bottom(), list.bottom());
+        }
+    }
+}
+
+#[test]
+fn a_short_project_list_stays_clear_of_the_actions_without_scrolling() {
+    use crate::composer::picker::{Menu, PickerState};
+    use editor_ui::scroll_edge::keyed;
+    let projects = ProjectsHost::with_projects(3);
+    let host = projects.host();
+    let mut picker = PickerState::default();
+    picker.menu = Some(Menu::Project);
+    picker.refresh(host, None);
+    let mut mounted = Mounted::new(|dispatch| {
         super::project_menu(
-            &theme,
+            &ArtisanTheme::resolved(),
             host,
             &picker,
             None,
             aqua_core::Size::new(420.0, 600.0),
+            aqua_core::Point::ZERO,
             &dispatch,
         )
     });
-    let menu = mounted
-        .app
-        .tree()
-        .rect(keyed(&mounted.app, "composer-project-menu").unwrap())
-        .unwrap();
-    let top_node = keyed(&mounted.app, super::PROJECT_EDGE_TOP).unwrap();
-    let bottom_node = keyed(&mounted.app, super::PROJECT_EDGE_BOTTOM).unwrap();
-    let top = mounted.app.tree().rect(top_node).unwrap();
-    let bottom = mounted.app.tree().rect(bottom_node).unwrap();
-    assert!(
-        (top.x - menu.x).abs() <= 0.5 && (top.right() - menu.right()).abs() <= 0.5,
-        "top scroll shadow must span the full menu width, got {top:?} in {menu:?}"
-    );
-    assert!(
-        (top.y - menu.y).abs() <= 0.5,
-        "top scroll shadow must sit flush with the top of the menu, got {top:?} in {menu:?}"
-    );
-    assert!(
-        (bottom.x - menu.x).abs() <= 0.5 && (bottom.right() - menu.right()).abs() <= 0.5,
-        "bottom scroll shadow must span the full menu width, got {bottom:?} in {menu:?}"
-    );
-    let top_radius = mounted.app.tree().paint(top_node).unwrap().radius;
-    let expected_radius = Surface::Picker(Picker::List).radius_px();
-    assert!(
-        (top_radius - expected_radius).abs() <= 0.5,
-        "top scroll shadow must follow the menu's corner radius ({expected_radius}), got {top_radius}"
-    );
-    let next_row = mounted
-        .app
-        .tree()
-        .rect(keyed(&mounted.app, "composer-project-New project").unwrap())
-        .unwrap();
-    let expected_gap = editor_ui::kit::Divider::gap_px() + 2.0;
-    assert!(
-        (next_row.y - bottom.bottom() - expected_gap).abs() <= 1.0,
-        "bottom scroll shadow must meet the divider flush above 'New project', got shadow bottom {} and row top {} (expected divider+bottom gap {expected_gap})",
-        bottom.bottom(),
-        next_row.y
-    );
+    let app = &mut mounted.app;
+    let rect = |key: &str| app.tree().visual_rect(keyed(app, key).unwrap()).unwrap();
+    let actions = rect(super::PROJECT_ACTIONS);
+    let first = rect("composer-project-project-0");
+    let last = rect("composer-project-project-2");
+    let menu = rect("composer-project-menu");
+    assert!(menu.y < actions.y && actions.bottom() <= first.y && last.bottom() <= menu.bottom());
+    app.handle_input(&InputEvent::Scroll {
+        at: first.center(),
+        delta: aqua_core::ScrollDelta { x: 0.0, y: 200.0 },
+    });
+    app.build_frame().unwrap();
+    let row = keyed(app, "composer-project-project-0").unwrap();
+    assert_eq!(app.tree().visual_rect(row), Some(first));
 }
 
 #[test]
