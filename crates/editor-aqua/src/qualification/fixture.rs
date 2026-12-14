@@ -1168,6 +1168,7 @@ pub(crate) struct FixtureMachine {
     pub(crate) items: Vec<FixtureItem>,
 }
 
+#[cfg(feature = "capture")]
 impl FixtureMachine {
     pub(crate) fn host(&self) -> HostId {
         HostId(format!("mch_{}", self.id))
