@@ -312,8 +312,11 @@ fn visibility(
             for x in (min_x as usize)..=(max_x as usize) {
                 let wc = 1.0 - wa - wb;
                 if wa >= 0.0 && wb >= 0.0 && wc >= 0.0 {
-                    let nearness = wb.mul_add(second.inverse_depth, wa * first.inverse_depth)
-                        + wc * third.inverse_depth;
+                    let nearness = f32::mul_add(
+                        wc,
+                        third.inverse_depth,
+                        wb.mul_add(second.inverse_depth, wa * first.inverse_depth),
+                    );
                     let at = row + x;
                     if nearness > depth[at] {
                         depth[at] = nearness;
@@ -482,7 +485,7 @@ fn encode(linear: f32) -> u8 {
                 } else {
                     1.055f32.mul_add(c.powf(1.0 / 2.4), -0.055)
                 };
-                (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+                f32::mul_add(s, 255.0, 0.5).clamp(0.0, 255.0) as u8
             })
             .collect()
     });

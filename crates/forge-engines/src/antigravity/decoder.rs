@@ -497,10 +497,9 @@ impl Decoder {
             return Answered::Unexpected;
         };
         let questions: Vec<Question> = match self.tools.get(key).map(|tool| &tool.kind) {
-            Some(ItemKind::Question { questions, .. }) => questions
-                .inline()
-                .map(<[Question]>::to_vec)
-                .unwrap_or_default(),
+            Some(ItemKind::Question { questions, .. }) => {
+                questions.inline().map_or_default(<[Question]>::to_vec)
+            }
             _ => Vec::new(),
         };
         let result = match reply(pending, &questions, answer) {

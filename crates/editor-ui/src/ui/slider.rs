@@ -118,7 +118,11 @@ impl SliderState {
             return false;
         }
         let t = ((x - bounds.x) / bounds.w).clamp(0.0, 1.0);
-        self.set(self.range.min + f64::from(t) * (self.range.max - self.range.min))
+        self.set(f64::mul_add(
+            f64::from(t),
+            self.range.max - self.range.min,
+            self.range.min,
+        ))
     }
 
     #[expect(

@@ -229,7 +229,10 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
             .collect::<Vec<_>>()
     };
     let sources = mounted(&resources.ui);
-    assert!(!sources.is_empty());
+    assert_ne!(
+        sources,
+        <[aqua_text::document::SelectionSourceId; 0]>::default()
+    );
     assert!(sources.len() < 100);
     shell
         .entry
@@ -629,7 +632,7 @@ fn assert_stable_prepend(
         );
     }
     if let Some(initial) = initial_label {
-        assert!(!initial.is_empty());
+        assert_ne!(initial, <[(String, f32); 0]>::default());
         assert!(bounds(ui, tail).is_none(), "the old tail was virtualized");
         assert!(editor_aqua::conversation::scroll::enter_tail(ui));
         ui.build_frame().unwrap();

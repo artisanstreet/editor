@@ -754,8 +754,7 @@ impl Engines {
                             Ok(cache
                                 .listing
                                 .as_ref()
-                                .map(|listing| Arc::clone(&listing.models))
-                                .unwrap_or_default())
+                                .map_or_default(|listing| Arc::clone(&listing.models)))
                         },
                         |failure| {
                             Err(RefreshModelsError {

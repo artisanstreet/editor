@@ -2279,7 +2279,10 @@ async fn cancelling_an_input_on_standby_prevents_a_run_after_activation() {
         .unwrap();
     assert!(!fixture.hub.is_live(thread));
     fixture.hub.cancel(thread).await.unwrap();
-    assert!(undelivered(fixture.hub.store(), thread).await.is_empty());
+    assert_eq!(
+        undelivered(fixture.hub.store(), thread).await,
+        <[Item; 0]>::default()
+    );
     fixture.activate();
     fixture.settled().await;
     assert!(
@@ -2444,10 +2447,9 @@ async fn a_failed_bounded_batch_leaves_the_inputs_it_never_attempted_to_the_next
         (latest.status(), latest.input_cutoff),
         (RunStatus::Failed, sent[39])
     );
-    assert!(
-        undelivered(fixture.hub.store(), &fixture.thread_id)
-            .await
-            .is_empty()
+    assert_eq!(
+        undelivered(fixture.hub.store(), &fixture.thread_id).await,
+        <[Item; 0]>::default()
     );
     assert_eq!(
         texts(&fixture.items().await)
@@ -3669,8 +3671,8 @@ async fn invalid_slash_commands_never_persist_or_start_the_engine() {
             .await
             .unwrap_err();
     }
-    assert!(fixture.items().await.is_empty());
-    assert!(fixture.settled().await.is_empty());
+    assert_eq!(fixture.items().await, <[Item; 0]>::default());
+    assert_eq!(fixture.settled().await, <[artisan_api::Run; 0]>::default());
 }
 
 struct Asking {
@@ -4690,15 +4692,15 @@ async fn stopping_a_thread_with_background_agents_does_not_restart_it() {
             .status(),
         RunStatus::Cancelled
     );
-    assert!(
+    assert_eq!(
         fixture
             .hub
             .store()
             .pending_inputs(&fixture.thread_id)
             .await
             .unwrap()
-            .items
-            .is_empty()
+            .items,
+        <[Item; 0]>::default()
     );
 
     fixture
@@ -4762,15 +4764,15 @@ async fn a_successful_agent_result_arriving_after_stop_does_not_restart_its_pare
     fixture.hub.reconcile_agents().await;
     assert_eq!(user_messages(&fixture.items().await), 1);
     assert!(!fixture.hub.is_live(&fixture.thread_id));
-    assert!(
+    assert_eq!(
         fixture
             .hub
             .store()
             .pending_inputs(&fixture.thread_id)
             .await
             .unwrap()
-            .items
-            .is_empty()
+            .items,
+        <[Item; 0]>::default()
     );
     fixture.hub.shutdown();
 }

@@ -736,7 +736,7 @@ fn styled_tokenizer_caches_each_revision_and_retains_atomic_ranges() {
     assert_eq!(calls.get(), 1);
     assert_eq!(editor.delete_toward(false, false), EditOutcome::Changed);
     assert_eq!(editor.text(), "");
-    assert!(editor.tokens().is_empty());
+    assert_eq!(editor.tokens(), <[TokenRange; 0]>::default());
     assert_eq!(calls.get(), 2);
     assert!(editor.undo());
     assert_eq!(editor.tokens().len(), 1);

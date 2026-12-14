@@ -146,6 +146,10 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gallery session walks open, redraw, keyboard and copy actions in order"
+)]
 fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
@@ -284,13 +288,8 @@ fn evicted_gallery_images_stay_ready_without_refetching() {
             .all(|slot| matches!(slot, Loaded::Ready(..)))
     });
     let fetched_before_refresh = calls.load(Ordering::SeqCst);
-    for index in 0..4 {
-        let key = cache_key(
-            &fetcher,
-            &state.sources[index],
-            &format!("image-{index}"),
-            INLINE,
-        );
+    for (index, source) in state.sources.iter().take(4).enumerate() {
+        let key = cache_key(&fetcher, source, &format!("image-{index}"), INLINE);
         fetcher.resources().forget::<ImageLoader>(&key);
     }
     assert!(!state.refresh());

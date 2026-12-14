@@ -400,11 +400,7 @@ impl HostSettings {
     fn stage(&mut self, key: &str, value: Value) -> StageId {
         self.stages += 1;
         let stage = StageId(self.stages);
-        let echoes = self
-            .staged
-            .remove(key)
-            .map(Staged::into_echoes)
-            .unwrap_or_default();
+        let echoes = self.staged.remove(key).map_or_default(Staged::into_echoes);
         self.staged.insert(
             key.to_owned(),
             Staged::Held {
@@ -441,11 +437,7 @@ impl HostSettings {
             .get_mut(key)
             .is_some_and(|staged| staged.held_by(stage).is_some());
         if held {
-            let echoes = self
-                .staged
-                .remove(key)
-                .map(Staged::into_echoes)
-                .unwrap_or_default();
+            let echoes = self.staged.remove(key).map_or_default(Staged::into_echoes);
             if !echoes.is_empty() {
                 self.staged
                     .insert(key.to_owned(), Staged::Echoing { echoes });

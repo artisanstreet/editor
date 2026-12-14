@@ -189,7 +189,7 @@ async fn recent_threads_stay_and_a_removal_survives_a_restart() {
         .remove_inactive_threads(now() - 60_000, HashSet::new(), 8)
         .await
         .unwrap();
-    assert!(kept.is_empty());
+    assert_eq!(kept, <[artisan_api::Thread; 0]>::default());
 
     store
         .remove_inactive_threads(now() + 60_000, HashSet::new(), 8)

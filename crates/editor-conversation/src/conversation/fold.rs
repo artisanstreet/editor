@@ -1562,6 +1562,16 @@ impl Expansion {
     }
 }
 
+fn clips_oldest_work(view: &ThreadView, run: Option<&RunId>, members: &WorkMembers) -> bool {
+    !view.viewport.exhausted
+        && view.viewport.oldest.is_some()
+        && run.is_some_and(|id| {
+            !view.work_open.contains_key(id)
+                && view.runs.get(id).is_some_and(Run::expands_transcript_work)
+        })
+        && !members.entries().is_empty()
+}
+
 pub(crate) fn expand(
     view: &ThreadView,
     rows: Vec<Row>,
@@ -1588,15 +1598,7 @@ pub(crate) fn expand(
                         .as_ref()
                         .and_then(|id| runs.get(id))
                         .is_none_or(|summary| summary.open);
-                let clipped = index == 0
-                    && !view.viewport.exhausted
-                    && view.viewport.oldest.is_some()
-                    && open
-                    && run.as_ref().is_some_and(|id| {
-                        !view.work_open.contains_key(id)
-                            && view.runs.get(id).is_some_and(Run::expands_transcript_work)
-                    })
-                    && !members.entries().is_empty();
+                let clipped = index == 0 && open && clips_oldest_work(view, run.as_ref(), &members);
                 if segment == 0 && !clipped {
                     emit(Row::Work {
                         run: run.clone(),

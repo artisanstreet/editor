@@ -1179,7 +1179,7 @@ fn a_refused_save_merges_separate_edits_including_typing_during_the_write() {
     let merged = typed("Check the café prices ☕");
     assert_ne!(state.epoch(), epoch);
     assert_eq!(state.shown(), Some(&merged));
-    assert_eq!(write(&mut state), (2, merged.clone()));
+    assert_eq!(write(&mut state), (2, merged));
     refused_write(&mut state, 3, &typed("Check the bistro menu"));
     let latest = typed("Check the bistro prices ☕");
     assert_eq!(write(&mut state), (3, latest.clone()));

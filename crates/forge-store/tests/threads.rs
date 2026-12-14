@@ -165,7 +165,10 @@ async fn a_project_with_an_oversized_path_or_name_is_refused() {
         matches!(*error.cause, CreateProjectFailure::NameTooLong { .. }),
         "{error:?}"
     );
-    assert!(store.state().await.unwrap().projects.is_empty());
+    assert_eq!(
+        store.state().await.unwrap().projects,
+        <[artisan_api::Project; 0]>::default()
+    );
 }
 
 #[tokio::test]

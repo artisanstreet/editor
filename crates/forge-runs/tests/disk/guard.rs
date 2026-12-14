@@ -202,7 +202,7 @@ async fn a_run_sent_on_a_full_disk_can_clean_it_up() {
     let runs = fixture.settled().await;
     assert_eq!(runs[0].status(), RunStatus::Done, "{:?}", runs[0].error());
     let items = fixture.items().await;
-    assert!(errors(&items).is_empty());
+    assert_eq!(errors(&items), <[String; 0]>::default());
     assert!(
         notices(&items)
             .iter()

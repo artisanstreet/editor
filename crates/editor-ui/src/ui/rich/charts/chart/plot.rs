@@ -544,7 +544,10 @@ impl Marks<'_> {
                     let group = band * 0.8;
                     let lane_width = group / lanes;
                     let left = f64_of(lane).mul_add(lane_width, x - group / 2.0);
-                    (left + lane_width * 0.06, left + lane_width * 0.94)
+                    (
+                        lane_width.mul_add(0.06, left),
+                        lane_width.mul_add(0.94, left),
+                    )
                 };
                 let base = if self.stacked { *base } else { floor };
                 shapes.push(Shape::Tile {

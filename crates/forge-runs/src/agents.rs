@@ -1105,7 +1105,7 @@ impl Hub {
                     .flatten()
             }),
             variant: config.as_ref().and_then(|config| config.variant.clone()),
-            permissions: config.map(|config| config.permissions).unwrap_or_default(),
+            permissions: config.map_or_default(|config| config.permissions),
             state,
             result,
             error,

@@ -118,7 +118,7 @@ fn a_search_ranks_fuzzy_matches_from_inbox_and_history_and_marks_what_matched() 
     };
     let found = |query: &str| {
         let found = lists().searched(query);
-        assert!(found.history.is_empty());
+        assert_eq!(found.history, <[HistoryGroup; 0]>::default());
         found
             .inbox
             .into_iter()

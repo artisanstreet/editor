@@ -26,7 +26,7 @@ pub const AGENTS_KEY: &str = "artisan-overview-agents";
 pub const AGENTS_EDGE_TOP: &str = "artisan-overview-agents-edge-top";
 pub const AGENTS_EDGE_BOTTOM: &str = "artisan-overview-agents-edge-bottom";
 pub const GOAL_KEY: &str = "artisan-overview-goal";
-const OUTER_WIDTH: f32 = WIDTH + 2.0 * Inset::Frame.px();
+const OUTER_WIDTH: f32 = 2.0f32.mul_add(Inset::Frame.px(), WIDTH);
 
 #[must_use]
 pub(crate) fn fits(content_width: f32) -> bool {

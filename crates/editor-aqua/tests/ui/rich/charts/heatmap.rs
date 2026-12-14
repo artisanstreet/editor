@@ -26,7 +26,10 @@ fn changed_models_reset_selection_and_scroll_while_equal_models_preserve_them() 
     assert_eq!(map.presenter().heatmap_reveals(ITEM), reveal);
     map.replace("heatmap", r#"{"values":[[7,8],[9,10]]}"#);
     assert_eq!(map.label(), BASE);
-    assert!(map.presenter().heatmap_reveals(ITEM).is_empty());
+    assert_eq!(
+        map.presenter().heatmap_reveals(ITEM),
+        <[(String, String, usize); 0]>::default()
+    );
     map.press(NamedKey::End);
     let fresh = map.presenter().heatmap_reveals(ITEM);
     assert_eq!(fresh.len(), 1);
@@ -45,7 +48,10 @@ fn keyboard_selection_uses_bounded_linear_order_and_clear() {
     assert_eq!(map.label(), format!("{BASE} second · b: –"));
     map.press_alt(NamedKey::Left);
     assert_eq!(map.label(), BASE);
-    assert!(map.presenter().heatmap_reveals(ITEM).is_empty());
+    assert_eq!(
+        map.presenter().heatmap_reveals(ITEM),
+        <[(String, String, usize); 0]>::default()
+    );
 }
 
 #[test]
@@ -80,7 +86,10 @@ fn reveal_retries_until_matching_collection_and_index_are_acknowledged() {
         [(block.clone(), key.clone(), row)]
     );
     map.presenter().heatmap_revealed(&block, &key, row);
-    assert!(map.presenter().heatmap_reveals(ITEM).is_empty());
+    assert_eq!(
+        map.presenter().heatmap_reveals(ITEM),
+        <[(String, String, usize); 0]>::default()
+    );
 }
 
 #[test]

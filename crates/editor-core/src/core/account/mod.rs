@@ -473,8 +473,7 @@ impl Account {
     }
     pub fn machines(&self) -> Vec<AccountMachine> {
         self.profile()
-            .map(|profile| access::live_machines(profile).cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|profile| access::live_machines(profile).cloned().collect())
     }
     pub(crate) fn entry_gate(&self) -> EntryGate {
         access::entry_gate(&self.phase)

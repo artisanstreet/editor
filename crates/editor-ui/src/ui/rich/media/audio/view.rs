@@ -576,7 +576,7 @@ impl AudioBlock {
             let hover_invalidate = Rc::clone(invalidate);
             let toggle_player = player.clone();
             let toggle_shown = shown.clone();
-            let toggle_path = path.clone();
+            let toggle_path = path;
             let toggle_bytes = Arc::clone(&bytes);
             let toggle_invalidate = Rc::clone(invalidate);
             let button = play_button(

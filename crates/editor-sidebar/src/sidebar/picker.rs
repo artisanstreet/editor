@@ -12,20 +12,15 @@ pub struct FolderPicker {
 
 impl FolderPicker {
     pub(crate) fn rows(&self) -> Vec<usize> {
-        self.listing
-            .as_ref()
-            .map(|listing| {
-                listing
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| {
-                        entry.is_dir && (self.hidden || !entry.name.starts_with('.'))
-                    })
-                    .map(|(index, _)| index)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.listing.as_ref().map_or_default(|listing| {
+            listing
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.is_dir && (self.hidden || !entry.name.starts_with('.')))
+                .map(|(index, _)| index)
+                .collect()
+        })
     }
     pub fn begin_browse(&mut self) -> bool {
         if self.creating {

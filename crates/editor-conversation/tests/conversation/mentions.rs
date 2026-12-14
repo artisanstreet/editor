@@ -53,7 +53,10 @@ fn a_rename_inside_the_recheck_window_shows_once_the_window_ends() {
     assert!(sources.sync(stub.host(), &own, start + TITLE_RECHECK));
     assert_eq!(sources.recheck_at(), None);
     assert_eq!(names(&sources, "ask @Sidebar fix"), ["@Sidebar fix"]);
-    assert!(names(&sources, "ask @Sidebar lag").is_empty());
+    assert_eq!(
+        names(&sources, "ask @Sidebar lag"),
+        <[String; 0]>::default()
+    );
 }
 
 #[test]
@@ -70,7 +73,7 @@ fn a_new_thread_or_another_open_thread_is_picked_up_at_once() {
     assert_eq!(names(&sources, "@Fresh thread"), ["@Fresh thread"]);
     assert!(sources.sync(stub.host(), &ThreadId("new".into()), soon));
     assert_eq!(names(&sources, "@Own thread"), ["@Own thread"]);
-    assert!(names(&sources, "@Fresh thread").is_empty());
+    assert_eq!(names(&sources, "@Fresh thread"), <[String; 0]>::default());
 }
 
 #[test]

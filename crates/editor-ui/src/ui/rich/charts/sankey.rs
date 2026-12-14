@@ -312,7 +312,11 @@ pub(crate) fn layout(graph: &Graph, height: f32, gap: f32) -> Layout {
         .iter()
         .filter_map(|column| {
             let total: f64 = column.iter().map(|node| values[*node]).sum();
-            let room = f64::from(height - gap * f32_of(f64_of(column.len().saturating_sub(1))));
+            let room = f64::from(f32::mul_add(
+                gap,
+                -f32_of(f64_of(column.len().saturating_sub(1))),
+                height,
+            ));
             (total > 0.0).then(|| room.max(1.0) / total)
         })
         .fold(f64::INFINITY, f64::min);
@@ -333,8 +337,11 @@ pub(crate) fn layout(graph: &Graph, height: f32, gap: f32) -> Layout {
             .iter()
             .map(|node| f32_of(values[*node] * scale))
             .collect();
-        let total =
-            heights.iter().sum::<f32>() + gap * f32_of(f64_of(column.len().saturating_sub(1)));
+        let total = f32::mul_add(
+            gap,
+            f32_of(f64_of(column.len().saturating_sub(1))),
+            heights.iter().sum::<f32>(),
+        );
         let mut y = ((height - total) / 2.0).max(0.0);
         for (node, node_height) in column.iter().zip(heights) {
             nodes[*node] = NodeBox {

@@ -44,7 +44,10 @@ async fn token_history_counts_the_latest_totals_once_and_keeps_the_original_acco
         .begin_run_for_account(run, Some("one@example.com".into()))
         .await
         .unwrap();
-    assert!(store.token_history().await.unwrap().is_empty());
+    assert_eq!(
+        store.token_history().await.unwrap(),
+        <[artisan_api::TokenBucket; 0]>::default()
+    );
     run.usage.input = 55;
     run = store.upsert_run(run).await.unwrap();
     assert_eq!(store.token_history().await.unwrap()[0].input, 55);

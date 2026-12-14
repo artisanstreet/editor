@@ -170,8 +170,7 @@ pub(crate) fn thread(hub: &Hub, thread: &Thread) -> String {
             .config
             .model
             .as_deref()
-            .map(|model| format!(" ({model})"))
-            .unwrap_or_default(),
+            .map_or_default(|model| format!(" ({model})")),
         if states.is_empty() {
             String::new()
         } else {

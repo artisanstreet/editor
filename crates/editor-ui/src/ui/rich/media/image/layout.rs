@@ -24,7 +24,7 @@ pub(super) fn rows(aspects: &[f32], width: f32, gap: f32) -> Vec<Row> {
             sum += aspect;
             let end = start + offset + 1;
             let height = (available / sum).min(limit);
-            let space = (available - height * sum) / width;
+            let space = f32::mul_add(height, -sum, available) / width;
             let rest = if end == aspects.len() {
                 0.0
             } else {

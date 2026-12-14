@@ -105,7 +105,10 @@ fn a_new_reveal_above_the_stream_does_not_collapse_visible_paragraphs() {
     streaming.conversation.reveal_frontier = Some(first);
     transcript.render(&mut streaming.conversation, &streaming.core);
     assert_eq!(transcript.text_bounds("Second part."), visible);
-    assert!(transcript.text_bounds("Third part.").is_empty());
+    assert_eq!(
+        transcript.text_bounds("Third part."),
+        <[aqua_core::Rect; 0]>::default()
+    );
 
     transcript.render(&mut streaming.conversation, &streaming.core);
     assert_eq!(transcript.text_bounds("Second part."), visible);

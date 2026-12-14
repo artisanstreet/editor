@@ -356,8 +356,7 @@ impl RootViews {
                                 .open
                                 .as_ref()
                                 .filter(|(shown, thread)| shown == &host.id && thread == id)
-                                .map(|_| workspace.conversation.agent_trail())
-                                .unwrap_or_default(),
+                                .map_or_default(|_| workspace.conversation.agent_trail()),
                             title,
                             location: (!project.id.is_scratch()).then(|| {
                                 host.repository(&project.id)

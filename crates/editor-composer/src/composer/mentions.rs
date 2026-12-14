@@ -194,8 +194,7 @@ impl Mentions {
                 title.to_owned(),
                 host.projects
                     .get(&thread.project_id)
-                    .map(|project| project.name.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|project| project.name.clone()),
             ));
         }
         self.set_catalog(rows, titles);

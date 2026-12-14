@@ -1466,10 +1466,7 @@ fn hand_over(
     forge: &ForgePlace,
     forwarded: &Forwarded,
 ) -> Result<(), HandOverError> {
-    let remembered: Vec<&str> = feed
-        .update_feed()
-        .map(|url| vec!["--feed", url])
-        .unwrap_or_default();
+    let remembered: Vec<&str> = feed.update_feed().map_or_default(|url| vec!["--feed", url]);
     let mut editor = editor.clone();
     if editor == EditorPlace::Windows {
         let (staging, windows_folder) = windows_temp()?;

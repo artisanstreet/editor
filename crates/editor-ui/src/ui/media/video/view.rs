@@ -137,7 +137,7 @@ fn paint_fill(theme: &ArtisanTheme, bounds: Rect, axis: Axis, share: f32) -> Vec
     let y = bounds.y + bounds.h / 2.0;
     let mut items = Vec::with_capacity(3);
     let (cx, cy) = match axis {
-        Axis::Row => (bounds.x + bounds.w * share, y),
+        Axis::Row => (bounds.w.mul_add(share, bounds.x), y),
         Axis::Column => {
             let h = bounds.h * share;
             let top = bounds.bottom() - h;

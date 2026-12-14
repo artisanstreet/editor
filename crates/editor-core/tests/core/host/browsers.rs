@@ -241,5 +241,5 @@ fn removing_a_browser_takes_it_off_the_list_and_a_refusal_keeps_it_with_the_reas
                 == BrowserRemoval::Idle
         },
     );
-    assert!(listed(&forge).is_empty());
+    assert_eq!(listed(&forge), <[String; 0]>::default());
 }

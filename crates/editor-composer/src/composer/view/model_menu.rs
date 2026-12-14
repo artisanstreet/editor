@@ -40,24 +40,25 @@ const ENG_BAR_RADIUS: f32 = 9.0;
 const ENG_BTN_WIDTH: f32 = 36.0;
 const ENG_BTN_HEIGHT: f32 = 32.0;
 const ENG_BTN_RADIUS: f32 = 6.5;
-const ENG_BAR_HEIGHT: f32 = ENG_BTN_HEIGHT + 2.0 * ENG_BAR_PADDING;
+const ENG_BAR_HEIGHT: f32 = 2.0f32.mul_add(ENG_BAR_PADDING, ENG_BTN_HEIGHT);
 
 const ENG_BAR_SPACE: f32 = ENG_BAR_INSET + ENG_BAR_HEIGHT + ENG_BAR_GAP;
 const MODEL_LIST_HEIGHT: f32 = 286.0;
 const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
-const SHELL_MIN_HEIGHT: f32 = LEFT_HEIGHT + 2.0 * SHELL_PADDING;
+const SHELL_MIN_HEIGHT: f32 = 2.0f32.mul_add(SHELL_PADDING, LEFT_HEIGHT);
 
 const RIGHT_WIDTH: f32 = 170.0;
 const RIGHT_PADDING: f32 = 10.0;
 const RIGHT_RADIUS: f32 = 10.0;
 const RIGHT_GAP: f32 = 10.0;
-const RIGHT_INNER_HEIGHT: f32 = LEFT_HEIGHT - 2.0 * RIGHT_PADDING;
+const RIGHT_INNER_HEIGHT: f32 = 2.0f32.mul_add(-RIGHT_PADDING, LEFT_HEIGHT);
 const TRACK_PADDING: f32 = 4.0;
 const TRACK_RADIUS: f32 = THUMB_RADIUS + TRACK_PADDING;
 const THUMB_RADIUS: f32 = 6.0;
 const OPT_HEIGHT: f32 = 28.0;
 const OPT_INSET: f32 = 1.0;
-const TRACK_INNER_WIDTH: f32 = RIGHT_WIDTH - 2.0 * RIGHT_PADDING - 2.0 * TRACK_PADDING;
+const TRACK_INNER_WIDTH: f32 =
+    2.0f32.mul_add(-TRACK_PADDING, 2.0f32.mul_add(-RIGHT_PADDING, RIGHT_WIDTH));
 const CTRL_LABEL_HEIGHT: f32 = 15.0;
 const CTRL_GAP: f32 = 5.0;
 
@@ -1173,27 +1174,25 @@ fn right_pane(
             theme, palette, axis, &options, thumb, actions,
         ));
     }
-    let notes: Vec<Element> = model
-        .map(|model| {
-            model
-                .resolve_config(&config, &picker.customizations)
-                .changes
-                .into_iter()
-                .map(|change| {
-                    picker_text(
-                        theme,
-                        format!("{}: {}", change.axis.title(), change.reason),
-                        11.5,
-                        15.0,
-                        false,
-                        palette.ink_faint,
-                    )
-                    .wrap(true)
-                    .build()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let notes: Vec<Element> = model.map_or_default(|model| {
+        model
+            .resolve_config(&config, &picker.customizations)
+            .changes
+            .into_iter()
+            .map(|change| {
+                picker_text(
+                    theme,
+                    format!("{}: {}", change.axis.title(), change.reason),
+                    11.5,
+                    15.0,
+                    false,
+                    palette.ink_faint,
+                )
+                .wrap(true)
+                .build()
+            })
+            .collect()
+    });
     controls.extend(notes);
     let body = if controls.len() >= 3 {
         let mut controls = controls.into_iter();

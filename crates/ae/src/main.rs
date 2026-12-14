@@ -350,7 +350,7 @@ fn forge_service(command: &ForgeCommand) -> Result<(), ForgeServiceError> {
             let source = std::process::Command::new(&binary)
                 .arg("--install-screen")
                 .exec();
-            Err(ForgeServiceError::InstallScreen { binary, source })
+            return Err(ForgeServiceError::InstallScreen { binary, source });
         }
         ForgeCommand::Start => {
             let address = service::address()?;
@@ -364,20 +364,18 @@ fn forge_service(command: &ForgeCommand) -> Result<(), ForgeServiceError> {
                 service::start(service::Readiness::Recorded)
             })?;
             ui::success(started(address, pid));
-            Ok(())
         }
         ForgeCommand::Stop => {
             let was = ui::task("Stopping Forge", "Forge stopped", service::stop)?;
             if !was {
                 ui::info("Forge wasn't running.");
             }
-            Ok(())
         }
         ForgeCommand::Restart => {
             let address = service::address()?;
             let pid = ui::task("Restarting Forge", "Forge restarted", service::restart)?;
             ui::success(started(address, pid));
-            Ok(())
         }
     }
+    Ok(())
 }

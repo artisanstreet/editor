@@ -134,7 +134,7 @@ fn an_archive_larger_than_the_free_space_writes_nothing() {
         matches!(&error, UnpackError::TooLarge(ExpansionError::Space { .. })),
         "{error:?}"
     );
-    assert!(unpacked(&dest).is_empty());
+    assert_eq!(unpacked(&dest), <[String; 0]>::default());
     unpack(ARTIFACT, &download, &dest, ROOMY).unwrap();
     assert_eq!(unpacked(&dest), ["bin/engine"]);
 }

@@ -2866,18 +2866,16 @@ fn kept_record(root: &std::path::Path) -> Value {
 }
 
 fn kept_units(root: &std::path::Path, prefix: &str) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(root)
-        .map(|entries| {
-            entries
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with(prefix))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    std::fs::read_dir(root).map_or_default(|entries| {
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(prefix))
+            })
+            .collect()
+    })
 }
 
 #[test]

@@ -553,11 +553,11 @@ fn special_command_token_is_atomic_and_only_recognized_at_start() {
     editor.set_selection(5..5, false);
     editor.delete_toward(false, false);
     assert_eq!(editor.text(), " ship");
-    assert!(
+    assert_eq!(
         mentions.tokenizer(ArtisanTheme::for_mode(
             editor_aqua::ui::theme::ThemeMode::Dark
-        ))("see /goal later")
-        .is_empty()
+        ))("see /goal later"),
+        <[editor_aqua::ui::text::StyledToken; 0]>::default()
     );
     let compact_tokens = mentions.tokenizer(ArtisanTheme::for_mode(
         editor_aqua::ui::theme::ThemeMode::Dark,

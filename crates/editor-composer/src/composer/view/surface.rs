@@ -158,33 +158,30 @@ impl ComposerOwner {
             .as_ref()
             .map(|config| (config.engine, config.model.clone()));
         let mut tuning = model_menu::TuningHeight::default();
-        let axis_targets: Vec<_> = pane_config
-            .as_ref()
-            .map(|config| {
-                let model = host.engines.get(&config.engine).and_then(|status| {
-                    status
-                        .models
-                        .iter()
-                        .find(|model| Some(&model.id) == config.model.as_ref())
-                });
-                TUNING_AXES
-                    .into_iter()
-                    .filter_map(|axis| {
-                        let options = picker.axis_options(axis, config, model);
-                        if options.is_empty() {
-                            return None;
-                        }
-                        tuning.push(theme, axis, &options);
-                        let selected = options.iter().position(|option| option.selected)?;
-                        Some((
-                            axis,
-                            selected,
-                            model_menu::Track::new(theme, axis, &options),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let axis_targets: Vec<_> = pane_config.as_ref().map_or_default(|config| {
+            let model = host.engines.get(&config.engine).and_then(|status| {
+                status
+                    .models
+                    .iter()
+                    .find(|model| Some(&model.id) == config.model.as_ref())
+            });
+            TUNING_AXES
+                .into_iter()
+                .filter_map(|axis| {
+                    let options = picker.axis_options(axis, config, model);
+                    if options.is_empty() {
+                        return None;
+                    }
+                    tuning.push(theme, axis, &options);
+                    let selected = options.iter().position(|option| option.selected)?;
+                    Some((
+                        axis,
+                        selected,
+                        model_menu::Track::new(theme, axis, &options),
+                    ))
+                })
+                .collect()
+        });
         let list_height = tuning.list_height();
         let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();

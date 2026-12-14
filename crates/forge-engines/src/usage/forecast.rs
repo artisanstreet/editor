@@ -363,7 +363,7 @@ fn shares(from: Timestamp, until: Timestamp, activity: &HourlyActivity) -> Vec<(
 }
 
 fn calibration(percent: f64, activity: f64) -> Option<f64> {
-    (percent >= CALIBRATION_MIN_PERCENT && activity > 0.0).then(|| percent / activity)
+    (percent >= CALIBRATION_MIN_PERCENT && activity > 0.0).then_some(percent / activity)
 }
 
 fn current_window_calibration(

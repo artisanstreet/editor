@@ -21,13 +21,12 @@ impl Drop for Running {
             .map(|gateway| gateway.pid);
         let backends = forge_runs::runtime::Registry::open(&self.data)
             .and_then(|registry| registry.peers())
-            .map(|peers| {
+            .map_or_default(|peers| {
                 peers
                     .into_iter()
                     .map(|member| member.pid)
                     .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+            });
         let pids: Vec<u32> = gateway
             .into_iter()
             .chain(backends)

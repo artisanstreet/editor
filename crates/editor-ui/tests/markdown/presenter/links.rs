@@ -21,7 +21,10 @@ fn streaming_links_become_media_only_when_closed_and_keep_the_url_query() {
     let engine = MarkdownEngine::new();
     let partial = "Watch [the clip](https://example.org/motion.MP4?raw=1";
     presenter.prepare(&engine, partial).unwrap();
-    assert!(destinations(&presenter).is_empty());
+    assert_eq!(
+        destinations(&presenter),
+        <[(MediaKind, &str); 0]>::default()
+    );
     let complete = format!(
         "{partial}) and **[listen](out/mix.flac)**.\n\n![Artwork](https://example.org/render?id=2)\n\n"
     );

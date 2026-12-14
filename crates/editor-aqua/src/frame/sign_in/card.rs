@@ -643,6 +643,10 @@ fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlo
         .build()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the well insets its content by the field token's own padding"
+)]
 fn well(theme: &ArtisanTheme, content: Element) -> Element {
     let carve = crate::ui::carved::Carve::of(theme);
     Container::column()

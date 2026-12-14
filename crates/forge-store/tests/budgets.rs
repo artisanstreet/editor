@@ -311,7 +311,7 @@ async fn an_inspector_refresh_costs_the_same_however_many_prompts_came_before() 
         .await;
     let summary = summary.expect("refresh the inspector");
     assert_eq!(summary.outline_revision, known);
-    assert!(summary.outline.is_empty());
+    assert_eq!(summary.outline, <[artisan_api::OutlineEntry; 0]>::default());
     report(
         "inspector_refresh_steps_with_a_known_outline",
         steps,

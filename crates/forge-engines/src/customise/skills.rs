@@ -882,8 +882,7 @@ fn managed_state(
     let link_name = skill
         .folder
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let Some(paths) = paths(engine, home.unwrap_or_else(|| Path::new(""))) else {
         return state(
             SkillEngineStatus::Unavailable,

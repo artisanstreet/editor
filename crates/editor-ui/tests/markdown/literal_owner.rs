@@ -65,6 +65,9 @@ fn literal_selection_copies_exact_raw_text_while_display_removes_one_newline() {
     assert_eq!(slice.position(slice.range.end).offset, slice.range.end);
     assert_eq!(source.order, [4, 2]);
     assert_eq!(source.separator.as_ref(), "\n\n");
-    assert!(source.copies.is_empty());
+    assert_eq!(
+        source.copies,
+        <[aqua::prelude::CopySubstitution; 0]>::default()
+    );
     assert_eq!(visible_text("no newline"), "no newline");
 }
