@@ -238,21 +238,10 @@ unused_qualifications = "deny"
 opt-level = 1
 codegen-units = 16
 debug = "line-tables-only"
-codegen-backend = "cranelift"
 
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
-codegen-backend = "llvm"
-
-[profile.dev.package.ae]
-codegen-backend = "llvm"
-
-[profile.dev.package.diagnostics]
-codegen-backend = "llvm"
-
-[profile.dev.package.forge-runs]
-codegen-backend = "llvm"
 
 [profile.test.package.diagnostics]
 debug = "line-tables-only"
