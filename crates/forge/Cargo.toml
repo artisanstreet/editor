@@ -5,6 +5,7 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "Artisan Forge: runs the engines and serves threads to paired Editors."
+autotests = false
 
 [[bin]]
 name = "forge"
@@ -12,15 +13,12 @@ path = "src/main.rs"
 test = false
 
 [features]
-# Records every heap allocation with its call stack and writes
-# dhat-heap.json in the data folder when Forge is asked to stop, while its
-# state is still live. Open it in DHAT's viewer
-# (https://nnethercote.github.io/dh_view/dh_view.html).
 dhat-heap = ["dep:dhat"]
 
 [dependencies]
 dhat = { workspace = true, optional = true }
 artisan-paths.workspace = true
+artisan-updates.workspace = true
 clap.workspace = true
 diagnostics.workspace = true
 forge-http.workspace = true
@@ -46,6 +44,13 @@ artisan-api = { workspace = true, features = ["tls"] }
 reqwest = { workspace = true, features = ["json"] }
 serde_json.workspace = true
 test-support = { workspace = true, features = ["tokio"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
 
 [lints]
 workspace = true

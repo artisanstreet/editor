@@ -11,6 +11,7 @@ mod gateway;
 mod handoff;
 mod images;
 mod launch;
+pub mod maintenance;
 mod mcp_auth;
 mod mcp_reach;
 mod operation;
@@ -1382,7 +1383,18 @@ impl Hub {
                         break;
                     };
                     unclaimed_at = None;
-                    hub.claim(thread);
+                    match maintenance::start_work(hub.data_dir()) {
+                        Ok(Some(activity)) => hub.claim(thread, activity),
+                        Ok(None) => {
+                            failed = true;
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::error!(%thread, error = %diagnostics::chain(&error), "could not admit the next run");
+                            failed = true;
+                            break;
+                        }
+                    }
                 }
                 failures = if failed {
                     failures.saturating_add(1)
@@ -1393,7 +1405,7 @@ impl Hub {
         });
     }
 
-    fn claim(&self, thread_id: ThreadId) {
+    fn claim(&self, thread_id: ThreadId, activity: std::fs::File) {
         let (inbox, receiver) = mpsc::channel(64);
         let cancel = CancellationToken::new();
         let stop = turns::StopSignal::default();
@@ -1414,6 +1426,7 @@ impl Hub {
         let hub = self.clone();
         let span = tracing::info_span!("run", thread = %thread_id, run = %run_id);
         let run = async move {
+            let _activity = activity;
             let drove = Box::pin(run::drive(
                 &hub,
                 &thread_id,
@@ -1748,8 +1761,7 @@ fn sender_line(sender: &artisan_api::Sender) -> String {
     let title = sender
         .title
         .as_deref()
-        .map(|title| format!(" \"{title}\""))
-        .unwrap_or_default();
+        .map_or_default(|title| format!(" \"{title}\""));
     let thread = match &sender.machine {
         None => format!("thread{title} ({})", sender.thread),
         Some(machine) => format!(

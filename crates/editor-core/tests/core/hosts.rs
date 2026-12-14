@@ -63,7 +63,7 @@ fn two_editors_adding_hosts_keep_both_pairings() {
         .expect("first save");
     second
         .update_hosts(|file| {
-            assert!(stale.hosts.is_empty());
+            assert_eq!(stale.hosts, <[HostConfig; 0]>::default());
             file.hosts.push(host("second"));
         })
         .expect("second save");

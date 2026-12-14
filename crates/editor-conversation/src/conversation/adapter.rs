@@ -138,6 +138,23 @@ impl ScopedAction {
                     .and_then(|view| view.ui.get(&id))
                     .and_then(|ui| ui.expanded)
                     .unwrap_or(false);
+                if !reduce_motion
+                    && before != expanded
+                    && conversation
+                        .view
+                        .as_ref()
+                        .and_then(|view| view.item(&id))
+                        .and_then(super::activity::image_path)
+                        .is_some()
+                {
+                    conversation.disclosures.start_disclosure(
+                        &conversation.rows,
+                        &conversation.row_heights,
+                        RowKey::Item(id.clone()),
+                        expanded,
+                        now,
+                    );
+                }
                 conversation.toggle_item(core, &id, expanded);
                 let after = conversation
                     .view

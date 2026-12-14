@@ -85,7 +85,7 @@ pub(crate) enum Leaving {
     Released,
 }
 
-impl<H> Pool<H> {
+impl<H: Send> Pool<H> {
     pub(crate) fn new(engine: EngineId) -> Self {
         Self {
             engine,

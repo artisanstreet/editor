@@ -180,7 +180,7 @@ fn the_status_line_names_what_runs_in_the_foreground() {
     assert_eq!(doing(&[&delegate]).as_deref(), Some("Waiting on Sunniva"));
     assert_eq!(
         doing(&[&delegate, &plain]).as_deref(),
-        Some("Using 2 tools")
+        Some("Running 2 actions")
     );
     assert_eq!(doing(&[&detached, &finished]), None);
 }
@@ -221,6 +221,27 @@ fn thread_with(runs: Vec<Run>) -> ThreadView {
         view.remember_run(run);
     }
     view
+}
+
+#[test]
+fn an_open_reply_keeps_the_status_at_the_tail_until_the_run_ends() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let mut reply = reply_in("audit", 2);
+    reply.status = Status::Running;
+    assert!(view.apply_item(prompt_in("audit", 1), None));
+    assert!(view.apply_item(reply, None));
+
+    let running = run("audit", RunStatus::Running, 1_000, false);
+    let active = fold(&view, Some(&running), None);
+    assert_eq!(active.rows.last(), Some(&Row::Status(running.id.clone())));
+    assert_eq!(
+        crate::conversation::phase::status_copy(active.runs[&running.id].phase),
+        Some("Thinking")
+    );
+
+    let finished = run("audit", RunStatus::Done, 1_000, false);
+    let ended = fold(&view, Some(&finished), None);
+    assert!(!ended.rows.contains(&Row::Status(finished.id)));
 }
 
 #[test]

@@ -180,7 +180,6 @@ pub struct ShellApplication<V> {
     pub mounted: bool,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub speech_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub shading_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -324,7 +323,6 @@ impl<V: SectionViews> ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.speech_popup,
-            &mut self.shading_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
@@ -454,7 +452,6 @@ impl<V: SectionViews> ShellApplication<V> {
             mounted: false,
             font_popup: None,
             speech_popup: None,
-            shading_popup: None,
             streaming_popup: None,
             artwork_popup: None,
             zoom_popup: None,
@@ -843,7 +840,6 @@ impl<V: SectionViews> ShellApplication<V> {
     fn close_settings_popups(&mut self) {
         close_popup(self.ui.ui_mut(), &mut self.font_popup);
         close_popup(self.ui.ui_mut(), &mut self.speech_popup);
-        close_popup(self.ui.ui_mut(), &mut self.shading_popup);
         close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
         close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
         close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
@@ -865,7 +861,6 @@ impl<V: SectionViews> ShellApplication<V> {
             self.shell.core.screen(),
             crate::core::Screen::Settings(editor_core::SettingsPage::Speech)
         ) && workspace.settings.speech_select.borrow().is_open();
-        let shading_open = settings_open && workspace.settings.shading_select.borrow().is_open();
         let streaming_open =
             settings_open && workspace.settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
@@ -889,15 +884,6 @@ impl<V: SectionViews> ShellApplication<V> {
                 &theme,
                 workspace.settings_emit(),
             )
-        });
-        let shading = shading_open.then(|| {
-            crate::settings::view::shading_menu(
-                &workspace.settings,
-                &self.shell.core,
-                &theme,
-                workspace.settings_emit(),
-            )
-            .into_parts()
         });
         let streaming = streaming_open.then(|| {
             crate::settings::view::streaming_menu(
@@ -936,7 +922,6 @@ impl<V: SectionViews> ShellApplication<V> {
         for (popup, key, content) in [
             (&mut self.font_popup, "settings-font-set", font),
             (&mut self.speech_popup, "settings-speech-language", speech),
-            (&mut self.shading_popup, "settings-surface-shading", shading),
             (
                 &mut self.streaming_popup,
                 "settings-streaming-mode",
@@ -1070,7 +1055,7 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(workspace) = self.shell.entry.workspace_mut() {
             domain_changed |= causes.note(
                 Cause::CodeActions,
-                workspace.drain_code_actions(&self.shell.core, &mut self.shell.failures, ctx, id),
+                workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
             domain_changed |= causes.note(
                 Cause::QuestionSource,
@@ -1387,6 +1372,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         refresh |= causes.note(Cause::ComposerStrip, composer_refresh);
         refresh |= causes.note(Cause::UsageClock, usage_elapsed);
         if usage_elapsed {
+            if let Some(workspace) = self.shell.entry.workspace_mut() {
+                workspace.usage.poll(&self.shell.core);
+            }
             self.usage_deadline =
                 Some(ctx.now() + crate::sidebar::usage::controller::CLOCK_INTERVAL);
         }
@@ -1400,7 +1388,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             }
             refresh |= causes.note(
                 Cause::CodeActions,
-                workspace.drain_code_actions(&self.shell.core, &mut self.shell.failures, ctx, id),
+                workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
             refresh |= causes.note(Cause::CodeFrame, workspace.take_code_frame(ctx.now()));
             if workspace
@@ -1553,7 +1541,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.speech_popup,
-            &mut self.shading_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,

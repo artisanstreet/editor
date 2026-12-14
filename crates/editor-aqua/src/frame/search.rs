@@ -1,7 +1,9 @@
 use crate::frame::sidebar::{Command, Event};
 use crate::sidebar::rail::{Glyph, destination};
-use crate::ui::chrome::card::Surfaces;
+use crate::ui::carved::face::Outline;
+use crate::ui::chrome::card::{Surfaces, rest_shadows};
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
+use crate::ui::kit::surface::Depth;
 use crate::ui::kit::{HitArea, Hover, IconSize, KeySize, Radius, Space, Spaced, TextRole, live};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{
@@ -21,7 +23,9 @@ pub const QUERY: &str = "sidebar-thread-search";
 const SCOPE: &str = "artisan-frame-search-scope";
 const BAR: KeySize = KeySize::Lg;
 const RAIL_EDGE: f32 = BAR.edge() + Space::S8.px();
-const TAB: f32 = RAIL_EDGE + 2.0 * Space::S4.px();
+const TAB: f32 = 2.0f32.mul_add(Space::S4.px(), RAIL_EDGE);
+const BAR_INSET: f32 = Space::S4.px();
+pub(crate) const RESULTS_INSET: f32 = RAIL_EDGE + BAR_INSET + Space::S6.px();
 const RESULT_ROWS: f32 = 12.0;
 pub(crate) const INDICATOR: &str = "artisan-sidebar-search-indicator";
 const ICON_SWAP: Transition = Transition {
@@ -55,7 +59,7 @@ pub(crate) fn popout_input(editor: Element, indicator: Element) -> Element {
 fn input_row(editor: Element, indicator: Element, layout: Layout) -> Element {
     let slot = match layout {
         Layout::Expanded => Space::S32.px(),
-        Layout::Rail => TAB,
+        Layout::Rail => RAIL_EDGE,
     };
     Container::row()
         .height(BAR.edge())
@@ -362,39 +366,26 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
         )
         .child(popout(theme))
         .child(
-            Container::row()
-                .height(TAB)
-                .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
-                .child(
-                    Container::column()
-                        .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
-                        .children(bar)
-                        .build(),
-                )
-                .build(),
-        )
-        .child(
-            Container::row()
-                .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
-                .child(Container::new().width(TAB).build())
-                .child(
-                    Container::column()
-                        .padded(Space::S6)
-                        .style(
-                            Style::new()
-                                .flex_grow(1.0)
-                                .min_width(Length::Pct(0.0))
-                                .opacity(reveal)
-                                .transform(Transform2D::translate(
-                                    0.0,
-                                    -Space::S8.px() * (1.0 - reveal),
-                                )),
+            Container::column()
+                .padded(Space::S6)
+                .style(
+                    Style::new()
+                        .absolute_at(
+                            Some(TAB),
+                            Some(BAR_INSET - Space::S6.px()),
+                            Some(0.0),
+                            Some(0.0),
                         )
-                        .children(results)
-                        .build(),
+                        .opacity(reveal)
+                        .transform(Transform2D::translate(
+                            0.0,
+                            -Space::S8.px() * (1.0 - reveal),
+                        )),
                 )
+                .children(results)
                 .build(),
         )
+        .child(floating_bar(theme, bar))
         .build();
     let escape = Rc::clone(&emit);
     let scope = Container::new()
@@ -417,6 +408,23 @@ pub fn overlay(theme: &ArtisanTheme, overlay: Overlay) -> Element {
             InputResponse::default()
         },
     )
+}
+
+fn floating_bar(theme: &ArtisanTheme, bar: Option<Element>) -> Element {
+    let radius = Radius::Field.px();
+    Container::column()
+        .height(RAIL_EDGE)
+        .radius(radius)
+        .style(
+            Style::new()
+                .absolute_at(Some(BAR_INSET), Some(BAR_INSET), Some(BAR_INSET), None)
+                .justify(JustifyContent::CENTER)
+                .background_paint(Depth::Raised.paint(theme, Surfaces::of(theme).inner))
+                .shadows(rest_shadows(theme)),
+        )
+        .children(bar)
+        .child(Outline::of(theme).layer(radius))
+        .build()
 }
 
 fn popout(theme: &ArtisanTheme) -> Element {

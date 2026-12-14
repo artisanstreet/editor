@@ -304,9 +304,14 @@ fn a_long_selected_title_leaves_room_for_its_own_thumbnail_and_the_selector() {
     let image = tree
         .traverse()
         .into_iter()
-        .find_map(|key| match &tree.get(key)?.kind {
-            NodeKind::Media(media) if media.image.as_ref()?.id() == id => tree.rect(key),
-            _ => None,
+        .find_map(|key| {
+            if let NodeKind::Media(media) = &tree.get(key)?.kind
+                && media.image.as_ref()?.id() == id
+            {
+                tree.rect(key)
+            } else {
+                None
+            }
         })
         .expect("the selected artwork is visible");
     let label = text_rect(&app, title);

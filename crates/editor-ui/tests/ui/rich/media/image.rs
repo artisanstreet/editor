@@ -25,7 +25,10 @@ fn retry_refetches_the_failed_file_and_releases_the_cached_image() {
         Box::pin(async move { result })
     })
     .owned_by(&[1], 1);
-    let block: ImageBlock = serde_json::from_str(r#"{"src":"image.png"}"#).unwrap();
+    let block = ImageBlock::linked(std::iter::once((
+        "image.png".to_owned().into(),
+        String::new(),
+    )));
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
@@ -66,7 +69,10 @@ fn a_new_item_revision_fetches_fresh_image_pixels() {
         let bytes = Arc::clone(&frames[index]);
         Box::pin(async move { Ok(bytes) })
     });
-    let block: ImageBlock = serde_json::from_str(r#"{"src":"image.png"}"#).unwrap();
+    let block = ImageBlock::linked(std::iter::once((
+        "image.png".to_owned().into(),
+        String::new(),
+    )));
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::default();
     let mut first = ImageState::new(
@@ -104,7 +110,10 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
         })
     })
     .owned_by(&[1], 1);
-    let block: ImageBlock = serde_json::from_str(r#"{"src":"chart.png","alt":"Chart"}"#).unwrap();
+    let block = ImageBlock::linked(std::iter::once((
+        "chart.png".to_owned().into(),
+        "Chart".into(),
+    )));
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
@@ -146,6 +155,10 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gallery session walks open, redraw, keyboard and copy actions in order"
+)]
 fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
@@ -161,7 +174,10 @@ fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
         Box::pin(async move { Ok(bytes) })
     })
     .owned_by(&[1], 1);
-    let block: ImageBlock = serde_json::from_str(r#"{"src":"chart.png","alt":"Chart"}"#).unwrap();
+    let block = ImageBlock::linked(std::iter::once((
+        "chart.png".to_owned().into(),
+        "Chart".into(),
+    )));
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
@@ -267,11 +283,9 @@ fn evicted_gallery_images_stay_ready_without_refetching() {
         Box::pin(async move { Ok(bytes) })
     })
     .owned_by(&[1], 1);
-    let images: Vec<_> = (0..12)
-        .map(|index| serde_json::json!({ "src": format!("variant-{index:02}.png") }))
-        .collect();
-    let block: ImageBlock =
-        serde_json::from_value(serde_json::json!({ "images": images })).unwrap();
+    let block = ImageBlock::linked(
+        (0..12).map(|index| (format!("variant-{index:02}.png").into(), String::new())),
+    );
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
@@ -284,13 +298,8 @@ fn evicted_gallery_images_stay_ready_without_refetching() {
             .all(|slot| matches!(slot, Loaded::Ready(..)))
     });
     let fetched_before_refresh = calls.load(Ordering::SeqCst);
-    for index in 0..4 {
-        let key = cache_key(
-            &fetcher,
-            &state.sources[index],
-            &format!("image-{index}"),
-            INLINE,
-        );
+    for (index, source) in state.sources.iter().take(4).enumerate() {
+        let key = cache_key(&fetcher, source, &format!("image-{index}"), INLINE);
         fetcher.resources().forget::<ImageLoader>(&key);
     }
     assert!(!state.refresh());

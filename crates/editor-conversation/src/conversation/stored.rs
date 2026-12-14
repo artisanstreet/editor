@@ -154,8 +154,7 @@ pub(crate) struct StoredLeafServices<'a> {
     pub(crate) invalidate: &'a Rc<dyn Fn()>,
     pub(crate) reveal: Option<Rc<editor_ui::markdown::reveal::PreparedReveal>>,
     pub(crate) media: Option<editor_ui::markdown::presenter::MediaServices>,
-    pub(crate) code_emit: Rc<dyn Fn(super::presentation::CodeAction)>,
-    pub(crate) instance: editor_core::HostInstance,
+    pub(crate) code_emit: Rc<dyn Fn(editor_ui::code_copy::CopyEffect)>,
     pub(crate) reduced_motion: bool,
 }
 
@@ -388,14 +387,6 @@ impl StoredConversation {
                         changed = true;
                     }
                 }
-                for (block, collection, row, index) in body.presenter.file_tree_focus_requests(id) {
-                    changed |= app.reveal_collection_item(collection.as_str(), index);
-                    if app.focus_key(row.as_str()) {
-                        body.presenter
-                            .file_tree_focused(&block, &collection, &row, index);
-                        changed = true;
-                    }
-                }
             }
         }
         changed
@@ -424,7 +415,6 @@ impl StoredConversation {
             reveal,
             media,
             code_emit,
-            instance,
             reduced_motion,
         } = services;
         let theme = context.theme;
@@ -483,23 +473,9 @@ impl StoredConversation {
             )
             .map_err(failed)?;
         let charts = HeatmapServices::new(*theme);
-        let copy = Rc::clone(&code_emit);
-        let reference = code_emit;
-        let code = body.presenter.code_services(
-            leaf_owner,
-            theme,
-            reduced_motion,
-            Rc::new(move |effect| copy(super::presentation::CodeAction::Copy(effect))),
-            true,
-            Some(editor_ui::markdown::presenter::ReferenceServices {
-                instance: Some(instance),
-                open: Rc::new(move |action, captured| {
-                    if captured == Some(instance) {
-                        reference(super::presentation::CodeAction::Reference(action));
-                    }
-                }),
-            }),
-        );
+        let code = body
+            .presenter
+            .code_services(leaf_owner, theme, reduced_motion, code_emit, true);
         let rendered = body
             .presenter
             .render_stored_leaf(

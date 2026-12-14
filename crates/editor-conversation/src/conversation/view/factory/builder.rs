@@ -4,9 +4,7 @@ use super::{
     SnapshotRow, WorkResources,
 };
 use crate::conversation::fold::{Row, RowKey};
-use crate::conversation::presentation::{
-    BodyKey, MarkdownOwners, PresentationScope, ScopedCodeAction,
-};
+use crate::conversation::presentation::{BodyKey, MarkdownOwners, PresentationScope};
 use aqua_text::document::SelectionSourceId;
 use editor_ui::markdown::visual::LinkAction;
 use editor_ui::rich::actions::ShowCopyMenu;
@@ -33,7 +31,7 @@ impl RowFactory {
         invalidate: Rc<dyn Fn()>,
         on_link: Rc<dyn Fn(LinkAction)>,
         on_color: Rc<dyn Fn(ShowCopyMenu)>,
-        on_code: Rc<dyn Fn(ScopedCodeAction)>,
+        on_code: Rc<dyn Fn(editor_ui::code_copy::CopyEffect)>,
         dispatch: super::super::Dispatch,
         work: WorkResources,
         services: RowServices,

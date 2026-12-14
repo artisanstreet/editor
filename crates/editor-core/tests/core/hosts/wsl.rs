@@ -51,8 +51,11 @@ fn a_default_mark_without_a_space_and_lines_without_a_state_are_handled() {
         parse_wsl_listing("NAME STATE VERSION\n*Arch Running 2\nhalf\n\n", "Arch\n"),
         [distro("Arch", true, true)]
     );
-    assert!(parse_wsl_listing("", "").is_empty());
-    assert!(parse_wsl_listing("  NAME  STATE  VERSION\n", "").is_empty());
+    assert_eq!(parse_wsl_listing("", ""), <[WslDistro; 0]>::default());
+    assert_eq!(
+        parse_wsl_listing("  NAME  STATE  VERSION\n", ""),
+        <[WslDistro; 0]>::default()
+    );
 }
 
 #[test]

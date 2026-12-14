@@ -3,13 +3,7 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn binary() -> PathBuf {
-    let test = std::env::current_exe().expect("the test binary has a path");
-    let profile = test
-        .parent()
-        .and_then(Path::parent)
-        .expect("test binaries live in <target>/<profile>/deps");
-    let fake = profile
-        .join("examples")
+    let fake = test_support::executable::examples()
         .join(format!("fake_engine{}", std::env::consts::EXE_SUFFIX));
     assert!(
         fake.is_file(),

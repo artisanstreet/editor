@@ -5,6 +5,7 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "Keeps Forge responsive while engines saturate the machine (cgroups on Linux, process priorities on Windows, I/O policy on macOS)."
+autotests = false
 
 [lib]
 test = false
@@ -31,6 +32,13 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 tempfile.workspace = true
 test-support.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
 
 [lints]
 workspace = true

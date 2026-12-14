@@ -41,6 +41,7 @@ struct Switching {
     clock: std::sync::Arc<ManualClock>,
     stubbed: StubbedHost,
     conversation: Conversation,
+    resident: usize,
     next: usize,
 }
 
@@ -50,6 +51,7 @@ impl Switching {
         let mut stubbed =
             StubbedHost::start_with_clock(empty_state(), axum::Router::new(), clock.clock());
         let mut conversation = Conversation::new(&stubbed.core);
+        let mut resident = 0;
         for thread in THREADS {
             let host = stubbed.host.clone();
             conversation.open_thread(&mut stubbed.core, host, ThreadId(thread.into()));
@@ -65,12 +67,12 @@ impl Switching {
                     work: Vec::new(),
                 });
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while conversation
-                .view
-                .as_ref()
-                .map_or(0, |view| view.items.len())
-                < ITEMS
-            {
+            while !conversation.view.as_ref().is_some_and(|view| {
+                view.items
+                    .values()
+                    .next_back()
+                    .is_some_and(|item| item.position == ITEMS as u64)
+            }) {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "bench: {thread} never loaded"
@@ -78,6 +80,7 @@ impl Switching {
                 conversation.drain(&mut stubbed.core);
                 std::thread::park_timeout(std::time::Duration::from_millis(1));
             }
+            resident = conversation.rows.len();
             let heights: Vec<_> = conversation
                 .rows
                 .iter()
@@ -91,6 +94,7 @@ impl Switching {
             clock,
             stubbed,
             conversation,
+            resident,
             next: 0,
         }
     }
@@ -102,7 +106,8 @@ impl Switching {
         self.conversation
             .open_thread(&mut self.stubbed.core, host, ThreadId(thread.into()));
         assert!(
-            self.conversation.rows.len() >= ITEMS && self.conversation.row_heights.len() >= ITEMS,
+            self.conversation.rows.len() >= self.resident
+                && self.conversation.row_heights.len() >= self.resident,
             "bench: {thread} comes back from the shelf with its rows and their heights"
         );
         self.clock.advance(SETTLED);

@@ -1688,7 +1688,10 @@ fn a_hand_back_this_device_could_not_keep_is_reported_and_kept_when_trying_again
     assert_eq!(sessions.keep_unkept(), None, "trying again keeps it");
     device.settle();
     assert_eq!(sessions.unkept(), None);
-    assert!(kept_on_device(&device).set_aside.is_empty());
+    assert_eq!(
+        kept_on_device(&device).set_aside,
+        <[crate::composer::draft_session::Submission; 0]>::default()
+    );
     assert!(!session.read(DraftSession::removed));
 }
 

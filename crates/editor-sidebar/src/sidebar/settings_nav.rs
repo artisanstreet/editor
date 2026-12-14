@@ -5,7 +5,6 @@
 )]
 
 use std::rc::Rc;
-use web_time::Instant;
 
 use aqua_core::Role;
 use aqua_ui::{
@@ -30,7 +29,6 @@ const ITEM: f32 = 36.0;
 const ITEM_GAP: f32 = 2.0;
 const GROUP_GAP: f32 = 36.0;
 const INSET: f32 = 16.0;
-const SLIDE_MS: f32 = 250.0;
 const LABEL: Type = Type::sans(14.4, 20.0, 400);
 
 const TOOLS: [(SettingsPage, Icon); 10] = [
@@ -49,61 +47,8 @@ const TOOLS: [(SettingsPage, Icon); 10] = [
     (SettingsPage::Section(SettingsSection::Browser), Icon::World),
 ];
 
-#[derive(Debug, Default)]
-pub struct NavMotion {
-    page: Option<SettingsPage>,
-    previous: Option<SettingsPage>,
-    opened: Option<Instant>,
-}
-
-impl NavMotion {
-    pub(crate) fn sync(&mut self, page: SettingsPage, now: Instant) {
-        if self.page != Some(page) {
-            self.previous = self.page;
-            self.page = Some(page);
-            self.opened = Some(now);
-        }
-    }
-
-    pub(crate) fn animating(&self, now: Instant) -> bool {
-        self.opened.is_some_and(|start| {
-            now.saturating_duration_since(start).as_secs_f32() * 1000.0 < SLIDE_MS
-        })
-    }
-
-    fn progress(&self, now: Instant, reduced: bool) -> f32 {
-        if reduced {
-            return 1.0;
-        }
-        let elapsed = self.opened.map_or(SLIDE_MS, |start| {
-            now.saturating_duration_since(start).as_secs_f32() * 1000.0
-        });
-        editor_ui::picker_motion::smooth_out((elapsed / SLIDE_MS).min(1.0))
-    }
-}
-
 fn highlighted(page: SettingsPage, current: SettingsPage) -> bool {
     page == current || (matches!(current, SettingsPage::Section(_)) && page == current.parent())
-}
-
-fn offset(page: SettingsPage, engines: &[SettingsPage]) -> Option<f32> {
-    let step = ITEM + ITEM_GAP;
-    let tools = TOOLS.len();
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "the settings rail holds a dozen entries"
-    )]
-    let at = |index: usize| index as f32 * step;
-    TOOLS
-        .iter()
-        .position(|(tool, _)| highlighted(*tool, page))
-        .map(at)
-        .or_else(|| {
-            engines
-                .iter()
-                .position(|engine| *engine == page)
-                .map(|index| at(tools) - ITEM_GAP + GROUP_GAP + at(index))
-        })
 }
 
 struct Entry {
@@ -116,7 +61,6 @@ fn entry(
     theme: &ArtisanTheme,
     item: Entry,
     current: SettingsPage,
-    shift: Option<f32>,
     emit: &Rc<dyn Fn(SettingsPage)>,
 ) -> Element {
     let carve = Carve::of(theme);
@@ -179,11 +123,7 @@ fn entry(
     Container::new()
         .width(Length::Pct(100.0))
         .child(row)
-        .children(
-            shift
-                .filter(|_| selected)
-                .map(|shift| Lamp::Left.layer(theme, -INSET, ITEM / 2.0, shift)),
-        )
+        .children(selected.then(|| Lamp::Left.layer(theme, -INSET, ITEM / 2.0, page.label())))
         .build()
 }
 
@@ -202,39 +142,21 @@ pub fn build(
     host: Option<&HostData>,
     current: SettingsPage,
     theme: &ArtisanTheme,
-    motion: &NavMotion,
-    now: Instant,
-    reduced: bool,
     emit: &Rc<dyn Fn(SettingsPage)>,
 ) -> Element {
     let carve = Carve::of(theme);
-    let engines: Vec<(SettingsPage, Entry)> = host
+    let engines: Vec<_> = host
         .into_iter()
         .flat_map(|host| host.engines.values().map(move |status| (host, status)))
-        .map(|(host, status)| {
-            let page = SettingsPage::Engine(status.engine);
-            (
-                page,
-                Entry {
-                    page,
-                    mark: IconSize::Md.glyph(
-                        engine_icon(theme, status.engine),
-                        carve.ink.to_reference_paint(),
-                    ),
-                    needs_sign_in: needs_sign_in(host, status),
-                },
-            )
+        .map(|(host, status)| Entry {
+            page: SettingsPage::Engine(status.engine),
+            mark: IconSize::Md.glyph(
+                engine_icon(theme, status.engine),
+                carve.ink.to_reference_paint(),
+            ),
+            needs_sign_in: needs_sign_in(host, status),
         })
         .collect();
-    let engine_pages: Vec<SettingsPage> = engines.iter().map(|(page, _)| *page).collect();
-    let progress = motion.progress(now, reduced);
-    let shift = offset(current, &engine_pages).map(|to| {
-        let from = motion
-            .previous
-            .and_then(|previous| offset(previous, &engine_pages))
-            .unwrap_or(to);
-        (from - to) * (1.0 - progress)
-    });
     let group = |entries: Vec<Entry>| {
         entries
             .into_iter()
@@ -242,7 +164,7 @@ pub fn build(
                 Container::column()
                     .width(Length::Pct(100.0))
                     .style(Style::new().gap(ITEM_GAP)),
-                |column, item| column.child(entry(theme, item, current, shift, emit)),
+                |column, item| column.child(entry(theme, item, current, emit)),
             )
             .build()
     };
@@ -267,10 +189,7 @@ pub fn build(
                 }),
         )
         .child(group(tools))
-        .children(
-            (!engines.is_empty())
-                .then(|| group(engines.into_iter().map(|(_, entry)| entry).collect())),
-        )
+        .children((!engines.is_empty()).then(|| group(engines)))
         .build();
     Scroll::new()
         .width(Length::Pct(100.0))

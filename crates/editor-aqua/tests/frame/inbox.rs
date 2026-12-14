@@ -472,7 +472,7 @@ fn an_empty_inbox_stays_blank_after_sync_and_clearing_search() {
     forge.answer_with_an_empty_forge();
     sidebar.sync(&forge.core, 0);
     let (_app, texts, _) = rendered(&sidebar, &forge.core);
-    assert!(texts.is_empty());
+    assert_eq!(texts, <[String; 0]>::default());
 
     sidebar.search.borrow_mut().set_text("zz");
     sidebar.sync(&forge.core, 0);
@@ -486,7 +486,7 @@ fn an_empty_inbox_stays_blank_after_sync_and_clearing_search() {
     dispatch(&mut sidebar, &mut forge.core, ViewAction::ClearSearch);
     assert_eq!(sidebar.search.borrow().text(), "");
     let (_app, texts, _) = rendered(&sidebar, &forge.core);
-    assert!(texts.is_empty());
+    assert_eq!(texts, <[String; 0]>::default());
 }
 
 #[test]

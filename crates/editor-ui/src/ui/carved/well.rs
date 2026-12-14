@@ -8,7 +8,7 @@ pub(crate) const SWITCH_WIDTH: f32 = 62.0;
 pub(crate) const SWITCH_HEIGHT: f32 = 36.0;
 pub(crate) const SWITCH_RADIUS: f32 = SWITCH_HEIGHT * 0.5;
 const THUMB_INSET: f32 = 3.0;
-const THUMB: f32 = SWITCH_HEIGHT - 2.0 * THUMB_INSET;
+const THUMB: f32 = 2.0f32.mul_add(-THUMB_INSET, SWITCH_HEIGHT);
 const TRAVEL: f32 = SWITCH_WIDTH - SWITCH_HEIGHT;
 
 #[must_use]

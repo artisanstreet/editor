@@ -1,4 +1,4 @@
-use artisan_api::{EngineCommand, EngineId, SignInState};
+use artisan_api::{EngineCommand, EngineId, SignInState, TokenBucket};
 use editor_core::{
     Core, HostId, HostInstance, Screen, client::CallError, delivery::Delivery, runtime::runtime,
 };
@@ -12,13 +12,28 @@ pub const CLOCK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 struct Completion {
     host: HostId,
     instance: HostInstance,
-    engine: EngineId,
-    result: Result<(), CallError>,
+    result: Fetch,
+}
+
+enum Fetch {
+    History(Result<Vec<TokenBucket>, CallError>),
+    Limits(EngineId, Result<(), CallError>),
+}
+
+#[derive(Debug)]
+pub(super) enum History {
+    Loading,
+    Ready(Vec<TokenBucket>),
+    Failed(editor_core::Problem),
 }
 
 #[derive(Debug)]
 pub struct UsagePage {
     shown: bool,
+    pub(super) selected: Option<EngineId>,
+    pub(super) day: Option<usize>,
+    pub(super) history: HashMap<(HostId, HostInstance), History>,
+    loading: HashSet<(HostId, HostInstance)>,
     refreshing: HashSet<(HostId, HostInstance, EngineId)>,
     errors: HashMap<(HostId, HostInstance), editor_core::Problem>,
     completions: Delivery<Completion>,
@@ -28,6 +43,10 @@ impl Default for UsagePage {
     fn default() -> Self {
         Self {
             shown: false,
+            selected: None,
+            day: None,
+            history: HashMap::new(),
+            loading: HashSet::new(),
             refreshing: HashSet::new(),
             errors: HashMap::new(),
             completions: Delivery::new(
@@ -46,24 +65,67 @@ impl UsagePage {
             .retain(|(host, instance, _)| core.host_if_instance(host, *instance).is_some());
         self.errors
             .retain(|(host, instance), _| core.host_if_instance(host, *instance).is_some());
+        self.history
+            .retain(|(host, instance), _| core.host_if_instance(host, *instance).is_some());
+        self.loading
+            .retain(|(host, instance)| core.host_if_instance(host, *instance).is_some());
         let shown = matches!(core.screen(), Screen::Usage);
-        if shown && !self.shown {
-            let hosts: Vec<_> = core.hosts().map(|(_, host)| host.id.clone()).collect();
-            for host in hosts {
-                self.refresh_host(core, &host);
+        if shown {
+            for (_, host) in core.hosts() {
+                if host.is_live()
+                    && (!self.shown
+                        || !self
+                            .history
+                            .contains_key(&(host.id.clone(), host.instance())))
+                {
+                    self.refresh_host(core, &host.id);
+                }
             }
+        } else {
+            self.day = None;
         }
         self.shown = shown;
     }
+    pub fn poll(&mut self, core: &Core) {
+        for (_, host) in core.hosts().filter(|(_, host)| host.is_live()) {
+            self.load(host);
+        }
+    }
+
+    fn load(&mut self, host: &editor_core::HostData) {
+        let id = host.id.clone();
+        let instance = host.instance();
+        let key = (id.clone(), instance);
+        if !self.loading.insert(key.clone()) {
+            return;
+        }
+        self.history.entry(key).or_insert(History::Loading);
+        let sender = self.completions.sender();
+        let client = host.client.clone();
+        runtime().spawn(async move {
+            let result = Fetch::History(client.token_history().await);
+            sender
+                .offer(Completion {
+                    host: id,
+                    instance,
+                    result,
+                })
+                .await;
+        });
+    }
+
     pub(crate) fn refresh_host(&mut self, core: &Core, id: &HostId) -> bool {
         let Some(host) = core.host(id) else {
             return false;
         };
         let instance = host.instance();
         let was_refreshing = self.refreshing(id, instance);
+        self.load(host);
         let cleared_error = self.errors.remove(&(id.clone(), instance)).is_some();
         for status in host.engines.values().filter(|status| {
-            matches!(status.sign_in, SignInState::SignedIn { .. }) || status.usage.is_some()
+            matches!(status.sign_in, SignInState::SignedIn { .. })
+                || status.usage.is_some()
+                || !status.accounts.is_empty()
         }) {
             let engine = status.engine;
             if !self.refreshing.insert((id.clone(), instance, engine)) {
@@ -81,8 +143,7 @@ impl UsagePage {
                     .offer(Completion {
                         host,
                         instance,
-                        engine,
-                        result,
+                        result: Fetch::Limits(engine, result),
                     })
                     .await;
             });
@@ -90,46 +151,47 @@ impl UsagePage {
         cleared_error || was_refreshing != self.refreshing(id, instance)
     }
     pub fn drain(&mut self, core: &Core) -> bool {
-        let visible_refreshing = |refreshing: &HashSet<(HostId, HostInstance, EngineId)>| {
-            refreshing
-                .iter()
-                .filter(|(host, instance, _)| core.host_if_instance(host, *instance).is_some())
-                .map(|(host, instance, _)| (host.clone(), *instance))
-                .collect::<HashSet<_>>()
-        };
-        let before_refreshing = visible_refreshing(&self.refreshing);
-        let before_errors = self.errors.clone();
+        let mut changed = false;
         for completion in self.completions.drain() {
-            self.refreshing.remove(&(
-                completion.host.clone(),
-                completion.instance,
-                completion.engine,
-            ));
-            if core
-                .host_if_instance(&completion.host, completion.instance)
-                .is_none()
-            {
+            let key = (completion.host, completion.instance);
+            if core.host_if_instance(&key.0, key.1).is_none() {
                 continue;
             }
-            if let Err(error) = completion.result {
-                self.errors.insert(
-                    (completion.host, completion.instance),
-                    editor_core::Problem::calling_forge(
-                        &format!(
-                            "Couldn't refresh {}'s usage.",
-                            completion.engine.display_name()
-                        ),
-                        &error,
-                    ),
-                );
+            changed = true;
+            match completion.result {
+                Fetch::History(result) => {
+                    self.loading.remove(&key);
+                    let history = match result {
+                        Ok(rows) => History::Ready(rows),
+                        Err(error) => History::Failed(editor_core::Problem::calling_forge(
+                            "Token history unavailable. Check the connection and Forge version.",
+                            &error,
+                        )),
+                    };
+                    self.history.insert(key, history);
+                }
+                Fetch::Limits(engine, result) => {
+                    self.refreshing.remove(&(key.0.clone(), key.1, engine));
+                    if let Err(error) = result {
+                        self.errors.insert(
+                            key,
+                            editor_core::Problem::calling_forge(
+                                &format!("Couldn't refresh {}'s limits.", engine.display_name()),
+                                &error,
+                            ),
+                        );
+                    }
+                }
             }
         }
-        before_refreshing != visible_refreshing(&self.refreshing) || before_errors != self.errors
+        changed
     }
     pub(crate) fn refreshing(&self, host: &HostId, instance: HostInstance) -> bool {
-        self.refreshing
-            .iter()
-            .any(|(id, current, _)| id == host && *current == instance)
+        self.loading.contains(&(host.clone(), instance))
+            || self
+                .refreshing
+                .iter()
+                .any(|(id, current, _)| id == host && *current == instance)
     }
     pub(crate) fn error(
         &self,

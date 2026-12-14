@@ -175,6 +175,7 @@ const MIGRATIONS: &[&[Step]] = &[
     &[sql!("migrations/v37.sql")],
     &[sql!("migrations/v38.sql")],
     &[sql!("migrations/v39.sql")],
+    &[sql!("migrations/v40.sql")],
 ];
 
 pub(crate) const fn version() -> usize {
@@ -271,8 +272,7 @@ pub(crate) fn legacy_approval(item: &mut serde_json::Value) {
     }
     let approval = kind
         .get_mut("approval")
-        .map(serde_json::Value::take)
-        .unwrap_or_default();
+        .map_or_default(serde_json::Value::take);
     *kind = serde_json::json!({
         "type": "tool",
         "tool": {"kind": "other", "name": "approval", "input": null},

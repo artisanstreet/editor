@@ -1,12 +1,14 @@
 mod brain;
 mod decoder;
 mod protocol;
+mod reply;
 #[cfg(test)]
 #[path = "../tests/antigravity/unit.rs"]
 mod tests;
 mod wake;
 
 pub use protocol::FrameError;
+pub use reply::clean_saved_reply;
 
 use crate::process::{self, EngineProcess, ReadError, SendError, SpawnError, StderrWritten};
 use crate::rpc::RpcError;
@@ -1048,14 +1050,13 @@ fn thought_levels(options: &[ConfigOption]) -> Vec<String> {
     options
         .iter()
         .find(|option| option.is(protocol::THOUGHT_LEVEL))
-        .map(|option| {
+        .map_or_default(|option| {
             option
                 .choices()
                 .into_iter()
                 .map(|choice| choice.value)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn current_thinking<'a>(options: &[ConfigOption], levels: &'a [String]) -> Thinking<'a> {

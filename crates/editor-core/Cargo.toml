@@ -33,6 +33,7 @@ thiserror.workspace = true
 getrandom.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
 keyring = { version = "=3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 sha2.workspace = true
 hex.workspace = true
@@ -41,6 +42,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["Location", "Storage", "Window"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
@@ -48,6 +52,10 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_Fil
 axum.workspace = true
 divan.workspace = true
 test-support = { workspace = true, features = ["tokio", "http", "net", "editor-core"] }
+
+[[test]]
+name = "keychain"
+path = "tests/core/account/keychain.rs"
 
 [[bench]]
 name = "pages"

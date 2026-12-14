@@ -125,7 +125,7 @@ fn a_new_skill_changes_only_the_messages_that_show_it_as_a_chip() {
     for (item, text) in MESSAGES {
         prepare(&mut open, &engine, item, text);
     }
-    assert!(remarked(&open).is_empty());
+    assert_eq!(remarked(&open), <[BodyKey; 0]>::default());
 
     catalog(&mut open, vec![skill("review")]);
     open.markdown
@@ -187,7 +187,7 @@ fn an_unrelated_skill_keeps_every_prepared_message_current() {
         prepare(&mut open, &engine, item, text);
     }
 
-    assert!(remarked(&open).is_empty());
+    assert_eq!(remarked(&open), <[BodyKey; 0]>::default());
     for ((item, _), leaf) in MESSAGES.iter().zip(&leaves) {
         assert!(
             open.markdown.bodies[&user(item)]

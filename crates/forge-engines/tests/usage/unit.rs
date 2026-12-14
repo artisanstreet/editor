@@ -163,10 +163,6 @@ async fn wait_for_usage_probe(home: &Path) {
 
 #[cfg(unix)]
 #[tokio::test]
-#[expect(
-    clippy::float_cmp,
-    reason = "the percentage is parsed from an exact integer"
-)]
 async fn an_invalidated_old_account_read_cannot_repopulate_usage() {
     let directory = tempfile::tempdir().unwrap();
     let binary = gated_usage_cli(directory.path());

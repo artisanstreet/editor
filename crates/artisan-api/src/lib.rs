@@ -80,8 +80,8 @@ pub use request::{
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{
-    EditorCall, EditorReply, SETTINGS, SHOW_ALL_MODELS_KEY, SUBAGENT_LIMIT_KEY, SettingDecl,
-    SettingKind, SettingOwner, SettingSaved, SettingValueError, SubagentLimit, Switch,
+    EditorCall, EditorReply, EngineBehaviour, SETTINGS, SHOW_ALL_MODELS_KEY, SUBAGENT_LIMIT_KEY,
+    SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingValueError, SubagentLimit, Switch,
     THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl, switch_decl,
 };
 pub use source_index::{
@@ -89,7 +89,8 @@ pub use source_index::{
     SourceIndexQuery, SourceIndexRange, SourceLeafDescriptor,
 };
 pub use thread::{
-    Continuation, Project, Run, RunAlreadyFinished, RunOutcome, RunState, RunStatus, Thread, Usage,
+    Continuation, Project, Run, RunAlreadyFinished, RunOutcome, RunState, RunStatus, Thread,
+    TokenBucket, Usage,
 };
 pub use tunnel::{
     BYTES_ENVELOPE_KEY, BodyDecodeError, METHOD_SUBSCRIBE, METHOD_UNSUBSCRIBE, STREAM_EVENT_KEY,

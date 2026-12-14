@@ -273,7 +273,7 @@ fn points_off_the_screenshot_cannot_be_built() {
         panic!("not one drag: {steps:?}");
     };
     assert_eq!((from.x(), from.y(), to.x(), to.y()), (1.0, 2.0, 3.0, 4.0));
-    assert!(through.is_empty());
+    assert_eq!(through.as_slice(), []);
 }
 #[test]
 fn image_crop_downsampling_and_png_are_consistent() {

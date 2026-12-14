@@ -361,6 +361,29 @@ fn thumbnail(theme: &ArtisanTheme, picture: aqua_core::ImageRef, index: usize) -
         .style(Style::new().transform(MediaFrame::column_tilt(index, edge)))
 }
 
+fn scroll_reader<V: 'static>(shown: Rc<RefCell<SelectState<V>>>) -> Element {
+    aqua_ui::element::Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_prepaint(move |tree, node| {
+            let offset = tree
+                .get(node)
+                .and_then(|probe| probe.parent)
+                .and_then(|surface| tree.get(surface))
+                .and_then(|surface| {
+                    surface
+                        .children
+                        .iter()
+                        .find_map(|child| tree.scroll_offset(*child))
+                });
+            let mut state = shown.borrow_mut();
+            if let (Some(offset), MenuScroll::Shown(_)) = (offset, state.scroll) {
+                state.scroll = MenuScroll::Shown(offset.y);
+            }
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "option counts are far below 2^23"
@@ -742,7 +765,7 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
                 let state = Rc::clone(&self.state);
                 let change = self.change.clone();
                 let open_change = self.open_change.clone();
-                let value = entry.value.clone();
+                let value = entry.value;
                 let hover_state = Rc::clone(&self.state);
                 row = row
                     .on_activate(move || {
@@ -776,27 +799,7 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
             .child(rows.build())
             .build()
             .with_key(SCROLLER);
-        let shown = Rc::clone(&self.state);
-        let reader = aqua_ui::element::Canvas::new()
-            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-            .on_prepaint(move |tree, node| {
-                let offset = tree
-                    .get(node)
-                    .and_then(|probe| probe.parent)
-                    .and_then(|surface| tree.get(surface))
-                    .and_then(|surface| {
-                        surface
-                            .children
-                            .iter()
-                            .find_map(|child| tree.scroll_offset(*child))
-                    });
-                let mut state = shown.borrow_mut();
-                if let (Some(offset), MenuScroll::Shown(_)) = (offset, state.scroll) {
-                    state.scroll = MenuScroll::Shown(offset.y);
-                }
-            })
-            .build()
-            .exclude_from_hit_testing();
+        let reader = scroll_reader(Rc::clone(&self.state));
         let state = self.state.borrow();
         let color = inset_shadow_color(&theme);
         let top = state

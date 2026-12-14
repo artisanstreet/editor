@@ -143,13 +143,13 @@ async fn an_agent_finds_what_another_thread_said_and_where() {
         .recall_search(codex_only, "scene bound".into(), false, 10, None)
         .await
         .unwrap();
-    assert!(none.hits.is_empty());
+    assert_eq!(none.hits, <[forge_store::SearchHit; 0]>::default());
 
     let quiet = store
         .recall_search(RecallScope::default(), "41 passed".into(), false, 10, None)
         .await
         .unwrap();
-    assert!(quiet.hits.is_empty());
+    assert_eq!(quiet.hits, <[forge_store::SearchHit; 0]>::default());
     let loud = store
         .recall_search(RecallScope::default(), "41 passed".into(), true, 10, None)
         .await
@@ -198,7 +198,10 @@ async fn an_edited_item_is_found_by_its_new_text_only() {
     store.upsert_item(draft).await.unwrap();
     let search =
         |query: &str| store.recall_search(RecallScope::default(), query.into(), false, 10, None);
-    assert!(search("pelicans").await.unwrap().hits.is_empty());
+    assert_eq!(
+        search("pelicans").await.unwrap().hits,
+        <[forge_store::SearchHit; 0]>::default()
+    );
     assert_eq!(search("flamingos").await.unwrap().hits.len(), 1);
 }
 
@@ -403,7 +406,10 @@ async fn search_filters_items_by_the_engine_that_wrote_them() {
     let search =
         |engine| store.recall_search(on(engine), "pelican migration".into(), false, 10, None);
     assert_eq!(search(EngineId::Claude).await.unwrap().hits.len(), 1);
-    assert!(search(EngineId::Codex).await.unwrap().hits.is_empty());
+    assert_eq!(
+        search(EngineId::Codex).await.unwrap().hits,
+        <[forge_store::SearchHit; 0]>::default()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -598,7 +604,7 @@ fn store_counting_advances(
                 table_name: "recall_index",
                 column_name: "building_after",
             } => {
-                let spent = budget.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                let spent = budget.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                     (left != UNLIMITED).then(|| left.saturating_sub(1))
                 });
                 match spent {

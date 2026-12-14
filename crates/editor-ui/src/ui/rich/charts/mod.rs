@@ -4,7 +4,6 @@ pub(crate) mod frame;
 pub(crate) mod heatmap;
 pub(crate) mod hierarchy;
 pub(crate) mod keyboard;
-pub(crate) mod sankey;
 pub mod scale;
 pub mod scene;
 pub(crate) mod spans;
@@ -17,7 +16,6 @@ pub(crate) enum Prepared {
     ),
     Heatmap(heatmap::Heatmap),
     Hierarchy(hierarchy::Prepared),
-    Sankey(std::sync::Arc<sankey::Graph>),
     Spans(std::sync::Arc<spans::Layout>),
 }
 impl Prepared {
@@ -26,36 +24,32 @@ impl Prepared {
             Self::Chart(style, model) => style.resident_bytes() + model.resident_bytes(),
             Self::Heatmap(value) => value.resident_bytes(),
             Self::Hierarchy(value) => value.resident_bytes(),
-            Self::Sankey(value) => value.resident_bytes(),
             Self::Spans(value) => value.resident_bytes(),
         }
     }
 }
 
-pub(crate) fn prepare(kind: &str, value: &serde_json::Value) -> Option<Result<Prepared, String>> {
-    if !matches!(kind, "chart" | "heatmap" | "hierarchy" | "sankey" | "spans") {
-        return None;
-    }
-    if let Err(error) = preparation_budget(value) {
-        return Some(Err(error));
-    }
-    let parse = || -> Result<Prepared, String> {
-        use serde::Deserialize;
-        Ok(match kind {
-            "chart" => {
-                let (style, model) = chart::prepare(value)?;
-                Prepared::Chart(std::sync::Arc::new(style), std::sync::Arc::new(model))
-            }
-            "heatmap" => Prepared::Heatmap(
-                heatmap::Heatmap::deserialize(value).map_err(|error| error.to_string())?,
-            ),
-            "hierarchy" => Prepared::Hierarchy(hierarchy::prepare(value)?),
-            "sankey" => Prepared::Sankey(std::sync::Arc::new(sankey::prepare(value)?)),
-            "spans" => Prepared::Spans(std::sync::Arc::new(spans::prepare(value)?)),
-            _ => return Err(format!("`{kind}` is not a rich block kind")),
-        })
-    };
-    Some(parse())
+pub(super) enum Kind {
+    Chart,
+    Heatmap,
+    Hierarchy,
+    Spans,
+}
+
+pub(super) fn prepare(kind: Kind, value: &serde_json::Value) -> Result<Prepared, String> {
+    preparation_budget(value)?;
+    use serde::Deserialize;
+    Ok(match kind {
+        Kind::Chart => {
+            let (style, model) = chart::prepare(value)?;
+            Prepared::Chart(std::sync::Arc::new(style), std::sync::Arc::new(model))
+        }
+        Kind::Heatmap => Prepared::Heatmap(
+            heatmap::Heatmap::deserialize(value).map_err(|error| error.to_string())?,
+        ),
+        Kind::Hierarchy => Prepared::Hierarchy(hierarchy::prepare(value)?),
+        Kind::Spans => Prepared::Spans(std::sync::Arc::new(spans::prepare(value)?)),
+    })
 }
 
 fn preparation_budget(value: &serde_json::Value) -> Result<(), String> {

@@ -50,8 +50,8 @@ impl<'a> MediaLink<'a> {
             .rsplit_once('.')
             .map_or("", |(_, extension)| extension);
         let kind = match extension.to_ascii_lowercase().as_str() {
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" | "tif" | "ico" | "avif"
-            | "heic" | "svg" => MediaKind::Image,
+            "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" | "tif" | "ico"
+            | "avif" | "avis" | "heic" | "svg" => MediaKind::Image,
             "mp3" | "wav" | "flac" | "ogg" | "oga" | "m4a" | "aac" | "aiff" | "opus" => {
                 MediaKind::Audio
             }

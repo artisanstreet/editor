@@ -126,8 +126,7 @@ impl TabList {
                     .get(node)
                     .and_then(|reader| reader.parent)
                     .and_then(|list| tree.get(list))
-                    .map(|list| list.children.iter().take(count).copied().collect())
-                    .unwrap_or_default();
+                    .map_or_default(|list| list.children.iter().take(count).copied().collect());
                 *seen.borrow_mut() = tabs;
             })
             .build()

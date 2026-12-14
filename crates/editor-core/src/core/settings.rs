@@ -30,6 +30,7 @@ pub enum Fonts {
     #[default]
     Spline,
     System,
+    Artisan,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,30 +183,9 @@ impl ThemePreference {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SurfaceShading {
-    Original,
-    #[default]
-    Edge,
-    Wash,
-    Relief,
-}
-
-impl SurfaceShading {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Original => "original",
-            Self::Edge => "edge",
-            Self::Wash => "wash",
-            Self::Relief => "relief",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorPreferences {
     pub theme: ThemePreference,
-    pub surface_shading: SurfaceShading,
     pub notifications: Switch,
     pub lower_refresh_rate: Switch,
     pub graphics_vsync: Switch,
@@ -256,13 +236,6 @@ impl EditorPreferences {
                     .and_then(Value::as_bool)
                     .map_or(ThemePreference::System, ThemePreference::from_dark),
             },
-            surface_shading: match text("surface_shading").as_str() {
-                "original" => SurfaceShading::Original,
-                "edge" => SurfaceShading::Edge,
-                "wash" => SurfaceShading::Wash,
-                "relief" => SurfaceShading::Relief,
-                _ => accepted("surface_shading"),
-            },
             notifications: switch("notifications"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),
@@ -290,6 +263,7 @@ impl EditorPreferences {
             fonts: match text("font_set").as_str() {
                 "spline" => Fonts::Spline,
                 "system" => Fonts::System,
+                "artisan" => Fonts::Artisan,
                 _ => accepted("font_set"),
             },
             streaming: match text("streaming_mode").as_str() {
@@ -386,7 +360,7 @@ impl Settings {
         let mut values = EditorSettings::new();
         let mut rejected = BTreeMap::new();
         for (key, value) in stored {
-            if key == "high_contrast" && value.is_null() {
+            if key == "surface_shading" || (key == "high_contrast" && value.is_null()) {
                 continue;
             }
             match check(&key, &value) {

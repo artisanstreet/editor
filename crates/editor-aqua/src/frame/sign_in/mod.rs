@@ -1,33 +1,15 @@
 use web_time::Instant;
 pub mod card;
-pub mod dither;
 pub mod model;
-pub mod pattern;
 
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
-use aqua::images::{ImageAssets, ImageHandle};
 use model::{EmailProblem, Feedback, Link, Page, Provider};
-use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Duration};
 
 pub(crate) const EMAIL_PAGE: &str = "artisan-sign-in-page-email";
 pub(crate) const CODE_PAGE: &str = "artisan-sign-in-page-code";
 pub(crate) const EMAIL_FEEDBACK: &str = "artisan-sign-in-feedback-email";
 pub(crate) const CODE_FEEDBACK: &str = "artisan-sign-in-feedback-code";
-const ART_BOX: (f32, f32) = (240.0, 96.0);
-const ART_PARAMS: dither::Params = dither::Params {
-    pixel_size: 0.5,
-    contrast: 1.15,
-    brightness: 1.25,
-    threshold_bias: 0.02,
-    max_resolution: 1024.0,
-    fade_right: 0.3,
-};
-const ART_PAINT: dither::Paint = dither::Paint {
-    rgb: [165, 172, 178],
-    opacity: 0.7,
-    fade_in_left: 0.3,
-};
-
 const SMOOTH_OUT: CubicBezier = CubicBezier::new(0.22, 1.0, 0.36, 1.0);
 pub(crate) const PAGE: Transition = Transition {
     duration: Duration::from_millis(250),
@@ -53,6 +35,7 @@ pub enum Event {
     Edited,
     Provider(Provider),
     Open(Link),
+    Hover(Page, bool),
     Cancel,
 }
 
@@ -87,8 +70,7 @@ pub struct SignIn {
     shown: Page,
     sizes: Option<Sizes>,
     last: (Feedback, Feedback),
-    art: Option<Arc<ImageHandle>>,
-    art_refused: Option<aqua::images::ImageAssetError>,
+    pub(crate) hovered: Option<Page>,
     events: Rc<RefCell<VecDeque<Event>>>,
 }
 
@@ -107,8 +89,7 @@ impl Default for SignIn {
             shown: Page::Email,
             sizes: None,
             last: (Feedback::None, Feedback::None),
-            art: None,
-            art_refused: None,
+            hovered: None,
             events: Rc::default(),
         }
     }
@@ -127,40 +108,6 @@ impl SignIn {
 
     pub(crate) fn take_events(&self) -> Vec<Event> {
         self.events.borrow_mut().drain(..).collect()
-    }
-
-    #[must_use]
-    pub(crate) fn art(&self) -> Option<Arc<ImageHandle>> {
-        self.art.clone()
-    }
-
-    pub(crate) fn ensure_art(&mut self, assets: &ImageAssets) {
-        if self.art.is_some() {
-            return;
-        }
-        let rgba = image::load_from_memory(editor_assets::art::MOUNTAIN)
-            .expect("invariant: the bundled sign-in artwork decodes")
-            .to_rgba8();
-        let mask = dither::dither(dither::Source::new(&rgba), ART_BOX.0, ART_BOX.1, ART_PARAMS);
-        let pixels = dither::paint(&mask, ART_PAINT);
-        let image = aqua::images::DecodedImage::from_rgba(
-            pixels.width(),
-            pixels.height(),
-            pixels.into_raw(),
-        )
-        .expect("invariant: the dithered sign-in artwork has one RGBA pixel per cell");
-        match assets.insert(image) {
-            Ok(handle) => {
-                self.art = Some(Arc::new(handle));
-                self.art_refused = None;
-            }
-            Err(error) => {
-                if self.art_refused.as_ref() != Some(&error) {
-                    tracing::warn!(%error, "the sign-in artwork could not be uploaded");
-                }
-                self.art_refused = Some(error);
-            }
-        }
     }
 
     #[must_use]

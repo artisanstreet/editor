@@ -289,7 +289,7 @@ unsafe extern "system" fn window_callback(window: HWND, data: LPARAM) -> windows
     }
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
         .ok()
-        .map(|handle| {
+        .map_or_default(|handle| {
             let mut length = PATH_UNITS;
             let mut path = vec![0; PATH_UNITS as usize];
             let result = unsafe {
@@ -310,8 +310,7 @@ unsafe extern "system" fn window_callback(window: HWND, data: LPARAM) -> windows
             } else {
                 String::new()
             }
-        })
-        .unwrap_or_default();
+        });
     unsafe { &mut *(data.0 as *mut Vec<WindowInfo>) }.push(WindowInfo {
         id: window_id(window),
         title: String::from_utf16_lossy(&title[..length]),

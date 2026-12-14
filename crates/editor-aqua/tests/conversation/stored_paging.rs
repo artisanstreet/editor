@@ -50,8 +50,14 @@ fn leaves_outside_the_moved_window_retire_unless_mounted() {
         retired_leaves(&(10..20), [3, 9, 10, 19, 20, 3, 30, 9], mounted),
         vec![9, 20, 30]
     );
-    assert!(retired_leaves(&(0..64), [0, 31, 63], |_| false).is_empty());
-    assert!(retired_leaves(&(10..20), std::iter::empty(), |_| false).is_empty());
+    assert_eq!(
+        retired_leaves(&(0..64), [0, 31, 63], |_| false),
+        <[usize; 0]>::default()
+    );
+    assert_eq!(
+        retired_leaves(&(10..20), std::iter::empty(), |_| false),
+        <[usize; 0]>::default()
+    );
 }
 
 #[test]

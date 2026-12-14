@@ -26,7 +26,7 @@ fn overflow_retains_the_request_and_latest_evidence_at_utf8_boundaries() {
     assert!(text.starts_with("[User]: finish the parser"));
     assert!(text.ends_with("[Tool result]: newest tests passed\n"));
     assert!(text.contains("[entry truncated]"));
-    assert!(recent(&transcript.entries).is_empty());
+    assert_eq!(recent(&transcript.entries), "");
 }
 
 struct Rejecting {

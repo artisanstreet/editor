@@ -94,6 +94,9 @@ cargo_build() {
     local shell="$1" platform="$2"
     shift 2
     local builder=cargo target_dir="$output_root/$platform"
+    if [[ "$platform" == windows && "$profile" == dev ]]; then
+        set -- --config 'profile.dev.codegen-backend="llvm"' "$@"
+    fi
     if [[ -n "$ARTISAN_DEV_BLAZE" && "$platform" == linux ]]; then builder="$ARTISAN_DEV_BLAZE"; fi
     if [[ -n "$ARTISAN_DEV_BLAZE" && "$platform" == windows ]]; then
         say "using Cargo and the regular dev cache for the Windows cross-build"

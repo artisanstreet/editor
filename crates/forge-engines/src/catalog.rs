@@ -463,8 +463,7 @@ fn claude_served_models(value: &Value) -> Vec<&Value> {
         .filter(|config| config.get("id").and_then(Value::as_str) == Some("cc"))
         .and_then(|config| config.get("models"))
         .and_then(Value::as_array)
-        .map(|models| models.iter().take(MAX_MODELS).collect())
-        .unwrap_or_default()
+        .map_or_default(|models| models.iter().take(MAX_MODELS).collect())
 }
 
 fn claude_published_models(value: &Value) -> Vec<&Value> {
@@ -481,8 +480,8 @@ fn claude_published_models(value: &Value) -> Vec<&Value> {
 }
 
 fn merge_claude(published: Option<&Value>, served: Option<&Value>) -> Listing {
-    let published = published.map(claude_published_models).unwrap_or_default();
-    let served = served.map(claude_served_models).unwrap_or_default();
+    let published = published.map_or_default(claude_published_models);
+    let served = served.map_or_default(claude_served_models);
     let published_index: HashMap<&str, &Value> = published
         .iter()
         .filter_map(|row| Some((row["id"].as_str()?, *row)))
@@ -798,8 +797,7 @@ fn codex_listing(rows: &[Value], windows: &[(String, u64, u64)]) -> Listing {
         let options = row
             .get("supportedReasoningEfforts")
             .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .map_or_default(Vec::as_slice);
         let efforts: Vec<String> = options
             .iter()
             .filter_map(|option| option.get("reasoningEffort").and_then(Value::as_str))

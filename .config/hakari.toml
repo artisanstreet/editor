@@ -1,0 +1,15 @@
+hakari-package = "workspace-hack"
+dep-format-version = "4"
+resolver = "2"
+unify-target-host = "none"
+platforms = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+]
+
+[final-excludes]
+third-party = [
+    { name = "aqua", git = "https://github.com/artisanstreet/aqua", rev = "c019abacaf3160b60a3da1362ea0e97e77c53542" },
+]

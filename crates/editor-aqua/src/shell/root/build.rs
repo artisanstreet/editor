@@ -151,7 +151,7 @@ impl RootViews {
                         .build(&shell.core, &theme, &app_media.image_assets, card_width)
                 })
             }
-            Screen::Usage => workspace.usage_view(&shell.core, &theme),
+            Screen::Usage => workspace.usage_view(&shell.core, &theme, card_width),
             Screen::Thread { .. } => {
                 workspace.conversation.sync_screen(&mut shell.core);
                 if reduced {
@@ -359,8 +359,7 @@ impl RootViews {
                                 .open
                                 .as_ref()
                                 .filter(|(shown, thread)| shown == &host.id && thread == id)
-                                .map(|_| workspace.conversation.agent_trail())
-                                .unwrap_or_default(),
+                                .map_or_default(|_| workspace.conversation.agent_trail()),
                             title,
                             location: (!project.id.is_scratch()).then(|| {
                                 host.repository(&project.id)

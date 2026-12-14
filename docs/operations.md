@@ -39,15 +39,17 @@ Where Forge runs in a delegated cgroup, every Auto launch gets its own cgroup, a
 2. `ae forge restart`.
 3. If it stays unhealthy after a restart, treat it as a failed update or a damaged database below.
 
+## Automatic updates
+
+The installed Editor and Forge check the signed release feed at startup and once an hour. Normal use of the installed `ae` can also start a check in the background. They share a schedule and a lock on each operating system. A Windows install and each WSL distribution check their own programs. A failed check retries after a minute, doubling the delay up to an hour. The `release-check` file in the state directory for `ae` records the last outcome and the step that failed.
+
+Only installed programs on the same feed move forward. Local builds and explicitly pinned releases stay put. The Editor keeps its current window and uses the replacement on the next launch. A running Forge can hand off to a compatible release on Unix. When a restart is necessary, it waits for active runs to finish and keeps incoming messages queued. A stopped Forge stays stopped.
+
 ## A failed update
 
-`ae update` and `ae install` hold the install lock, so a second installer waits for the first. An install unpacks the release into `<app>/.incoming-*`, moves each current file aside to `<app>/.old-<n>-<name>`, then renames the new file into place. If any rename fails, the new files are removed and the old ones renamed back, and the error says so; if even restoring fails, the error says that too and the `.old-*` files are still there to rename back by hand. Once every file is in place the old ones are deleted, and Forge is started; the `version` file is written last.
+The installer verifies the manifest signature and the digest of each downloaded file. It stages each program in `.incoming-*`, records the replacement in `.install-journal`, moves existing files aside and installs the new files. Each program settles independently. The next check picks up any remaining programs.
 
-- **Failed before the swap** (download, unpack, stopping Forge, closing the Editor): nothing changed. Fix the cause and run `ae update` again.
-- **Forge fails to start after the swap**: the error ends with Forge's last 15 log lines. The new binaries are in place but `version` still names the old release, so `ae update` retries the whole install. If the new release itself is broken, roll back (below).
-- **Leftovers**: `.incoming-*` and `.old-*` files from an interrupted install are removed by the next install.
-
-Under systemd, an upgrade with the same database schema and executable path can hand over online. Running turns finish on the old generation, and new turns use the new one. Forge restarts when the schema changes or the first XDG upgrade relocates its executable.
+A failed download leaves the installed programs in place. A failed swap restores the previous files. If a restarted Forge cannot start, the installer attempts to restore its previous files and database and start it again. An interrupted install is recovered under the install lock. Keep the journal and `.old-*` files until recovery finishes.
 
 ## Rolling back a release
 
@@ -55,7 +57,7 @@ Under systemd, an upgrade with the same database schema and executable path can 
 ae install --version <older version>
 ```
 
-This installs that exact release from the feed. `ae update` only moves forward, and an install from a local build has to be reinstalled from the feed first.
+This pins the selected release across background checks. An explicit `ae update` can move it forward to a newer release and resume tracking. A local build must first be replaced by a release install.
 
 If the newer release migrated the database, Forge wrote `forge.sqlite3.schema-<old schema>` before migrating (one backup is kept; older ones are deleted). When the older Forge starts and finds a database newer than it supports, it:
 
@@ -88,6 +90,6 @@ Release builds keep split debug symbols (`.dwp`, `.dSYM`, `.pdb`). They are uplo
 ## CI artifacts and caches
 
 - Release workflow artifacts: the per-platform `release-*` builds and `release-complete-unsigned` are kept for 7 days, since the published release holds the final assets; `symbols-*` are kept for 90 days.
-- CI build caches (`cargo-<job>-<os>-<arch>-<lockfile hash>-<commit>`) are saved only on pushes to master. After saving, the job deletes its older caches, so each job keeps one.
+- CI build caches (`cargo-<job>-<os>-<arch>-<lockfile hash>-<commit>`) are saved by every successful CI run. After saving, the job deletes its older caches, so each job keeps one.
 - Release build caches (`release-<os>-<arch>-<target>-<lockfile hash>`) change only with the lockfile; GitHub evicts them after 7 days without use.
 - The sccache bucket (`artisan-sccache`, prefix `rust`) is outside GitHub; bound it with a lifecycle rule on the bucket.

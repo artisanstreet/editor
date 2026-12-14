@@ -354,10 +354,7 @@ fn print(report: &Report, distro: Option<&str>) {
     }
     if let Some(forge) = &report.forge {
         let state = if forge.running {
-            let pid = forge
-                .pid
-                .map(|pid| format!(", pid {pid}"))
-                .unwrap_or_default();
+            let pid = forge.pid.map_or_default(|pid| format!(", pid {pid}"));
             let health = if forge.healthy == Some(false) {
                 ", unhealthy"
             } else {

@@ -131,10 +131,6 @@ esac
 }
 
 #[tokio::test]
-#[expect(
-    clippy::float_cmp,
-    reason = "the percentages are parsed from exact integers"
-)]
 async fn a_newly_added_account_shows_its_own_usage_without_waiting_for_the_refresher() {
     let (_directory, engines, home) = claude_that_switches_accounts_on_login();
     let engine = EngineId::Claude;
@@ -222,10 +218,6 @@ fn signed_in_as(sign_in: &SignInState) -> Option<&str> {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::float_cmp,
-    reason = "the percentages are parsed from exact integers"
-)]
 async fn an_added_account_signs_in_beside_the_first_and_both_keep_their_own_usage() {
     let (directory, engines) = claude_keeping_its_login_in_the_config_folder();
     let engine = EngineId::Claude;
@@ -281,12 +273,13 @@ async fn an_added_account_signs_in_beside_the_first_and_both_keep_their_own_usag
     );
 
     engines.remove_account(engine, &added).unwrap();
-    assert!(engines.status(engine).accounts.is_empty());
-    assert!(
-        Engines::new(directory.path())
-            .status(engine)
-            .accounts
-            .is_empty()
+    assert_eq!(
+        engines.status(engine).accounts,
+        <[artisan_api::AccountStatus; 0]>::default()
+    );
+    assert_eq!(
+        Engines::new(directory.path()).status(engine).accounts,
+        <[artisan_api::AccountStatus; 0]>::default()
     );
     assert_eq!(
         std::fs::read_to_string(

@@ -50,12 +50,39 @@ impl HitArea {
     }
 
     #[must_use]
+    pub fn build_text_row(self, theme: &ArtisanTheme) -> Element {
+        self.build()
+            .style(
+                Style::new()
+                    .width(Length::Pct(100.0))
+                    .height(Length::Auto)
+                    .min_width(Length::Px(0.0))
+                    .hsl_text_color(theme.colors.text_muted.to_reference_text_color()),
+            )
+            .hover_style(Style::new().hsl_text_color(theme.colors.text.to_reference_text_color()))
+    }
+
+    #[must_use]
     pub fn build(self) -> Element {
-        let mut button = Button::builder().style(
+        self.build_with(
             Style::new()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0)),
-        );
+        )
+    }
+
+    #[must_use]
+    pub fn build_inline(self) -> Element {
+        self.build_with(
+            super::super::Radius::Field
+                .style()
+                .align(aqua_ui::AlignItems::CENTER)
+                .flex_shrink(0.0),
+        )
+    }
+
+    fn build_with(self, style: Style) -> Element {
+        let mut button = Button::builder().style(style);
         for child in self.children {
             button = button.child(child);
         }

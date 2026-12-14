@@ -886,7 +886,7 @@ fn thread_entries(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    viewport_height: f32,
+    viewport: ThreadViewport,
     entries: &[super::geometry::Entry],
     pane: ThreadPane,
     render: EntryRenderer,
@@ -901,16 +901,23 @@ fn thread_entries(
     let host = sidebar.host_data(core)?;
     let host_id = host.id.clone();
     let instance = host.instance();
-    let spacer = history_spacer(theme, entries, viewport_height, sidebar.history_fraction);
+    let spacer = history_spacer(
+        theme,
+        entries,
+        viewport.height - viewport.top,
+        sidebar.history_fraction,
+    );
     let keys = entry_keys(entries);
     let items: Vec<_> = listed(entries)
         .into_iter()
-        .map(|listed| {
+        .enumerate()
+        .map(|(position, listed)| {
+            let inset = if position == 0 { viewport.top } else { 0.0 };
             (
                 keys[listed.entry].clone(),
                 listed.entry,
                 entries[listed.entry].clone(),
-                listed.lead(spacer),
+                listed.lead(spacer) + inset,
             )
         })
         .collect();
@@ -1029,6 +1036,7 @@ struct ThreadMetadata {
 pub struct ThreadViewport {
     pub height: f32,
     pub left: f32,
+    pub top: f32,
 }
 
 #[expect(
@@ -1069,6 +1077,7 @@ fn thread_list_view(
         ThreadViewport {
             height: viewport_height,
             left: 0.0,
+            top: 0.0,
         },
         super::geometry::entries(&sidebar.lists, sidebar.history_visible()),
         ThreadPane::Inbox,
@@ -1215,10 +1224,16 @@ pub fn thread_entries_view(
                         theme,
                         0.0,
                         layout.height(theme) / 2.0,
-                        0.0,
+                        &row.id,
                     ))
                 }
-                _ => None,
+                Entry::Thread(..)
+                | Entry::Hit(_)
+                | Entry::Project { .. }
+                | Entry::History
+                | Entry::Heading(_)
+                | Entry::Gap(_)
+                | Entry::Spacer => None,
             })
             .child(content)
             .build();
@@ -1246,7 +1261,7 @@ pub fn thread_entries_view(
         sidebar,
         core,
         theme,
-        viewport.height,
+        viewport,
         &row_entries,
         pane,
         renderer,
@@ -1285,7 +1300,7 @@ fn history_toggle(theme: &ArtisanTheme, fraction: f32, emit: &Rc<dyn Fn(ViewActi
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the sidebar frame takes the viewport, visibility, motion preference and clock from the workspace each frame"
+    reason = "the sidebar frame takes the viewport, visibility and clock from the workspace each frame"
 )]
 pub fn build(
     sidebar: &Sidebar,
@@ -1293,7 +1308,6 @@ pub fn build(
     theme: &ArtisanTheme,
     viewport: Size,
     visible: bool,
-    reduced_motion: bool,
     now: web_time::Instant,
     visuals: ThreadVisualFactory,
     emit: &Rc<dyn Fn(ViewAction)>,
@@ -1302,15 +1316,7 @@ pub fn build(
         let navigate = Rc::clone(emit);
         let navigate_to: Rc<dyn Fn(editor_core::SettingsPage)> =
             Rc::new(move |page| navigate(ViewAction::Navigate(Screen::Settings(page))));
-        return super::settings_nav::build(
-            sidebar.host_data(core),
-            *page,
-            theme,
-            &sidebar.settings_motion,
-            now,
-            reduced_motion,
-            &navigate_to,
-        );
+        return super::settings_nav::build(sidebar.host_data(core), *page, theme, &navigate_to);
     }
     let rail = super::rail::build(sidebar, core, theme, now, emit);
     let mut column = Container::column()

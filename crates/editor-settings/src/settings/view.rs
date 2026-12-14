@@ -105,11 +105,9 @@ pub enum ViewAction {
     FontMenu(bool),
     SpeechMenu(bool),
     Speak(editor_speech::Language),
-    ShadingMenu(bool),
     SetFont(&'static str),
     SetDarkMode(bool),
     SetTheme(editor_core::ThemePreference),
-    SetSurfaceShading(editor_core::SurfaceShading),
     SetShowAllModels(bool),
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
@@ -372,7 +370,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, "speech_language", preference.into());
             return true;
         }
-        ViewAction::ShadingMenu(open) => controller.reported_menus.report(Menu::Shading, open),
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
         ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
         ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
@@ -392,9 +389,6 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::SetTheme(choice) => {
             controller.set_editor_setting(core, "theme", choice.as_str().into());
-        }
-        ViewAction::SetSurfaceShading(shading) => {
-            controller.set_editor_setting(core, "surface_shading", shading.as_str().into());
         }
         ViewAction::SetCuratedModels(curated) => {
             controller.set_editor_setting(core, "curated_models", curated.into());
@@ -884,7 +878,11 @@ fn settings_search(
             } else {
                 format!("{name} engine account version install")
             };
-            if matches(&terms) {
+            if matches(&terms)
+                || status.engine.behaviours().iter().any(|option| {
+                    matches(&format!("{name} Behaviour {}", option.declaration().label))
+                })
+            {
                 let send = Rc::clone(emit);
                 let engine = status.engine;
                 engines.push(ui::row(
@@ -2155,6 +2153,7 @@ fn font_entries() -> Vec<SelectEntry<&'static str>> {
     vec![
         SelectEntry::item("system", "System"),
         SelectEntry::item("spline", "Spline"),
+        SelectEntry::item("artisan", "Artisan Neo"),
     ]
 }
 
@@ -2162,6 +2161,7 @@ fn font_value(core: &Core) -> &'static str {
     match core.settings().preferences().fonts {
         editor_core::Fonts::Spline => "spline",
         editor_core::Fonts::System => "system",
+        editor_core::Fonts::Artisan => "artisan",
     }
 }
 
@@ -2198,65 +2198,12 @@ fn appearance(
     )
 }
 
-fn shading_entries() -> Vec<SelectEntry<editor_core::SurfaceShading>> {
-    use editor_core::SurfaceShading;
-    vec![
-        SelectEntry::item(SurfaceShading::Original, "Original"),
-        SelectEntry::item(SurfaceShading::Edge, "Soft edge"),
-        SelectEntry::item(SurfaceShading::Wash, "Diagonal wash"),
-        SelectEntry::item(SurfaceShading::Relief, "Relief"),
-    ]
-}
-
-pub fn shading_menu(
-    controller: &SettingsController,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> SelectMenu<editor_core::SurfaceShading> {
-    let change = Rc::clone(&emit);
-    SelectMenu::new(
-        *theme,
-        Some(core.settings().preferences().surface_shading),
-        shading_entries(),
-        Rc::clone(&controller.shading_select),
-        ui::CONTROL_WIDTH,
-    )
-    .on_change(move |value| change(ViewAction::SetSurfaceShading(value)))
-    .on_open_change(move |open| emit(ViewAction::ShadingMenu(open)))
-}
-
-fn shading_row(
-    controller: &SettingsController,
-    theme: &ArtisanTheme,
-    selected: editor_core::SurfaceShading,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let change = Rc::clone(&emit);
-    let shading = Select::new(
-        "settings-surface-shading",
-        *theme,
-        Some(selected),
-        shading_entries(),
-        Rc::clone(&controller.shading_select),
-    )
-    .label("Surface shading")
-    .on_change(move |value| change(ViewAction::SetSurfaceShading(value)))
-    .on_open_change(move |open| emit(ViewAction::ShadingMenu(open)))
-    .build();
-    let detail = match theme.colors.contrast {
-        editor_ui::theme::Contrast::High => "Higher contrast keeps the original fills.",
-        editor_ui::theme::Contrast::Standard => "",
-    };
-    ui::row(theme, "Surface shading", detail, Some(ui::fixed(shading)))
-}
-
 fn appearance_rows(
     controller: &SettingsController,
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [(&'static str, Element); 5] {
+) -> [(&'static str, Element); 4] {
     let preferences = core.settings().preferences();
     let send = Rc::clone(&emit);
     let appearance = SegmentedControl::new(
@@ -2301,16 +2248,7 @@ fn appearance_rows(
             ui::row(theme, "Theme", "", Some(appearance)),
         ),
         (
-            "surfaces shading gradients fills original soft edge diagonal wash relief",
-            shading_row(
-                controller,
-                theme,
-                preferences.surface_shading,
-                Rc::clone(&emit),
-            ),
-        ),
-        (
-            "fonts font family spline typography",
+            "fonts font family artisan neo mono sans spline typography",
             ui::row(theme, "Fonts", "", Some(ui::fixed(fonts))),
         ),
         (
@@ -2425,7 +2363,6 @@ type ShownPreferences = (
     [bool; 6],
     Option<bool>,
     editor_core::ThemePreference,
-    editor_core::SurfaceShading,
     u32,
     editor_core::Fonts,
     editor_core::Streaming,
@@ -2444,7 +2381,6 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
         ],
         preferences.reduced_motion,
         preferences.theme,
-        preferences.surface_shading,
         preferences.zoom_percent,
         preferences.fonts,
         preferences.streaming,
@@ -2471,7 +2407,13 @@ impl ViewSnapshot {
         ];
         let host_keys = host_keys
             .into_iter()
-            .chain(artisan_api::EngineId::ALL.map(artisan_api::EngineId::enabled_setting));
+            .chain(artisan_api::EngineId::ALL.map(artisan_api::EngineId::enabled_setting))
+            .chain(
+                artisan_api::EngineId::ALL
+                    .into_iter()
+                    .flat_map(artisan_api::EngineId::behaviours)
+                    .map(|option| option.declaration().key),
+            );
         Self {
             screen: core.screen().clone(),
             account: core.account().phase().clone(),

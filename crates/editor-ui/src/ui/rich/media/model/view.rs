@@ -36,10 +36,8 @@ use tokio_util::sync::CancellationToken;
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
 static RASTER_WORKERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 
-pub(crate) type FrameFactory = Rc<dyn Fn(Element, f32, f32, &str, Option<bool>) -> Element>;
+pub(crate) type FrameFactory = Rc<dyn Fn(Element, f32, f32, Option<Rc<dyn Fn()>>) -> Element>;
 pub(crate) type PlaceholderFactory = Rc<dyn Fn(Option<&editor_core::Problem>) -> Element>;
-pub(crate) type ToolbarFactory =
-    Rc<dyn Fn(Shading, bool, &str, Rc<dyn Fn(Shading)>, Rc<dyn Fn()>) -> Element>;
 pub(crate) type CopyFactory = Rc<dyn Fn(aqua_core::Point, &str)>;
 
 pub(crate) struct ModelServices {
@@ -47,7 +45,6 @@ pub(crate) struct ModelServices {
     pub capability: Rc<dyn Fn() -> Option<RendererCapability>>,
     pub frame: FrameFactory,
     pub placeholder: PlaceholderFactory,
-    pub toolbar: ToolbarFactory,
     pub copy: CopyFactory,
     pub focus_ring: Style,
     pub invalidate: Rc<dyn Fn()>,
@@ -71,7 +68,6 @@ struct Entry {
     model: Option<usize>,
     initial: Camera,
     camera: Camera,
-    shading: Shading,
     drag: Option<Drag>,
     bounds: Rc<Cell<Option<Rect>>>,
     shown: Option<(ImageHandle, FrameKey)>,
@@ -165,7 +161,7 @@ impl ModelState {
         }
         changed
     }
-    fn ensure(&self, id: &str, initial: Camera, shading: Shading) {
+    fn ensure(&self, id: &str, initial: Camera) {
         let mut state = self.0.borrow_mut();
         if !state.entries.contains_key(id) {
             let generation = state.next_generation;
@@ -177,7 +173,6 @@ impl ModelState {
                     model: None,
                     initial,
                     camera: initial,
-                    shading,
                     drag: None,
                     bounds: Rc::new(Cell::new(None)),
                     shown: None,
@@ -187,14 +182,7 @@ impl ModelState {
             );
         }
     }
-    fn ready(
-        &self,
-        id: &str,
-        initial: Camera,
-        shading: Shading,
-        owner: Option<(String, Arc<[u64]>)>,
-        model: usize,
-    ) {
+    fn ready(&self, id: &str, initial: Camera, owner: Option<(String, Arc<[u64]>)>, model: usize) {
         let owner_changed = self
             .0
             .borrow()
@@ -204,7 +192,7 @@ impl ModelState {
         if owner_changed {
             self.suspend(id);
         }
-        self.ensure(id, initial, shading);
+        self.ensure(id, initial);
         let mut state = self.0.borrow_mut();
         let changed = state.entries[id]
             .model
@@ -356,7 +344,6 @@ enum Loaded {
 
 struct EntryView {
     camera: Camera,
-    shading: Shading,
     dragging: bool,
     moved: bool,
     bounds: Rc<Cell<Option<Rect>>>,
@@ -398,7 +385,6 @@ fn entry_view(state: &ModelState, id: &str) -> EntryView {
     let entry = &state.entries[id];
     EntryView {
         camera: entry.camera,
-        shading: entry.shading,
         dragging: entry.drag.is_some(),
         moved: entry.camera != entry.initial,
         bounds: Rc::clone(&entry.bounds),
@@ -530,7 +516,7 @@ impl ModelBlock {
             Loaded::Ready(model) => model,
             Loaded::Placeholder(placeholder) => {
                 state.suspend(id);
-                return (services.frame)(placeholder, width, aspect, &self.display_name(), None);
+                return (services.frame)(placeholder, width, aspect, None);
             }
         };
         let initial = Camera::new(
@@ -539,11 +525,11 @@ impl ModelBlock {
         );
         let owner =
             fetcher.map(|fetcher| (fetcher.scope().to_owned(), Arc::clone(fetcher.owner())));
-        state.ready(id, initial, self.shading, owner, Arc::as_ptr(&model).addr());
+        state.ready(id, initial, owner, Arc::as_ptr(&model).addr());
         let entry = entry_view(state, id);
         let look = Look {
             base: self.color.unwrap_or(glam::Vec3::new(0.52, 0.5, 0.48)),
-            edges: (entry.shading == Shading::Wireframe)
+            edges: (self.shading == Shading::Wireframe)
                 .then_some((glam::Vec3::new(0.01, 0.01, 0.012), 0.6)),
         };
         let drawing = match &model.geometry {
@@ -551,16 +537,7 @@ impl ModelBlock {
             Geometry::Software(_) => software_canvas(id, state, &model, &entry, look, size),
         };
         let canvas = self.interactive(drawing, id, state, services, &entry);
-        let change_shading: Rc<dyn Fn(Shading)> = {
-            let shade = on_entry(state, id, &services.invalidate, |entry, chosen| {
-                entry.shading = chosen;
-                true
-            });
-            Rc::new(move |chosen| {
-                shade(chosen);
-            })
-        };
-        let reset: Rc<dyn Fn()> = {
+        let reset = entry.moved.then(|| -> Rc<dyn Fn()> {
             let reset = on_entry(state, id, &services.invalidate, |entry, ()| {
                 entry.reset();
                 true
@@ -568,26 +545,8 @@ impl ModelBlock {
             Rc::new(move || {
                 reset(());
             })
-        };
-        let facts = format!(
-            "{} · {}",
-            model.format.label(),
-            crate::ui::locale::count(model.triangles, "triangle", "triangles")
-        );
-        let frame = (services.frame)(
-            canvas,
-            width,
-            aspect,
-            &self.display_name(),
-            Some(entry.dragging),
-        );
-        let toolbar = (services.toolbar)(entry.shading, entry.moved, &facts, change_shading, reset);
-        ui::Container::column()
-            .width(width)
-            .gap(8.0)
-            .child(frame)
-            .child(toolbar)
-            .build()
+        });
+        (services.frame)(canvas, width, aspect, reset)
     }
 
     fn load(

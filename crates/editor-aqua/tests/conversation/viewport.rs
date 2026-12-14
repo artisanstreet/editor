@@ -39,7 +39,10 @@ fn reading_preserves_anchor_and_fetches_a_gap_once() {
         send(&mut viewport, Input::TopReached),
         [Effect::Fetch(Fetch::Older { before: 100 })]
     );
-    assert!(send(&mut viewport, Input::TopReached).is_empty());
+    assert_eq!(
+        send(&mut viewport, Input::TopReached),
+        <[Effect; 0]>::default()
+    );
     assert!(
         send(
             &mut viewport,
@@ -60,12 +63,18 @@ fn reading_preserves_anchor_and_fetches_a_gap_once() {
             through: 160
         }
     );
-    assert!(send(&mut viewport, Input::EvictedNewer { last: 175 }).is_empty());
+    assert_eq!(
+        send(&mut viewport, Input::EvictedNewer { last: 175 }),
+        <[Effect; 0]>::default()
+    );
     assert_eq!(
         send(&mut viewport, Input::BottomReached),
         [Effect::Fetch(Fetch::Newer { after: 175 })]
     );
-    assert!(send(&mut viewport, Input::BottomReached).is_empty());
+    assert_eq!(
+        send(&mut viewport, Input::BottomReached),
+        <[Effect; 0]>::default()
+    );
     assert!(
         send(
             &mut viewport,
@@ -78,7 +87,10 @@ fn reading_preserves_anchor_and_fetches_a_gap_once() {
         )
         .is_empty()
     );
-    assert!(send(&mut viewport, Input::BottomReached).is_empty());
+    assert_eq!(
+        send(&mut viewport, Input::BottomReached),
+        <[Effect; 0]>::default()
+    );
     assert!(viewport.state().is_following());
 }
 
@@ -169,7 +181,10 @@ fn latest_jump_reloads_an_evicted_tail_and_failure_returns_to_history() {
         send(&mut viewport, Input::Jump(Jump::Latest)),
         [Effect::Fetch(Fetch::Tail)]
     );
-    assert!(send(&mut viewport, Input::LoadFailed).is_empty());
+    assert_eq!(
+        send(&mut viewport, Input::LoadFailed),
+        <[Effect; 0]>::default()
+    );
     assert_eq!(
         viewport.state(),
         &State::Reading {
@@ -261,7 +276,7 @@ fn resuming_a_window_with_a_gap_reads_it_without_refreshing() {
         },
     );
 
-    assert!(send(&mut viewport, Input::Resume).is_empty());
+    assert_eq!(send(&mut viewport, Input::Resume), <[Effect; 0]>::default());
     assert!(!viewport.in_flight);
     assert_eq!(
         viewport.state(),

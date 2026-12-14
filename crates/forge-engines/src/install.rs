@@ -255,6 +255,17 @@ impl Layout {
             .filter(|version| self.executable(engine, version).is_some()))
     }
 
+    pub(crate) fn following(&self, engine: EngineId) -> Result<Option<String>, ReadPointerError> {
+        let Some(version) = self.installed(engine)? else {
+            return Ok(None);
+        };
+        let pin = self.version_dir(engine, &version).join(".pinned");
+        let pinned = pin
+            .try_exists()
+            .map_err(|source| ReadPointerError::Read { path: pin, source })?;
+        Ok((!pinned).then_some(version))
+    }
+
     pub(crate) fn binary(&self, engine: EngineId) -> Result<Option<PathBuf>, ReadPointerError> {
         Ok(self
             .current(engine)?
@@ -329,6 +340,12 @@ pub enum SwitchError {
         #[source]
         source: io::Error,
     },
+    #[error("remove the version pin {}", path.display())]
+    Unpin {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("replace {}", path.display())]
     Replace {
         path: PathBuf,
@@ -347,6 +364,30 @@ fn write_pointer(path: &Path, version: &str) -> Result<(), SwitchError> {
         path: path.to_owned(),
         source,
     })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Selection {
+    Latest,
+    Pinned,
+}
+
+pub(crate) fn select(
+    layout: &Layout,
+    engine: EngineId,
+    version: &str,
+    selection: Selection,
+) -> Result<(), SwitchError> {
+    let path = layout.version_dir(engine, version).join(".pinned");
+    match selection {
+        Selection::Pinned => write_pointer(&path, version)?,
+        Selection::Latest => match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(SwitchError::Unpin { path, source }),
+        },
+    }
+    switch(layout, engine, version)
 }
 
 pub(crate) fn switch(layout: &Layout, engine: EngineId, version: &str) -> Result<(), SwitchError> {
@@ -1046,6 +1087,14 @@ enum Hasher {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
+    #[error("stage {} {version} in {}", engine.display_name(), path.display())]
+    Stage {
+        engine: EngineId,
+        version: String,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("install {} {version}", engine.display_name())]
     Unusable {
         engine: EngineId,
@@ -1107,110 +1156,121 @@ pub enum FetchError {
     },
 }
 
-enum PlaceStep {
-    Unpack(UnpackError),
-    RemoveOld(PathBuf, io::Error),
-    Place(PathBuf, io::Error),
-    Switch(SwitchError),
+#[derive(Debug)]
+pub(crate) struct Staged {
+    scratch: tempfile::TempDir,
+    engine: EngineId,
+    version: String,
+    entry: &'static str,
 }
 
-pub(crate) async fn fetch(
+impl Staged {
+    fn unpacked(&self) -> PathBuf {
+        self.scratch.path().join("unpacked")
+    }
+
+    pub(crate) fn program(&self) -> PathBuf {
+        self.unpacked().join(self.entry)
+    }
+
+    pub(crate) fn home(&self) -> &Path {
+        self.scratch.path()
+    }
+
+    pub(crate) fn activate(&self, layout: &Layout, selection: Selection) -> Result<(), FetchError> {
+        let engine = self.engine;
+        let version = &self.version;
+        let target = layout.version_dir(engine, version);
+        match fs::remove_dir_all(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(FetchError::RemoveOld {
+                    engine,
+                    version: version.clone(),
+                    path: target,
+                    source,
+                });
+            }
+        }
+        fs::rename(self.unpacked(), &target).map_err(|source| FetchError::Place {
+            engine,
+            version: version.clone(),
+            path: target,
+            source,
+        })?;
+        select(layout, engine, version, selection).map_err(|source| FetchError::Switch {
+            engine,
+            version: version.clone(),
+            source,
+        })
+    }
+}
+
+pub(crate) async fn stage(
     layout: &Layout,
     http: &reqwest::Client,
     engine: EngineId,
     artifact: Artifact,
     resolved: &Resolved,
     report: &(dyn Fn(Event) + Send + Sync),
-) -> Result<(), FetchError> {
+) -> Result<Staged, FetchError> {
     let version = &resolved.version;
     check_version(version).map_err(|source| FetchError::Unusable {
         engine,
         version: version.clone(),
         source,
     })?;
-    let versions = layout.versions(engine);
-    let download = versions.join(format!(".download-{version}"));
-    let staging = versions.join(format!(".staging-{version}"));
+    let dir = layout.engine_dir(engine);
+    let scratch = tempfile::Builder::new()
+        .prefix(".incoming-")
+        .tempdir_in(&dir)
+        .map_err(|source| FetchError::Stage {
+            engine,
+            version: version.clone(),
+            path: dir,
+            source,
+        })?;
+    let download = scratch.path().join("download");
     report(Event::Start {
         version: version.clone(),
     });
-    let result = async {
-        let (size, digest) = download_to(http, &resolved.url, &download, &resolved.digest, report)
-            .await
-            .map_err(|source| FetchError::Download {
-                engine,
-                version: version.clone(),
-                source,
-            })?;
-        report(Event::Downloaded);
-        verify(&resolved.digest, size, &digest).map_err(|source| FetchError::Verify {
-            engine,
-            version: version.clone(),
-            url: resolved.url.clone(),
-            source,
-        })?;
-        let (from, to, target) = (
-            download.clone(),
-            staging.clone(),
-            layout.version_dir(engine, version),
-        );
-        let switching = layout.clone();
-        let switching_version = version.clone();
-        let placed = tokio::task::spawn_blocking(move || -> Result<(), PlaceStep> {
-            unpack(artifact, &from, &to, UNPACK_LIMITS).map_err(PlaceStep::Unpack)?;
-            if target.exists() {
-                fs::remove_dir_all(&target)
-                    .map_err(|source| PlaceStep::RemoveOld(target.clone(), source))?;
-            }
-            fs::rename(&to, &target).map_err(|source| PlaceStep::Place(target.clone(), source))?;
-            switch(&switching, engine, &switching_version).map_err(PlaceStep::Switch)
-        })
+    let (size, digest) = download_to(http, &resolved.url, &download, &resolved.digest, report)
         .await
-        .map_err(|source| FetchError::Task {
+        .map_err(|source| FetchError::Download {
             engine,
             version: version.clone(),
             source,
         })?;
-        placed.map_err(|step| {
-            let version = version.clone();
-            match step {
-                PlaceStep::Unpack(source) => FetchError::Unpack {
-                    engine,
-                    version,
-                    source,
-                },
-                PlaceStep::RemoveOld(path, source) => FetchError::RemoveOld {
-                    engine,
-                    version,
-                    path,
-                    source,
-                },
-                PlaceStep::Place(path, source) => FetchError::Place {
-                    engine,
-                    version,
-                    path,
-                    source,
-                },
-                PlaceStep::Switch(source) => FetchError::Switch {
-                    engine,
-                    version,
-                    source,
-                },
+    report(Event::Downloaded);
+    verify(&resolved.digest, size, &digest).map_err(|source| FetchError::Verify {
+        engine,
+        version: version.clone(),
+        url: resolved.url.clone(),
+        source,
+    })?;
+    let staged = Staged {
+        scratch,
+        engine,
+        version: version.clone(),
+        entry: artifact.entry,
+    };
+    tokio::task::spawn_blocking(move || {
+        unpack(artifact, &download, &staged.unpacked(), UNPACK_LIMITS).map_err(|source| {
+            FetchError::Unpack {
+                engine,
+                version: staged.version.clone(),
+                source,
             }
-        })
-    }
-    .await;
-    if let Err(error) = fs::remove_file(&download)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        tracing::warn!(%engine, path = %download.display(), %error, "remove a leftover engine download");
-    }
-    if let Err(error) = fs::remove_dir_all(&staging)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        tracing::warn!(%engine, path = %staging.display(), %error, "remove a leftover engine staging folder");
-    }
-    result
+        })?;
+        Ok(staged)
+    })
+    .await
+    .map_err(|source| FetchError::Task {
+        engine,
+        version: version.clone(),
+        source,
+    })?
 }
 
 #[derive(Debug, thiserror::Error)]

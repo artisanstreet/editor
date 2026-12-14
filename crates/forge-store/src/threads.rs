@@ -75,7 +75,26 @@ operation_error!(RemoteAgentsError(StorageError), "read the agents thread {threa
 operation_error!(LastReplyError(crate::ContentError), "read the last reply of thread {thread}", thread: ThreadId);
 operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} waits on the user", thread: ThreadId);
 
+operation_error!(TokenHistoryError(StorageError), "read token history through {now}", now: artisan_api::Timestamp);
+
 impl Store {
+    pub async fn token_history(&self) -> Result<Vec<artisan_api::TokenBucket>, TokenHistoryError> {
+        let now = self.now();
+        self.read(move |conn| {
+            read::many(
+                conn,
+                "runs/usage.sql",
+                include_str!("sql/runs/usage.sql"),
+                [now],
+            )
+        })
+        .await
+        .map_err(|cause| TokenHistoryError {
+            now,
+            cause: Box::new(cause),
+        })
+    }
+
     pub async fn create_project(
         &self,
         request: CreateProject,
@@ -705,3 +724,7 @@ fn snapshot(
 #[cfg(test)]
 #[path = "../tests/threads/activity_time.rs"]
 mod activity_time_tests;
+
+#[cfg(test)]
+#[path = "../tests/threads/token_history.rs"]
+mod token_history_tests;

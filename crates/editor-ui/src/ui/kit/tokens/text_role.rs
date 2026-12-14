@@ -101,9 +101,13 @@ impl TextRole {
 
     #[must_use]
     pub fn text(self, theme: &ArtisanTheme, words: impl TextSource) -> Text {
-        Text::new(words)
-            .text_style(self.style(theme))
+        self.inheriting_color(theme, words)
             .hsl_color(theme.colors.text.to_reference_text_color())
+    }
+
+    #[must_use]
+    pub fn inheriting_color(self, theme: &ArtisanTheme, words: impl TextSource) -> Text {
+        Text::new(words).text_style(self.style(theme))
     }
 
     #[must_use]

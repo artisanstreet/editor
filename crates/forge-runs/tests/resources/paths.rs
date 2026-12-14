@@ -154,14 +154,14 @@ fn native_paths_resolve_against_the_thread_folder_and_home() {
 fn a_reply_names_every_local_file_it_shows_once_as_the_editor_asks_for_it() {
     let reply = r#"Here is the crew.
 
-```artisan-image
-{ "src": " D:/game/front.png ", "alt": "Front" }
-```
+[Front](D:/game/front.png)
+
+[Shot](~/shots/a.png) [Side](docs/side.png)
 
 ![Side view](docs/side.png "Side") and ![remote](https://example.com/a.png).
 
 ```artisan-image
-{ "images": ["~/shots/a.png", { "src": "docs/side.png", "caption": "again" }, "data:image/png;base64,AAAA"] }
+{ "src": "retired.png" }
 ```
 
 ```artisan-image-compare
@@ -176,8 +176,8 @@ fn a_reply_names_every_local_file_it_shows_once_as_the_editor_asks_for_it() {
 { "src": "not-shown.png" }
 ```
 
-```artisan-image
-{ "src": "broken.png"
+```artisan-model
+{ "src": "broken.obj"
 ```
 "#;
     let mut expected = [

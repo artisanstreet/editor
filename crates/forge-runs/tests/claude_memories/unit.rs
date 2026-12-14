@@ -171,6 +171,9 @@ async fn the_import_runs_once_and_never_overwrites_a_memory_artisan_already_has(
         hub.import_claude_memories().await.unwrap(),
         Imported::AlreadyDone
     );
-    assert!(bodies("late").await.is_empty());
+    assert_eq!(
+        bodies("late").await,
+        <[(MemoryScope, String); 0]>::default()
+    );
     hub.shutdown();
 }

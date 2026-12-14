@@ -1,7 +1,7 @@
 use super::{MarkdownPresenter, MediaServices, PresenterError, RichCall, enveloped};
 use crate::ui::rich::{self};
 use aqua_ui::element::Element;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,19 +34,12 @@ impl MarkdownPresenter {
             .entry(id.to_owned())
             .or_default()
             .insert(block_id.clone());
-        let hovered = Rc::clone(
-            self.model_hover
-                .borrow_mut()
-                .entry(block_id.clone())
-                .or_insert_with(|| Rc::new(Cell::new(false))),
-        );
         let services = rich::media::model::services(
             &block_id,
             theme,
             media.model_assets.clone(),
             Rc::clone(&media.model_capability),
             Rc::clone(&media.effect),
-            hovered,
             Rc::clone(invalidate),
         );
         let content = model.view(
@@ -57,30 +50,6 @@ impl MarkdownPresenter {
             &self.models.clone(),
             &services,
         );
-        Ok(enveloped(theme, envelope, content))
-    }
-
-    pub(super) fn render_image(
-        &self,
-        model: &Arc<rich::media::image::ImageBlock>,
-        call: RichCall<'_>,
-    ) -> Result<Element, PresenterError> {
-        let RichCall {
-            entry,
-            envelope,
-            id,
-            theme,
-            invalidate,
-            ..
-        } = call;
-        let services = self
-            .media_services
-            .borrow()
-            .get(id)
-            .cloned()
-            .ok_or(PresenterError::Unavailable("measured media services"))?;
-        let block_id = format!("{id}-rich-{}-image", entry.id);
-        let content = self.image_view(id, &block_id, model, theme, &services, invalidate)?;
         Ok(enveloped(theme, envelope, content))
     }
 

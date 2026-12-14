@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 const CRASH_DATA: &str = "DIAGNOSTICS_CRASH_DATA";
-const TEST: &str = "a_panic_writes_a_report_with_message_location_frames_spans_and_log";
+const TEST: &str = "crash::a_panic_writes_a_report_with_message_location_frames_spans_and_log";
 const PANIC_LINE: u32 = line!() + 4;
 
 #[expect(clippy::panic, reason = "the child process crashes on purpose")]
@@ -90,7 +90,7 @@ fn a_panic_writes_a_report_with_message_location_frames_spans_and_log() {
     assert!(log.contains("host=\"h-3\""), "{log}");
 }
 
-const PRUNE_TEST: &str = "a_crash_keeps_only_the_newest_reports_of_its_app";
+const PRUNE_TEST: &str = "crash::a_crash_keeps_only_the_newest_reports_of_its_app";
 
 #[test]
 fn a_crash_keeps_only_the_newest_reports_of_its_app() {
@@ -299,7 +299,7 @@ fn resolve(module: &Path, offsets: &[u64]) -> Vec<(String, Option<u32>)> {
     resolved
 }
 
-const CAUGHT_TEST: &str = "a_caught_panic_writes_no_report_and_a_later_crash_still_does";
+const CAUGHT_TEST: &str = "crash::a_caught_panic_writes_no_report_and_a_later_crash_still_does";
 
 #[expect(clippy::panic, reason = "the renderer stand-in panics on purpose")]
 fn render_diagram() -> u32 {
@@ -362,7 +362,8 @@ fn a_build_that_cannot_unwind_reports_a_panic_inside_catch_as_a_crash() {
     assert!(!PanicStrategy::Unwind.catches(0));
 }
 
-const THREAD_TEST: &str = "a_panic_on_another_thread_ends_the_process_after_writing_its_report";
+const THREAD_TEST: &str =
+    "crash::a_panic_on_another_thread_ends_the_process_after_writing_its_report";
 
 #[expect(clippy::panic, reason = "the worker crashes on purpose")]
 fn lose_the_worker() {

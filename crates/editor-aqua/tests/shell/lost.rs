@@ -195,6 +195,26 @@ fn a_window_with_no_reachable_machine_shows_only_the_loading_screen() {
         left < 40.0 && top < 120.0,
         "the wordmark keeps its sidebar corner, found it at {left},{top}"
     );
+    let tree = ui.tree();
+    let mut pending = vec![mark];
+    let mut glyphs = 0;
+    while let Some(node) = pending.pop() {
+        let record = tree.get(node).expect("wordmark nodes stay in the tree");
+        pending.extend(record.children.iter().copied());
+        if matches!(record.kind, aqua_ui::tree::NodeKind::Text(_)) {
+            glyphs += 1;
+            let clip = tree.observe_clip(node);
+            assert!(
+                clip.y <= editor_aqua::shell::layout::TITLEBAR_HEIGHT,
+                "the wordmark's cap tops rise to the titlebar edge and stay visible, clipped at {}",
+                clip.y
+            );
+        }
+    }
+    assert!(
+        glyphs > 0,
+        "the loading screen draws the wordmark's letters"
+    );
 }
 
 #[test]

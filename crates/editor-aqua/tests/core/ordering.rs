@@ -474,7 +474,7 @@ fn peeked_head_keeps_capacity_until_delivery_and_cancelled_senders_release_it() 
         );
         drop(blocked);
         assert_eq!(delivery.drain_one(), Some(1));
-        assert!(wake.drain().is_empty());
+        assert_eq!(wake.drain(), <[(); 0]>::default());
         tokio::time::timeout(Duration::from_secs(1), sender.send(3))
             .await
             .unwrap()

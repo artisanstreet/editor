@@ -73,7 +73,6 @@ pub(crate) enum Menu {
     Version,
     Font,
     Speech,
-    Shading,
     Streaming,
     Artwork,
     Subagents,
@@ -102,7 +101,6 @@ pub struct SettingsController {
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub speech_select: Rc<RefCell<editor_ui::select::SelectState<editor_speech::Language>>>,
-    pub shading_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::SurfaceShading>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
@@ -157,9 +155,6 @@ impl Default for SettingsController {
                 web_time::Instant::now(),
             ))),
             speech_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
-                web_time::Instant::now(),
-            ))),
-            shading_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
@@ -241,10 +236,6 @@ impl SettingsController {
                 .advance_edges(ui, theme, reduced, now),
             Menu::Speech => self
                 .speech_select
-                .borrow()
-                .advance_edges(ui, theme, reduced, now),
-            Menu::Shading => self
-                .shading_select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
             Menu::Artwork => self

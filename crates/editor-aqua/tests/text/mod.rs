@@ -736,7 +736,7 @@ fn styled_tokenizer_caches_each_revision_and_retains_atomic_ranges() {
     assert_eq!(calls.get(), 1);
     assert_eq!(editor.delete_toward(false, false), EditOutcome::Changed);
     assert_eq!(editor.text(), "");
-    assert!(editor.tokens().is_empty());
+    assert_eq!(editor.tokens(), <[TokenRange; 0]>::default());
     assert_eq!(calls.get(), 2);
     assert!(editor.undo());
     assert_eq!(editor.tokens().len(), 1);
@@ -1086,21 +1086,13 @@ fn prompt_keeps_its_name_while_a_suggestion_replaces_the_placeholder() {
 #[test]
 fn prompt_keeps_its_name_as_the_placeholder_rotates() {
     use aqua_text::{SharedFonts, SharedRuns};
-    use editor_aqua::ui::scroll_edge::{EdgeBands, ScrollEdges};
     use editor_aqua::ui::text::mount::EditorController;
     use editor_aqua::ui::theme::ArtisanTheme;
 
     let controller = EditorController::new(Editor::new("", Mode::Prompt), |_| {});
     let theme = ArtisanTheme::resolved();
-    let edges = EdgeBands {
-        scroll: "prompt-scroll",
-        top: "prompt-top",
-        bottom: "prompt-bottom",
-        color: theme.colors.surface,
-        edges: ScrollEdges::default(),
-    };
     let build = |placeholder: &str| {
-        controller.prompt_with_scroll_edges("prompt", &theme, "Message", placeholder, &edges)
+        controller.prompt_with_scroll_key("prompt", &theme, "Message", placeholder, "prompt-scroll")
     };
     let mut runtime = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     runtime.mount(|_| build("Ask about anything")).unwrap();

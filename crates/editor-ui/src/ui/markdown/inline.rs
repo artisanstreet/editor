@@ -326,8 +326,7 @@ pub(super) fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
         let destination = slice(tail, ..end);
         let authority = destination
             .split_once("://")
-            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
-            .unwrap_or_default();
+            .map_or_default(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default());
         if authority.is_empty() || !is_openable_link_destination(destination) {
             continue;
         }

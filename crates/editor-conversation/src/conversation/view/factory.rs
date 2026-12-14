@@ -2,9 +2,7 @@ use super::status;
 use crate::conversation::adapter::{RowLayout, RowModel};
 use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::{Row, RowKey};
-use crate::conversation::presentation::{
-    BodyKey, MarkdownOwners, PresentationScope, ScopedCodeAction,
-};
+use crate::conversation::presentation::{BodyKey, MarkdownOwners, PresentationScope};
 use aqua_text::document::SelectionSourceId;
 use artisan_api::Status;
 use editor_ui::markdown::visual::LinkAction;
@@ -276,7 +274,7 @@ pub struct RowFactory {
     invalidate: Rc<dyn Fn()>,
     on_link: Rc<dyn Fn(LinkAction)>,
     on_color: Rc<dyn Fn(ShowCopyMenu)>,
-    on_code: Rc<dyn Fn(ScopedCodeAction)>,
+    on_code: Rc<dyn Fn(editor_ui::code_copy::CopyEffect)>,
     dispatch: super::Dispatch,
     copy: Option<Rc<dyn Fn(super::source_actions::CopySource)>>,
     work: WorkResources,

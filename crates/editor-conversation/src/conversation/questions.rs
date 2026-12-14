@@ -218,7 +218,7 @@ impl QuestionPages {
             || question.options.inline().is_some_and(|options| {
                 options
                     .iter()
-                    .any(|option| option.description.as_ref().is_some_and(&is_source))
+                    .any(|option| option.description.as_ref().is_some_and(is_source))
             });
         if !belongs {
             return false;

@@ -310,7 +310,7 @@ async fn login(engines: &Engines, engine: EngineId) -> Result<(), LoginError> {
                         }
                     }
                     SignInState::SignedIn { account, .. } => {
-                        ui::outro(format!("Signed in{}", account.map(|account| format!(" as {account}")).unwrap_or_default()));
+                        ui::outro(format!("Signed in{}", account.map_or_default(|account| format!(" as {account}"))));
                         return Ok(());
                     }
                     SignInState::SignedOut => return Err(LoginError::SignedOut { engine }),

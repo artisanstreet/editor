@@ -1067,8 +1067,8 @@ async fn concurrent_skill_changes_and_unrelated_mcp_edits_survive() {
             server: right.clone()
         })
     );
-    assert!(a.unwrap().forgotten.into_names().is_empty());
-    assert!(b.unwrap().forgotten.into_names().is_empty());
+    assert_eq!(a.unwrap().forgotten.into_names(), <[String; 0]>::default());
+    assert_eq!(b.unwrap().forgotten.into_names(), <[String; 0]>::default());
     let mut edited = left.clone();
     edited.command = "new-left-server".into();
     let servers = store
@@ -1078,7 +1078,7 @@ async fn concurrent_skill_changes_and_unrelated_mcp_edits_survive() {
         })
         .await
         .unwrap();
-    assert!(servers.forgotten.into_names().is_empty());
+    assert_eq!(servers.forgotten.into_names(), <[String; 0]>::default());
     assert_eq!(servers.servers, vec![edited, right]);
     store
         .mutate_mcp(artisan_api::McpMutation::Remove { previous: left })
@@ -1114,7 +1114,7 @@ async fn a_config_bundle_that_removes_a_server_names_it_so_its_sign_ins_end() {
         }]))
         .await
         .unwrap();
-    assert!(forgotten(added).is_empty());
+    assert_eq!(forgotten(added), <[String; 0]>::default());
     let removed = store
         .apply_config_bundle(bundle(vec![artisan_api::McpMutation::Remove {
             previous: server,
@@ -1146,7 +1146,7 @@ async fn removing_an_mcp_server_forgets_its_sign_in() {
         })
         .await
         .unwrap();
-    assert!(added.forgotten.into_names().is_empty());
+    assert_eq!(added.forgotten.into_names(), <[String; 0]>::default());
     for secret in [McpSecret::Tokens, McpSecret::Client] {
         assert!(
             store
@@ -1170,7 +1170,7 @@ async fn removing_an_mcp_server_forgets_its_sign_in() {
         })
         .await
         .unwrap();
-    assert!(added.forgotten.into_names().is_empty());
+    assert_eq!(added.forgotten.into_names(), <[String; 0]>::default());
 
     for secret in [McpSecret::Tokens, McpSecret::Client] {
         assert_eq!(store.secret(&secret.key("linear")).await.unwrap(), None);

@@ -439,7 +439,23 @@ async fn start(
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
     run.session_id = launch.resume().map(|session| session.as_str().to_owned());
-    let run = store.begin_run(run).await?;
+    let status = hub.engines().status(run.engine);
+    let identity = match &run.seat {
+        artisan_api::Seat::Primary => Some(&status.sign_in),
+        artisan_api::Seat::Pooled { account } => status
+            .accounts
+            .iter()
+            .find(|seat| &seat.id == account)
+            .map(|seat| &seat.sign_in),
+    };
+    let account = identity.and_then(|state| {
+        if let artisan_api::SignInState::SignedIn { account, .. } = state {
+            account.clone()
+        } else {
+            None
+        }
+    });
+    let run = store.begin_run_for_account(run, account).await?;
     let carry_on = match run.continuation {
         Some(artisan_api::Continuation::Background) | None => None,
         Some(continuation) => {
@@ -1174,6 +1190,11 @@ pub(crate) async fn prepare(
         .map_err(|source| PrepareError::Gateway(Box::new(source)))?;
     for (name, url) in gateway.servers() {
         forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
+    }
+    for &behaviour in engine.behaviours() {
+        let setting = behaviour.declaration();
+        let stored = hub.store().setting(setting.key).await?;
+        launch.apply_behaviour(behaviour, setting.switch(stored.as_ref()).on());
     }
     launch.subagent_limit = hub.store().subagent_limit().await?;
     launch.readable.extend(image_folder(hub, &thread.id).await?);

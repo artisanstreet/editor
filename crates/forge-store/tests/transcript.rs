@@ -208,7 +208,7 @@ async fn opening_at_live_work_starts_at_the_tail_and_earlier_pages_reach_collaps
         .unwrap();
     assert!(tail.more);
     assert_eq!(tail.items, stored[stored.len() - 40..]);
-    assert!(tail.work.is_empty());
+    assert_eq!(tail.work, <[artisan_api::WorkSpan; 0]>::default());
     assert_eq!(tail.runs.len(), 1);
     assert_eq!(tail.runs[0].id, live);
     assert!(serde_json::to_vec(&tail).unwrap().len() < 64 * 1024);
@@ -525,7 +525,7 @@ async fn live_work_split_by_prompts_spends_one_page_on_the_newest_steps() {
         .collect();
     assert_eq!(shipped, steps[steps.len() - 49..]);
     assert!(page.more);
-    assert!(page.work.is_empty());
+    assert_eq!(page.work, <[artisan_api::WorkSpan; 0]>::default());
     assert!(matches!(page.items[9].kind, ItemKind::UserMessage { .. }));
 
     run(&store, &thread, &live, RunStatus::Interrupted).await;
@@ -607,7 +607,7 @@ async fn compactions_stay_between_their_work_when_paging_in_either_direction() {
                 (shown, rest)
             };
             assert_eq!(page.items, shown);
-            assert!(page.work.is_empty());
+            assert_eq!(page.work, <[artisan_api::WorkSpan; 0]>::default());
             assert_eq!(page.more, !rest.is_empty());
             cursor = shown[if forward { count - 1 } else { 0 }].position;
             expected = rest;

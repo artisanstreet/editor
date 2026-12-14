@@ -154,7 +154,7 @@ pub(crate) fn nice_ticks(domain: Domain, count: usize, pin_lo: bool, pin_hi: boo
     let mut values = Vec::new();
     for k in 0..=200u32 {
         let value = (first + f64::from(k)) * step;
-        if value > domain.hi + step * 1e-9 {
+        if value > step.mul_add(1e-9, domain.hi) {
             break;
         }
         let value = if value.abs() < step * 1e-9 {

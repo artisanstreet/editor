@@ -47,9 +47,9 @@ fn levels_and_special_modes_keep_the_native_execution_ids() {
         special[1].binding.apply(&config).effort.as_deref(),
         Some("ultra")
     );
-    assert!(
-        spec.visible_choices(ModelAxis::Variant, &config, false)
-            .is_empty()
+    assert_eq!(
+        spec.visible_choices(ModelAxis::Variant, &config, false),
+        <[ModelChoice; 0]>::default()
     );
 }
 
@@ -68,9 +68,9 @@ fn persistent_replaces_fixed_reasoning_and_stays_available_when_ultra_is_hidden(
     assert_eq!(active.effort.as_deref(), Some("persistent"));
     assert!(!active.options.contains_key("thinking_level"));
     assert!(!levels.iter().any(|level| level.binding.selected(&active)));
-    assert!(
-        spec.visible_choices(ModelAxis::Variant, &active, false)
-            .is_empty()
+    assert_eq!(
+        spec.visible_choices(ModelAxis::Variant, &active, false),
+        <[ModelChoice; 0]>::default()
     );
     let restored = levels[2].apply(&active);
     assert_eq!(restored.effort.as_deref(), Some("xhigh"));
@@ -95,9 +95,9 @@ fn boolean_thinking_never_manufactures_intensity_levels() {
     };
     let config = config(EngineId::OpenCode, &model.id);
     let spec = model.specification(config.engine, &[]);
-    assert!(
-        spec.visible_choices(ModelAxis::Thinking, &config, false)
-            .is_empty()
+    assert_eq!(
+        spec.visible_choices(ModelAxis::Thinking, &config, false),
+        <[ModelChoice; 0]>::default()
     );
     let activation = spec.visible_choices(ModelAxis::Activation, &config, false);
     assert_eq!(
@@ -425,13 +425,13 @@ fn malformed_context_limits_do_not_become_supported_capabilities_or_choices() {
         };
         let spec = model.specification(EngineId::Codex, &[]);
         assert_eq!(spec.context_capacity, Capability::Unknown);
-        assert!(
+        assert_eq!(
             spec.visible_choices(
                 ModelAxis::Context,
                 &EngineConfig::new(EngineId::Codex),
                 false
-            )
-            .is_empty()
+            ),
+            <[ModelChoice; 0]>::default()
         );
     }
 }

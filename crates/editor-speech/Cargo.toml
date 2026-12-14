@@ -19,9 +19,6 @@ whatlang.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
 
-[lints]
-workspace = true
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 artisan-paths.workspace = true
 fs2.workspace = true
@@ -35,7 +32,11 @@ sysinfo = { version = "=0.31.4", default-features = false, features = ["system"]
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 http = "=1.5.0"
 tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

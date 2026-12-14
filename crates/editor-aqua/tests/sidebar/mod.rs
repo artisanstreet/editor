@@ -21,6 +21,10 @@ fn production_thread_visuals_ellipsize_and_scope_working_pulse() {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scene walk checks every visual layer of a thread row in order"
+)]
 fn check_thread_visuals(selected: bool) {
     use aqua::{UiApp, prelude::DisplayItem};
     use aqua_text::{RunId, SharedFonts, SharedRuns};
@@ -32,6 +36,7 @@ fn check_thread_visuals(selected: bool) {
     let row = RowData {
         host: editor_core::HostId("test".into()),
         repository: None,
+        engine: artisan_api::EngineId::Claude,
         activity: (0, 0),
         face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),
@@ -773,12 +778,18 @@ fn settlement_moves_to_history_and_new_activity_returns_to_inbox() {
     assert!(initial.inbox[0].settleable);
     host.threads[0].settled_seq = 4;
     let settled = lists(&host, Some(&id), 1_000_000_000);
-    assert!(settled.inbox.is_empty());
+    assert_eq!(
+        settled.inbox,
+        <[editor_sidebar::list::RowData; 0]>::default()
+    );
     assert!(settled.history[0].rows[0].selected);
     host.threads[0].activity_seq = 5;
     let resumed = lists(&host, Some(&id), 1_000_000_000);
     assert_eq!(resumed.inbox[0].id, id);
-    assert!(resumed.history.is_empty());
+    assert_eq!(
+        resumed.history,
+        <[editor_sidebar::list::HistoryGroup; 0]>::default()
+    );
     host.working.push(id);
     assert!(!lists(&host, None, 1_000_000_000).inbox[0].settleable);
 }

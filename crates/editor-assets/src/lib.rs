@@ -505,6 +505,7 @@ catalog! {
     (TABLER_PLAYER_STOP_FILLED, "tabler.player-stop-filled", Some("0 0 24 24"), true, "svg/tabler/player-stop-filled.svg"),
     (TABLER_PLUG_CONNECTED, "tabler.plug-connected", Some("0 0 24 24"), true, "svg/tabler/plug-connected.svg"),
     (TABLER_QUESTION_MARK, "tabler.question-mark", Some("0 0 24 24"), true, "svg/tabler/question-mark.svg"),
+    (TABLER_QUOTE, "tabler.quote", Some("0 0 24 24"), true, "svg/tabler/quote.svg"),
     (TABLER_REFRESH, "tabler.refresh", Some("0 0 24 24"), true, "svg/tabler/refresh.svg"),
     (TABLER_RUN_SPRINT, "tabler.run-sprint", Some("0 0 24 24"), true, "svg/tabler/run-sprint.svg"),
     (TABLER_SEARCH, "tabler.search", Some("0 0 24 24"), true, "svg/tabler/search.svg"),

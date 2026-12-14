@@ -199,10 +199,8 @@ fn can_scroll(metrics: Metrics, delta_y: f32) -> bool {
     }
     if delta_y > 0.0 {
         metrics.offset < metrics.max - EPSILON
-    } else if delta_y < 0.0 {
-        metrics.offset > EPSILON
     } else {
-        false
+        delta_y < 0.0 && metrics.offset > EPSILON
     }
 }
 

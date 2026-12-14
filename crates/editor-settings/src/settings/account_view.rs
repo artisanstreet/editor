@@ -304,8 +304,7 @@ pub(crate) fn computers(
     let account = core.account();
     let email = account
         .profile()
-        .map(|profile| profile.email.as_str())
-        .unwrap_or_default();
+        .map_or_default(|profile| profile.email.as_str());
     let mut machines: Vec<Element> = account
         .machines()
         .into_iter()
@@ -412,8 +411,7 @@ fn machines(
     let account = core.account();
     let email = account
         .profile()
-        .map(|profile| profile.email.as_str())
-        .unwrap_or_default();
+        .map_or_default(|profile| profile.email.as_str());
     let machines = account.machines();
     let mut rows = ui::stack(Space::S12);
     if machines.is_empty() {

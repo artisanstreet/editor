@@ -238,8 +238,24 @@ pub(crate) fn activity_row(
 ) -> Option<Element> {
     activity::category(item)?;
     let words = activity::line(item, agents);
-    let has_details =
-        activity::agent_message(item).is_some_and(|message| message.text.byte_len() > 0);
+    let image = activity::image_path(item);
+    let target = match image {
+        Some(_) => TextRole::Prose
+            .inheriting_color(theme, words.object)
+            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+            .style(
+                Style::new()
+                    .min_width(Length::Px(0.0))
+                    .flex_grow(1.0)
+                    .text_wrap(false),
+            )
+            .build(),
+        None => truncate(
+            words.object,
+            theme.colors.text_muted.to_reference_text_color(),
+            words.code,
+        ),
+    };
     let line = Container::row()
         .spaced(Space::S8)
         .style(
@@ -247,32 +263,35 @@ pub(crate) fn activity_row(
                 .align(AlignItems::CENTER)
                 .min_width(Length::Pct(0.0)),
         )
-        .child(label(
-            words.verb,
-            theme,
-            theme.colors.text.to_reference_text_color(),
-            false,
-        ))
-        .child(truncate(
-            words.object,
-            theme.colors.text_muted.to_reference_text_color(),
-            words.code,
-        ))
-        .build();
-    let sentence = if has_details {
-        let id = item.id.clone();
-        activator(
-            theme,
-            format!("work-item-{id}"),
-            "Toggle details",
-            line,
-            move || {
-                dispatch(Action::ToggleItem {
-                    id: id.clone(),
-                    expanded: !expanded,
-                });
-            },
+        .child(
+            Container::row()
+                .style(Style::new().min_width(Length::Px(72.0)).flex_shrink(0.0))
+                .child(label(
+                    words.verb,
+                    theme,
+                    theme.colors.text.to_reference_text_color(),
+                    false,
+                ))
+                .build(),
         )
+        .child(target)
+        .build();
+    let sentence = if let Some(path) = image {
+        let id = item.id.clone();
+        HitArea::new(
+            format!("work-item-{id}"),
+            theme,
+            Role::Button,
+            format!("{} image {path}", if expanded { "Hide" } else { "Show" }),
+        )
+        .child(line)
+        .on_activate(move || {
+            dispatch(Action::ToggleItem {
+                id: id.clone(),
+                expanded: !expanded,
+            });
+        })
+        .build_text_row(theme)
     } else {
         Container::new()
             .width(Length::Pct(100.0))

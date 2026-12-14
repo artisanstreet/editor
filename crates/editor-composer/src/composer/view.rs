@@ -200,15 +200,24 @@ pub(crate) fn primary(
     surface::action_card(theme, button.debug_selector(id), swap.solar_level(now))
 }
 
-fn frame(theme: &ArtisanTheme, nested: bool, content: Element) -> Element {
+fn frame(
+    theme: &ArtisanTheme,
+    nested: bool,
+    content: Element,
+    edges: &editor_ui::scroll_edge::InsetBands,
+) -> Element {
     if nested {
         Container::column()
             .width(Length::Pct(100.0))
+            .padded(surface::FACE_PADDING)
             .child(content)
+            .children(edges.bands(surface::FACE_RADIUS))
             .build()
     } else {
-        editor_ui::kit::Surface::Composer
-            .build(theme, vec![content])
+        let surface = editor_ui::kit::Surface::Composer;
+        let [top, bottom] = edges.bands(surface.radius_px());
+        surface
+            .build(theme, vec![content, top, bottom])
             .style(Style::new().width(Length::Pct(100.0)))
     }
 }
@@ -230,9 +239,7 @@ pub(crate) fn model_trigger(
             )
         },
     );
-    let details = config
-        .map(|config| model_details(config, model))
-        .unwrap_or_default();
+    let details = config.map_or_default(|config| model_details(config, model));
     let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name);
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
@@ -327,6 +334,7 @@ pub const MENTION_SCROLL: &str = "composer-mention-scroll";
 
 pub(crate) struct CardParts {
     prompt: Element,
+    edges: editor_ui::scroll_edge::InsetBands,
     prompt_alignment: AlignSelf,
     primary: Element,
     questionnaires: Option<Element>,
@@ -407,7 +415,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
         .child(entry)
         .children(parts.mention_overlay)
         .build();
-    frame(theme, nested, card).with_key("composer")
+    frame(theme, nested, card, &parts.edges).with_key("composer")
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1189,7 +1197,6 @@ impl PopupKind {
 pub(crate) struct ModelMenuFrame {
     scroll: f32,
     spied: Option<artisan_api::EngineId>,
-    engine_pill_x: Option<f32>,
     axis_thumbs: Vec<(super::picker::Axis, f32)>,
 }
 

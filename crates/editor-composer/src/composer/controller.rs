@@ -765,6 +765,8 @@ impl Composer {
                                 | "jpg"
                                 | "jpeg"
                                 | "gif"
+                                | "apng"
+                                | "avis"
                                 | "bmp"
                                 | "webp"
                                 | "tif"
@@ -877,6 +879,27 @@ impl Composer {
         self.send_state = SendState::Idle;
         self.edit_revision = self.edit_revision.wrapping_add(1);
         self.save();
+    }
+
+    pub fn quote(&mut self, selection: &str) -> bool {
+        if !self.draft_editable() {
+            self.notice = Some(editor_core::Problem::new(
+                "Wait for the message to finish sending before quoting into it.",
+            ));
+            return false;
+        }
+        let existing = self
+            .questionnaire
+            .aside_text()
+            .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned);
+        let Some(combined) = super::quote::appended(&existing, selection) else {
+            return false;
+        };
+        if !self.questionnaire.restore_aside_text(&combined) {
+            self.editor.borrow_mut().set_text(&combined);
+        }
+        self.edited();
+        true
     }
 
     pub fn reclaim_cancelled_item(&mut self, host: &HostData, item: &Item) -> bool {
@@ -1062,16 +1085,12 @@ impl Composer {
                 .questionnaire
                 .aside_text()
                 .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned),
-            images: self
-                .attachments
-                .as_ref()
-                .map(|a| {
-                    a.items
-                        .iter()
-                        .filter_map(|item| item.state.hash().cloned())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            images: self.attachments.as_ref().map_or_default(|a| {
+                a.items
+                    .iter()
+                    .filter_map(|item| item.state.hash().cloned())
+                    .collect()
+            }),
             files: self
                 .files
                 .iter()
@@ -1378,8 +1397,7 @@ impl Composer {
         let items = self
             .attachments
             .as_ref()
-            .map(|attachments| attachments.items.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|attachments| attachments.items.as_slice());
         if self.editor.borrow().text().trim().is_empty()
             && items.is_empty()
             && self.files.is_empty()

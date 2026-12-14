@@ -40,34 +40,30 @@ const ENG_BAR_RADIUS: f32 = 9.0;
 const ENG_BTN_WIDTH: f32 = 36.0;
 const ENG_BTN_HEIGHT: f32 = 32.0;
 const ENG_BTN_RADIUS: f32 = 6.5;
-const ENG_BAR_HEIGHT: f32 = ENG_BTN_HEIGHT + 2.0 * ENG_BAR_PADDING;
+const ENG_BAR_HEIGHT: f32 = 2.0f32.mul_add(ENG_BAR_PADDING, ENG_BTN_HEIGHT);
 
 const ENG_BAR_SPACE: f32 = ENG_BAR_INSET + ENG_BAR_HEIGHT + ENG_BAR_GAP;
 const MODEL_LIST_HEIGHT: f32 = 286.0;
 const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
-const SHELL_MIN_HEIGHT: f32 = LEFT_HEIGHT + 2.0 * SHELL_PADDING;
+const SHELL_MIN_HEIGHT: f32 = 2.0f32.mul_add(SHELL_PADDING, LEFT_HEIGHT);
 
 const RIGHT_WIDTH: f32 = 170.0;
 const RIGHT_PADDING: f32 = 10.0;
 const RIGHT_RADIUS: f32 = 10.0;
 const RIGHT_GAP: f32 = 10.0;
-const RIGHT_INNER_HEIGHT: f32 = LEFT_HEIGHT - 2.0 * RIGHT_PADDING;
+const RIGHT_INNER_HEIGHT: f32 = 2.0f32.mul_add(-RIGHT_PADDING, LEFT_HEIGHT);
 const TRACK_PADDING: f32 = 4.0;
 const TRACK_RADIUS: f32 = THUMB_RADIUS + TRACK_PADDING;
 const THUMB_RADIUS: f32 = 6.0;
 const OPT_HEIGHT: f32 = 28.0;
 const OPT_INSET: f32 = 1.0;
-const TRACK_INNER_WIDTH: f32 = RIGHT_WIDTH - 2.0 * RIGHT_PADDING - 2.0 * TRACK_PADDING;
+const TRACK_INNER_WIDTH: f32 =
+    2.0f32.mul_add(-TRACK_PADDING, 2.0f32.mul_add(-RIGHT_PADDING, RIGHT_WIDTH));
 const CTRL_LABEL_HEIGHT: f32 = 15.0;
 const CTRL_GAP: f32 = 5.0;
 
 pub(super) const MODEL_EDGE_TOP: &str = "composer-model-edge-top";
 pub(super) const MODEL_EDGE_BOTTOM: &str = "composer-model-edge-bottom";
-
-const PILL_TRANSITION: Transition = Transition {
-    duration: Duration::from_millis(240),
-    easing: CubicBezier::new(0.22, 1.0, 0.36, 1.0),
-};
 
 const THUMB_TRANSITION: Transition = Transition {
     duration: Duration::from_millis(220),
@@ -161,33 +157,24 @@ struct Thumb {
 
 #[derive(Debug, Default)]
 pub(crate) struct PickerMotion {
-    engine_pill: Option<Glide>,
     axis_thumbs: Vec<Thumb>,
     last_model: Option<(artisan_api::EngineId, Option<String>)>,
 }
 
 impl PickerMotion {
     pub(crate) fn reset(&mut self) {
-        self.engine_pill = None;
         self.axis_thumbs.clear();
         self.last_model = None;
     }
 
     pub(crate) fn animating(&self) -> bool {
-        self.engine_pill.as_ref().is_some_and(Glide::running)
-            || self
-                .axis_thumbs
-                .iter()
-                .any(|thumb| thumb.position.running())
+        self.axis_thumbs
+            .iter()
+            .any(|thumb| thumb.position.running())
     }
 
     pub(super) fn advance(&mut self, app: &mut aqua::UiApp, now: Instant) -> bool {
         let mut changed = false;
-        if let Some(glide) = self.engine_pill.filter(Glide::running) {
-            let x = glide.value(now, PILL_TRANSITION);
-            changed |= move_layer(app, "composer-engine-pill", Transform2D::translate(x, 0.0));
-            self.engine_pill = Some(glide.settle(now));
-        }
         for thumb in &mut self.axis_thumbs {
             if thumb.position.running() {
                 let index = thumb.position.value(now, THUMB_TRANSITION);
@@ -197,33 +184,6 @@ impl PickerMotion {
             }
         }
         changed
-    }
-
-    pub(crate) fn step_engine(
-        &mut self,
-        index: Option<usize>,
-        opening: bool,
-        reduced: bool,
-        now: Instant,
-    ) -> Option<f32> {
-        let Some(index) = index else {
-            self.engine_pill = None;
-            return None;
-        };
-        let target = super::rows(index) * ENG_BTN_WIDTH;
-        let next = match self.engine_pill {
-            Some(current) if !opening && !reduced => {
-                if current.target().to_bits() == target.to_bits() {
-                    current
-                } else {
-                    current.retarget(target, now, PILL_TRANSITION, false)
-                }
-            }
-            _ => Glide::Resting(target),
-        };
-        let value = next.value(now, PILL_TRANSITION);
-        self.engine_pill = Some(next.settle(now));
-        Some(value)
     }
 
     pub(super) fn step_axes(
@@ -424,7 +384,6 @@ fn model_engine_bar(
     palette: PickerPalette,
     engines: &[&artisan_api::EngineStatus],
     spied: Option<artisan_api::EngineId>,
-    pill_x: Option<f32>,
     tooltip_target: (editor_core::HostInstance, u64),
     dispatch: &Dispatch,
 ) -> Element {
@@ -443,16 +402,12 @@ fn model_engine_bar(
             .shadows(editor_ui::chrome::card::rest_shadows(theme))
             .align(AlignItems::CENTER),
     );
-    if let Some(x) = pill_x {
-        bar = bar.child(
-            Lamp::Top
-                .layer(theme, 0.0, ENG_BAR_PADDING + ENG_BTN_WIDTH / 2.0, 0.0)
-                .style(Style::new().transform(Transform2D::translate(x, 0.0)))
-                .with_key("composer-engine-pill"),
-        );
-    }
-    for status in engines {
+    for (index, status) in engines.iter().enumerate() {
         let engine = status.engine;
+        if spied == Some(engine) {
+            let center = ENG_BTN_WIDTH.mul_add(super::rows(index) + 0.5, ENG_BAR_PADDING);
+            bar = bar.child(Lamp::Top.layer(theme, 0.0, center, engine));
+        }
         let tooltip_action = Rc::clone(dispatch);
         let tooltip_anchor = format!("composer-engine-{engine}");
         let reason = engine_reason(status);
@@ -773,7 +728,7 @@ fn model_list_pane(
                         theme,
                         -row_inset,
                         model_row_height(theme) / 2.0,
-                        0.0,
+                        id,
                     ));
                 }
                 let row = live::track(
@@ -1173,27 +1128,25 @@ fn right_pane(
             theme, palette, axis, &options, thumb, actions,
         ));
     }
-    let notes: Vec<Element> = model
-        .map(|model| {
-            model
-                .resolve_config(&config, &picker.customizations)
-                .changes
-                .into_iter()
-                .map(|change| {
-                    picker_text(
-                        theme,
-                        format!("{}: {}", change.axis.title(), change.reason),
-                        11.5,
-                        15.0,
-                        false,
-                        palette.ink_faint,
-                    )
-                    .wrap(true)
-                    .build()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let notes: Vec<Element> = model.map_or_default(|model| {
+        model
+            .resolve_config(&config, &picker.customizations)
+            .changes
+            .into_iter()
+            .map(|change| {
+                picker_text(
+                    theme,
+                    format!("{}: {}", change.axis.title(), change.reason),
+                    11.5,
+                    15.0,
+                    false,
+                    palette.ink_faint,
+                )
+                .wrap(true)
+                .build()
+            })
+            .collect()
+    });
     controls.extend(notes);
     let body = if controls.len() >= 3 {
         let mut controls = controls.into_iter();
@@ -1277,7 +1230,6 @@ pub(crate) fn model_menu(
             palette,
             &engines,
             frame.spied,
-            frame.engine_pill_x,
             tooltip_target,
             dispatch,
         ))

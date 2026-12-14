@@ -244,7 +244,10 @@ fn returning_to_a_parked_thread_whose_latest_rows_were_evicted_waits_for_them() 
 
     assert!(conversation.is_landing());
     assert!(conversation.reveal(Instant::now()) <= 0.0);
-    assert!(conversation.scroll_actions().is_empty());
+    assert_eq!(
+        conversation.scroll_actions(),
+        <[ScrollAction; 0]>::default()
+    );
     let origin = current(&conversation);
     deliver(
         &mut conversation,
@@ -317,7 +320,10 @@ fn coming_back_from_another_screen_lands_the_open_thread_at_the_latest_message()
     };
     core.navigate(thread.clone());
     conversation.sync_screen(&mut core);
-    assert!(conversation.scroll_actions().is_empty());
+    assert_eq!(
+        conversation.scroll_actions(),
+        <[ScrollAction; 0]>::default()
+    );
 
     core.navigate(Screen::Usage);
     conversation.sync_screen(&mut core);

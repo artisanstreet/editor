@@ -9,10 +9,6 @@ pub(crate) enum Prepared {
     Chart(charts::Prepared),
     Callout(narrative::callout::Callout),
     Stats(data::stats::Stats),
-    CodeRef(code::code_ref::CodeRefBlock),
-    AnnotatedCode(code::annotated::AnnotatedCode),
-    FileTree(code::file_tree::FileTree),
-    Image(std::sync::Arc<media::image::ImageBlock>),
     ImageCompare(media::image_compare::ImageCompare),
     Audio(media::audio::AudioBlock),
     Model(media::model::ModelBlock),
@@ -24,10 +20,6 @@ impl Prepared {
             Self::Chart(value) => value.resident_bytes(),
             Self::Callout(value) => value.resident_bytes(),
             Self::Stats(value) => value.resident_bytes(),
-            Self::CodeRef(value) => value.resident_bytes(),
-            Self::AnnotatedCode(value) => value.resident_bytes(),
-            Self::FileTree(value) => value.resident_bytes(),
-            Self::Image(value) => value.resident_bytes(),
             Self::ImageCompare(value) => value.resident_bytes(),
             Self::Audio(value) => value.resident_bytes(),
             Self::Model(value) => value.resident_bytes(),
@@ -35,41 +27,52 @@ impl Prepared {
     }
 }
 
-fn prepare_kind(kind: &str, value: &serde_json::Value) -> Option<Result<Prepared, String>> {
-    use serde::Deserialize;
-    if let Some(result) = charts::prepare(kind, value) {
-        return Some(result.map(Prepared::Chart));
+enum Kind {
+    Chart(charts::Kind),
+    Callout,
+    Stats,
+    ImageCompare,
+    Audio,
+    Model,
+}
+
+impl Kind {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "chart" => Self::Chart(charts::Kind::Chart),
+            "heatmap" => Self::Chart(charts::Kind::Heatmap),
+            "hierarchy" => Self::Chart(charts::Kind::Hierarchy),
+            "spans" => Self::Chart(charts::Kind::Spans),
+            "callout" => Self::Callout,
+            "stats" => Self::Stats,
+            "image-compare" => Self::ImageCompare,
+            "audio" => Self::Audio,
+            "model" => Self::Model,
+            _ => return None,
+        })
     }
-    Some(match kind {
-        "callout" => narrative::callout::Callout::deserialize(value)
-            .map(Prepared::Callout)
-            .map_err(|error| error.to_string()),
-        "stats" => data::stats::Stats::deserialize(value)
-            .map(Prepared::Stats)
-            .map_err(|error| error.to_string()),
-        "code-ref" => code::code_ref::CodeRefBlock::deserialize(value)
-            .map(Prepared::CodeRef)
-            .map_err(|error| error.to_string()),
-        "annotated-code" => code::annotated::AnnotatedCode::deserialize(value)
-            .map(Prepared::AnnotatedCode)
-            .map_err(|error| error.to_string()),
-        "file-tree" => code::file_tree::FileTree::deserialize(value)
-            .map(Prepared::FileTree)
-            .map_err(|error| error.to_string()),
-        "image" => media::image::ImageBlock::deserialize(value)
-            .map(|image| Prepared::Image(std::sync::Arc::new(image)))
-            .map_err(|error| error.to_string()),
-        "image-compare" => media::image_compare::ImageCompare::deserialize(value)
-            .map(Prepared::ImageCompare)
-            .map_err(|error| error.to_string()),
-        "audio" => media::audio::AudioBlock::deserialize(value)
-            .map(Prepared::Audio)
-            .map_err(|error| error.to_string()),
-        "model" => media::model::ModelBlock::deserialize(value)
-            .map(Prepared::Model)
-            .map_err(|error| error.to_string()),
-        _ => return None,
-    })
+
+    fn prepare(self, value: &serde_json::Value) -> Result<Prepared, String> {
+        use serde::Deserialize;
+        match self {
+            Self::Chart(kind) => charts::prepare(kind, value).map(Prepared::Chart),
+            Self::Callout => narrative::callout::Callout::deserialize(value)
+                .map(Prepared::Callout)
+                .map_err(|error| error.to_string()),
+            Self::Stats => data::stats::Stats::deserialize(value)
+                .map(Prepared::Stats)
+                .map_err(|error| error.to_string()),
+            Self::ImageCompare => media::image_compare::ImageCompare::deserialize(value)
+                .map(Prepared::ImageCompare)
+                .map_err(|error| error.to_string()),
+            Self::Audio => media::audio::AudioBlock::deserialize(value)
+                .map(Prepared::Audio)
+                .map_err(|error| error.to_string()),
+            Self::Model => media::model::ModelBlock::deserialize(value)
+                .map(Prepared::Model)
+                .map_err(|error| error.to_string()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -104,12 +107,7 @@ impl RichFence {
 
 pub(crate) fn prepare(language: Option<&str>, source: &str, closed: bool) -> Option<RichFence> {
     let kind = language?.strip_prefix("artisan-")?;
-    if matches!(
-        kind,
-        "" | "compare" | "concentration" | "distribution" | "funnel"
-    ) {
-        return None;
-    }
+    let block = Kind::parse(kind)?;
     if !closed {
         return Some(RichFence::Pending {
             kind: kind.replace('-', " "),
@@ -123,7 +121,7 @@ pub(crate) fn prepare(language: Option<&str>, source: &str, closed: bool) -> Opt
     } else {
         serde_json::from_str::<serde_json::Value>(source)
             .map_err(|error| format!("the JSON does not parse: {error}"))
-            .and_then(|value| prepare_value(kind, &value))
+            .and_then(|value| prepare_value(block, &value))
     };
     Some(match parsed {
         Ok(prepared) => RichFence::Ready(Box::new(prepared)),
@@ -136,13 +134,12 @@ pub(crate) fn prepare(language: Option<&str>, source: &str, closed: bool) -> Opt
     })
 }
 
-fn prepare_value(kind: &str, value: &serde_json::Value) -> Result<Envelope, String> {
+fn prepare_value(kind: Kind, value: &serde_json::Value) -> Result<Envelope, String> {
     if !value.is_object() {
         return Err("the spec must be a JSON object".to_owned());
     }
     validate_value_budget(value)?;
-    let block = prepare_kind(kind, value)
-        .unwrap_or_else(|| Err(format!("`{kind}` is not a rich block kind")))?;
+    let block = kind.prepare(value)?;
     let field = |name: &str| {
         value
             .get(name)

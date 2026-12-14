@@ -235,8 +235,7 @@ impl Editor {
         let tokens: Vec<_> = self
             .tokenizer
             .as_ref()
-            .map(|tokenize| tokenize(&self.text))
-            .unwrap_or_default()
+            .map_or_default(|tokenize| tokenize(&self.text))
             .into_iter()
             .filter(|token| {
                 let range = &token.range;

@@ -97,8 +97,6 @@ fn concurrent_waiters_share_one_real_obj_parse() {
         .unwrap()
         .unwrap();
     assert!(Arc::ptr_eq(&first, &second));
-    assert_eq!(first.triangles, 1);
-    assert_eq!(first.format, Format::Obj);
     let Geometry::Software(mesh) = &first.geometry else {
         panic!("expected software geometry")
     };
@@ -190,14 +188,11 @@ fn failure_is_cached_and_a_new_revision_fetches_fresh_data() {
     let next = fixture.fetcher.clone().owned_by(&[7], 2);
     assert!(fixture.request(&next, mode, None, None, 3).is_none());
     fixture.reply(Ok(Arc::from(OBJ)));
-    assert_eq!(
-        fixture
-            .request(&next, mode, None, None, 3)
-            .unwrap()
-            .unwrap()
-            .triangles,
-        1
-    );
+    let ready = fixture
+        .request(&next, mode, None, None, 3)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(&ready.geometry, Geometry::Software(mesh) if mesh.positions.len() == 3));
     fixture.calls.try_recv().unwrap_err();
 }
 
@@ -226,12 +221,9 @@ fn removing_owner_cancels_pending_fetch_and_recreation_loads_again() {
             .is_none()
     );
     fixture.reply(Ok(Arc::from(OBJ)));
-    assert_eq!(
-        fixture
-            .request(&fixture.fetcher, mode, None, None, 2)
-            .unwrap()
-            .unwrap()
-            .triangles,
-        1
-    );
+    let ready = fixture
+        .request(&fixture.fetcher, mode, None, None, 2)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(&ready.geometry, Geometry::Software(mesh) if mesh.positions.len() == 3));
 }

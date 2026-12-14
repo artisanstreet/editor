@@ -98,7 +98,7 @@ impl SmoothScroll {
         }
         let fraction = 1.0 - (-elapsed.as_secs_f32() / 0.09).exp();
         Step::Scroll {
-            offset: current + distance * fraction,
+            offset: distance.mul_add(fraction, current),
             continue_animation: true,
         }
     }

@@ -13,7 +13,6 @@ use editor_ui::motion::MotionCurve;
 use editor_ui::theme::Oklch;
 
 use super::view::{Primary, primary_icon};
-use editor_assets::AssetId;
 
 const DURATION: Duration = Duration::from_millis(250);
 const SEND_FEEDBACK: Duration = Duration::from_millis(330);
@@ -21,8 +20,6 @@ const INCOMING: &str = "composer-primary-in";
 const OUTGOING: &str = "composer-primary-out";
 pub(crate) const POLAR_FACE: &str = "composer-primary-polar";
 pub(crate) const SOLAR_FACE: &str = "composer-primary-solar";
-const VOICE_POLAR: &str = "composer-voice-polar";
-const VOICE_SOLAR: &str = "composer-voice-solar";
 const BLUR: f32 = 2.0;
 const SHRINK: f32 = 0.25;
 const EDGE: IconSize = IconSize::Md;
@@ -157,29 +154,6 @@ impl Faces {
         let polar = if solar < 1.0 { 1.0 } else { 0.0 };
         Self { polar, solar }
     }
-}
-
-pub(crate) fn voice_glyph(faces: Faces) -> Element {
-    let edge = EDGE.px();
-    let layer = |ink: Oklch, opacity: f32, key: &'static str| {
-        Container::new()
-            .width(edge)
-            .height(edge)
-            .style(
-                Style::new()
-                    .absolute_at(Some(0.0), Some(0.0), None, None)
-                    .opacity(opacity),
-            )
-            .child(EDGE.glyph(AssetId::TABLER_MICROPHONE, ink.to_reference_paint()))
-            .build()
-            .with_key(key)
-    };
-    Container::new()
-        .width(edge)
-        .height(edge)
-        .child(layer(POLAR_INK, faces.polar, VOICE_POLAR))
-        .child(layer(SOLAR_INK, faces.solar, VOICE_SOLAR))
-        .build()
 }
 
 const fn ink(face: Primary) -> Oklch {
@@ -423,12 +397,7 @@ pub(crate) fn advance(app: &mut aqua::UiApp, swap: PrimarySwap, now: Instant) {
         app.tree_mut().set_paint(node, paint);
     }
     let faces = Faces::at(swap.solar_level(now));
-    for (key, opacity) in [
-        (POLAR_FACE, faces.polar),
-        (SOLAR_FACE, faces.solar),
-        (VOICE_POLAR, faces.polar),
-        (VOICE_SOLAR, faces.solar),
-    ] {
+    for (key, opacity) in [(POLAR_FACE, faces.polar), (SOLAR_FACE, faces.solar)] {
         let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
         if let Some(node) = app.tree().sole_node_with_key(hash)
             && let Some(mut paint) = app.tree().get(node).map(|record| record.paint().clone())
