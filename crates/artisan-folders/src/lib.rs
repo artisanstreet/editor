@@ -15,7 +15,7 @@ pub struct SessionId([u8; 16]);
 #[cfg(feature = "host")]
 impl SessionId {
     #[must_use]
-    pub(crate) fn fresh() -> Self {
+    fn fresh() -> Self {
         Self(uuid::Uuid::now_v7().into_bytes())
     }
 }

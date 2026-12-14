@@ -7,19 +7,18 @@ use web_time::Instant;
 
 #[derive(Debug, Default)]
 pub struct DisclosureState {
-    pub disclosures: BTreeMap<RowKey, Flight>,
-    pub disclosure_clips: HashMap<RowKey, RowClip>,
-    pub disclosure_hidden: HashSet<ItemId>,
-    pub disclosure_fractions: HashMap<RowKey, f32>,
-    pub disclosure_gaps: HashMap<RowKey, f32>,
+    disclosures: BTreeMap<RowKey, Flight>,
+    pub(crate) disclosure_clips: HashMap<RowKey, RowClip>,
+    disclosure_hidden: HashSet<ItemId>,
+    disclosure_fractions: HashMap<RowKey, f32>,
+    disclosure_gaps: HashMap<RowKey, f32>,
 }
 
 #[derive(Debug, Default)]
-pub struct DisclosureFrame {
-    pub active: bool,
-    pub refold: bool,
-    pub changed: Vec<RowKey>,
-    pub released: Vec<RowKey>,
+pub(crate) struct DisclosureFrame {
+    pub(crate) refold: bool,
+    pub(crate) changed: Vec<RowKey>,
+    pub(crate) released: Vec<RowKey>,
 }
 
 const MAX_FLIGHTS: usize = 8;
@@ -46,7 +45,7 @@ impl RowDisclosure {
 }
 
 #[derive(Debug)]
-pub struct Flight {
+struct Flight {
     members: HashSet<ItemId>,
     retained: Vec<(Row, u64)>,
     keys: Vec<RowKey>,
@@ -363,7 +362,6 @@ impl DisclosureState {
         self.disclosure_fractions = fractions;
         released.extend(changed.iter().cloned());
         DisclosureFrame {
-            active: !self.disclosures.is_empty(),
             refold,
             changed: changed.into_iter().chain(respaced).collect(),
             released,
