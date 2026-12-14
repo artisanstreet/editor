@@ -27,6 +27,8 @@ mod image_copies;
 mod image_unkeepable;
 #[path = "../live/snapshot.rs"]
 mod live_snapshot;
+#[path = "../maintenance/unit.rs"]
+mod maintenance_tests;
 #[path = "../run/mcp_auth.rs"]
 mod mcp_auth_tests;
 #[path = "../run/mcp_reach.rs"]

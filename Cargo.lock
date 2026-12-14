@@ -116,6 +116,7 @@ dependencies = [
  "artisan-api",
  "artisan-paths",
  "artisan-payload",
+ "artisan-updates",
  "axum",
  "base64 0.22.1",
  "build-info",
@@ -938,6 +939,21 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "workspace-hack",
+]
+
+[[package]]
+name = "artisan-updates"
+version = "0.0.0"
+dependencies = [
+ "artisan-paths",
+ "diagnostics",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
  "workspace-hack",
 ]
 
@@ -2355,6 +2371,7 @@ dependencies = [
  "artisan-api",
  "artisan-paths",
  "artisan-payload",
+ "artisan-updates",
  "axum",
  "base64 0.22.1",
  "diagnostics",
@@ -3086,6 +3103,7 @@ version = "0.0.0"
 dependencies = [
  "artisan-api",
  "artisan-paths",
+ "artisan-updates",
  "build-info",
  "clap",
  "dhat",

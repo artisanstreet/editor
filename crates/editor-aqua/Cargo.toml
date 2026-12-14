@@ -72,6 +72,7 @@ tokio-util.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+artisan-updates.workspace = true
 workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
 tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 

@@ -268,6 +268,21 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
         drop(profiler);
     };
     let runtime = tokio::runtime::Runtime::new().map_err(RunError::Runtime)?;
+    #[cfg(unix)]
+    let gateway = !cli.backend;
+    #[cfg(not(unix))]
+    let gateway = true;
+    if gateway {
+        match App::Forge.data() {
+            Ok(installed) if installed == data_dir => {
+                runtime.spawn(artisan_updates::watch(App::Forge));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(error = %diagnostics::chain(&error), "cannot locate the installed Forge for automatic updates");
+            }
+        }
+    }
     let config = forge_http::ServeConfig { data_dir, listen };
     #[cfg(unix)]
     {

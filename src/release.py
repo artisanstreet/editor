@@ -15,7 +15,7 @@ import tomllib
 ANCHOR = "400a4b35cffdfa088227b9824176affb37b807fb26eb3c59b48ae56fbf5e4d8b"
 SPKI = "302a300506032b6570032100"
 NAMESPACE = "artisan-release"
-EXPECTED = {("ae", "linux", "x86_64"), ("ae", "macos", "aarch64"), ("editor", "macos", "aarch64"), ("editor", "windows", "x86_64")}
+EXPECTED = {("ae", "linux", "x86_64"), ("ae", "macos", "aarch64"), ("editor", "linux", "x86_64"), ("editor", "macos", "aarch64"), ("editor", "windows", "x86_64")}
 SYSTEMS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
 CHIPS = {("macos", "aarch64"): "Apple Silicon"}
 SBOMS = {"ae": "ae CLI", "forge": "Forge", "editor-aqua": "Artisan Editor"}
@@ -34,6 +34,8 @@ SEAL = "Contents/_CodeSignature/CodeResources"
 def filename(app, system, arch):
     if app == "ae":
         return f"ae-{system}-{arch}"
+    if system == "linux":
+        return f"Artisan-Editor-linux-{arch}"
     if system == "macos":
         return f"Artisan-Editor-macos-{arch}.tar.gz"
     return f"Artisan-Editor-{arch}.exe"

@@ -319,7 +319,13 @@ async fn a_pinned_install_takes_the_release_its_tag_serves() {
         .await
         .expect("the pinned release");
     match resolved {
-        Release::Feed(feed) => assert_eq!(feed.version(), "1.2.3"),
+        Release::Feed(feed) => {
+            assert_eq!(feed.version(), "1.2.3");
+            assert!(
+                feed.install_origin()
+                    .is_some_and(|url| url.ends_with("/download/v1.2.3/release.json"))
+            );
+        }
         Release::Local { .. } | Release::Bundled(_) => panic!("not a signed release"),
     }
 }
