@@ -886,7 +886,7 @@ fn thread_entries(
     sidebar: &Sidebar,
     core: &Core,
     theme: &ArtisanTheme,
-    viewport_height: f32,
+    viewport: ThreadViewport,
     entries: &[super::geometry::Entry],
     pane: ThreadPane,
     render: EntryRenderer,
@@ -901,16 +901,23 @@ fn thread_entries(
     let host = sidebar.host_data(core)?;
     let host_id = host.id.clone();
     let instance = host.instance();
-    let spacer = history_spacer(theme, entries, viewport_height, sidebar.history_fraction);
+    let spacer = history_spacer(
+        theme,
+        entries,
+        viewport.height - viewport.top,
+        sidebar.history_fraction,
+    );
     let keys = entry_keys(entries);
     let items: Vec<_> = listed(entries)
         .into_iter()
-        .map(|listed| {
+        .enumerate()
+        .map(|(position, listed)| {
+            let inset = if position == 0 { viewport.top } else { 0.0 };
             (
                 keys[listed.entry].clone(),
                 listed.entry,
                 entries[listed.entry].clone(),
-                listed.lead(spacer),
+                listed.lead(spacer) + inset,
             )
         })
         .collect();
@@ -1029,6 +1036,7 @@ struct ThreadMetadata {
 pub struct ThreadViewport {
     pub height: f32,
     pub left: f32,
+    pub top: f32,
 }
 
 #[expect(
@@ -1069,6 +1077,7 @@ fn thread_list_view(
         ThreadViewport {
             height: viewport_height,
             left: 0.0,
+            top: 0.0,
         },
         super::geometry::entries(&sidebar.lists, sidebar.history_visible()),
         ThreadPane::Inbox,
@@ -1252,7 +1261,7 @@ pub fn thread_entries_view(
         sidebar,
         core,
         theme,
-        viewport.height,
+        viewport,
         &row_entries,
         pane,
         renderer,
