@@ -819,7 +819,7 @@ fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
 #[test]
 fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
     use crate::composer::picker::{Axis, Menu, PickerState};
-    use aqua_core::{PointerEvent, PointerKind};
+    use aqua_core::{DisplayItem, PointerEvent, PointerKind};
     use artisan_api::EngineConfig;
     use editor_ui::scroll_edge::keyed;
 
@@ -857,14 +857,15 @@ fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
         }));
         editor_ui::kit::live::advance(app, web_time::Instant::now(), true);
         app.build_frame().unwrap();
+        let items = app.tree_mut().emit_scene();
         let tree = app.tree();
-        let hovered = tree
-            .get(button)
-            .unwrap()
-            .children
-            .iter()
-            .copied()
-            .find(|child| tree.paint(*child).unwrap().opacity == Some(1.0))
+        let children = &tree.get(button).unwrap().children;
+        let hovered = items
+            .into_iter()
+            .find_map(|(node, item)| {
+                (children.contains(&node) && matches!(item, DisplayItem::Vector { .. }))
+                    .then_some(node)
+            })
             .unwrap_or_else(|| panic!("no hover on {axis:?} option {index}"));
         let hover = tree.visual_rect(hovered).unwrap();
         let chosen = tree.visual_rect(thumb).unwrap();

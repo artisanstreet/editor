@@ -1,12 +1,13 @@
-use super::{Highlight, Hover};
+use super::{Highlight, Hover, Material, glass::Glass, highlight::Pose};
 use crate::ui::theme::ArtisanTheme;
-use aqua_core::{NodeId, Transform2D};
-use aqua_ui::element::{Container, Element, Key};
+use aqua_core::{CornerRadii, DisplayItem, NodeId, Rect};
+use aqua_ui::element::{Canvas, Element, Key};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::{KeyHash, hash_key};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use web_time::Instant;
 
 const LAYER: &str = "kit-hover-layer";
@@ -26,39 +27,87 @@ fn key_of(name: &str) -> KeyHash {
     hash_key(Key::from(name))
 }
 
-fn pose(highlight: Highlight, now: Instant, height: f32) -> (f32, Transform2D) {
-    let scale = highlight.scale(now);
-    (
-        highlight.opacity(now),
-        Transform2D::scale(1.0, scale).then(Transform2D::translate(0.0, height * (1.0 - scale))),
-    )
-}
-
 fn light(owner: NodeId, hovered: bool) {
     let now = Instant::now();
     LIVE.with(|live| {
         let mut live = live.borrow_mut();
-        let highlight = live.get(&owner).copied().unwrap_or_default();
-        live.insert(owner, highlight.light(hovered, now, false));
+        let highlight = live.entry(owner).or_default();
+        *highlight = highlight.light(hovered, now, false);
     });
+}
+
+enum Surface {
+    Glass(Glass),
+    Destructive(Material),
+}
+
+impl Surface {
+    fn draw(&self, bounds: Rect, corners: CornerRadii, pose: Pose) -> Vec<DisplayItem> {
+        let corners = corners.clamp_to(bounds);
+        let mut items = Vec::with_capacity(6);
+        items.push(DisplayItem::PushTransform(pose.transform(bounds)));
+        items.push(DisplayItem::PushOpacity(pose.opacity));
+        match self {
+            Self::Glass(glass) => items.push(glass.draw(bounds, corners)),
+            Self::Destructive(material) => {
+                items.push(DisplayItem::BackgroundPaint {
+                    bounds,
+                    corners,
+                    background: material.fill(),
+                });
+                items.push(DisplayItem::HslaShadow {
+                    bounds,
+                    corners,
+                    layer: material.ring(),
+                });
+            }
+        }
+        items.push(DisplayItem::PopOpacity);
+        items.push(DisplayItem::PopTransform);
+        items
+    }
 }
 
 #[must_use]
 pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) -> Element {
-    let (opacity, transform) = if selected {
-        (1.0, Transform2D::IDENTITY)
-    } else {
-        pose(Highlight::default(), Instant::now(), 0.0)
+    let surface = match hover {
+        Hover::Neutral => Surface::Glass(Glass::new(theme)),
+        Hover::Destructive => Surface::Destructive(hover.material(theme)),
     };
-    Container::new()
-        .style(hover.style(theme))
+    let visible = Rc::new(Cell::new(None));
+    let observed = Rc::clone(&visible);
+    Canvas::new()
+        .scroll_stable()
         .style(
             Style::new()
                 .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(Length::Px(radius))
-                .opacity(opacity)
-                .transform(transform),
+                .radius(Length::Px(radius)),
         )
+        .on_observe(move |tree, node| {
+            let layer = tree
+                .get(node)
+                .expect("invariant: observed hover layer is mounted");
+            let pose = if selected {
+                Some(Pose::FULL)
+            } else {
+                layer
+                    .parent
+                    .and_then(|owner| LIVE.with(|live| live.borrow().get(&owner)?.visible))
+            };
+            observed.set(pose.map(|pose| {
+                let paint = layer.paint();
+                let corners = paint
+                    .corners
+                    .unwrap_or_else(|| CornerRadii::uniform(paint.radius));
+                (pose, corners)
+            }));
+        })
+        .on_paint(move |bounds| match visible.get() {
+            Some((pose, corners)) if bounds.w > 1.0 && bounds.h > 1.0 => {
+                surface.draw(bounds, corners, pose)
+            }
+            _ => Vec::new(),
+        })
         .build()
         .with_key(if selected { SELECTED } else { LAYER })
         .exclude_from_hit_testing()
@@ -90,20 +139,20 @@ pub fn advance(app: &mut aqua::UiApp, now: Instant, reduced: bool) -> Frame {
     let mut frame = Frame::default();
     LIVE.with(|live| {
         live.borrow_mut().retain(|owner, highlight| {
-            *highlight = if reduced {
-                Highlight::default().light(highlight.lit(), now, true)
-            } else {
-                highlight.settle(now)
-            };
             let Some(node) = layer_of(app, *owner) else {
                 return false;
             };
-            if let Some(mut paint) = app.tree().paint(node) {
-                let height = app.tree().rect(node).map_or(0.0, |rect| rect.h);
-                let (opacity, transform) = pose(*highlight, now, height);
-                paint.opacity = Some(opacity);
-                paint.transform = Some(transform);
-                frame.changed |= app.tree_mut().set_paint(node, paint);
+            let previous = highlight.visible;
+            *highlight = if reduced {
+                highlight.light(highlight.lit(), now, true)
+            } else {
+                highlight.settle(now)
+            };
+            if previous != highlight.visible {
+                app.tree_mut()
+                    .get_mut(node)
+                    .expect("invariant: resolved hover layer is mounted");
+                frame.changed = true;
             }
             frame.animating |= highlight.running();
             highlight.lit() || highlight.running()
