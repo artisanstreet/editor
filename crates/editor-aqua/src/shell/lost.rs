@@ -626,6 +626,7 @@ fn wordmark(phase: Phase, cover: &Cover<'_>) -> Element {
     let base = cover.theme.colors.text_muted;
     let peak = cover.theme.colors.text;
     let rows = crate::frame::wordmark::Wordmark::default().shown(cover.now);
+    let overhang = crate::frame::view::WORDMARK_INK_RISE;
     let layers = slices(left, width, cover.scale, |across| {
         phase.ink(across, cover.now, cover.reduced)
     })
@@ -634,13 +635,13 @@ fn wordmark(phase: Phase, cover: &Cover<'_>) -> Element {
         Container::new()
             .style(
                 Style::new()
-                    .absolute_at(Some(slice.left), Some(0.0), None, Some(0.0))
+                    .absolute_at(Some(slice.left), Some(-overhang), None, Some(0.0))
                     .width(Length::Px(slice.right - slice.left))
                     .clip(true),
             )
             .child(
                 Container::new()
-                    .style(Style::new().absolute_at(Some(-slice.left), Some(0.0), None, None))
+                    .style(Style::new().absolute_at(Some(-slice.left), Some(overhang), None, None))
                     .child(crate::frame::view::wordmark_ink(
                         cover.theme,
                         &rows,
