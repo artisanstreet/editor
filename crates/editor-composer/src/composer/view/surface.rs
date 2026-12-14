@@ -130,10 +130,6 @@ fn tabbed_card(
 
 impl ComposerOwner {
     #[expect(
-        clippy::too_many_lines,
-        reason = "the owner measures tabs, scroll position and the engine light before building the menu"
-    )]
-    #[expect(
         clippy::unnecessary_wraps,
         reason = "the shell's menu hosts match on image asset failures from every menu builder, and this one bakes none now"
     )]

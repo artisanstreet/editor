@@ -55,6 +55,5 @@ pub(crate) fn render_mapped<T: Copy>(
 }
 
 #[cfg(test)]
-#[expect(clippy::float_cmp, reason = "copied samples are bit-exact")]
 #[path = "../tests/mix.rs"]
 mod tests;

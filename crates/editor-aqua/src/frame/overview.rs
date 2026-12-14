@@ -541,10 +541,6 @@ fn body() -> Style {
         .min_width(Length::Pct(0.0))
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the agent status dot is a painted status mark, not chrome"
-)]
 fn dot(color: Oklch, pulsing: bool) -> Element {
     let mut style =
         Style::new()

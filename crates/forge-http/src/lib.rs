@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod account_service;
 pub mod core;
 mod desktop;

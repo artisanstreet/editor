@@ -72,7 +72,6 @@ fn render(
 mod invalid_float_output_tests {
     use super::*;
     #[test]
-    #[expect(clippy::float_cmp, reason = "silence is exactly zero")]
     fn mapped_float_output_never_carries_nan_or_infinity() {
         let audio = Audio {
             samples: [f32::NAN, f32::INFINITY].into(),
