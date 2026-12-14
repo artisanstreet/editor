@@ -1,6 +1,6 @@
 use crate::conversation::adapter::Action;
 use crate::conversation::controller::Conversation;
-use crate::conversation::presentation::{MarkdownOwners, PresentationScope, ScopedCodeAction};
+use crate::conversation::presentation::{MarkdownOwners, PresentationScope};
 use crate::conversation::stored::StoredConversation;
 use crate::conversation::view::factory::{RowFactory, RowServiceParts, RowServices, WorkResources};
 use crate::conversation::view::motion::RowMotion;
@@ -36,7 +36,7 @@ pub(crate) struct Transcript {
     motion: Rc<RefCell<RowMotion>>,
     next_source: Rc<Cell<u64>>,
     dispatched: Rc<RefCell<Vec<Action>>>,
-    code: Rc<RefCell<Vec<ScopedCodeAction>>>,
+    code: Rc<RefCell<Vec<editor_ui::code_copy::CopyEffect>>>,
     stored: Rc<RefCell<StoredConversation>>,
 }
 
@@ -235,7 +235,7 @@ impl Transcript {
         std::mem::take(&mut *self.dispatched.borrow_mut())
     }
 
-    pub(crate) fn click_code(&mut self, key: &str) -> Vec<ScopedCodeAction> {
+    pub(crate) fn click_code(&mut self, key: &str) -> Vec<editor_ui::code_copy::CopyEffect> {
         click(&mut self.app, key);
         std::mem::take(&mut *self.code.borrow_mut())
     }

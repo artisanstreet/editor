@@ -23,16 +23,6 @@ pub enum Format {
 }
 
 impl Format {
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Obj => "OBJ",
-            Self::Fbx => "FBX",
-            Self::Stl => "STL",
-            Self::Ply => "PLY",
-            Self::Gltf => "glTF",
-        }
-    }
-
     const fn default_up(self) -> Up {
         match self {
             Self::Stl => Up::Z,
@@ -57,16 +47,7 @@ impl Format {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct Model {
-    pub mesh: Mesh,
-    pub triangles: usize,
-    pub format: Format,
-}
-
-impl Model {}
-
-pub(crate) fn parse(bytes: &[u8], format: Option<Format>, up: Option<Up>) -> Result<Model, String> {
+pub(crate) fn parse(bytes: &[u8], format: Option<Format>, up: Option<Up>) -> Result<Mesh, String> {
     let format = format
         .or_else(|| Format::sniff(bytes))
         .ok_or("the file is not a model format the viewer reads (OBJ, FBX, STL, PLY, glTF)")?;
@@ -74,10 +55,8 @@ pub(crate) fn parse(bytes: &[u8], format: Option<Format>, up: Option<Up>) -> Res
     let file_up = match format {
         #[cfg(target_arch = "wasm32")]
         Format::Fbx | Format::Obj => {
-            return Err(format!(
-                "The {} viewer requires the desktop Editor.",
-                format.label()
-            ));
+            let label = if format == Format::Obj { "OBJ" } else { "FBX" };
+            return Err(format!("The {label} viewer requires the desktop Editor."));
         }
         #[cfg(not(target_arch = "wasm32"))]
         Format::Fbx => fbx::parse(bytes, &mut builder)?,
@@ -100,13 +79,7 @@ pub(crate) fn parse(bytes: &[u8], format: Option<Format>, up: Option<Up>) -> Res
             format.default_up()
         }
     };
-    let mesh = builder.finish(up.unwrap_or(file_up))?;
-    let triangles = mesh.triangles();
-    Ok(Model {
-        mesh,
-        triangles,
-        format,
-    })
+    builder.finish(up.unwrap_or(file_up))
 }
 
 fn text_head(bytes: &[u8]) -> &str {

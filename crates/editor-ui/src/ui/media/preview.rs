@@ -35,6 +35,34 @@ use artisan_api::{BlobHash, ImageSize};
 use editor_core::host::{BlobImage, BlobImages};
 use editor_core::{Core, HostId, HostInstance};
 
+pub(crate) fn frame_button(
+    theme: &ArtisanTheme,
+    id: &str,
+    icon: editor_assets::AssetId,
+    label: &str,
+    right: Space,
+    activate: impl Fn() + 'static,
+) -> Element {
+    Container::new()
+        .style(Style::new().absolute_at(None, Some(Space::S12.px()), Some(right.px()), None))
+        .child(
+            IconButton::new(
+                id.to_owned(),
+                *theme,
+                icon,
+                label.to_owned(),
+                IconButtonSize::Lg,
+                Finish::Floating(crate::ui::kit::Underlay::Frame),
+            )
+            .within(FRAME)
+            .on_activate(move |_| activate())
+            .build_with_glyph(
+                crate::ui::kit::IconSize::Lg.glyph(icon, theme.colors.text.to_reference_paint()),
+            ),
+        )
+        .build()
+}
+
 const FRAME: Surface = Surface::Media(MediaKind::Frame);
 
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1 << 62);
@@ -899,31 +927,14 @@ impl Preview {
             &emit,
             viewport,
         );
-        let close_icon = editor_assets::AssetId::TABLER_X;
-        let close_button = Container::new()
-            .style(Style::new().absolute_at(
-                None,
-                Some(Space::S12.px()),
-                Some(Space::S24.px()),
-                None,
-            ))
-            .child(
-                IconButton::new(
-                    "image-preview-close",
-                    *theme,
-                    close_icon,
-                    "Close preview",
-                    IconButtonSize::Lg,
-                    Finish::Floating(crate::ui::kit::Underlay::Frame),
-                )
-                .within(FRAME)
-                .on_activate(move |_| close(Action::Close))
-                .build_with_glyph(
-                    crate::ui::kit::IconSize::Lg
-                        .glyph(close_icon, theme.colors.text.to_reference_paint()),
-                ),
-            )
-            .build();
+        let close_button = frame_button(
+            theme,
+            "image-preview-close",
+            editor_assets::AssetId::TABLER_X,
+            "Close preview",
+            Space::S24,
+            move || close(Action::Close),
+        );
         let backdrop = Rc::clone(&emit);
         let zooming = Rc::clone(&emit);
         let keys = Rc::clone(&emit);
