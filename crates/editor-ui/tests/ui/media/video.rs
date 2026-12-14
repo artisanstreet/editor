@@ -1,10 +1,14 @@
 use super::*;
-use aqua::{ImageAssetBudget, images::DecodedImage};
+use aqua::ImageAssetBudget;
 use test_support::wait::{LIVENESS, wait_for};
 
 #[test]
-fn a_full_still_image_cache_allows_a_poster_and_its_replacement() {
-    let assets = ImageAssets::new(ImageAssetBudget::editor());
+fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
+    let assets = ImageAssets::new(ImageAssetBudget {
+        images: 2,
+        animation_reserve: 1280 * 720 * 4,
+        ..ImageAssetBudget::editor()
+    });
     let still = assets
         .insert(DecodedImage::from_rgba(2048, 2048, vec![255; 2048 * 2048 * 4]).unwrap())
         .unwrap();
@@ -32,7 +36,7 @@ fn a_full_still_image_cache_allows_a_poster_and_its_replacement() {
     let mut session = Session {
         source: "clip.mp4".to_owned().into(),
         fetcher: MediaFetcher::new("video", |_| unreachable!("frames are supplied locally")),
-        assets: assets.clone(),
+        assets,
         wake: Arc::clone(&wake),
         audio: editor_audio::Player::new(),
         volume_drag: None,
@@ -43,14 +47,14 @@ fn a_full_still_image_cache_allows_a_poster_and_its_replacement() {
     let Playback::Ready(poster) = &mut session.playback else {
         panic!("the poster could not be displayed");
     };
-    let previous = poster.image.clone();
+    let previous = poster.surface.image();
     let target = Duration::from_secs(1);
     poster.transport = Transport::Seeking(frame_job(Mode::Seek, target));
     wait_for("seek frame", LIVENESS, || session.drain().then_some(()));
     let Playback::Ready(frame) = &session.playback else {
         panic!("the replacement frame could not be displayed");
     };
-    assert_ne!(frame.image.id(), previous.id());
+    assert_eq!(frame.surface.image().id(), previous.id());
     assert_eq!(frame.position, target);
     assert!(matches!(frame.transport, Transport::Paused));
     assert!(matches!(still.status(), aqua::ImageStatus::Ready { .. }));

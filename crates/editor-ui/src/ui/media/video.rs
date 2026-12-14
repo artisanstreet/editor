@@ -7,7 +7,7 @@ use volume::Volume;
 use super::source::{MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::markdown::presenter::MediaServices;
 use crate::ui::theme::ArtisanTheme;
-use aqua::images::{ImageAssets, ImageHandle};
+use aqua::images::{DecodedImage, ImageAssets, VideoSurface};
 use aqua_ui::element::Element;
 use decoder::{Clip, Mode};
 use editor_audio::PlaybackState;
@@ -68,7 +68,7 @@ enum Playback {
 
 struct Frame {
     clip: Arc<Clip>,
-    image: ImageHandle,
+    surface: VideoSurface,
     position: Duration,
     transport: Transport,
 }
@@ -145,6 +145,7 @@ impl Session {
 
     fn sync_audio(&self) {
         let Playback::Ready(frame) = &self.playback else {
+            self.audio.pause();
             return;
         };
         if !matches!(frame.transport, Transport::Playing(_)) {
@@ -169,6 +170,41 @@ impl Session {
         }
     }
 
+    fn display(&mut self, clip: Arc<Clip>, data: Vec<u8>, position: Duration, mode: Mode) {
+        let decoded = DecodedImage::from_rgba(u32::from(clip.width), u32::from(clip.height), data)
+            .expect("invariant: decoder delivered a full RGBA frame");
+        match mode {
+            Mode::Poster => {
+                self.playback = match self.assets.video_surface(decoded) {
+                    Ok(surface) => Playback::Ready(Frame {
+                        clip,
+                        surface,
+                        position,
+                        transport: Transport::Poster,
+                    }),
+                    Err(error) => {
+                        tracing::warn!(%error, "display video poster");
+                        Playback::Failed("Image cache full")
+                    }
+                };
+            }
+            Mode::Play | Mode::Seek => {
+                let Playback::Ready(frame) = &mut self.playback else {
+                    unreachable!("invariant: playing a video requires its poster")
+                };
+                if let Err(error) = frame.surface.replace(decoded) {
+                    tracing::warn!(error = %diagnostics::chain(&error), "display video frame");
+                    self.playback = Playback::Failed("Couldn’t display this video");
+                    return;
+                }
+                frame.position = position;
+                if mode == Mode::Seek {
+                    frame.transport = Transport::Paused;
+                }
+            }
+        }
+    }
+
     fn drain(&mut self) -> bool {
         let job = match &mut self.playback {
             Playback::Loading(job)
@@ -187,40 +223,7 @@ impl Session {
                     data,
                     position,
                     mode,
-                } => {
-                    let decoded = aqua_media::decode::DecodedImage::from_rgba(
-                        u32::from(clip.width),
-                        u32::from(clip.height),
-                        data,
-                    )
-                    .expect("invariant: decoder delivered a full RGBA frame");
-                    match self.assets.insert_video_frame(decoded) {
-                        Ok(image) => match mode {
-                            Mode::Poster => {
-                                self.playback = Playback::Ready(Frame {
-                                    clip,
-                                    image,
-                                    position,
-                                    transport: Transport::Poster,
-                                });
-                            }
-                            Mode::Play | Mode::Seek => {
-                                let Playback::Ready(frame) = &mut self.playback else {
-                                    unreachable!("playing a video requires its poster")
-                                };
-                                frame.image = image;
-                                frame.position = position;
-                                if mode == Mode::Seek {
-                                    frame.transport = Transport::Paused;
-                                }
-                            }
-                        },
-                        Err(error) => {
-                            tracing::warn!(%error, "display video frame");
-                            self.playback = Playback::Failed("Image cache full");
-                        }
-                    }
-                }
+                } => self.display(clip, data, position, mode),
                 Update::Ended => {
                     self.volume_anchor = None;
                     let Playback::Ready(frame) = &mut self.playback else {
