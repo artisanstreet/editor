@@ -253,6 +253,13 @@ impl RootViews {
                         changed = true;
                     }
                 }
+                ColorCopyEffect::Quote(text) => {
+                    chosen = true;
+                    if let Some(workspace) = shell.entry.workspace_mut() {
+                        workspace.quote_in_composer(&text);
+                    }
+                    changed = true;
+                }
                 ColorCopyEffect::Search(text) => {
                     chosen = true;
                     let browser = self

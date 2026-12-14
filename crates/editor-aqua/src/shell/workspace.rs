@@ -429,6 +429,16 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn quote_in_composer(&mut self, selection: &str) {
+        if let Some(owner) = &self.composer
+            && owner.controller.borrow_mut().quote(selection)
+        {
+            self.composer_editor_dirty = true;
+            self.composer_focus_pending = true;
+            self.composer_mentions_dirty = true;
+        }
+    }
+
     pub fn handle_event(
         &mut self,
         core: &Core,

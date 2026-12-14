@@ -270,3 +270,28 @@ fn presses_scrolls_and_blur_outside_the_menu_close_it() {
         );
     }
 }
+
+#[test]
+fn citing_hands_the_selection_to_the_composer() {
+    let (mut app, owner) = focused_owner();
+    let (mut host, effects) = open_menu(
+        &mut app,
+        owner,
+        vec![
+            CopyEntry::primary("Copy", "the ramp"),
+            CopyEntry::quote("Citate", "the ramp"),
+            CopyEntry::search("Search with Helium", "the ramp"),
+        ],
+    );
+    for event in [key(NamedKey::Down), key(NamedKey::Down)] {
+        assert!(host.handle_input(&mut app, &event, 1.0).unwrap());
+    }
+    host.handle_input(&mut app, &key(NamedKey::Enter), 1.1)
+        .unwrap();
+    let effects = effects.borrow();
+    assert!(effects.contains(&ColorCopyEffect::Quote("the ramp".to_owned())));
+    assert!(!effects.iter().any(|effect| matches!(
+        effect,
+        ColorCopyEffect::Clipboard(_) | ColorCopyEffect::Search(_)
+    )));
+}
