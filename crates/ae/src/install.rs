@@ -2171,8 +2171,12 @@ fn finish(
             )
         }
         App::Editor => {
-            if matches!(mode, Mode::Manual(_)) || cfg!(target_os = "macos") {
-                platform::integrate_editor()?;
+            match mode {
+                Mode::Manual(_) => platform::integrate_editor()?,
+                Mode::Automatic => {
+                    #[cfg(target_os = "macos")]
+                    platform::refresh_editor()?;
+                }
             }
             format!("Editor {version} installed")
         }

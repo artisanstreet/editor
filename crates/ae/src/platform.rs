@@ -77,6 +77,13 @@ pub(crate) enum RemoveFromPathError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum IntegrateEditorError {
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    #[error("inspect the Editor launcher at {}", path.display())]
+    Launcher {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error(transparent)]
     Locate(#[from] LocateError),
     #[error("APPDATA is not set")]
@@ -384,6 +391,53 @@ pub(crate) fn unix_link() -> Result<PathBuf, EnvPathError> {
 fn on_path(dir: &Path) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|entry| entry == dir))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn refresh_editor() -> Result<(), IntegrateEditorError> {
+    let bundle = macos::bundle().map_err(IntegrateEditorError::Data)?;
+    refresh_linked_bundle(
+        &macos::program(&bundle),
+        &paths::binary(App::Editor)?,
+        &bundle.join("Contents"),
+        &macos::info_plist(env!("CARGO_PKG_VERSION")),
+    )
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn refresh_linked_bundle(
+    launcher: &Path,
+    editor: &Path,
+    contents: &Path,
+    info: &str,
+) -> Result<(), IntegrateEditorError> {
+    use std::io::{ErrorKind, Write as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    match std::fs::read_link(launcher) {
+        Ok(target) if target == editor => {}
+        Ok(_) => return Ok(()),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+            return Ok(());
+        }
+        Err(source) => {
+            return Err(IntegrateEditorError::Launcher {
+                path: launcher.to_owned(),
+                source,
+            });
+        }
+    }
+    let path = contents.join("Info.plist");
+    let write = |source| WriteError::Write {
+        path: path.clone(),
+        source,
+    };
+    let mut file = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o644))
+        .tempfile_in(contents)
+        .map_err(write)?;
+    file.write_all(info.as_bytes()).map_err(write)?;
+    file.persist(&path).map_err(|error| write(error.error))?;
+    Ok(())
 }
 
 pub(crate) fn integrate_editor() -> Result<(), IntegrateEditorError> {
