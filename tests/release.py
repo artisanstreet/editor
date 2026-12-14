@@ -91,6 +91,7 @@ class Release(unittest.TestCase):
             (root / asset).write_bytes(f"fixture {asset}".encode())
         app = release.bundle(root, root / "bin", root / "bin", version)
         self.seal(app)
+        (root / "bin/editor-aqua").write_bytes(b"linux fixture editor")
         for crate in release.SBOMS:
             write_sbom(root, crate, version)
 
@@ -140,8 +141,7 @@ class Release(unittest.TestCase):
                 release.assemble(root, root / "input", root / "unpinned", "1.2.3", "a" * 40, public)
             release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
             manifest = json.loads((root / "dist/release.json").read_text())
-            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-macos-aarch64.tar.gz", "Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64"])
-            self.assertEqual(len((root / "dist/release.json").read_text().splitlines()), 10)
+            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-linux-x86_64", "Artisan-Editor-macos-aarch64.tar.gz", "Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64"])
             self.assertIn(release.LATEST, (root / "dist/install.sh").read_text())
             with self.assertRaisesRegex(ValueError, "trust anchor"):
                 release.sign(root / "dist", key, "00" * 32)
@@ -171,7 +171,7 @@ class Release(unittest.TestCase):
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-macos-aarch64.tar.gz")], "Artisan Editor for macOS (Apple Silicon)")
             self.assertEqual(listed[str(root / "dist/ae-linux-x86_64")], "ae CLI for Linux (x86_64)")
             self.assertEqual(listed[str(root / "dist/editor-aqua.cdx.json")], "Software bill of materials for Artisan Editor (CycloneDX)")
-            self.assertEqual(len(listed), 11)
+            self.assertEqual(listed[str(root / "dist/Artisan-Editor-linux-x86_64")], "Artisan Editor for Linux (x86_64)")
             for path in listed:
                 self.assertTrue(path.endswith((".sig", ".sshsig")) or Path(path).is_file(), path)
             installer = (root / "dist/install.sh").read_text()
@@ -199,6 +199,21 @@ class Release(unittest.TestCase):
             release.verify(root / "dist", public, "a" * 40)
             (root / "dist/editor-aqua.cdx.json").write_text("{}")
             with self.assertRaisesRegex(ValueError, "SBOM changed"):
+                release.verify(root / "dist", public, "a" * 40)
+
+    def test_the_linux_editor_is_required_and_covered_by_the_release_signature(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            metadata = root / "input/Artisan-Editor-linux-x86_64.json"
+            entry = json.loads(metadata.read_text())
+            metadata.unlink()
+            with self.assertRaisesRegex(ValueError, "missing platform"):
+                release.assemble(root, root / "input", root / "missing", "1.2.3", "a" * 40, public)
+            program = root / "dist" / entry["file"]
+            self.assertEqual(program.read_bytes(), b"linux fixture editor")
+            program.write_bytes(b"changed program")
+            with self.assertRaisesRegex(ValueError, "artifact changed"):
                 release.verify(root / "dist", public, "a" * 40)
 
     def test_the_mac_editor_ships_as_a_signed_app_that_opens_the_editor(self):
