@@ -5,6 +5,7 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "Installs and manages Artisan's apps (Forge, the Editor) and Forge's devices and engines."
+autotests = false
 
 [[bin]]
 name = "ae"
@@ -60,6 +61,10 @@ reqwest = { workspace = true, features = ["json"] }
 tempfile.workspace = true
 test-support = { workspace = true, features = ["net", "http"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

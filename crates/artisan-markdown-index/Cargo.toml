@@ -4,6 +4,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 version.workspace = true
+autotests = false
 
 [lib]
 doctest = false
@@ -14,6 +15,10 @@ pulldown-cmark = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

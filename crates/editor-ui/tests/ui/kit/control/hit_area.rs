@@ -1,4 +1,4 @@
-use crate::row::painted_with_keyboard_focus;
+use crate::kit::row::painted_with_keyboard_focus;
 use aqua_ui::element::Container;
 use editor_ui::kit::HitArea;
 use editor_ui::theme::{ArtisanTheme, ThemeMode};

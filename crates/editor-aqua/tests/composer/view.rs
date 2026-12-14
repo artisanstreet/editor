@@ -45,7 +45,7 @@ fn a_sent_message_leaves_the_prompt_on_screen_at_once() {
         },
         client,
     );
-    let (_spool, mut sessions) = crate::draft_sessions();
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
     let owner = ComposerOwner::new(
         &core,
         &mut sessions,
@@ -97,7 +97,7 @@ fn moving_the_pointer_after_arrowing_hands_the_mention_highlight_back() {
         },
         client,
     );
-    let (_spool, mut sessions) = crate::draft_sessions();
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
     let owner = ComposerOwner::new(
         &core,
         &mut sessions,
@@ -152,7 +152,7 @@ fn a_failed_stop_is_explained_on_the_card_until_dismissed() {
         },
         client,
     );
-    let (_spool, mut sessions) = crate::draft_sessions();
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
     let owner = ComposerOwner::new(
         &core,
         &mut sessions,

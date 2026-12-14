@@ -5,6 +5,7 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "Crash reports, rotating log files and the tracing subscriber shared by ae, Forge and the Editor."
+autotests = false
 
 [lib]
 test = false
@@ -39,6 +40,10 @@ object.workspace = true
 
 [target.'cfg(target_env = "msvc")'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

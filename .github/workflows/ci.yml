@@ -447,7 +447,7 @@ jobs:
           AQUA_SCREENS_CANDIDATE="$SCREENS/candidate" AQUA_SCREENS_HEATMAPS="$SCREENS/heatmaps" \
             AQUA_SCREENS_REPORT="$SCREENS/report.json" \
             cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap "$GITHUB_WORKSPACE" --extract-to "$EXTRACTED" --extract-overwrite \
-            --no-fail-fast --run-ignored only -E 'binary(screens)'
+            --no-fail-fast --run-ignored only -E 'package(editor-aqua) & binary(integration) & test(/^screens::/)'
       - name: Keep the captured screens
         if: ${{ !cancelled() && matrix.archive == 'aqua' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
