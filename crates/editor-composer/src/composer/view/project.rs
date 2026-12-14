@@ -1,6 +1,6 @@
 use super::{
-    ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, PROJECT_EDGE_BOTTOM, PROJECT_EDGE_TOP,
-    PROJECT_MENU_WIDTH, PROJECT_ROWS_SHOWN, PROJECT_SCROLL, PROJECT_TAB_WIDTH,
+    ComposerAction, Dispatch, MENU_VIEWPORT_MARGIN, PROJECT_ACTIONS, PROJECT_EDGE_BOTTOM,
+    PROJECT_EDGE_TOP, PROJECT_MENU_WIDTH, PROJECT_ROWS_SHOWN, PROJECT_SCROLL, PROJECT_TAB_WIDTH,
 };
 use aqua_ui::{
     element::{Container, Element},
@@ -8,9 +8,7 @@ use aqua_ui::{
 };
 use editor_assets::AssetId;
 use editor_ui::{
-    kit::{
-        Divider, IconSize, Lead, Picker, Row, RowItem, Space, Spaced, Surface, Trigger, TriggerSize,
-    },
+    kit::{Divider, IconSize, Lead, Picker, Row, RowItem, Space, Surface, Trigger, TriggerSize},
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
@@ -55,14 +53,14 @@ pub fn project_menu(
         ));
     }
     let mut commands = Vec::with_capacity(3);
-    let mut fixed_height = surface.padding_px().mul_add(2.0, row.height(theme));
+    let mut action_height = surface.padding_px().mul_add(2.0, row.height(theme));
     let scratch = artisan_api::ProjectId::scratch();
     if host
         .projects
         .get(&scratch)
         .is_some_and(|project| !project.removed)
     {
-        fixed_height += row.height(theme) + Divider::Rule.height(theme);
+        action_height += row.height(theme) + Divider::Rule.height(theme);
         commands.push(item(
             "composer-project-No project".to_owned(),
             "No project".to_owned(),
@@ -80,40 +78,33 @@ pub fn project_menu(
         ComposerAction::NewProject,
     ));
     let width = PROJECT_MENU_WIDTH.min((viewport.w - MENU_VIEWPORT_MARGIN).max(0.0));
-    let gap = Space::S6;
-    let mut menu = Container::column().spaced(gap).child(
-        surface
-            .build(theme, commands)
-            .with_key("composer-project-actions"),
-    );
-    let count = picker.projects.len();
-    if count > 0 {
-        let pad = surface.padding_px();
-        let available = pad.mul_add(
-            -2.0,
-            viewport.h - MENU_VIEWPORT_MARGIN - fixed_height - gap.px(),
-        );
-        let height = super::rows(count.min(PROJECT_ROWS_SHOWN)) * row.height(theme);
-        let section = editor_ui::scroll_edge::InsetSection {
+    let sheet = Surface::Picker(Picker::Sheet);
+    let actions = surface.build(theme, commands).with_key(PROJECT_ACTIONS);
+    let content = if picker.projects.is_empty() {
+        actions
+    } else {
+        let pad = sheet.padding_px();
+        let top = pad + action_height + Space::S6.px();
+        let available = (viewport.h - MENU_VIEWPORT_MARGIN - top - pad).max(row.height(theme));
+        let height = super::rows(picker.projects.len().min(PROJECT_ROWS_SHOWN)) * row.height(theme);
+        editor_ui::scroll_edge::InsetSection {
             edges: &picker.project_edges,
             scroller: PROJECT_SCROLL,
             top: PROJECT_EDGE_TOP,
             bottom: PROJECT_EDGE_BOTTOM,
             color: editor_ui::scroll_edge::inset_shadow_color(theme),
-            viewport_height: height.min(available.max(row.height(theme))),
+            viewport_height: top + height.min(available) + pad,
             offset,
-            bleed: pad,
-            radius: surface.radius_px(),
+            surface: sheet,
+            row_top: top,
+            row_inset: pad + surface.padding_px(),
         }
-        .build(rows);
-        menu = menu.child(
-            surface
-                .build(theme, vec![section])
-                .style(editor_ui::kit::surface::Depth::Raised.style(theme, theme.colors.surface))
-                .with_key("composer-project-list"),
-        );
-    }
-    menu.build()
+        .build(rows, actions)
+        .with_key("composer-project-list")
+    };
+    sheet
+        .build(theme, vec![content])
+        .style(editor_ui::kit::surface::Depth::Raised.style(theme, theme.colors.surface))
         .style(
             Style::new()
                 .width(Length::Px(width))

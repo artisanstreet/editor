@@ -147,6 +147,106 @@ fn picker_host(
     (directory, core, host)
 }
 
+#[test]
+fn scrolling_over_the_project_actions_moves_the_list_without_opening_a_project() {
+    use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, ScrollDelta};
+    use editor_aqua::composer::controller::ComposerTarget;
+    use editor_aqua::composer::picker::Menu;
+    use editor_aqua::composer::view::{
+        ComposerAction, ComposerOwner, Dispatch, PROJECT_SCROLL, project_menu,
+    };
+    use editor_aqua::shell::wheel::PickerPan;
+    use std::{cell::RefCell, rc::Rc};
+    use test_support::editor::ui::{mounted, node_with_key};
+
+    let (_directory, mut core, host) = picker_host("project-pan");
+    let data = core.host_mut(&host).unwrap();
+    for seq in 1..=12 {
+        let id = artisan_api::ProjectId(format!("project-{seq}"));
+        data.projects.insert(
+            id.clone(),
+            artisan_api::Project {
+                id,
+                name: format!("Project {seq}"),
+                path: format!("/projects/{seq}"),
+                seq,
+                created_at: 0,
+                removed: false,
+            },
+        );
+    }
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let dispatch: Dispatch = Rc::new(move |action| sink.borrow_mut().push(action));
+    let owner = ComposerOwner::new(
+        &core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: host.clone(),
+            project: None,
+        },
+        Rc::clone(&dispatch),
+    );
+    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    let data = core.host(&host).unwrap();
+    owner
+        .controller
+        .borrow_mut()
+        .open_picker(Menu::Project, data);
+    let menu = project_menu(
+        &editor_aqua::ui::theme::ArtisanTheme::resolved(),
+        data,
+        &owner.controller.borrow().picker,
+        None,
+        aqua_core::Size::new(390.0, 360.0),
+        Point::ZERO,
+        &dispatch,
+    );
+    let mut app = mounted(390.0, 360.0, menu);
+    app.build_frame().unwrap();
+    let button = node_with_key(&app, "composer-project-New project");
+    let at = app.tree().visual_rect(button).unwrap().center();
+    let scroll = node_with_key(&app, PROJECT_SCROLL);
+    let mut pan = PickerPan::default();
+    let mut send = |input| {
+        app.handle_input(&input);
+        pan.offer(&mut app, &input);
+        app.build_frame().unwrap();
+        app.tree().scroll_offset(scroll).unwrap().y
+    };
+    let wheel = send(InputEvent::Scroll {
+        at,
+        delta: ScrollDelta { x: 0.0, y: 16.0 },
+    });
+    assert!(
+        wheel > 0.0,
+        "a wheel notch above the button must reach the projects"
+    );
+    let touch = |dy, buttons| PointerEvent {
+        contact: 5,
+        position: Point::new(at.x, at.y - dy),
+        kind: PointerKind::Touch,
+        buttons,
+    };
+    send(InputEvent::PointerDown(
+        touch(0.0, 1),
+        PointerButton::Primary,
+    ));
+    let slid = send(InputEvent::PointerMove(touch(12.0, 1)));
+    send(InputEvent::PointerUp(
+        touch(12.0, 0),
+        PointerButton::Primary,
+    ));
+    assert!(slid > wheel && actions.borrow().is_empty());
+    send(InputEvent::PointerDown(
+        touch(0.0, 1),
+        PointerButton::Primary,
+    ));
+    send(InputEvent::PointerUp(touch(0.0, 0), PointerButton::Primary));
+    assert_eq!(*actions.borrow(), [ComposerAction::NewProject]);
+}
+
 fn picker_status(
     engine: EngineId,
     install: artisan_api::InstallState,
