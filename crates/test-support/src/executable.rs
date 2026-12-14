@@ -5,6 +5,22 @@ pub fn built(nextest_variable: &str, built_by_cargo: &str) -> PathBuf {
     std::env::var_os(nextest_variable).map_or_else(|| PathBuf::from(built_by_cargo), PathBuf::from)
 }
 
+#[must_use]
+pub fn examples() -> PathBuf {
+    let test = std::env::current_exe().expect("invariant: a running test binary has a path");
+    test.ancestors()
+        .find_map(|folder| {
+            let profile = folder.parent()?;
+            matches!(folder.file_name()?.to_str()?, "deps" | "build").then(|| profile.join("examples"))
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "invariant: test binaries live under <target>/<profile>/deps or <target>/<profile>/build, not {}",
+                test.display()
+            )
+        })
+}
+
 #[macro_export]
 macro_rules! built_binary {
     ($name:literal) => {

@@ -12,12 +12,7 @@ struct Example(PathBuf);
 
 impl Example {
     fn stale(name: &str) -> Self {
-        let test = std::env::current_exe().expect("the test binary has a path");
-        let examples = test
-            .parent()
-            .and_then(std::path::Path::parent)
-            .expect("test binaries live in <target>/<profile>/deps")
-            .join("examples");
+        let examples = test_support::executable::examples();
         std::fs::create_dir_all(&examples).expect("create the examples folder");
         let path = examples.join(name);
         std::fs::write(&path, STALE_ENGINE).expect("write the stale engine");

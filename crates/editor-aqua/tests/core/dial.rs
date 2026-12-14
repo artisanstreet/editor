@@ -148,11 +148,19 @@ fn startup_prefetch_hydrates_a_saved_local_forge_in_one_state_request() {
         || state_hits.load(Ordering::SeqCst) == 1,
     );
 
-    let (mut core, failures) = Core::init_with_prefetch(files, prefetch);
-    assert!(
-        failures.is_empty(),
-        "unexpected init failures: {failures:?}"
+    let services = Services::new(
+        CORE_URL,
+        editor_aqua::core::Ae::new(test_support::editor::account::ScriptedAe::new(|_| {
+            Err(editor_aqua::core::ae::AeError::Failed {
+                command: "account status".to_owned(),
+                detail: "not needed to hydrate a saved Forge".to_owned(),
+            })
+        })),
+        editor_aqua::core::RelayRoute::Off,
+        editor_aqua::core::Clock::system(),
+        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
     );
+    let mut core = Core::with_services_and_prefetch(files, services, prefetch).unwrap();
     let id = HostId(MACHINE.into());
     assert!(core.host(&id).is_some());
     test_support::wait::wait_until(
