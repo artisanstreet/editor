@@ -15,7 +15,12 @@ impl CredentialBuilderApi for LockedKeychain {
         _: &str,
         _: &str,
     ) -> keyring::Result<Box<keyring::Credential>> {
-        assert!(!SecKeychain::user_interaction_allowed().unwrap());
+        let interaction = SecKeychain::user_interaction_allowed()
+            .expect("read the Keychain interaction setting during startup");
+        assert!(
+            !interaction,
+            "startup must not prompt to unlock the Keychain"
+        );
         let entry = keyring::mock::MockCredential::default();
         entry.set_error(keyring::Error::NoStorageAccess(Box::new(
             std::io::Error::from(std::io::ErrorKind::PermissionDenied),
