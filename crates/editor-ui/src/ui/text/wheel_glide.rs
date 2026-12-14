@@ -3,7 +3,7 @@ use std::time::Duration;
 
 const LINE_UNIT: f32 = 16.0;
 const NOTCH_LINES: f32 = 3.0;
-const LINE_HEIGHT: f32 = 16.0 * 1.618_034;
+const LINE_HEIGHT: f32 = 16.0 * std::f32::consts::GOLDEN_RATIO;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WheelInput {

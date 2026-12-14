@@ -172,8 +172,8 @@ impl ChartStyle {
                 .iter()
                 .map(|note| {
                     note.label.capacity()
-                        + note.x.as_ref().map_or(0, &x)
-                        + note.x_end.as_ref().map_or(0, &x)
+                        + note.x.as_ref().map_or(0, x)
+                        + note.x_end.as_ref().map_or(0, x)
                 })
                 .sum::<usize>()
             + retained_vec(&self.params)

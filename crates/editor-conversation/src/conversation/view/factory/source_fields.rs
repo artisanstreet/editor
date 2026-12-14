@@ -81,6 +81,7 @@ impl RowFactory {
             .text(item)
             .ok_or(RealizeRowError::Unavailable(Part::SourceField))?;
         if let TextContent::Inline(text) = source {
+            use crate::conversation::content::SourceField;
             if field == SourceField::AnswerText {
                 let services = &self.source_resources;
                 let key = ResourceKey::Source(item.id.clone(), field);
@@ -125,7 +126,6 @@ impl RowFactory {
                 batches.borrow_mut().extend(row.batches);
                 return Ok(row.element);
             }
-            use crate::conversation::content::SourceField;
             let words = super::super::request::field_role(field == SourceField::ApprovalCommand)
                 .text(&theme, text.clone());
             return Ok(

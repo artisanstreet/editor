@@ -130,8 +130,7 @@ fn label(raw: &str, first_clause: bool) -> String {
         heading.unwrap_or_else(|| {
             raw.rsplit("\n\n")
                 .find(|section| !section.trim().is_empty())
-                .map(plain)
-                .unwrap_or_default()
+                .map_or_default(plain)
         })
     };
     let cut = clause_end(&line, first_clause);

@@ -549,7 +549,6 @@ impl TerminalScreen {
         self.grid.content_len()
     }
 
-    #[must_use]
     fn lines(&self) -> impl DoubleEndedIterator<Item = &TerminalLine> + ExactSizeIterator {
         let styles = &self.grid.styles;
         self.grid

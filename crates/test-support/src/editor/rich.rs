@@ -185,8 +185,7 @@ impl MountedBody {
         self.app
             .tree()
             .get(navigation)
-            .map(|record| record.semantics.label.clone())
-            .unwrap_or_default()
+            .map_or_default(|record| record.semantics.label.clone())
     }
 
     #[must_use]

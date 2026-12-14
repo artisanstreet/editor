@@ -110,17 +110,25 @@ fn changed_span<'a>(base: &str, edited: &'a str) -> Edit<'a> {
         .take_while(|(a, b)| a == b)
         .map(|(c, _)| c.len_utf8())
         .sum::<usize>();
-    let suffix = base[start..]
+    let base_rest = base
+        .get(start..)
+        .expect("invariant: the common prefix ends on a char boundary of the base");
+    let edited_rest = edited
+        .get(start..)
+        .expect("invariant: the common prefix ends on a char boundary of the edit");
+    let suffix = base_rest
         .chars()
         .rev()
-        .zip(edited[start..].chars().rev())
+        .zip(edited_rest.chars().rev())
         .take_while(|(a, b)| a == b)
         .map(|(c, _)| c.len_utf8())
         .sum::<usize>();
     Edit {
         start,
         end: base.len() - suffix,
-        replacement: &edited[start..edited.len() - suffix],
+        replacement: edited
+            .get(start..edited.len() - suffix)
+            .expect("invariant: the changed span starts and ends on char boundaries"),
     }
 }
 
@@ -137,11 +145,13 @@ fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
     }
     Some(
         [
-            &base[..first.start],
+            base.get(..first.start)
+                .expect("invariant: an edit starts on a char boundary of the base"),
             first.replacement,
             gap,
             second.replacement,
-            &base[second.end..],
+            base.get(second.end..)
+                .expect("invariant: an edit ends on a char boundary of the base"),
         ]
         .concat(),
     )

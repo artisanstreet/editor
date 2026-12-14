@@ -12,7 +12,10 @@ fn prose_and_code_find_colors_without_interpreting_issue_numbers() {
         })
         .collect();
     assert_eq!(values, ["#10B981", "rgb(255 0 0 / 50%)", "#333"]);
-    assert!(color_ranges("foorgb(1 2 3), &#123; and page#abcdef0", &[]).is_empty());
+    assert_eq!(
+        color_ranges("foorgb(1 2 3), &#123; and page#abcdef0", &[]),
+        <[std::ops::Range<usize>; 0]>::default()
+    );
 }
 
 #[test]

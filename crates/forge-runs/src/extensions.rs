@@ -980,10 +980,7 @@ impl Extensions {
                     engines: awaiting(&homes),
                 });
             }
-            let text = candidates
-                .pop()
-                .map(|candidate| candidate.text)
-                .unwrap_or_default();
+            let text = candidates.pop().map_or_default(|candidate| candidate.text);
             self.store()
                 .set_setting_if_absent(GLOBAL_PROMPT_KEY.to_owned(), serde_json::json!(text))
                 .await

@@ -122,7 +122,7 @@ impl Model {
                     .collect(),
             };
             series.push(Series {
-                name: series_name(&spec.name, position).clone(),
+                name: series_name(&spec.name, position),
                 points,
             });
         }

@@ -1748,8 +1748,7 @@ fn sender_line(sender: &artisan_api::Sender) -> String {
     let title = sender
         .title
         .as_deref()
-        .map(|title| format!(" \"{title}\""))
-        .unwrap_or_default();
+        .map_or_default(|title| format!(" \"{title}\""));
     let thread = match &sender.machine {
         None => format!("thread{title} ({})", sender.thread),
         Some(machine) => format!(

@@ -41,8 +41,14 @@ fn notice(
 #[test]
 fn goals_follow_native_transitions_and_keep_background_work_alive() {
     let mut decoder = Decoder::new(Some("root".to_owned()));
-    assert!(changed(&mut decoder, "other", goal("active", 1)).is_empty());
-    assert!(changed(&mut decoder, "root", Value::Null).is_empty());
+    assert_eq!(
+        changed(&mut decoder, "other", goal("active", 1)),
+        <[EngineEvent; 0]>::default()
+    );
+    assert_eq!(
+        changed(&mut decoder, "root", Value::Null),
+        <[EngineEvent; 0]>::default()
+    );
     assert!(decoder.idle());
     notice(
         &changed(&mut decoder, "root", goal("active", 1)),
@@ -80,7 +86,10 @@ fn goals_follow_native_transitions_and_keep_background_work_alive() {
         None,
         "cleared",
     );
-    assert!(changed(&mut decoder, "root", Value::Null).is_empty());
+    assert_eq!(
+        changed(&mut decoder, "root", Value::Null),
+        <[EngineEvent; 0]>::default()
+    );
 }
 
 #[test]
@@ -100,7 +109,10 @@ fn child_goals_stay_under_their_agent_and_do_not_hold_the_root_open() {
         "active",
     );
     assert!(decoder.idle());
-    assert!(changed(&mut decoder, "root", Value::Null).is_empty());
+    assert_eq!(
+        changed(&mut decoder, "root", Value::Null),
+        <[EngineEvent; 0]>::default()
+    );
 }
 
 #[test]
@@ -129,7 +141,10 @@ fn malformed_goals_do_not_replace_valid_state_and_failures_end_the_run() {
         json!({ "objective": "bad", "status": "other" }),
         json!({ "id": "bad", "objective": " ", "status": "paused", "updatedAt": 2 }),
     ] {
-        assert!(changed(&mut decoder, "root", value).is_empty());
+        assert_eq!(
+            changed(&mut decoder, "root", value),
+            <[EngineEvent; 0]>::default()
+        );
         assert!(!decoder.idle());
     }
     feed(

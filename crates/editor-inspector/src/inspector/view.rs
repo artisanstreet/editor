@@ -69,10 +69,6 @@ fn static_row(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
         .build()
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the agent status dot is a painted status mark, not chrome"
-)]
 fn status_dot(color: Oklch, pulse: Option<u32>) -> Element {
     let mut style = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
         color.to_reference_paint(),
@@ -159,9 +155,7 @@ pub fn agent_card(
         settings.push((AssetId::TABLER_BRAIN, effort_label(&effort)));
     }
     if let Some(config) = config {
-        let speeds = model
-            .map(|model| model.speeds.as_slice())
-            .unwrap_or_default();
+        let speeds = model.map_or_default(|model| model.speeds.as_slice());
         let speed = speeds
             .iter()
             .find(|speed| {

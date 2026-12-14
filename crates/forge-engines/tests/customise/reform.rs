@@ -53,7 +53,7 @@ fn codex_mcp_preserves_distinct_names_and_keeps_secrets_out_of_args() {
         &[server("docs.web"), server("docs_web")],
     )
     .unwrap();
-    assert!(result.args.is_empty());
+    assert_eq!(result.args, <[String; 0]>::default());
     let config: toml::Table =
         toml::from_str(&fs::read_to_string(directory.path().join(".codex/config.toml")).unwrap())
             .unwrap();

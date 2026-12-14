@@ -39,4 +39,4 @@ Never collapse a failure with `.ok()`, `unwrap_or_default()`, `map_err(|_| …)`
 
 - There is one checkout and no worktrees or clones. Parallel agents work on disjoint files in it; the coordinating agent makes the commits and pull requests.
 - Build with `CARGO_TARGET_DIR=target/integration`.
-- One logical change per commit and per pull request. A release is a version bump of `workspace.package.version` in `Cargo.toml` on master: the release workflow runs CI on that commit and publishes `v<version>` only when CI passes and the version is greater than the latest release.
+- One logical change per commit and per pull request. Run CI on master after merging. Check the combined result and fix failures before publishing a release.

@@ -473,7 +473,7 @@ fn mounted_search_routes_keyboard_selection_and_escape() {
     for action in events.borrow_mut().drain(..) {
         view::dispatch(&mut controller, &mut core, action);
     }
-    assert!(controller.page.query.is_empty());
+    assert_eq!(controller.page.query, "");
     assert_eq!(controller.page.selected_index(), Some(0));
     app.handle_input(&InputEvent::TextInput { text: "p".into() });
     for action in events.borrow_mut().drain(..) {

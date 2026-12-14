@@ -230,7 +230,7 @@ impl Oklch {
         Self::new(
             (to.l - self.l).mul_add(t, self.l),
             (to.c - self.c).mul_add(t, self.c),
-            (from + delta * t).rem_euclid(360.0),
+            f32::mul_add(delta, t, from).rem_euclid(360.0),
         )
         .with_alpha((to.a - self.a).mul_add(t, self.a))
     }

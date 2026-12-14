@@ -306,8 +306,7 @@ pub(crate) fn view(
             let name = if model.lanes.is_empty() {
                 model.row_spans[row]
                     .first()
-                    .map(|index| model.spans[*index].label.clone())
-                    .unwrap_or_default()
+                    .map_or_default(|index| model.spans[*index].label.clone())
             } else {
                 let lane = model
                     .lanes

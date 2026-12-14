@@ -1466,10 +1466,7 @@ fn hand_over(
     forge: &ForgePlace,
     forwarded: &Forwarded,
 ) -> Result<(), HandOverError> {
-    let remembered: Vec<&str> = feed
-        .update_feed()
-        .map(|url| vec!["--feed", url])
-        .unwrap_or_default();
+    let remembered: Vec<&str> = feed.update_feed().map_or_default(|url| vec!["--feed", url]);
     let mut editor = editor.clone();
     if editor == EditorPlace::Windows {
         let (staging, windows_folder) = windows_temp()?;
@@ -1564,18 +1561,19 @@ fn origin_file() -> Result<PathBuf, LocateError> {
 fn remembered_origin() -> Result<Origin, RememberedFeedError> {
     let path = origin_file()?;
     match std::fs::read_to_string(&path) {
-        Ok(text) => match Origin::parse(&text) {
-            Some(Origin::Feed(url)) if url.starts_with(release::RELEASES) => {
-                Ok(Origin::Feed(release::DEFAULT_FEED.to_owned()))
-            }
-            Some(origin) => Ok(origin),
-            None => Err(RememberedFeedError::Unparseable {
-                path,
-                text: text.trim().to_owned(),
-            }),
-        },
+        Ok(text) => Origin::parse(&text).ok_or_else(|| RememberedFeedError::Unparseable {
+            path,
+            text: text.trim().to_owned(),
+        }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(Origin::Feed(release::DEFAULT_FEED.to_owned()))
+            let ours = match installed(App::Ae)? {
+                Installed::Present(InstalledVersion::Known(version)) => version,
+                Installed::Present(
+                    InstalledVersion::Missing | InstalledVersion::Unreadable { .. },
+                )
+                | Installed::Absent => env!("CARGO_PKG_VERSION").to_owned(),
+            };
+            Ok(Origin::Feed(release::feed_for(&ours).to_owned()))
         }
         Err(source) => Err(RememberedFeedError::Read { path, source }),
     }

@@ -1218,7 +1218,13 @@ pub fn thread_entries_view(
                         0.0,
                     ))
                 }
-                _ => None,
+                Entry::Thread(..)
+                | Entry::Hit(_)
+                | Entry::Project { .. }
+                | Entry::History
+                | Entry::Heading(_)
+                | Entry::Gap(_)
+                | Entry::Spacer => None,
             })
             .child(content)
             .build();

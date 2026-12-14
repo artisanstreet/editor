@@ -10,26 +10,24 @@ fn skill(dir: &Path, name: &str) {
 }
 
 fn listing(dir: &Path, root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| {
-                    let path = entry.path();
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    fs::read_link(&path).map_or_else(
-                        |_| format!("{name}/"),
-                        |target| {
-                            format!(
-                                "{name} -> {}",
-                                target.strip_prefix(root).unwrap_or(&target).display()
-                            )
-                        },
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut out: Vec<String> = fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                fs::read_link(&path).map_or_else(
+                    |_| format!("{name}/"),
+                    |target| {
+                        format!(
+                            "{name} -> {}",
+                            target.strip_prefix(root).unwrap_or(&target).display()
+                        )
+                    },
+                )
+            })
+            .collect()
+    });
     out.sort();
     out
 }

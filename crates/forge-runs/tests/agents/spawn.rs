@@ -18,13 +18,9 @@ async fn a_spawn_whose_prompt_is_refused_leaves_no_working_agent_behind() {
         .await;
 
     spawned.unwrap_err();
-    assert!(
-        fixture
-            .hub
-            .agents(&fixture.thread_id)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        fixture.hub.agents(&fixture.thread_id).await.unwrap(),
+        <[AgentInfo; 0]>::default()
     );
     assert!(
         fixture
@@ -34,14 +30,14 @@ async fn a_spawn_whose_prompt_is_refused_leaves_no_working_agent_behind() {
             .all(|item| !matches!(item.kind, ItemKind::Agent { .. })),
         "the parent shows no agent that never got its prompt"
     );
-    assert!(
+    assert_eq!(
         fixture
             .hub
             .store()
             .agent_threads(&fixture.thread_id)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        <[artisan_api::Thread; 0]>::default()
     );
 }
 

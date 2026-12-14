@@ -1,5 +1,5 @@
 #![expect(
-    clippy::float_cmp,
+    clippy::float_cmp_const,
     reason = "layout offsets and light levels are exact sums of fixed metrics, so equality is the contract"
 )]
 

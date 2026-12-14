@@ -9,9 +9,11 @@ use std::time::Duration;
 
 pub(crate) const DEFAULT_FEED: &str =
     "https://github.com/artisanstreet/editor/releases/latest/download/release.json";
+pub(crate) const NIGHTLY_FEED: &str =
+    "https://github.com/artisanstreet/editor/releases/download/nightly/release.json";
 const MANIFEST: &str = "release.json";
 pub(crate) const MAC_APP: &str = "Artisan Editor.app";
-pub(crate) const RELEASES: &str = "https://github.com/artisanstreet/editor/releases/";
+const RELEASES: &str = "https://github.com/artisanstreet/editor/releases/";
 
 const PUBLIC_KEY_HEX: &str = match option_env!("ARTISAN_RELEASE_PUBLIC_KEY_HEX") {
     Some(key) => key,
@@ -31,6 +33,13 @@ pub(crate) struct Artifact {
     arch: String,
     file: String,
     sha256: String,
+}
+
+pub(crate) fn feed_for(version: &str) -> &'static str {
+    match semver::Version::parse(version) {
+        Ok(version) if version.pre.as_str().starts_with("nightly") => NIGHTLY_FEED,
+        _ => DEFAULT_FEED,
+    }
 }
 
 pub(crate) fn carrier(os: &str) -> App {
@@ -157,7 +166,7 @@ impl Source {
                 })?,
             )),
             (None, None) if bundled || bundle::FORGE.present() => Self::Bundled,
-            (None, None) => Self::Url(DEFAULT_FEED.to_owned()),
+            (None, None) => Self::Url(feed_for(env!("CARGO_PKG_VERSION")).to_owned()),
         })
     }
 
@@ -172,9 +181,18 @@ impl Source {
 
     pub(crate) fn update_feed(&self) -> Option<&str> {
         match self {
-            Self::Url(url) if url.starts_with(RELEASES) => Some(DEFAULT_FEED),
+            Self::Url(url)
+                if url
+                    .strip_prefix("https://github.com/artisanstreet/editor/releases/download/v")
+                    .and_then(|version| version.strip_suffix("/release.json"))
+                    .and_then(|version| semver::Version::parse(version).ok())
+                    .is_some_and(|version| version.pre.is_empty()) =>
+            {
+                Some(DEFAULT_FEED)
+            }
             Self::Url(url) => Some(url),
-            Self::Pinned(_) | Self::Bundled => Some(DEFAULT_FEED),
+            Self::Pinned(pin) => Some(feed_for(&pin.version.to_string())),
+            Self::Bundled => Some(feed_for(env!("CARGO_PKG_VERSION"))),
             Self::Dir(_) => None,
         }
     }

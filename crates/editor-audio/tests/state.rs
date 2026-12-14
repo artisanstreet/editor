@@ -1,5 +1,3 @@
-#![expect(clippy::float_cmp, reason = "copied samples are bit-exact")]
-
 use super::*;
 use crossbeam_channel::{Receiver, Sender, bounded};
 
@@ -163,7 +161,6 @@ fn streaming() -> (Inner, u64, Sender<PcmEvent>, Receiver<()>) {
     (inner, generation, sender, commands)
 }
 #[test]
-#[expect(clippy::float_cmp, reason = "samples are copied, never computed")]
 fn a_temporary_underrun_does_not_end_the_track() {
     let (mut inner, generation, sender, _commands) = streaming();
     let mut first = [0.0; 4];
@@ -185,7 +182,6 @@ fn a_temporary_underrun_does_not_end_the_track() {
     assert_eq!(inner.snapshot().duration, Some(Duration::from_millis(400)));
 }
 #[test]
-#[expect(clippy::float_cmp, reason = "samples are copied, never computed")]
 fn seeks_coalesce_and_old_pcm_cannot_replace_the_new_position() {
     let (mut inner, generation, sender, commands) = streaming();
     inner.seek(Duration::from_secs(2));

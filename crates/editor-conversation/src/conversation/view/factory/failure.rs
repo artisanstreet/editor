@@ -203,6 +203,10 @@ pub(in crate::conversation::view) fn approval_card(
     )
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the compact notice lifts its rimmed frame with the card surface's own shadow token"
+)]
 pub fn compact_notice(theme: &ArtisanTheme, content: Element) -> Element {
     rimmed(theme, theme.colors.amber.text, Space::S8, content).style(
         Style::new()

@@ -256,7 +256,7 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
         "the signed-out session's notification is taken down"
     );
     assert_eq!(effects.badge, Some(Attention::default()));
-    assert!(effects.show.is_empty());
+    assert_eq!(effects.show, <[aqua::platform::Notification; 0]>::default());
     assert_eq!(
         activation(&shell, &posted),
         None,
@@ -451,7 +451,7 @@ mod withdrawal {
         host.deleted.insert(id.clone());
         let changes = notifications.thread_changed(&host, &id, None, true);
         assert_eq!(changes.withdraw, vec![tag(&host.id, &id)]);
-        assert!(notifications.host_reset(&host).is_empty());
+        assert_eq!(notifications.host_reset(&host), <[String; 0]>::default());
     }
 
     fn shut_down(continue_after_restart: bool) -> Option<String> {

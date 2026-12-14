@@ -648,9 +648,8 @@ async fn emit_live_workload(store: &forge_store::Store, workspace: &SeededWorksp
                 .expect("background noop item");
         }
     }
-    for idx in 0..2 {
+    for thread_id in workspace.background.iter().take(2) {
         let item_id = artisan_api::ItemId::new();
-        let thread_id = workspace.background[idx].clone();
         for status in [artisan_api::Status::AwaitingUser, artisan_api::Status::Done] {
             store
                 .upsert_item(forge_store::NewItem {

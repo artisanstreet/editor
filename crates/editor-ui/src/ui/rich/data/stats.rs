@@ -100,7 +100,7 @@ impl Stats {
                 .map(|tile| {
                     tile.label.capacity()
                         + figure(&tile.value)
-                        + tile.delta.as_ref().map_or(0, &figure)
+                        + tile.delta.as_ref().map_or(0, figure)
                         + size_of_val(tile.sparkline.0.as_ref())
                         + kit::retained_optional(tile.hint.as_ref())
                 })

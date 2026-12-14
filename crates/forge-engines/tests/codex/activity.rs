@@ -119,7 +119,7 @@ fn messages_to_parent_and_peers_do_not_create_workers() {
         &mut decoder,
         &json!({"method": "turn/completed", "params": {"threadId": "root", "turn": {"status": "completed"}}}),
     );
-    assert!(root_end.is_empty());
+    assert_eq!(root_end, <[EngineEvent; 0]>::default());
     assert!(decoder.take_turn_end().is_some());
 }
 

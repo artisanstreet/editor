@@ -2,23 +2,19 @@ use super::*;
 use futures::StreamExt as _;
 
 #[test]
-fn every_release_of_this_repository_updates_from_the_latest_and_custom_feeds_stay() {
+fn updates_keep_nightly_and_custom_feeds_but_release_pins_follow_stable() {
     for (from, expected) in [
         (
             "https://github.com/artisanstreet/editor/releases/download/nightly/release.json",
-            DEFAULT_FEED,
+            "https://github.com/artisanstreet/editor/releases/download/nightly/release.json",
+        ),
+        (
+            "https://example.com/releases/release.json",
+            "https://example.com/releases/release.json",
         ),
         (
             "https://github.com/artisanstreet/editor/releases/download/v1.2.3/release.json",
             DEFAULT_FEED,
-        ),
-        (
-            "https://github.com/artisanstreet/editor/releases/download/v0.0.0-nightly.20261111220000/release.json",
-            DEFAULT_FEED,
-        ),
-        (
-            "https://example.com/releases/release.json",
-            "https://example.com/releases/release.json",
         ),
     ] {
         let source = Source::new(Some(from), None, false).expect("feed source");
@@ -29,9 +25,31 @@ fn every_release_of_this_repository_updates_from_the_latest_and_custom_feeds_sta
 }
 
 #[test]
-fn the_first_release_replaces_a_nightly_build() {
-    assert!(newer("0.1.0", "0.0.0-nightly.20261211113632+abcdef123456"));
-    assert!(!newer("0.0.0-nightly.20261211113632+abcdef123456", "0.1.0"));
+fn nightly_timestamps_order_updates_even_when_the_base_version_is_unchanged() {
+    assert!(
+        newer(
+            "0.0.0-nightly.20261111031700+abcdef",
+            "0.0.0-nightly.20261110031700+123456"
+        ),
+        "a later nightly updates an earlier nightly"
+    );
+    assert!(
+        !newer(
+            "0.0.0-nightly.20261110031700+123456",
+            "0.0.0-nightly.20261111031700+abcdef"
+        ),
+        "an earlier nightly does not replace a later nightly"
+    );
+}
+
+#[test]
+fn a_nightly_build_updates_from_the_nightly_feed_and_a_release_from_the_latest() {
+    assert_eq!(
+        feed_for("0.0.0-nightly.20261111220000+abcdef123456"),
+        NIGHTLY_FEED
+    );
+    assert_eq!(feed_for("1.4.0"), DEFAULT_FEED);
+    assert_eq!(feed_for("0.5.0-dev+abc1234"), DEFAULT_FEED);
 }
 
 #[test]
@@ -42,13 +60,23 @@ fn the_file_that_installs_a_platform_is_the_editor_on_windows_and_ae_elsewhere()
 }
 
 #[test]
-fn a_version_pin_installs_from_its_immutable_tag_and_updates_from_the_latest() {
-    let source = Source::new(None, Some("1.2.3"), false).expect("pinned source");
-    assert_eq!(
-        source.argument(),
-        "https://github.com/artisanstreet/editor/releases/download/v1.2.3/release.json"
-    );
-    assert_eq!(source.update_feed(), Some(DEFAULT_FEED));
+fn a_version_pin_installs_from_its_immutable_tag_and_updates_from_its_channel() {
+    for (version, manifest, channel) in [
+        (
+            "1.2.3",
+            "https://github.com/artisanstreet/editor/releases/download/v1.2.3/release.json",
+            DEFAULT_FEED,
+        ),
+        (
+            "0.0.0-nightly.20261111220000+abcdef123456",
+            "https://github.com/artisanstreet/editor/releases/download/v0.0.0-nightly.20261111220000/release.json",
+            NIGHTLY_FEED,
+        ),
+    ] {
+        let source = Source::new(None, Some(version), false).expect("pinned source");
+        assert_eq!(source.argument(), manifest);
+        assert_eq!(source.update_feed(), Some(channel));
+    }
     Source::new(None, Some("../latest"), false).unwrap_err();
 }
 
@@ -57,12 +85,24 @@ fn a_pinned_version_accepts_only_that_release() {
     let stable = semver::Version::parse("1.2.3").expect("version");
     assert!(pins(&stable, "1.2.3"));
     assert!(!pins(&stable, "1.2.4"));
-    assert!(!pins(&stable, "1.2.3-rc.1"));
+    assert!(!pins(&stable, "1.2.3-nightly.1"));
+    let nightly = semver::Version::parse("0.0.0-nightly.20261111220000").expect("version");
+    assert!(pins(&nightly, "0.0.0-nightly.20261111220000+abcdef123456"));
+    assert!(!pins(&nightly, "0.0.0-nightly.20261112220000+abcdef123456"));
+    let exact =
+        semver::Version::parse("0.0.0-nightly.20261111220000+abcdef123456").expect("version");
+    assert!(pins(&exact, "0.0.0-nightly.20261111220000+abcdef123456"));
+    assert!(!pins(&exact, "0.0.0-nightly.20261111220000+000000000000"));
 }
 
 #[test]
 fn channel_feeds_read_the_signature_and_files_from_the_release_they_point_at() {
     for (channel, version, expected) in [
+        (
+            NIGHTLY_FEED,
+            "0.0.0-nightly.20261111220000+abcdef123456",
+            "https://github.com/artisanstreet/editor/releases/download/v0.0.0-nightly.20261111220000/ae-linux-x86_64",
+        ),
         (
             DEFAULT_FEED,
             "1.2.3",
@@ -79,7 +119,7 @@ fn channel_feeds_read_the_signature_and_files_from_the_release_they_point_at() {
             .expect("asset source");
         assert_eq!(assets.file("ae-linux-x86_64"), expected);
     }
-    Source::Url(DEFAULT_FEED.to_owned())
+    Source::Url(NIGHTLY_FEED.to_owned())
         .immutable("../../evil")
         .unwrap_err();
 }

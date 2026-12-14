@@ -55,7 +55,7 @@ fn an_exited_generation_leaves_no_registry_files() {
     let generation = registry.register(member()).unwrap();
     assert_eq!(registry.peers().unwrap(), vec![generation.member().clone()]);
     drop(generation);
-    assert!(entries(&generations).is_empty());
+    assert_eq!(entries(&generations), <[String; 0]>::default());
 }
 
 #[test]

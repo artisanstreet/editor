@@ -1198,8 +1198,7 @@ pub(crate) async fn call(
                     status
                         .default_model
                         .as_deref()
-                        .map(|model| format!(" · new threads start on `{model}`"))
-                        .unwrap_or_default(),
+                        .map_or_default(|model| format!(" · new threads start on `{model}`")),
                 )
                 .expect(STRING_WRITE);
                 writeln!(out, "{}\n", status.discovery.description(hub.store().now()))
@@ -2087,10 +2086,7 @@ fn sanitized_url(written: &str) -> String {
         |_| REDACTED.to_owned(),
         |url| {
             let host = url.host_str().unwrap_or_default();
-            let port = url
-                .port()
-                .map(|port| format!(":{port}"))
-                .unwrap_or_default();
+            let port = url.port().map_or_default(|port| format!(":{port}"));
             let path: Vec<&str> = url
                 .path()
                 .split('/')

@@ -46,11 +46,11 @@ fn a_failed_copy_keeps_the_engine_reading_the_previous_copy() {
     assert!(publish_copy(&target, &link, &staging).is_err());
     assert!(body(&link).contains("first"));
     assert!(link.join(COPY_MARKER).is_file());
-    assert!(names(&staging).is_empty());
+    assert_eq!(names(&staging), <[String; 0]>::default());
 
     fs::remove_dir_all(unreadable).unwrap();
     publish_copy(&target, &link, &staging).unwrap();
     assert!(body(&link).contains("second"));
     assert!(copied_skill_matches(&link, &target).unwrap());
-    assert!(names(&staging).is_empty());
+    assert_eq!(names(&staging), <[String; 0]>::default());
 }

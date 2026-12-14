@@ -45,7 +45,6 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "BSD-3-Clause"
-repository = "https://github.com/artisanstreet/editor"
 rust-version = "1.98.0"
 version = "0.0.0"
 
@@ -237,10 +236,21 @@ unused_qualifications = "deny"
 opt-level = 1
 codegen-units = 16
 debug = "line-tables-only"
+codegen-backend = "cranelift"
 
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+codegen-backend = "llvm"
+
+[profile.dev.package.ae]
+codegen-backend = "llvm"
+
+[profile.dev.package.diagnostics]
+codegen-backend = "llvm"
+
+[profile.dev.package.forge-runs]
+codegen-backend = "llvm"
 
 [profile.test.package.diagnostics]
 debug = "line-tables-only"
@@ -317,4 +327,6 @@ missing_const_for_fn = "allow"
 option_if_let_else = "allow"
 redundant_pub_crate = "allow"
 significant_drop_tightening = "allow"
+empty_enums = "allow"
+assert_is_empty = "allow"
 

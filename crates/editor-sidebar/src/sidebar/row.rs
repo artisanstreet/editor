@@ -84,10 +84,6 @@ pub(crate) type TruncatedText = std::rc::Rc<
 pub(crate) type WorkingPulse =
     std::rc::Rc<dyn Fn(aqua_ui::element::Element) -> aqua_ui::element::Element>;
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the thread state dot is a painted status mark, not chrome"
-)]
 fn state_dot(color: editor_ui::theme::Oklch) -> aqua_ui::element::Element {
     aqua_ui::element::Container::new()
         .width(STATE_DOT)

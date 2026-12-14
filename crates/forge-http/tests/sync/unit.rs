@@ -381,7 +381,10 @@ async fn a_bundle_whose_mcp_servers_cannot_be_saved_leaves_its_skills_and_prompt
         "{error}"
     );
     assert_eq!(hub.store().setting("global_prompt").await.unwrap(), None);
-    assert!(mcp_servers(hub.store()).await.is_empty());
+    assert_eq!(
+        mcp_servers(hub.store()).await,
+        <[artisan_api::McpServer; 0]>::default()
+    );
     let catalog = hub.extensions().skill_catalog().await.unwrap();
     assert!(
         catalog.iter().all(|entry| entry.id != "local.newskill"),
@@ -401,8 +404,7 @@ pub(super) async fn mcp_servers(store: &forge_store::Store) -> Vec<artisan_api::
         .setting("mcp_servers")
         .await
         .unwrap()
-        .map(|servers| serde_json::from_value(servers).unwrap())
-        .unwrap_or_default()
+        .map_or_default(|servers| serde_json::from_value(servers).unwrap())
 }
 
 async fn add_local(hub: &forge_runs::Hub, server: artisan_api::McpServer) {

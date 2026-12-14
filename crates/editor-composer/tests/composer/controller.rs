@@ -982,7 +982,7 @@ fn stop_restores_stored_text_and_later_messages_in_queue_order() {
         vec![],
     );
     assert!(!composer.reclaim_cancelled_item(host, &second));
-    assert!(composer.editor.borrow().text().is_empty());
+    assert_eq!(composer.editor.borrow().text(), "");
 
     forge
         .forge

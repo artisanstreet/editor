@@ -38,7 +38,7 @@ fn update_reasons_are_collected_without_profiling_and_drained_once() {
     rebuild_stats::note("anim_clock", true);
     let causes = rebuild_stats::take_notes();
     assert_eq!(causes, ["anim_clock"]);
-    assert!(rebuild_stats::take_notes().is_empty());
+    assert_eq!(rebuild_stats::take_notes(), <[&str; 0]>::default());
 }
 
 #[derive(Default)]

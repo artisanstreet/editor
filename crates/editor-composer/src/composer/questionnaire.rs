@@ -232,7 +232,7 @@ impl QuestionnairePanel {
         text.clear();
         match self.recorded.get(&self.step) {
             Some(QuestionAnswer::Choices { ids }) => {
-                self.ticked = ids.inline().map(<[String]>::to_vec).unwrap_or_default();
+                self.ticked = ids.inline().map_or_default(<[String]>::to_vec);
             }
             Some(QuestionAnswer::Text { text: answer }) => answer.clone_into(text),
             None => {}
