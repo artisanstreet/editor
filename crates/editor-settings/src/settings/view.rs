@@ -2129,6 +2129,7 @@ fn font_entries() -> Vec<SelectEntry<&'static str>> {
     vec![
         SelectEntry::item("system", "System"),
         SelectEntry::item("spline", "Spline"),
+        SelectEntry::item("artisan", "Artisan Neo"),
     ]
 }
 
@@ -2136,6 +2137,7 @@ fn font_value(core: &Core) -> &'static str {
     match core.settings().preferences().fonts {
         editor_core::Fonts::Spline => "spline",
         editor_core::Fonts::System => "system",
+        editor_core::Fonts::Artisan => "artisan",
     }
 }
 
@@ -2222,7 +2224,7 @@ fn appearance_rows(
             ui::row(theme, "Theme", "", Some(appearance)),
         ),
         (
-            "fonts font family spline typography",
+            "fonts font family artisan neo mono sans spline typography",
             ui::row(theme, "Fonts", "", Some(ui::fixed(fonts))),
         ),
         (

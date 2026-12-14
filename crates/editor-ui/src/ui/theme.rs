@@ -792,6 +792,7 @@ pub enum FontSet {
     #[default]
     Spline,
     System,
+    Artisan,
 }
 
 impl FontSet {
@@ -800,12 +801,14 @@ impl FontSet {
         match fonts {
             editor_core::Fonts::Spline => Self::Spline,
             editor_core::Fonts::System => Self::System,
+            editor_core::Fonts::Artisan => Self::Artisan,
         }
     }
 
     const fn sans(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans",
+            Self::Artisan => "Artisan Neo",
             Self::System if cfg!(target_arch = "wasm32") => "Spline Sans",
             Self::System if cfg!(target_os = "windows") => "Segoe UI Variable",
             Self::System => ".SystemUIFont",
@@ -815,6 +818,7 @@ impl FontSet {
     const fn mono(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans Mono",
+            Self::Artisan => "Artisan Neo Mono",
             Self::System if cfg!(target_arch = "wasm32") => "Spline Sans Mono",
             Self::System if cfg!(target_os = "windows") => "Cascadia Mono",
             Self::System if cfg!(target_os = "macos") => "Menlo",
@@ -1139,7 +1143,7 @@ impl TypographyTokens {
             },
             tracking_em: match fonts {
                 FontSet::Spline => ProseTypography::TRACKING_EM,
-                FontSet::System => 0.0,
+                FontSet::System | FontSet::Artisan => 0.0,
             },
             control_text: px(14.0),
             editor_text_desktop: px(14.0),

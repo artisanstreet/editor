@@ -378,11 +378,11 @@ pub const SETTINGS: &[SettingDecl] = &[
         key: "font_set",
         owner: SettingOwner::Editor,
         kind: SettingKind::Options {
-            values: &["spline", "system"],
+            values: &["spline", "system", "artisan"],
         },
         default: "\"spline\"",
         label: "Fonts",
-        description: "The families the Editor draws text in: \"spline\" (the bundled Spline Sans and Spline Sans Mono) or \"system\" (the platform's UI and monospace fonts).",
+        description: "Choose \"artisan\" for Artisan Neo and Artisan Neo Mono, \"spline\" for Spline Sans and Spline Sans Mono, or \"system\" for the platform's UI and monospace fonts.",
         needs_approval: false,
     },
     SettingDecl {
