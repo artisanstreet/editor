@@ -12,15 +12,22 @@ fn managed(home: &Path, app: App, origin: &str, version: &str) -> PathBuf {
     fs::write(dir.join("release-feed"), origin).expect("write the release source");
     let binary = dir.join(app.binary_name());
     if app == App::Ae {
-        fs::copy(carrier(), &binary).expect("copy the installed ae");
+        fs::copy(test_support::built_binary!("ae"), &binary).expect("copy the installed ae");
     } else {
+        #[cfg(unix)]
         fs::copy("/bin/cat", &binary).expect("copy the installed program");
+        #[cfg(windows)]
+        fs::write(&binary, "previous program").expect("write the installed program");
     }
     binary
 }
 
 fn run(home: &Path, key: &SigningKey, args: &[&str]) -> Output {
-    let mut command = Command::new(App::Ae.dir_under(&artisan_install(home)).join("ae"));
+    let mut command = Command::new(
+        App::Ae
+            .dir_under(&artisan_install(home))
+            .join(App::Ae.binary_name()),
+    );
     isolate(&mut command, home);
     command
         .args(args)
@@ -48,6 +55,7 @@ fn make_check_due(home: &Path) {
         .expect("advance the release schedule");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_rejected_release_leaves_the_old_install_runnable_until_the_next_successful_check() {
     let temp = tempfile::tempdir().unwrap();
@@ -57,6 +65,13 @@ fn a_rejected_release_leaves_the_old_install_runnable_until_the_next_successful_
     let (feed, _server) = serve(release.clone());
     let ae = managed(home, App::Ae, &feed, EARLIER);
     let marker = ae.with_file_name("version");
+    let mut newer = semver::Version::parse(VERSION).unwrap();
+    newer.major += 1;
+    drop(publish(&release, &key, &newer.to_string()));
+    let mismatched = run(home, &key, &["maintain"]);
+    assert!(!mismatched.status.success());
+    assert_eq!(fs::read_to_string(&marker).unwrap(), EARLIER);
+    make_check_due(home);
     let next = publish(&release, &key, VERSION);
     let wrong = SigningKey::from_bytes(&[8; 32]);
     let unsigned = run(home, &wrong, &["maintain"]);
@@ -152,7 +167,6 @@ fn a_shared_feed_does_not_roll_back_a_newer_install_or_push_a_preview() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn changing_the_source_while_the_installer_downloads_preserves_the_local_editor_and_its_notices() {
     let temp = tempfile::tempdir().unwrap();
@@ -165,6 +179,8 @@ fn changing_the_source_while_the_installer_downloads_preserves_the_local_editor_
     let notices = editor.with_file_name("NOTICES.txt");
     fs::write(&notices, "original notices").unwrap();
     fs::write(editor.with_file_name("release-feed"), "local").unwrap();
+    let program = home.join("replacement");
+    fs::write(&program, "new Editor").unwrap();
     let replacement = home.join("notices");
     fs::write(&replacement, "new notices").unwrap();
     let apply = || {
@@ -183,7 +199,7 @@ fn changing_the_source_while_the_installer_downloads_preserves_the_local_editor_
                 "--forge",
                 "none",
                 "--bundled-editor",
-                "/bin/true",
+                program.to_str().unwrap(),
                 "--bundled-editor-notices",
                 replacement.to_str().unwrap(),
             ],
@@ -210,7 +226,7 @@ fn changing_the_source_while_the_installer_downloads_preserves_the_local_editor_
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(fs::read(&editor).unwrap() == fs::read("/bin/true").unwrap());
+    assert_eq!(fs::read_to_string(&editor).unwrap(), "new Editor");
     assert_eq!(fs::read_to_string(notices).unwrap(), "new notices");
 }
 

@@ -37,7 +37,6 @@ async fn a_restart_cannot_interrupt_an_agent_or_lose_messages_sent_during_mainte
     assert!(maintenance::start_work(hub.data_dir()).unwrap().is_none());
     assert_eq!(undelivered(hub.store(), thread).await.len(), 1);
     drop(updating);
-    hub.resume_pending();
     fixture.settled().await;
     assert!(undelivered(hub.store(), thread).await.is_empty());
     assert_eq!(
