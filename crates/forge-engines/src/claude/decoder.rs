@@ -723,52 +723,73 @@ impl ClaudeDecoder {
     }
 
     fn task_started(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {
-        if let (Some(task), Some(tool)) = (str_at(frame, "task_id"), str_at(frame, "tool_use_id")) {
-            self.task_tools.insert(task.to_owned(), tool.to_owned());
+        if let Some(tool) = str_at(frame, "tool_use_id") {
+            if let Some(task) = str_at(frame, "task_id") {
+                self.task_tools.insert(task.to_owned(), tool.to_owned());
+                if str_at(frame, "task_type") == Some("local_agent") {
+                    self.agent_tasks.insert(task.to_owned(), tool.to_owned());
+                    self.local_agent_started(tool, task, frame, out);
+                }
+            }
+            if frame["is_backgrounded"].as_bool() == Some(true) {
+                self.backgrounded(tool, out);
+            }
         }
-        if let (Some(task), Some(tool)) = (str_at(frame, "task_id"), str_at(frame, "tool_use_id"))
-            && str_at(frame, "task_type") == Some("local_agent")
-        {
-            self.agent_tasks.insert(task.to_owned(), tool.to_owned());
-            if let Some(known) = self.tools.get_mut(tool)
-                && let ItemKind::Agent {
-                    agent_id: slot @ None,
-                    ..
-                } = &mut known.kind
+    }
+
+    fn local_agent_started(
+        &mut self,
+        tool: &str,
+        task: &str,
+        frame: &Value,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        let agent = |background| ItemKind::Agent {
+            engine: None,
+            thread: None,
+            machine: None,
+            name: str_at(frame, "subagent_type").map(str::to_owned),
+            description: str_at(frame, "description").unwrap_or("").into(),
+            prompt: str_at(frame, "prompt").map(Into::into),
+            agent_id: Some(task.to_owned()),
+            context_used: None,
+            model: None,
+            background,
+            result: None,
+            label: None,
+        };
+        if let Some(known) = self.tools.get_mut(tool) {
+            if let ItemKind::Agent {
+                agent_id: slot @ None,
+                ..
+            } = &mut known.kind
             {
                 *slot = Some(task.to_owned());
                 out.push(known.event());
-            }
-            if !self.tools.contains_key(tool) {
-                let tool = Tool {
-                    key: tool.to_owned(),
-                    parent: None,
-                    kind: ItemKind::Agent {
-                        engine: None,
-                        thread: None,
-                        name: str_at(frame, "subagent_type").map(str::to_owned),
-                        description: (str_at(frame, "description").unwrap_or_default().to_owned())
-                            .into(),
-                        prompt: None,
-                        agent_id: Some(task.to_owned()),
-                        context_used: None,
-                        model: None,
-                        background: true,
-                        result: None,
-                        label: None,
-                        machine: None,
+            } else if let ItemKind::Tool {
+                tool:
+                    ToolKind::AgentMessage {
+                        direction: MessageDirection::Sent,
+                        ..
                     },
-                    status: Status::Running,
-                    background: true,
-                };
-                out.push(tool.event());
-                self.tools.insert(tool.key.clone(), tool);
+                ..
+            } = &known.kind
+            {
+                known.background |= frame["is_backgrounded"].as_bool() == Some(true);
+                known.kind = agent(known.background);
+                known.status = Status::Running;
+                out.push(known.event());
             }
-        }
-        if frame["is_backgrounded"].as_bool() == Some(true)
-            && let Some(tool) = str_at(frame, "tool_use_id")
-        {
-            self.backgrounded(tool, out);
+        } else {
+            let agent = Tool {
+                key: tool.to_owned(),
+                parent: None,
+                kind: agent(true),
+                status: Status::Running,
+                background: true,
+            };
+            out.push(agent.event());
+            self.tools.insert(agent.key.clone(), agent);
         }
     }
 

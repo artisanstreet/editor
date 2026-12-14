@@ -695,3 +695,60 @@ fn only_the_interrupted_command_settles_as_cancelled() {
         artisan_api::Status::Cancelled
     );
 }
+
+#[test]
+fn send_message_that_resumes_a_local_agent_records_a_running_subagent() {
+    let mut decoder = ClaudeDecoder::default();
+    decoder
+        .feed(r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"toolu_resume","name":"SendMessage","input":{"to":"agent_abc","summary":"Resume web UI","message":"Finish the rebuild"}}]}}"#)
+        .unwrap();
+    let started = decoder
+        .feed(r#"{"type":"system","subtype":"task_started","task_id":"agent_abc","tool_use_id":"toolu_resume","task_type":"local_agent","subagent_type":"general-purpose","description":"Rebuild workforce web UI","prompt":"Finish the rebuild","is_backgrounded":true}"#)
+        .unwrap();
+    assert!(
+        matches!(
+            started.as_slice(),
+            [crate::EngineEvent::Item {
+                key,
+                status: artisan_api::Status::Running,
+                kind: artisan_api::ItemKind::Agent {
+                    name: Some(name),
+                    description,
+                    agent_id: Some(agent_id),
+                    background: true,
+                    ..
+                },
+                ..
+            }] if key == "toolu_resume"
+                && name == "general-purpose"
+                && description.inline() == Some("Rebuild workforce web UI")
+                && agent_id == "agent_abc"
+        ),
+        "task_started for local_agent must promote SendMessage to a running Agent item: {started:?}"
+    );
+    let ack = decoder
+        .feed(r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_resume","content":"{\"success\":true,\"resumedAgentId\":\"agent_abc\"}"}]}}"#)
+        .unwrap();
+    assert!(
+        ack.is_empty(),
+        "background resume ack must leave the agent running: {ack:?}"
+    );
+    let done = decoder
+        .feed(r#"{"type":"system","subtype":"task_notification","task_id":"agent_abc","tool_use_id":"toolu_resume","status":"completed","summary":"Web UI passes checks"}"#)
+        .unwrap();
+    assert!(
+        matches!(
+            done.as_slice(),
+            [crate::EngineEvent::Item {
+                key,
+                status: artisan_api::Status::Done,
+                kind: artisan_api::ItemKind::Agent {
+                    result: Some(result),
+                    ..
+                },
+                ..
+            }] if key == "toolu_resume" && result.inline() == Some("Web UI passes checks")
+        ),
+        "task_notification must complete the resumed agent with its summary: {done:?}"
+    );
+}
