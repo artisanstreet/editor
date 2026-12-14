@@ -16,17 +16,15 @@ use super::{
 };
 use editor_core::{Core, HostId, HostInstance, Screen};
 use editor_ui::{
-    kit::{
-        Button, ButtonTone, Density, Divider, Hover, IconSize, Row, RowItem, Space, Spaced,
-        Surface, TextRole,
-    },
+    kit::{Button, ButtonTone, Divider, Hover, IconSize, Row, RowItem, Space, Spaced, Surface},
     popover::Popover,
     theme::ArtisanTheme,
 };
 
 const THREAD_MENU_WIDTH: f32 = 198.0;
-const FOLDER_ROW: Row = Row::ListItem(Density::Regular);
-const FOLDER_LIST_HEIGHT: f32 = 320.0;
+pub const FOLDER_SCROLL: &str = "sidebar-folder-list";
+mod folders;
+pub(crate) use folders::project_picker_dialog;
 const COLUMN_GAP: Space = Space::S12;
 
 #[derive(Clone, Debug)]
@@ -83,8 +81,10 @@ pub enum ViewAction {
     AddProject,
     BrowseFolder {
         picker: PickerIdentity,
-        path: Option<String>,
+        destination: super::picker::Destination,
     },
+    FilterFolders(PickerIdentity),
+    ClearFolderFilter(PickerIdentity),
     CreateProject(PickerIdentity),
     DismissProjectPicker(PickerIdentity),
     RetryProjectIcons,
@@ -169,15 +169,10 @@ pub(super) fn visible_state(sidebar: &Sidebar, core: &Core) -> impl PartialEq + 
             sidebar.lists.clone(),
         ),
         (visible_load_state(sidebar, core), sidebar.text_search_gap()),
-        sidebar.picker.as_ref().map(|picker| {
-            (
-                picker.listing.clone(),
-                picker.hidden,
-                picker.loading,
-                picker.creating,
-                picker.error.clone(),
-            )
-        }),
+        sidebar
+            .picker
+            .as_ref()
+            .map(|picker| (picker.identity.clone(), picker.revision())),
     )
 }
 
@@ -263,6 +258,8 @@ pub fn dispatch(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> b
         | ViewAction::SettleThreads(_)
         | ViewAction::AddProject
         | ViewAction::BrowseFolder { .. }
+        | ViewAction::FilterFolders(_)
+        | ViewAction::ClearFolderFilter(_)
         | ViewAction::CreateProject(_)
         | ViewAction::DismissProjectPicker(_)
         | ViewAction::RetryProjectIcons
@@ -431,9 +428,26 @@ fn apply(sidebar: &mut Sidebar, core: &mut Core, action: ViewAction) -> bool {
             return true;
         }
         ViewAction::AddProject => sidebar.add_project(core),
-        ViewAction::BrowseFolder { picker, path } => {
+        ViewAction::BrowseFolder {
+            picker,
+            destination,
+        } => {
             if sidebar.picker_identity(core).as_ref() == Some(&picker) {
-                sidebar.browse(core, path);
+                sidebar.browse(core, destination);
+            }
+        }
+        ViewAction::FilterFolders(identity) => {
+            if let Some(picker) = &mut sidebar.picker
+                && picker.identity == identity
+            {
+                picker.filter_changed(false);
+            }
+        }
+        ViewAction::ClearFolderFilter(identity) => {
+            if let Some(picker) = &mut sidebar.picker
+                && picker.identity == identity
+            {
+                picker.filter_changed(true);
             }
         }
         ViewAction::CreateProject(picker) => {
@@ -672,129 +686,6 @@ pub(crate) fn rename_dialog(
                     generation,
                 });
             }),
-    )
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the folder picker dialog lays out its listing, error, busy state and buttons together"
-)]
-pub(crate) fn project_picker_dialog(
-    sidebar: &Sidebar,
-    core: &Core,
-    theme: &ArtisanTheme,
-    emit: Rc<dyn Fn(ViewAction)>,
-) -> Option<editor_ui::dialog::Dialog> {
-    use aqua_ui::{JustifyContent, collection::List};
-
-    let theme = *theme;
-    let picker = sidebar.visible_picker(core)?;
-    let identity = sidebar.picker_identity(core)?;
-    let busy = picker.loading || picker.creating;
-    let mut rows = Vec::new();
-    if let Some(listing) = &picker.listing {
-        if let Some(parent) = &listing.parent {
-            rows.push((parent.clone(), "..".to_owned(), AssetId::TABLER_ARROW_UP));
-        }
-        rows.extend(picker.rows().into_iter().map(|index| {
-            let entry = &listing.entries[index];
-            (
-                entry.path.clone(),
-                entry.name.clone(),
-                AssetId::TABLER_FOLDER,
-            )
-        }));
-    }
-    let row_emit = Rc::clone(&emit);
-    let row_picker = identity.clone();
-    let list = List::new()
-        .items(rows)
-        .key(|(path, _, _)| format!("folder-{path}"))
-        .row(move |(path, label, icon)| {
-            let selected_path = path.clone();
-            let action = Rc::clone(&row_emit);
-            let picker_identity = row_picker.clone();
-            let row = RowItem::new(
-                format!("folder-row-{path}"),
-                theme,
-                FOLDER_ROW,
-                Surface::Inset,
-                label.clone(),
-            )
-            .leading(IconSize::Md.glyph(*icon, theme.colors.text_muted.to_reference_paint()))
-            .disabled(busy);
-            if busy {
-                row.build()
-            } else {
-                row.on_activate(move || {
-                    action(ViewAction::BrowseFolder {
-                        picker: picker_identity.clone(),
-                        path: Some(selected_path.clone()),
-                    });
-                })
-                .build()
-            }
-        })
-        .style(
-            Style::new()
-                .height(Length::Px(FOLDER_LIST_HEIGHT))
-                .width(Length::Pct(100.0)),
-        )
-        .estimated_row_height(Length::Px(FOLDER_ROW.height(&theme)))
-        .virtualize()
-        .build();
-    let path = picker
-        .listing
-        .as_ref()
-        .map_or("Loading…", |listing| listing.path.as_str());
-    let mut content = Container::column()
-        .width(Length::Pct(100.0))
-        .spaced(Space::S12)
-        .child(
-            TextRole::Label
-                .text(&theme, path.to_owned())
-                .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                .build(),
-        )
-        .child(Surface::Inset.build(&theme, vec![list]));
-    if let Some(error) = &picker.error {
-        content = content.child(
-            editor_ui::kit::ProblemNotice::new("sidebar-folder-problem", theme, error).build(),
-        );
-    }
-    let can_add = !busy && picker.listing.is_some();
-    let add = Rc::clone(&emit);
-    let add_picker = identity.clone();
-    let add_button = Button::text(
-        "sidebar-folder-add",
-        theme,
-        ButtonTone::Primary,
-        if picker.creating {
-            "Adding…"
-        } else {
-            "Add this folder"
-        },
-    )
-    .disabled(!can_add)
-    .on_activate(move |_| add(ViewAction::CreateProject(add_picker.clone())))
-    .build();
-    content = content.child(
-        Container::new()
-            .width(Length::Pct(100.0))
-            .style(Style::new().justify(JustifyContent::END))
-            .child(add_button)
-            .build(),
-    );
-    let dismiss = emit;
-    Some(
-        editor_ui::dialog::Dialog::new(
-            "sidebar-add-project",
-            theme,
-            "Add a project",
-            content.build(),
-        )
-        .dismissible(!picker.creating)
-        .on_dismiss(move |_| dismiss(ViewAction::DismissProjectPicker(identity.clone()))),
     )
 }
 

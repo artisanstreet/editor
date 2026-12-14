@@ -3,6 +3,8 @@ use crate::shell::{application::ShellApplication, host::ShellResources, root::Ro
 
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
+    #[error("open the native project folder dialog")]
+    ProjectFolder(#[source] artisan_folders::DialogError),
     #[error("find the Editor's data folder")]
     DataDir(#[source] DataDirError),
     #[error("start logging")]
@@ -137,6 +139,9 @@ fn prepare_qualification() -> Option<Result<(), LaunchError>> {
 }
 
 pub fn launch() -> Result<(), LaunchError> {
+    if let Some(result) = artisan_folders::dialog_main() {
+        return result.map_err(LaunchError::ProjectFolder);
+    }
     #[cfg(windows)]
     aqua::native::startup_mark("main_enter");
     let qualifying = std::env::args().any(|argument| argument == "--qualify-editor");

@@ -67,6 +67,7 @@ pub(super) struct ScrollState {
     pub(super) frame_time: aqua::Instant,
     pub(super) smooth_scroll: crate::conversation::scroll::SmoothScroll,
     pub(super) wheel: crate::shell::wheel::WheelGlides,
+    pub(super) picker_pan: crate::shell::wheel::PickerPan,
     pub(super) transcript_edges: crate::ui::scroll_edge::ScrollEdges,
     pub(super) overview_edges: crate::ui::scroll_edge::ScrollEdges,
     pub(super) transcript_viewport: Option<aqua_ui::collection_runtime::CollectionViewport>,

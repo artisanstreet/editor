@@ -66,6 +66,10 @@ struct Rename {
 }
 
 struct Picker {
+    viewport: aqua_core::Size,
+    theme: ArtisanTheme,
+    revision: u64,
+    filter: EditorController,
     identity: PickerIdentity,
     overlay: OverlayId,
     creating: bool,
@@ -140,8 +144,7 @@ pub struct SidebarOverlays {
 impl SidebarOverlays {
     #[expect(
         clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "the overlay host needs the app, its owner node, the sidebar, core, theme, clock and emitter in one pass; menu, rename and picker overlays are reconciled together so retiring pickers animate out in order"
+        reason = "the overlay host reconciles the menu, rename dialog and project picker in one pass"
     )]
     pub fn sync(
         &mut self,
@@ -248,55 +251,93 @@ impl SidebarOverlays {
                 editor,
             });
         }
-        let picker_identity = sidebar.picker_identity(core);
+        self.sync_picker(app, owner, sidebar.visible_picker(core), theme, emit)
+    }
+
+    fn sync_picker(
+        &mut self,
+        app: &mut aqua::UiApp,
+        owner: NodeId,
+        model: Option<&super::picker::FolderPicker>,
+        theme: &ArtisanTheme,
+        emit: &Rc<dyn Fn(ViewAction)>,
+    ) -> Result<(), SyncOverlaysError> {
+        let viewport = app.viewport();
+        let mut restore_focus = None;
         if self.picker.as_ref().is_some_and(|picker| {
-            Some(&picker.identity) != picker_identity.as_ref()
+            model.is_none_or(|current| current.identity != picker.identity)
                 || !app.host().is_open(picker.overlay)
+                || picker.viewport != viewport
         }) && let Some(picker) = self.picker.take()
         {
-            app.close_popup(picker.overlay);
-        }
-        if let Some(identity) = picker_identity
-            && let Some(dialog) = view::project_picker_dialog(sidebar, core, theme, Rc::clone(emit))
-        {
-            let creating = sidebar
-                .visible_picker(core)
-                .is_some_and(|picker| picker.creating);
-            let root = picker_root(
-                dialog,
-                app.viewport(),
-                theme,
-                identity.clone(),
-                creating,
-                Rc::clone(emit),
-            );
-            if let Some(picker) = &mut self.picker {
-                app.refresh_popup(picker.overlay, root).map_err(|source| {
-                    SyncOverlaysError::RefreshPicker {
-                        overlay: picker.overlay,
-                        source,
-                    }
-                })?;
-                picker.creating = creating;
-            } else {
-                let mut options = editor_ui::dialog::popup_options();
-                options.dismiss = aqua_ui::overlay::DismissPolicy::MANUAL;
-                let overlay = app
-                    .open_popup(owner, root, options)
-                    .map_err(SyncOverlaysError::OpenPicker)?;
-                self.picker = Some(Picker {
-                    identity,
-                    overlay,
-                    creating,
-                    emit: Rc::clone(emit),
+            if model.is_some_and(|current| current.identity == picker.identity) {
+                restore_focus = picker.filter.text_key().filter(|key| {
+                    app.tree().focused().is_some_and(|node| {
+                        app.tree().get(node).is_some_and(|record| {
+                            record.key == Some(aqua_ui::tree::hash_key(key.clone()))
+                        })
+                    })
                 });
             }
+            app.close_popup(picker.overlay);
+        }
+        let Some(model) = model else {
+            return Ok(());
+        };
+        let revision = model.revision();
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.revision == revision && picker.theme == *theme)
+        {
+            return Ok(());
+        }
+        let (dialog, filter) = view::project_picker_dialog(model, theme, viewport, Rc::clone(emit));
+        let identity = model.identity.clone();
+        let creating = model.creating();
+        let root = picker_root(
+            dialog,
+            viewport,
+            theme,
+            identity.clone(),
+            creating,
+            Rc::clone(emit),
+        );
+        let overlay = if let Some(picker) = &self.picker {
+            app.refresh_popup(picker.overlay, root).map_err(|source| {
+                SyncOverlaysError::RefreshPicker {
+                    overlay: picker.overlay,
+                    source,
+                }
+            })?;
+            picker.overlay
+        } else {
+            let mut options = editor_ui::dialog::popup_options();
+            options.dismiss = aqua_ui::overlay::DismissPolicy::MANUAL;
+            app.open_popup(owner, root, options)
+                .map_err(SyncOverlaysError::OpenPicker)?
+        };
+        self.picker = Some(Picker {
+            viewport,
+            theme: *theme,
+            revision,
+            filter,
+            identity,
+            overlay,
+            creating,
+            emit: Rc::clone(emit),
+        });
+        if let Some(key) = restore_focus {
+            app.focus_key(key);
         }
         Ok(())
     }
 
-    pub fn rename_editor(&self) -> Option<&EditorController> {
-        self.rename.as_ref().map(|rename| &rename.editor)
+    pub fn active_editor(&self) -> Option<&EditorController> {
+        self.picker
+            .as_ref()
+            .map(|picker| &picker.filter)
+            .or_else(|| self.rename.as_ref().map(|rename| &rename.editor))
     }
 
     pub fn request_dismissal(
