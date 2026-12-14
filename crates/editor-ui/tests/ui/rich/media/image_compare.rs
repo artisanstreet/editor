@@ -23,15 +23,19 @@ fn dragging_near_the_divider_preserves_the_pointer_offset_at_any_height() {
         at: Point::new(x, y),
         bounds,
     };
+    assert!(state.dispatch(Action::Hover(true)));
     assert!(!state.dispatch(Action::Press(Point::new(303.0, 17.0))));
     assert!(!state.dispatch(motion(305.0, 18.0)));
     assert!((state.position.get() - 0.5).abs() < f32::EPSILON);
     assert!(!state.dispatch(motion(303.0, 297.0)));
     assert!(state.dispatch(motion(453.0, 297.0)));
     assert!((state.position.get() - 0.75).abs() < f32::EPSILON);
+    assert!(!state.dispatch(Action::Hover(false)));
+    assert!(state.highlighted());
     assert!(state.dispatch(motion(-10.0, 500.0)));
     assert!((state.position.get() - 0.0).abs() < f32::EPSILON);
     assert!(state.dispatch(Action::Release));
+    assert!(!state.highlighted());
     assert!(!state.dispatch(motion(300.0, 200.0)));
     assert!(state.dispatch(Action::Key {
         key: Key::Named(NamedKey::Right),

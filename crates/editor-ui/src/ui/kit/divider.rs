@@ -38,8 +38,9 @@ fn rule(theme: &ArtisanTheme) -> Container {
 }
 
 impl Divider {
-    pub(crate) fn vertical(theme: &ArtisanTheme, center: f32) -> Element {
-        let (shade, light) = shades(theme);
+    pub(crate) fn comparison(center: f32, highlighted: bool) -> Element {
+        let shade = BLACK.with_alpha(0.35);
+        let light = WHITE.with_alpha(if highlighted { 0.40 } else { 0.24 });
         Container::row()
             .style(Style::new().absolute_at(Some(center - LINE), Some(0.0), None, Some(0.0)))
             .children([shade, light].map(|color| {

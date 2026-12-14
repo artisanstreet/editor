@@ -67,6 +67,7 @@ enum ImageState {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    Hover(bool),
     Press(Point),
     Move { at: Point, bounds: Size },
     Release,
@@ -96,6 +97,7 @@ enum Gesture {
 pub(crate) struct CompareState {
     position: Rc<std::cell::Cell<f32>>,
     gesture: Gesture,
+    hovered: bool,
     before: MediaSource,
     after: MediaSource,
     fetcher: MediaFetcher,
@@ -117,6 +119,7 @@ impl CompareState {
         let mut state = Self {
             position: Rc::new(std::cell::Cell::new(0.5)),
             gesture: Gesture::Idle,
+            hovered: false,
             before: model.before.src.clone(),
             after: model.after.src.clone(),
             fetcher,
@@ -319,6 +322,7 @@ impl CompareState {
                 ..
             } => true,
             Action::Key { .. }
+            | Action::Hover(_)
             | Action::Move { .. }
             | Action::Press(_)
             | Action::Retry(_)
@@ -357,8 +361,17 @@ impl CompareState {
         frame_size(&self.images, model.hint).0
     }
 
+    fn highlighted(&self) -> bool {
+        self.hovered || matches!(self.gesture, Gesture::Dragging { .. })
+    }
+
     pub(crate) fn dispatch(&mut self, action: Action) -> bool {
-        match action {
+        let highlighted = self.highlighted();
+        let changed = match action {
+            Action::Hover(over) => {
+                self.hovered = over;
+                false
+            }
             Action::Retry(side) => self.retry(side),
             Action::Press(at) => {
                 self.gesture = Gesture::Pressed(at);
@@ -380,7 +393,8 @@ impl CompareState {
                     Key::Char(_) | Key::Named(_) => false,
                 }
             }
-        }
+        };
+        changed || highlighted != self.highlighted()
     }
 
     pub(crate) fn view(
@@ -454,7 +468,10 @@ impl CompareState {
                 .child(self.layer(Side::Before, theme, id, width, height, &interaction.emit))
                 .build(),
         ];
-        layers.push(crate::ui::kit::Divider::vertical(theme, position * width));
+        layers.push(crate::ui::kit::Divider::comparison(
+            position * width,
+            self.highlighted(),
+        ));
         frame(theme, width, aspect, layers, interaction).with_key(format!("{id}-frame"))
     }
 }
@@ -621,6 +638,7 @@ fn frame(
     let root = crate::ui::media_frame::MediaFrame::bordered(theme, width, width / aspect, layers);
     let root = described(root, &interaction);
     let emit = interaction.emit;
+    let hover = Rc::clone(&emit);
     let press = Rc::clone(&emit);
     let drag = Rc::clone(&emit);
     let release = Rc::clone(&emit);
@@ -656,6 +674,7 @@ fn frame(
     })
     .focusable(true)
     .cursor(aqua_core::CursorIcon::ColResize)
+    .on_hover_change(move |over| hover(Action::Hover(over)))
     .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
         if !matches!(
             &event.input,
