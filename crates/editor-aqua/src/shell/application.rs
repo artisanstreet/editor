@@ -16,6 +16,9 @@ mod browser_input;
 mod browser_paste;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod browser_startup;
+#[cfg(test)]
+#[path = "../../tests/shell/application/browser_startup.rs"]
+mod browser_startup_tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {

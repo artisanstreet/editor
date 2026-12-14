@@ -94,7 +94,7 @@ impl Row {
 
 impl RowKind {
     #[must_use]
-    pub const fn pad(self) -> Pad {
+    pub(crate) const fn pad(self) -> Pad {
         let (x, y) = match self {
             Self::Fixed(Row::MenuItem) => (Space::S12, Space::S8),
             Self::Fixed(Row::ListItem(Density::Regular | Density::Tall)) => (Space::S8, Space::S8),

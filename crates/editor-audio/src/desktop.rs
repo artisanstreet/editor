@@ -56,10 +56,6 @@ impl Player {
         });
     }
 
-    pub fn play_bytes(&self, track: &Path, bytes: Arc<[u8]>) {
-        self.play_bytes_at(track, bytes, Duration::ZERO);
-    }
-
     pub fn play_bytes_at(&self, track: &Path, bytes: Arc<[u8]>, position: Duration) {
         self.start(track.to_path_buf(), position, move || {
             decode::StreamDecoder::bytes(bytes)

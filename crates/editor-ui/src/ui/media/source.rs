@@ -345,7 +345,7 @@ impl std::ops::Deref for MediaSource {
 
 impl MediaSource {
     #[must_use]
-    pub fn raw(&self) -> &str {
+    pub(crate) fn raw(&self) -> &str {
         &self.raw
     }
 

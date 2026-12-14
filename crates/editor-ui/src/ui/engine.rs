@@ -22,10 +22,6 @@ pub fn engine_glyph(theme: &ArtisanTheme, engine: EngineId) -> (AssetId, Oklch) 
     }
 }
 
-pub fn engine_accent(theme: &ArtisanTheme, engine: EngineId) -> aqua::style::Hsla {
-    engine_color(theme, engine).to_reference_paint()
-}
-
 pub fn engine_color(theme: &ArtisanTheme, engine: EngineId) -> Oklch {
     match engine {
         EngineId::Claude => theme.colors.claude,

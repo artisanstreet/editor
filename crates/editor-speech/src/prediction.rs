@@ -26,19 +26,6 @@ pub enum Source {
     Writing,
 }
 
-impl Source {
-    #[must_use]
-    pub const fn phrase(self) -> &'static str {
-        match self {
-            Self::System => "system language",
-            Self::Format => "regional format",
-            Self::Keyboard => "keyboard",
-            Self::Location => "location",
-            Self::Writing => "writing",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Evidence {
     SystemLanguage {

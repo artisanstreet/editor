@@ -39,7 +39,6 @@ pub struct Trigger {
     label: String,
     detail: Option<String>,
     lead: Option<Lead>,
-    muted: bool,
     open: bool,
     disabled: bool,
     on_activate: Option<Box<dyn Fn()>>,
@@ -69,7 +68,6 @@ impl Trigger {
             label: label.into(),
             detail: None,
             lead: None,
-            muted: false,
             open: false,
             disabled: false,
             on_activate: None,
@@ -85,12 +83,6 @@ impl Trigger {
     #[must_use]
     pub fn lead(mut self, lead: Lead) -> Self {
         self.lead = Some(lead);
-        self
-    }
-
-    #[must_use]
-    pub const fn muted(mut self) -> Self {
-        self.muted = true;
         self
     }
 
@@ -116,12 +108,8 @@ impl Trigger {
         ]
     }
 
-    fn words(theme: &ArtisanTheme, label: &str, detail: Option<&str>, muted: bool) -> Element {
-        let primary = if muted {
-            theme.colors.text_muted
-        } else {
-            theme.colors.text
-        };
+    fn words(theme: &ArtisanTheme, label: &str, detail: Option<&str>) -> Element {
+        let primary = theme.colors.text;
         let style = TextRole::Label.style(theme);
         let box_style = Style::new()
             .min_width(Length::Px(0.0))
@@ -187,12 +175,7 @@ impl Trigger {
             None => {}
         }
         button = button
-            .child(Self::words(
-                &theme,
-                &self.label,
-                self.detail.as_deref(),
-                self.muted,
-            ))
+            .child(Self::words(&theme, &self.label, self.detail.as_deref()))
             .child(source_asset_glyph(
                 AssetId::TABLER_SELECTOR,
                 IconSize::Sm.px(),

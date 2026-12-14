@@ -245,7 +245,7 @@ impl MediaFrame {
             .build()
     }
 
-    pub(crate) fn frame_style(width: f32, height: f32) -> Style {
+    fn frame_style(width: f32, height: f32) -> Style {
         Style::new()
             .width(Length::Px(width))
             .height(Length::Px(height))

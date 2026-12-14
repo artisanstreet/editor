@@ -6,7 +6,7 @@ use editor_ui::theme::ArtisanTheme;
 const GREYED: f32 = 0.23;
 
 #[must_use]
-pub fn greyed(theme: &ArtisanTheme) -> ArtisanTheme {
+pub(super) fn greyed(theme: &ArtisanTheme) -> ArtisanTheme {
     let mut theme = *theme;
     let grey = theme
         .colors

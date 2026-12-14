@@ -346,7 +346,7 @@ impl Settings {
     }
 
     #[must_use]
-    pub(crate) fn validated(stored: EditorSettings) -> Self {
+    fn validated(stored: EditorSettings) -> Self {
         Self::validate(stored, true)
     }
 

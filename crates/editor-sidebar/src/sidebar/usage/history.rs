@@ -177,7 +177,7 @@ impl Report {
         report
     }
 
-    pub fn interval(&self) -> usize {
+    fn interval(&self) -> usize {
         self.days.len().div_ceil(120).max(1)
     }
 

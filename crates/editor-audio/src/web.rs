@@ -245,10 +245,6 @@ impl Player {
         Self::default()
     }
 
-    pub fn play_bytes(&self, track: &Path, bytes: Arc<[u8]>) {
-        self.play_bytes_at(track, bytes, Duration::ZERO);
-    }
-
     pub fn play_bytes_at(&self, track: &Path, bytes: Arc<[u8]>, position: Duration) {
         let mut state = self.inner.borrow_mut();
         state.sequence = state.sequence.wrapping_add(1);
