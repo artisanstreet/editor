@@ -34,6 +34,7 @@ pub(crate) struct App {
     pub repositories: Arc<crate::repository::Repositories>,
     pub icons: Arc<crate::repository::Icons>,
     pub pair_limiter: Arc<PairLimiter>,
+    pub folders: Arc<crate::folders::Sessions>,
     pub browsers: forge_browser::Broker,
     pub updates: Arc<crate::update::Updates>,
 }
@@ -199,6 +200,7 @@ pub(crate) fn router(app: App) -> Router {
             get(crate::extensions::prompt).put(crate::extensions::save_prompt),
         )
         .route("/prompt/resolve", post(crate::extensions::resolve_prompt))
+        .merge(crate::folders::routes())
         .route("/fs/list", get(list_dir))
         .route(artisan_api::UPDATE_PATH, post(crate::update::start))
         .layer(middleware::from_fn_with_state(app.clone(), authorize));

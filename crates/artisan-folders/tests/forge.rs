@@ -1,20 +1,12 @@
 #[cfg(unix)]
-use artisan_folders::{Failure, names, wire};
-use artisan_folders::{Folder, FolderId, Reply, Request, forge::Folders};
+use artisan_folders::{Failure, names};
+use artisan_folders::{Folder, FolderId, forge::Folders};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 fn listing(source: &mut Folders, folder: FolderId) -> Vec<Folder> {
-    match source
-        .answer(Request::List { folder })
-        .expect("folder should be readable")
-    {
-        Reply::Listing { folders } => folders,
-        reply @ (Reply::Selected { .. } | Reply::Failed { .. }) => {
-            panic!("expected results for {folder:?}, got {reply:?}")
-        }
-    }
+    source.list(folder).expect("folder should be readable")
 }
 
 #[cfg(unix)]
@@ -51,9 +43,7 @@ fn browser_labels_never_replace_the_original_project_path() {
         folder,
         "reopening the parent keeps its child selectable"
     );
-    let Reply::Selected { path } = source.answer(Request::Resolve { folder }).unwrap() else {
-        panic!("expected the Mac path");
-    };
+    let path = source.resolve(folder).unwrap();
     assert_eq!(
         fs::canonicalize(project).unwrap(),
         std::path::Path::new(&path)
@@ -74,40 +64,14 @@ fn replacing_a_folder_or_an_ancestor_cannot_redirect_an_open_picker() {
     fs::rename(&parent, &moved).unwrap();
     symlink(&moved, &parent).unwrap();
 
-    let mut requests = Vec::new();
-    wire::send(&mut requests, &Request::List { folder }).unwrap();
-    wire::send(&mut requests, &Request::Resolve { folder }).unwrap();
-    wire::send(
-        &mut requests,
-        &Request::List {
-            folder: FolderId::ROOT,
-        },
-    )
-    .unwrap();
-    let mut replies = Vec::new();
-    source.serve(&requests[..], &mut replies).unwrap();
-    let mut response = &replies[..];
-    for operation in ["listing", "selection"] {
-        let error = wire::receive::<Reply>(&mut response).unwrap();
-        assert!(
-            matches!(
-                error,
-                Some(Reply::Failed {
-                    error: Failure::Gone
-                })
-            ),
-            "{operation} must reject a symlink substitution: {error:?}"
-        );
-    }
-    let Some(Reply::Listing { folders }) = wire::receive(&mut response).unwrap() else {
-        panic!("the user can still browse the original root");
-    };
-    assert_eq!(folders[0].name, "moved");
+    assert_eq!(source.list(folder).unwrap_err().failure(), Failure::Gone);
+    assert_eq!(source.resolve(folder).unwrap_err().failure(), Failure::Gone);
+    assert_eq!(source.list(FolderId::ROOT).unwrap()[0].name, "moved");
 
     fs::remove_file(&parent).unwrap();
     fs::create_dir_all(&project).unwrap();
     assert!(
-        source.answer(Request::Resolve { folder }).is_err(),
+        source.resolve(folder).is_err(),
         "a new directory with the old name must not become the selection"
     );
     let replacement = listing(&mut source, FolderId::ROOT)
@@ -159,14 +123,12 @@ fn finder_can_resolve_a_nested_windows_path_and_reject_a_replaced_folder() {
     );
     let folder = children[0].id;
     assert_eq!(children[0].name, "Ångström");
-    let Reply::Selected { path } = source.answer(Request::Resolve { folder }).unwrap() else {
-        panic!("selecting a folder must return its Windows path");
-    };
+    let path = source.resolve(folder).unwrap();
     assert_eq!(path, project.to_str().unwrap());
     fs::rename(&project, directory.join("original")).unwrap();
     fs::create_dir(&project).unwrap();
     assert!(
-        matches!(source.answer(Request::Resolve{folder}),Err(BrowseError::Gone(id)) if id==folder),
+        matches!(source.resolve(folder),Err(BrowseError::Gone(id)) if id==folder),
         "a folder replacement cannot redirect the user's selection"
     );
     let replacement = listing(&mut source, parent)
@@ -174,4 +136,38 @@ fn finder_can_resolve_a_nested_windows_path_and_reject_a_replaced_folder() {
         .find(|f| f.name == "Ångström")
         .unwrap();
     assert_ne!(folder, replacement.id, "a replacement is a new selection");
+}
+
+#[test]
+fn opening_at_home_starts_at_the_correct_folder_and_allows_visiting_its_parent() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home").join("Account");
+    fs::create_dir_all(home.join("Projects")).unwrap();
+    fs::create_dir(home.with_file_name("Other")).unwrap();
+    let (mut folders, opened) = Folders::computer(&home).unwrap();
+    let account = opened.home.last().unwrap().id;
+    let parent = opened.home[opened.home.len() - 2].id;
+    assert_eq!(
+        folders.resolve(account).unwrap(),
+        fs::canonicalize(&home)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .trim_start_matches(r"\\?\")
+    );
+    assert_eq!(folders.list(account).unwrap()[0].name, "Projects");
+    let siblings = folders.list(parent).unwrap();
+    assert_eq!(siblings[0].id, account);
+    assert_eq!(siblings[1].name, "Other");
+    #[cfg(windows)]
+    {
+        assert!(folders.resolve(FolderId::ROOT).is_err());
+        assert!(
+            folders
+                .list(FolderId::ROOT)
+                .unwrap()
+                .iter()
+                .any(|volume| volume.id == opened.home[0].id)
+        );
+    }
 }

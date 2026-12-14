@@ -1,5 +1,6 @@
-use super::{Session, transport::ExchangeError};
+use super::Session;
 use crate::{Failure, Folder, FolderId};
+use crate::{SourceError, catalog::LookupError};
 use std::{
     collections::HashMap,
     mem::offset_of,
@@ -155,29 +156,29 @@ pub(super) fn populate(path: &HSTRING, folders: &[Folder]) -> windows::core::Res
     })
 }
 
-fn status(error: &ExchangeError) -> NTSTATUS {
+fn status(error: &LookupError) -> NTSTATUS {
     match error {
-        ExchangeError::Failed {
-            source: Failure::Denied,
+        LookupError::Exchange {
+            source: SourceError::Declined(Failure::Denied),
             ..
         } => STATUS_CLOUD_FILE_ACCESS_DENIED,
-        ExchangeError::Unknown(_)
-        | ExchangeError::Conflict(_)
-        | ExchangeError::Failed {
-            source: Failure::Gone,
+        LookupError::Missing(_)
+        | LookupError::Outside { .. }
+        | LookupError::Component(_)
+        | LookupError::Exchange {
+            source: SourceError::Declined(Failure::Gone | Failure::Expired),
             ..
         } => STATUS_CLOUD_FILE_NOT_IN_SYNC,
-        ExchangeError::Send { .. }
-        | ExchangeError::Closed(_)
-        | ExchangeError::Wait { .. }
-        | ExchangeError::Receive { .. } => STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE,
-        ExchangeError::Failed {
-            source: Failure::Unavailable | Failure::TooLarge,
+        LookupError::Exchange {
+            source: SourceError::Network(_) | SourceError::Timeout(_) | SourceError::Cancelled,
+            ..
+        } => STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE,
+        LookupError::Exchange {
+            source: SourceError::Declined(Failure::Unavailable | Failure::TooLarge | Failure::Busy),
             ..
         }
-        | ExchangeError::Names { .. }
-        | ExchangeError::Unexpected(_)
-        | ExchangeError::Busy(_) => STATUS_CLOUD_FILE_UNSUCCESSFUL,
+        | LookupError::Names { .. }
+        | LookupError::Invalid(_) => STATUS_CLOUD_FILE_UNSUCCESSFUL,
     }
 }
 
@@ -201,7 +202,7 @@ unsafe extern "system" fn fetch(
                 placeholders(&folders, |entries| complete(info, STATUS_SUCCESS, entries))
             }
             Err(error) => {
-                super::report(format_args!("list {folder:?}: {error:?}"));
+                tracing::warn!(?folder, ?error, "Cannot load Explorer folders");
                 complete(info, status(&error), &mut [])
             }
         }
@@ -209,10 +210,7 @@ unsafe extern "system" fn fetch(
         complete(info, STATUS_CLOUD_FILE_NOT_IN_SYNC, &mut [])
     };
     if let Err(error) = result {
-        super::report(format_args!(
-            "complete directory {}: {error:?}",
-            info.FileId
-        ));
+        tracing::warn!(file = info.FileId, %error, "Cannot complete Explorer directory request");
     }
 }
 

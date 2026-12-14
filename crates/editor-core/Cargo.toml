@@ -10,6 +10,7 @@ test = false
 doctest = false
 
 [dependencies]
+artisan-folders.workspace = true
 web-time = "1"
 aqua = { workspace = true }
 artisan-api = { workspace = true, features = ["tls"] }

@@ -889,8 +889,9 @@ dependencies = [
 name = "artisan-folders"
 version = "0.0.0"
 dependencies = [
+ "ashpd",
  "axum",
- "clap",
+ "fuser",
  "httpdate",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -902,6 +903,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
  "uuid",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -971,6 +975,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "ashpd"
+version = "0.13.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb8421aaa9644a5faf26735f258b669b15f063313ef8f8e2bdb28912a1a6f111"
+dependencies = [
+ "enumflags2",
+ "futures-util",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_repr",
+ "tokio",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -2376,6 +2395,7 @@ dependencies = [
  "aqua-ui",
  "artisan-account",
  "artisan-api",
+ "artisan-folders",
  "artisan-paths",
  "artisan-payload",
  "axum",
@@ -2531,6 +2551,7 @@ dependencies = [
  "aqua",
  "artisan-account",
  "artisan-api",
+ "artisan-folders",
  "artisan-paths",
  "artisan-runtime",
  "axum",
@@ -2632,6 +2653,7 @@ dependencies = [
  "aqua-text",
  "aqua-ui",
  "artisan-api",
+ "artisan-folders",
  "artisan-mentions",
  "chrono",
  "diagnostics",
@@ -2642,6 +2664,7 @@ dependencies = [
  "neo_frizbee",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-util",
  "tracing",
  "web-time",
  "workspace-hack",
@@ -3108,7 +3131,6 @@ name = "forge"
 version = "0.0.0"
 dependencies = [
  "artisan-api",
- "artisan-folders",
  "artisan-paths",
  "build-info",
  "clap",
@@ -3245,6 +3267,7 @@ version = "0.0.0"
 dependencies = [
  "artisan-account",
  "artisan-api",
+ "artisan-folders",
  "artisan-paths",
  "axum",
  "base64 0.22.1",
@@ -3430,6 +3453,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76ee7a02da4d231650c7cea31349b889be2f45ddb3ef3032d2ec8185f6313fd2"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "fuser"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94a147f6d231dc1eddfe6e2ad35d6c3676a5bd6776d3975c8703ea4679f90cc3"
+dependencies = [
+ "bitflags 2.13.1",
+ "libc",
+ "log",
+ "memchr",
+ "nix 0.31.3",
+ "num_enum",
+ "page_size",
+ "parking_lot",
+ "pkg-config",
+ "ref-cast",
+ "smallvec",
+ "zerocopy 0.8.56",
 ]
 
 [[package]]
@@ -4911,6 +4954,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -5474,6 +5518,16 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
+]
+
+[[package]]
+name = "page_size"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30d5b2194ed13191c1999ae0704b7839fb18384fa22e49b57eeaa97d79ce40da"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]
@@ -6189,6 +6243,26 @@ dependencies = [
  "getrandom 0.2.17",
  "libredox",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "ref-cast"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+dependencies = [
+ "ref-cast-impl",
+]
+
+[[package]]
+name = "ref-cast-impl"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.4",
 ]
 
 [[package]]
@@ -7639,6 +7713,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -9291,12 +9366,13 @@ dependencies = [
  "either",
  "errno",
  "fastrand",
+ "form_urlencoded",
  "futures",
  "futures-channel",
  "futures-core",
  "futures-io",
+ "futures-lite",
  "futures-sink",
- "futures-task",
  "futures-util",
  "getrandom 0.4.3",
  "half",
@@ -9315,6 +9391,7 @@ dependencies = [
  "memchr",
  "miniz_oxide 0.8.9",
  "mio",
+ "nix 0.31.3",
  "num-bigint",
  "num-rational",
  "num-traits",
@@ -9372,6 +9449,7 @@ dependencies = [
  "winnow",
  "writeable",
  "yoke",
+ "zbus 5.19.0",
  "zerocopy 0.8.56",
  "zerofrom",
  "zeroize",
@@ -9572,6 +9650,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",

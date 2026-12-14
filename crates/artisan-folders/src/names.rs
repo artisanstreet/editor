@@ -27,7 +27,7 @@ fn reserved(name: &str) -> bool {
     })
 }
 
-fn windows_name(name: &str) -> String {
+pub(crate) fn windows_name(name: &str) -> String {
     let mut result = name.replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
     result.truncate(result.trim_end_matches([' ', '.']).len());
     if result.is_empty() || reserved(&result) {

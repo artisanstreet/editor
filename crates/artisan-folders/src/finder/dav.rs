@@ -1,5 +1,5 @@
-use super::catalog::{Catalog, LookupError};
-use crate::{Failure, Folder, transport::ExchangeError};
+use crate::catalog::{Catalog, LookupError};
+use crate::{Failure, Folder, SourceError};
 use axum::{
     Router,
     extract::State,
@@ -141,17 +141,19 @@ fn read(
 fn failure(error: LookupError) -> StatusCode {
     match error {
         LookupError::Missing(_)
-        | LookupError::Exchange(ExchangeError::Failed {
-            source: Failure::Gone,
+        | LookupError::Exchange {
+            source: SourceError::Declined(Failure::Gone),
             ..
-        }) => StatusCode::NOT_FOUND,
-        LookupError::Exchange(ExchangeError::Failed {
-            source: Failure::Denied,
+        } => StatusCode::NOT_FOUND,
+        LookupError::Exchange {
+            source: SourceError::Declined(Failure::Denied),
             ..
-        }) => StatusCode::FORBIDDEN,
-        LookupError::Invalid(_) => StatusCode::BAD_GATEWAY,
-        LookupError::Exchange(error) => {
-            super::report(format_args!("Finder directory lookup: {error:?}"));
+        } => StatusCode::FORBIDDEN,
+        LookupError::Invalid(_) | LookupError::Outside { .. } | LookupError::Component(_) => {
+            StatusCode::BAD_GATEWAY
+        }
+        error @ LookupError::Exchange { .. } => {
+            tracing::warn!(?error, "Cannot load Finder folders");
             StatusCode::SERVICE_UNAVAILABLE
         }
     }
@@ -185,7 +187,7 @@ async fn request(
     match tokio::task::spawn_blocking(move || read(&volume, query, uri.path(), &names)).await {
         Ok(result) => result.map_err(failure),
         Err(error) => {
-            super::report(format_args!("Finder directory task: {error:?}"));
+            tracing::error!(%error, "Finder folder task failed");
             Err(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }

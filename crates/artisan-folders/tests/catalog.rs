@@ -1,5 +1,7 @@
+#[cfg(unix)]
 use super::{LookupError, project};
 use crate::{Folder, FolderId};
+#[cfg(unix)]
 use std::collections::HashSet;
 
 fn entry(id: u64, name: &str) -> Folder {
@@ -10,6 +12,7 @@ fn entry(id: u64, name: &str) -> Folder {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn distinct_names_survive_unicode_normalization_and_the_volume_length_limit() {
     let mut children = [
@@ -35,6 +38,7 @@ fn distinct_names_survive_unicode_normalization_and_the_volume_length_limit() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_listing_cannot_reuse_an_existing_identity_or_escape_its_parent() {
     let known = HashSet::from([FolderId::ROOT, FolderId(1)]);
@@ -52,4 +56,34 @@ fn a_listing_cannot_reuse_an_existing_identity_or_escape_its_parent() {
             "ambiguous or non-child entries must be rejected"
         );
     }
+}
+
+#[test]
+fn a_folder_outside_the_volume_and_an_unlisted_local_child_cannot_be_selected() {
+    use super::{Catalog, LookupError};
+    let root = std::env::temp_dir().join("Artisan");
+    let source = Box::new(|folder| match folder {
+        FolderId::ROOT => Ok(vec![entry(1, "Projects")]),
+        FolderId(1) => Ok(vec![entry(2, "Sample")]),
+        _ => panic!("unexpected request {folder:?}"),
+    });
+    let mut tree = Catalog::new(source, "Artisan".into());
+    let home = tree.initial(&root, &[entry(1, "Projects")]).unwrap();
+    assert_eq!(
+        tree.select(&root, &home.join("Sample")).unwrap(),
+        FolderId(2)
+    );
+    for outside in [
+        root.with_file_name("Artisan Backup"),
+        home.join("../elsewhere"),
+    ] {
+        assert!(matches!(
+            tree.select(&root, &outside),
+            Err(LookupError::Outside { .. } | LookupError::Component(_))
+        ));
+    }
+    assert!(matches!(
+        tree.select(&root, &home.join("unlisted")),
+        Err(LookupError::Missing(FolderId(1)))
+    ));
 }

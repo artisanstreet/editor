@@ -1,14 +1,10 @@
 use super::{Catalog, HeaderMap, Method, State, StatusCode, Uri, Volume, header, request};
-use crate::transport::Client;
-use std::{
-    io,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use tokio::runtime::Builder;
 
 #[test]
 fn the_mount_only_answers_scoped_lookups_on_its_own_host() {
-    let client = Client::from_streams(io::empty(), io::sink()).unwrap();
+    let client = Box::new(|_| Err(crate::Failure::Unavailable.into()));
     let volume = Volume {
         catalog: Arc::new(Mutex::new(Catalog::new(client, "Windows PC".to_owned()))),
         prefix: "/token".to_owned(),

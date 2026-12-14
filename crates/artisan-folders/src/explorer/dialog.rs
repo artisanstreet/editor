@@ -1,3 +1,4 @@
+use crate::desktop::Dialog;
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -92,23 +93,22 @@ impl IFileDialogEvents_Impl for Boundary_Impl {
     }
 }
 
-pub(super) fn pick(root: &HSTRING, title: &str) -> Result<Option<PathBuf>> {
+pub(super) fn pick(dialog: &Dialog) -> Result<Option<PathBuf>> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
-    let result = show(root, title);
+    let result = show(dialog);
     unsafe {
         CoUninitialize();
     }
     result
 }
 
-fn show(root: &HSTRING, title: &str) -> Result<Option<PathBuf>> {
+fn show(dialog: &Dialog) -> Result<Option<PathBuf>> {
     unsafe {
         let picker: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        let item: IShellItem = SHCreateItemFromParsingName(root, None)?;
         picker.SetOptions(
             FOS_PICKFOLDERS
                 | FOS_FORCEFILESYSTEM
@@ -117,17 +117,28 @@ fn show(root: &HSTRING, title: &str) -> Result<Option<PathBuf>> {
                 | FOS_NOCHANGEDIR
                 | FOS_NODEREFERENCELINKS,
         )?;
-        picker.SetTitle(&HSTRING::from(title))?;
+        picker.SetTitle(&HSTRING::from(dialog.title()))?;
         picker.SetOkButtonLabel(w!("Select folder"))?;
-        picker.cast::<IFileDialog2>()?.SetNavigationRoot(&item)?;
-        picker.SetFolder(&item)?;
-        let boundary: IFileDialogEvents = Boundary {
-            root: local_path(&item)?,
-        }
-        .into();
-        let cookie = picker.Advise(&boundary)?;
+        let cookie = match dialog {
+            Dialog::Local { .. } => None,
+            Dialog::Remote { root, initial, .. } => {
+                let item: IShellItem =
+                    SHCreateItemFromParsingName(&HSTRING::from(root.as_os_str()), None)?;
+                let first: IShellItem =
+                    SHCreateItemFromParsingName(&HSTRING::from(initial.as_os_str()), None)?;
+                picker.cast::<IFileDialog2>()?.SetNavigationRoot(&item)?;
+                picker.SetFolder(&first)?;
+                let boundary: IFileDialogEvents = Boundary {
+                    root: local_path(&item)?,
+                }
+                .into();
+                Some(picker.Advise(&boundary)?)
+            }
+        };
         let result = picker.Show(None);
-        picker.Unadvise(cookie)?;
+        if let Some(cookie) = cookie {
+            picker.Unadvise(cookie)?;
+        }
         match result {
             Ok(()) => {}
             Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),

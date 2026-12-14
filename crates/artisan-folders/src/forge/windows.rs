@@ -15,7 +15,7 @@ use windows::Win32::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetFileInformationByHandle,
+        GetFileInformationByHandle, GetLogicalDrives,
     },
 };
 
@@ -162,4 +162,19 @@ pub(super) fn children(
         });
     }
     Ok(folders)
+}
+
+pub(super) fn drives() -> Result<Vec<std::path::PathBuf>, BrowseError> {
+    #[expect(
+        unsafe_code,
+        reason = "GetLogicalDrives returns the letter bitmask without arguments"
+    )]
+    let mask = unsafe { GetLogicalDrives() };
+    if mask == 0 {
+        return Err(BrowseError::Drives(io::Error::last_os_error()));
+    }
+    Ok((b'A'..=b'Z')
+        .filter(|letter| mask & (1 << (letter - b'A')) != 0)
+        .map(|letter| std::path::PathBuf::from(format!("{}:\\", char::from(letter))))
+        .collect())
 }

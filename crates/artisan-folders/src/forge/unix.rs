@@ -8,6 +8,8 @@ use rustix::{
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 
+pub(super) type Directory = OwnedFd;
+
 impl From<&Errno> for Failure {
     fn from(source: &Errno) -> Self {
         match *source {

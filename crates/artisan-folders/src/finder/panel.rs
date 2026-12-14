@@ -1,11 +1,12 @@
+use crate::desktop::Dialog;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationPolicy, NSModalResponseCancel,
-    NSModalResponseOK, NSOpenPanel, NSOpenSavePanelDelegate, NSTextField,
+    NSApplication, NSApplicationActivationPolicy, NSModalResponseCancel, NSModalResponseOK,
+    NSOpenPanel, NSOpenSavePanelDelegate,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL};
 use std::cell::Cell;
@@ -19,7 +20,6 @@ enum Navigation {
 
 struct Volume {
     path: PathBuf,
-    url: Retained<NSURL>,
     navigation: Cell<Navigation>,
 }
 
@@ -32,7 +32,6 @@ impl Volume {
             .ok_or_else(|| PanelError::InvalidRoot(root.to_owned()))?;
         Ok(Self {
             path,
-            url,
             navigation: Cell::new(Navigation::Browsing),
         })
     }
@@ -106,34 +105,39 @@ fn main_thread() -> MainThreadMarker {
         .expect("invariant: Finder selection runs on the application main thread")
 }
 
-pub(super) fn choose(root: &Path) -> Result<Option<Vec<String>>, PanelError> {
+pub(super) fn choose(dialog: &Dialog) -> Result<Option<PathBuf>, PanelError> {
     let main = main_thread();
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
-    let boundary = VolumeBoundary::new(root, main)?;
+    let boundary = match dialog {
+        Dialog::Local { .. } => None,
+        Dialog::Remote { root, .. } => Some(VolumeBoundary::new(root, main)?),
+    };
     let (panel, response) = loop {
         let panel = NSOpenPanel::openPanel(main);
-        panel.setDirectoryURL(Some(&boundary.ivars().url));
+        if let Dialog::Remote { initial, .. } = dialog {
+            let url = NSURL::from_directory_path(initial)
+                .ok_or_else(|| PanelError::InvalidRoot(initial.clone()))?;
+            panel.setDirectoryURL(Some(&url));
+        }
         panel.setTreatsFilePackagesAsDirectories(true);
         panel.setCanChooseDirectories(true);
         panel.setCanChooseFiles(false);
-        panel.setCanCreateDirectories(false);
+        panel.setCanCreateDirectories(boundary.is_none());
         panel.setAllowsMultipleSelection(false);
-        panel.setResolvesAliases(false);
+        panel.setResolvesAliases(boundary.is_none());
         panel.setPrompt(Some(&NSString::from_str("Select Folder")));
-        let name = root
-            .file_name()
-            .expect("invariant: the projection has a volume name")
-            .to_string_lossy();
-        panel.setMessage(Some(&NSString::from_str(&format!(
-            "Choose a project on {name}"
-        ))));
+        panel.setMessage(Some(&NSString::from_str(dialog.title())));
         app.activate();
-        unsafe { panel.setDelegate(Some(ProtocolObject::from_ref(&*boundary))) };
+        if let Some(delegate) = boundary.as_deref() {
+            unsafe { panel.setDelegate(Some(ProtocolObject::from_ref(delegate))) };
+        }
         let result = panel.runModal();
         unsafe { panel.setDelegate(None) };
-        if boundary.ivars().navigation.replace(Navigation::Browsing) == Navigation::Browsing {
+        if boundary.as_ref().is_none_or(|delegate| {
+            delegate.ivars().navigation.replace(Navigation::Browsing) == Navigation::Browsing
+        }) {
             break (panel, result);
         }
     };
@@ -144,23 +148,10 @@ pub(super) fn choose(root: &Path) -> Result<Option<Vec<String>>, PanelError> {
         return Err(PanelError::Response(response));
     }
     let selected = panel.URL().ok_or(PanelError::Empty)?;
-    let subpath = boundary.ivars().relative(&selected)?;
-    Ok(Some(
-        subpath
-            .iter()
-            .map(|name| name.to_string_lossy().into_owned())
-            .collect(),
-    ))
-}
-
-pub(super) fn show_selection(path: &str) {
-    let alert = NSAlert::new(main_thread());
-    alert.setMessageText(&NSString::from_str("Selected project"));
-    let location = NSTextField::wrappingLabelWithString(&NSString::from_str(path), main_thread());
-    location.setPreferredMaxLayoutWidth(560.0);
-    location.sizeToFit();
-    alert.setAccessoryView(Some(&location));
-    alert.runModal();
+    if let Some(boundary) = boundary {
+        boundary.ivars().relative(&selected)?;
+    }
+    selected.to_file_path().map(Some).ok_or(PanelError::Empty)
 }
 
 #[cfg(test)]

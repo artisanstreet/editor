@@ -86,3 +86,64 @@ async fn a_route_to_another_machine_is_refused_so_the_bridge_uses_the_hosted_rel
         .expect_err("this Forge only answers for its own machine");
     assert!(refused.contains("404"), "{refused}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_selection_survives_a_new_relay_connection_and_closes_after_registration() {
+    use artisan_folders::{Failure, Folder, FolderId, Opened, Selection};
+    let forge = enrolled_forge().await;
+    let client = Box::pin(connect(&forge, MACHINE)).await.unwrap();
+    let opened = client
+        .raw_bytes("POST", "/fs/folders/open", None, 1 << 20)
+        .await
+        .unwrap();
+    let opened = serde_json::from_slice::<Result<Opened, Failure>>(&opened)
+        .unwrap()
+        .unwrap();
+    let selection = Selection {
+        session: opened.session,
+        folder: opened.home.last().map_or(FolderId::ROOT, |home| home.id),
+    };
+    drop(client);
+    let client = Box::pin(connect(&forge, MACHINE)).await.unwrap();
+    let list = async || {
+        let folders = client
+            .raw_bytes(
+                "POST",
+                "/fs/folders/list",
+                Some(serde_json::to_value(selection).unwrap()),
+                32 << 20,
+            )
+            .await
+            .unwrap();
+        serde_json::from_slice::<Result<Vec<Folder>, Failure>>(&folders).unwrap()
+    };
+    list().await.unwrap();
+    let id = artisan_api::ProjectId::new();
+    let project = client
+        .raw_bytes(
+            "POST",
+            &format!("/projects/{id}/folder"),
+            Some(serde_json::to_value(selection).unwrap()),
+            1 << 20,
+        )
+        .await
+        .unwrap();
+    let project = serde_json::from_slice::<Result<artisan_api::Project, Failure>>(&project)
+        .unwrap()
+        .unwrap();
+    assert_eq!(project.id, id);
+    assert_eq!(
+        std::path::Path::new(&project.path).canonicalize().unwrap(),
+        std::env::home_dir().unwrap().canonicalize().unwrap()
+    );
+    client
+        .raw_bytes(
+            "POST",
+            "/fs/folders/close",
+            Some(serde_json::to_value(opened.session).unwrap()),
+            1 << 20,
+        )
+        .await
+        .unwrap();
+    assert_eq!(list().await.unwrap_err(), Failure::Expired);
+}

@@ -1,4 +1,4 @@
-use super::PreviewError;
+use super::MountError;
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -31,7 +31,13 @@ impl Identity {
     }
 }
 
-fn open(path: &Path) -> io::Result<(File, Identity)> {
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Directory,
+    SyncRoot,
+}
+
+fn open(path: &Path, kind: Kind) -> io::Result<(File, Identity)> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0 | DELETE.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
@@ -40,8 +46,9 @@ fn open(path: &Path) -> io::Result<(File, Identity)> {
     unsafe {
         GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &raw mut info)?;
     }
-    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
-        != FILE_ATTRIBUTE_DIRECTORY.0
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
+        || (matches!(kind, Kind::Directory)
+            && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
     {
         return Err(io::Error::from(io::ErrorKind::NotADirectory));
     }
@@ -55,27 +62,27 @@ fn open(path: &Path) -> io::Result<(File, Identity)> {
     ))
 }
 
-pub(super) fn identity(path: &Path) -> Result<Identity, PreviewError> {
-    let (_directory, id) = open(path).map_err(|source| PreviewError::Inspect {
+pub(super) fn identity(path: &Path, kind: Kind) -> Result<Identity, MountError> {
+    let (_directory, id) = open(path, kind).map_err(|source| MountError::Inspect {
         path: path.to_owned(),
         source,
     })?;
     Ok(id)
 }
 
-pub(super) fn remove(path: &Path, expected: Identity) -> Result<(), PreviewError> {
-    let (directory, id) = match open(path) {
+pub(super) fn remove(path: &Path, expected: Identity) -> Result<(), MountError> {
+    let (directory, id) = match open(path, Kind::Directory) {
         Ok(opened) => opened,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {
-            return Err(PreviewError::Inspect {
+            return Err(MountError::Inspect {
                 path: path.to_owned(),
                 source,
             });
         }
     };
     if expected != id {
-        return Err(PreviewError::Replaced(path.to_owned()));
+        return Err(MountError::Replaced(path.to_owned()));
     }
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
     unsafe {
@@ -86,7 +93,7 @@ pub(super) fn remove(path: &Path, expected: Identity) -> Result<(), PreviewError
             super::cloud::size::<FILE_DISPOSITION_INFO>(),
         )
     }
-    .map_err(|source| PreviewError::Remove {
+    .map_err(|source| MountError::Remove {
         path: path.to_owned(),
         source: source.into(),
     })

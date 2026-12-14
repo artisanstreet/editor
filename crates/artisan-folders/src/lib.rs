@@ -8,52 +8,81 @@ impl FolderId {
     pub const ROOT: Self = Self(0);
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionId([u8; 16]);
+
+#[cfg(feature = "host")]
+impl SessionId {
+    #[must_use]
+    pub fn fresh() -> Self {
+        Self(uuid::Uuid::now_v7().into_bytes())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct Selection {
+    pub session: SessionId,
+    pub folder: FolderId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
     pub id: FolderId,
     pub name: String,
     pub modified: i64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum Request {
-    List { folder: FolderId },
-    Resolve { folder: FolderId },
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Root {
+    Directory,
+    Drives,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
-pub enum Reply {
-    Listing { folders: Vec<Folder> },
-    Selected { path: String },
-    Failed { error: Failure },
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Opened {
+    pub session: SessionId,
+    pub root: Root,
+    pub home: Vec<Folder>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Failure {
-    #[error("folder is no longer available")]
+    #[error("This folder changed or was removed. Choose it again.")]
     Gone,
-    #[error("permission denied")]
+    #[error("You don’t have permission to open this folder.")]
     Denied,
-    #[error("directory listing exceeds the size limit")]
+    #[error("This folder has too many entries to display.")]
     TooLarge,
-    #[error("could not read directory")]
+    #[error("Forge couldn’t read this folder.")]
     Unavailable,
+    #[error("The folder picker expired. Reopen it to continue.")]
+    Expired,
+    #[error("Forge is handling too many folder requests. Try again shortly.")]
+    Busy,
 }
 
-#[cfg(windows)]
+#[cfg(feature = "desktop")]
+mod catalog;
+#[cfg(feature = "desktop")]
+mod desktop;
+#[cfg(all(feature = "host", any(unix, windows)))]
+pub mod forge;
+#[cfg(any(feature = "desktop", feature = "host"))]
+pub mod names;
+#[cfg(feature = "desktop")]
+pub use desktop::{
+    DialogError, PickError, Source, SourceError, dialog_main, pick_local, pick_remote,
+};
+#[cfg(all(feature = "desktop", windows))]
 #[expect(
     unsafe_code,
     reason = "Cloud Files passes requests and directory metadata across its native callback ABI"
 )]
-pub mod explorer;
-#[cfg(target_os = "macos")]
-pub mod finder;
-#[cfg(any(unix, windows))]
-pub mod forge;
-pub mod names;
-#[cfg(any(windows, target_os = "macos"))]
-mod transport;
-pub mod wire;
+mod explorer;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod finder;
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+mod linux;
