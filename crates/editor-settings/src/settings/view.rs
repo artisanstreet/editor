@@ -858,7 +858,11 @@ fn settings_search(
             } else {
                 format!("{name} engine account version install")
             };
-            if matches(&terms) {
+            if matches(&terms)
+                || status.engine.behaviours().iter().any(|option| {
+                    matches(&format!("{name} Behaviour {}", option.declaration().label))
+                })
+            {
                 let send = Rc::clone(emit);
                 let engine = status.engine;
                 engines.push(ui::row(
@@ -2381,7 +2385,13 @@ impl ViewSnapshot {
         ];
         let host_keys = host_keys
             .into_iter()
-            .chain(artisan_api::EngineId::ALL.map(artisan_api::EngineId::enabled_setting));
+            .chain(artisan_api::EngineId::ALL.map(artisan_api::EngineId::enabled_setting))
+            .chain(
+                artisan_api::EngineId::ALL
+                    .into_iter()
+                    .flat_map(artisan_api::EngineId::behaviours)
+                    .map(|option| option.declaration().key),
+            );
         Self {
             screen: core.screen().clone(),
             account: core.account().phase().clone(),
