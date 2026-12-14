@@ -433,18 +433,15 @@ impl StoredConversation {
             .bodies
             .get_mut(key)
             .ok_or_else(|| StoredBodyError::Unprepared { key: key.clone() })?;
-        if let Some(old) = body
+        if body
             .leases
             .get(&ordinal)
-            .filter(|old| !Rc::ptr_eq(&old.leaf, &leaf))
+            .is_some_and(|old| !Rc::ptr_eq(&old.leaf, &leaf) && old.leaf.source() != leaf.source())
         {
-            let same_text = old.leaf.source() == leaf.source();
             body.presenter.release_stored_leaf(&body.owner, ordinal);
             body.leases.remove(&ordinal);
             body.batches.remove(&ordinal);
-            if !same_text {
-                body.ids.remove(&ordinal);
-            }
+            body.ids.remove(&ordinal);
         }
         let leaf_owner = &body.owner;
         if let Some(media) = media {

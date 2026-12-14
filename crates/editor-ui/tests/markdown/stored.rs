@@ -1029,6 +1029,78 @@ impl MessageSource {
     }
 }
 
+#[test]
+fn replacing_a_stored_paragraph_builds_the_next_frame_without_losing_selection() {
+    use aqua_text::document::{SelectionDocumentId, SelectionSourceId};
+    use aqua_ui::collection::{BatchedCollectionRow, List};
+    use std::cell::RefCell;
+
+    let (_directory, _core, _config, provider) = owner_fixture();
+    let state = Rc::new(RefCell::new((
+        message_source(provider, "A paragraph the reader scrolled back to."),
+        MarkdownPresenter::default(),
+    )));
+    let vocabulary = vocabulary(&[]);
+    let reload = || {
+        let (stored, presenter) = &mut *state.borrow_mut();
+        stored.owner.leaves.clear();
+        stored.waiting(0, &vocabulary);
+        stored.drain_until("the paragraph to load", |updates| {
+            updates
+                .iter()
+                .any(|update| matches!(update, StoredUpdate::Leaf { .. }))
+        });
+        let leaf = stored.shown(0, &vocabulary).expect("ready paragraph");
+        presenter
+            .prepare_stored_leaf(
+                &stored.owner,
+                "row",
+                0,
+                leaf,
+                crate::ui::theme::ArtisanTheme::for_mode(crate::ui::theme::ThemeMode::Dark),
+                SelectionDocumentId(9),
+                &[7],
+                |part| SelectionSourceId(100 + part as u64),
+            )
+            .unwrap();
+        let state = Rc::clone(&state);
+        List::new()
+            .items(0..1usize)
+            .key(|index| *index)
+            .try_batched_row(move |_| {
+                let (stored, presenter) = &*state.borrow();
+                let row = render_leaf(presenter, &stored.owner, 0, 0).unwrap();
+                Ok(BatchedCollectionRow {
+                    element: row.element,
+                    batches: vec![row.selection_batch],
+                })
+            })
+            .virtualize()
+            .build()
+    };
+    let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
+    let first = reload();
+    app.mount(move |_| first).unwrap();
+    app.set_viewport(400.0, 200.0, 1.0);
+    app.build_frame().unwrap();
+    let text = app
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|&id| {
+            matches!(
+                &app.tree().get(id).unwrap().kind,
+                aqua_ui::tree::NodeKind::Text(text) if text.text().starts_with("A paragraph")
+            )
+        })
+        .expect("visible paragraph");
+    assert!(app.select_text(text, 2..11));
+    assert_eq!(app.selected_text().as_deref(), Some("paragraph"));
+    app.refresh(vec![reload()]).unwrap();
+    app.build_frame().unwrap();
+    assert_eq!(app.selected_text().as_deref(), Some("paragraph"));
+}
+
 fn chips(leaf: &StoredLeaf) -> usize {
     fn count(spans: &[super::super::Span]) -> usize {
         spans

@@ -161,11 +161,8 @@ impl StoredProjectedMarkdown {
 
 struct StoredProjectedLeaf {
     leaf: Rc<super::stored::StoredLeaf>,
-    document: SelectionDocumentId,
     prefix: Vec<u64>,
-    selection_owner: SelectionBatchOwner,
     selection_batch: Arc<SelectionSourceBatch>,
-    sources: Arc<[SelectionSource]>,
     fence: Option<super::fence::Fence>,
     rich: Option<RetainedRich>,
     fallback_note: Option<editor_core::Problem>,
