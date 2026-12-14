@@ -142,17 +142,7 @@ fn message_badge(
 }
 
 fn sender_badge(theme: &ArtisanTheme, engine: artisan_api::EngineId) -> aqua_ui::element::Element {
-    use artisan_api::EngineId;
-    use editor_assets::AssetId;
-
-    let (icon, tint) = match engine {
-        EngineId::Codex => (AssetId::SVGL_OPENAI, theme.colors.text),
-        EngineId::OpenCode => (AssetId::BRANDS_OPENCODE_FOREGROUND, theme.colors.text),
-        EngineId::Claude | EngineId::Antigravity => (
-            editor_ui::engine::engine_icon(theme, engine),
-            theme.colors.text_muted,
-        ),
-    };
+    let (icon, tint) = editor_ui::engine::engine_glyph(theme, engine);
     message_badge(
         theme,
         icon,

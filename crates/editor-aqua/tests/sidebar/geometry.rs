@@ -8,6 +8,7 @@ fn row(project: &ProjectId, title: &str) -> RowData {
     RowData {
         host: editor_core::HostId("test".into()),
         repository: None,
+        engine: artisan_api::EngineId::Claude,
         activity: (0, 0),
         face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),

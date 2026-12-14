@@ -7,6 +7,7 @@ use super::list::{RowData, RowState};
 use editor_ui::kit::{IconSize, TextRole, control::link::gradient_label};
 
 const STATE_DOT: f32 = 6.0;
+const ENGINE_SLOT: f32 = 16.0;
 const DRAG_PREVIEW_WIDTH: f32 = 260.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +76,7 @@ pub struct RowVisuals {
     pub title: aqua_ui::element::Element,
     pub subtitle: aqua_ui::element::Element,
     pub project_mark: aqua_ui::element::Element,
+    pub engine: aqua_ui::element::Element,
     pub dot: Option<aqua_ui::element::Element>,
 }
 
@@ -242,6 +244,10 @@ pub(crate) fn visual_factory(
             IconSize::Sm,
             theme.colors.text_muted.to_reference_paint(),
         );
+        let (engine_icon, engine_tint) = editor_ui::engine::engine_glyph(&theme, data.engine);
+        let engine = IconSize::Sm
+            .glyph(engine_icon, engine_tint.to_reference_paint())
+            .aria_label(data.engine.display_name());
         let tone = match data.state {
             RowState::Idle => None,
             RowState::Working => Some(theme.colors.text),
@@ -272,16 +278,12 @@ pub(crate) fn visual_factory(
                 .child(subtitle)
                 .build(),
             project_mark,
+            engine,
             dot,
         }
     })
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    clippy::disallowed_types,
-    reason = "grouped thread rows indent their body under the project heading; the kit has no one-sided inset"
-)]
 fn thread_item(
     data: &RowData,
     visuals: RowVisuals,
@@ -295,20 +297,27 @@ fn thread_item(
     };
     use editor_ui::kit::{RowItem, Space, Spaced};
 
-    let grouped = matches!(layout, super::geometry::ThreadLayout::Grouped);
-    let mut body_style = Style::new().flex_grow(1.0).min_width(Length::Pct(0.0));
-    if grouped {
-        body_style = body_style.padding_insets(aqua_core::Insets {
-            left: 16.0,
-            ..aqua_core::Insets::default()
-        });
-    }
-    let body = Container::column()
-        .style(body_style)
-        .child(visuals.title)
-        .children(match layout {
-            super::geometry::ThreadLayout::Grouped => None,
-            super::geometry::ThreadLayout::Standalone => Some(
+    let body_style = Style::new().flex_grow(1.0).min_width(Length::Pct(0.0));
+    let body = match layout {
+        super::geometry::ThreadLayout::Grouped => Container::new()
+            .style(body_style.align(AlignItems::CENTER))
+            .child(
+                Container::new()
+                    .width(ENGINE_SLOT)
+                    .style(Style::new().flex_shrink(0.0).align(AlignItems::CENTER))
+                    .child(visuals.engine)
+                    .build(),
+            )
+            .child(
+                Container::new()
+                    .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
+                    .child(visuals.title)
+                    .build(),
+            ),
+        super::geometry::ThreadLayout::Standalone => Container::column()
+            .style(body_style)
+            .child(visuals.title)
+            .child(
                 Container::new()
                     .width(Length::Pct(100.0))
                     .spaced(Space::S4)
@@ -321,7 +330,7 @@ fn thread_item(
                     .child(visuals.subtitle)
                     .build(),
             ),
-        });
+    };
     let key = format!("sidebar-thread-{}", data.id);
     let row = layout.row();
     let item = RowItem::new(key, *theme, row, super::geometry::LIST, data.title.clone())
