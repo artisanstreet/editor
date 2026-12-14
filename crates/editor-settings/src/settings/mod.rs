@@ -9,6 +9,8 @@ pub mod archive_view;
 mod browser_view;
 pub mod controller;
 pub mod display;
+#[cfg(not(target_arch = "wasm32"))]
+mod downloads;
 mod engine_view;
 pub mod engines;
 pub mod management;

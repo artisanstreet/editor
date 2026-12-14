@@ -412,6 +412,17 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "speech_language",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Text {
+            hint: "Language code or auto",
+        },
+        default: "\"auto\"",
+        label: "Speech language",
+        description: "Use this language for speech model recommendations.",
+        needs_approval: false,
+    },
+    SettingDecl {
         key: "artisan_system_prompt",
         owner: SettingOwner::Forge,
         kind: SettingKind::Bool,

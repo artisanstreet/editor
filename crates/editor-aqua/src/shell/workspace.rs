@@ -42,6 +42,7 @@ impl SettingsPlatformEffect {
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
             ViewAction::Navigate(_)
+            | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
             | ViewAction::ToggleLicence(_)
             | ViewAction::DiagnosticsExported(_)
@@ -101,6 +102,8 @@ impl SettingsPlatformEffect {
             | ViewAction::RetryPrompt
             | ViewAction::ResolvePrompt(_)
             | ViewAction::FontMenu(_)
+            | ViewAction::Speak(_)
+            | ViewAction::SpeechMenu(_)
             | ViewAction::SetFont(_)
             | ViewAction::SetDarkMode(_)
             | ViewAction::SetTheme(_)
