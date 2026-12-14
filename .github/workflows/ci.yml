@@ -186,11 +186,13 @@ jobs:
           $CARGO_COMMAND test --locked -p forge-isolation -p forge-engines --no-run --message-format=json \
             | jq -r 'select(.reason == "compiler-artifact" and .executable != null and .profile.test) | [.target.name, .executable, (.manifest_path | rtrimstr("/Cargo.toml"))] | @tsv' \
             > "$RUNNER_TEMP/cgroup-tests.tsv"
-          test "$(cut -f1 "$RUNNER_TEMP/cgroup-tests.tsv" | grep -cxE 'forge_engines|unix|linux')" -eq 3
+          for target in forge_engines integration; do
+            test "$(cut -f1 "$RUNNER_TEMP/cgroup-tests.tsv" | grep -cxF "$target")" -eq 1
+          done
           while IFS=$'\t' read -r target executable crate; do
             case "$target" in
               forge_engines) filters=(process::) ;;
-              unix | linux) filters=() ;;
+              integration) filters=() ;;
               *) continue ;;
             esac
             sudo systemd-run --uid="$(id -u)" --gid="$(id -g)" \
