@@ -240,7 +240,6 @@ impl MarkdownPresenter {
         };
         remove(&self.model_ids, "model", &|key| {
             self.models.release(key);
-            self.model_hover.borrow_mut().remove(key);
         });
         remove(&self.image_ids, "image", &|key| {
             self.images.borrow_mut().remove(key);

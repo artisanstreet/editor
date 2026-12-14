@@ -298,7 +298,6 @@ pub struct MarkdownPresenter {
     reveals: RefCell<HashMap<String, HashMap<usize, Rc<super::reveal::PreparedReveal>>>>,
     models: rich::media::model::ModelState,
     model_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    model_hover: RefCell<HashMap<String, Rc<Cell<bool>>>>,
     #[cfg(not(target_arch = "wasm32"))]
     videos: crate::ui::media::video::Videos,
     audio: rich::media::audio::AudioState,
@@ -405,7 +404,6 @@ impl Default for MarkdownPresenter {
             reveals: RefCell::new(HashMap::new()),
             models: rich::media::model::ModelState::default(),
             model_ids: RefCell::new(BTreeMap::new()),
-            model_hover: RefCell::new(HashMap::new()),
             #[cfg(not(target_arch = "wasm32"))]
             videos: crate::ui::media::video::Videos::default(),
             audio: rich::media::audio::AudioState::default(),
@@ -473,7 +471,6 @@ impl MarkdownPresenter {
         if let Some(keys) = self.model_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.models.release(&key);
-                self.model_hover.borrow_mut().remove(&key);
             }
         }
         if let Some(keys) = self.image_ids.borrow_mut().remove(id) {
