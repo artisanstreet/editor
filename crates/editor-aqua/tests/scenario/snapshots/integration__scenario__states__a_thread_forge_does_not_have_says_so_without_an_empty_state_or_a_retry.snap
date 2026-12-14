@@ -20,6 +20,7 @@ Group "Artisan Editor" [focused]
           Label "Project"
       ListItem
         Button "Greeting"
+          Group "Claude Code"
           Label "Greeting"
   Button "Test" [collapsed]
     Label "Test"

@@ -20,6 +20,7 @@ Group "Artisan Editor"
           Label "Project"
       ListItem
         Button "Parser" [selected]
+          Group "Claude Code"
           Label "Parser"
   Button "Test" [collapsed]
     Label "Test"
