@@ -45,6 +45,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    Maintain,
     #[command(about = "Install or reinstall the Editor and Forge (asks where)")]
     Install(Box<install::InstallArgs>),
     #[command(about = "Update what is installed to the newest release")]
@@ -223,6 +225,8 @@ fn main() -> std::process::ExitCode {
 #[derive(Debug, thiserror::Error)]
 enum AeError {
     #[error(transparent)]
+    Maintain(#[from] install::automatic::CheckError),
+    #[error(transparent)]
     ForgeTarget(#[from] wsl::ForgeTargetError),
     #[error(transparent)]
     Forward(#[from] wsl::ForwardError),
@@ -295,7 +299,17 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
     if forge_command {
         install::recover_interrupted()?;
     }
+    let check = matches!(
+        cli.command,
+        Command::Status { .. }
+            | Command::Open { .. }
+            | Command::Engine { .. }
+            | Command::Account(_)
+            | Command::Devices { .. }
+            | Command::Pair { .. }
+    );
     let ran: Result<(), AeError> = match cli.command {
+        Command::Maintain => Ok(install::automatic::check()?),
         Command::Install(args) => Ok(install::install(&args)?),
         Command::Update { yes } => Ok(install::update(yes)?),
         Command::Uninstall {
@@ -331,6 +345,9 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
         Command::Engine { command } => Ok(engine::run(command)?),
         Command::Firewall => Ok(firewall::run()?),
     };
+    if check {
+        artisan_updates::on_cli_exit();
+    }
     ran.map(|()| std::process::ExitCode::SUCCESS)
 }
 

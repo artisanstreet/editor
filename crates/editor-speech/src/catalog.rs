@@ -2,7 +2,8 @@ use crate::Language;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lab {
-    Nvidia,
+    Cohere,
+    Moondream,
     OpenAi,
 }
 
@@ -10,7 +11,8 @@ impl Lab {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Nvidia => "NVIDIA",
+            Self::Cohere => "Cohere",
+            Self::Moondream => "Moondream",
             Self::OpenAi => "OpenAI",
         }
     }
@@ -42,26 +44,24 @@ impl Coverage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModelId {
-    ParakeetUnifiedEnglish,
-    ParakeetTdtV3,
+    CohereNano,
+    ParakeetUltra,
     WhisperLargeV3Turbo,
-    WhisperSmall,
-    ParakeetTdtCtc110m,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Model {
     pub id: ModelId,
     pub name: &'static str,
     pub lab: Lab,
-    pub repository: &'static str,
+    pub slug: &'static str,
     pub file: &'static str,
     pub bytes: u64,
     pub coverage: Coverage,
-    pub english_error_percent: f32,
+    pub sha256: &'static str,
 }
 
-const PARAKEET_V3: &[Language] = &[
+const PARAKEET: &[Language] = &[
     Language::Bulgarian,
     Language::Croatian,
     Language::Czech,
@@ -89,64 +89,68 @@ const PARAKEET_V3: &[Language] = &[
     Language::Ukrainian,
 ];
 
-pub const MODELS: [Model; 5] = [
+const COHERE: &[Language] = &[
+    Language::Arabic,
+    Language::German,
+    Language::Greek,
+    Language::English,
+    Language::Spanish,
+    Language::French,
+    Language::Italian,
+    Language::Japanese,
+    Language::Korean,
+    Language::Dutch,
+    Language::Polish,
+    Language::Portuguese,
+    Language::Vietnamese,
+    Language::Chinese,
+];
+
+pub const MODELS: [Model; 3] = [
     Model {
-        id: ModelId::ParakeetUnifiedEnglish,
-        name: "Parakeet Unified English 0.6B",
-        lab: Lab::Nvidia,
-        repository: "handy-computer/parakeet-unified-en-0.6b-gguf",
-        file: "parakeet-unified-en-0.6b-Q8_0.gguf",
-        bytes: 731_357_568,
-        coverage: Coverage::Only(&[Language::English]),
-        english_error_percent: 3.99,
+        id: ModelId::CohereNano,
+        name: "Cohere Transcribe 2 Nano",
+        lab: Lab::Cohere,
+        slug: "cohere-transcribe-2.0-nano",
+        file: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        bytes: 527_797_280,
+        coverage: Coverage::Only(COHERE),
+        sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
     },
     Model {
-        id: ModelId::ParakeetTdtV3,
-        name: "Parakeet TDT 0.6B v3",
-        lab: Lab::Nvidia,
-        repository: "handy-computer/parakeet-tdt-0.6b-v3-gguf",
-        file: "parakeet-tdt-0.6b-v3-Q8_0.gguf",
-        bytes: 739_508_576,
-        coverage: Coverage::Only(PARAKEET_V3),
-        english_error_percent: 4.83,
+        id: ModelId::ParakeetUltra,
+        name: "Parakeet Ultra",
+        lab: Lab::Moondream,
+        slug: "parakeet-ultra",
+        file: "parakeet-ultra-Q8_0.gguf",
+        bytes: 740_363_168,
+        coverage: Coverage::Only(PARAKEET),
+        sha256: "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
     },
     Model {
         id: ModelId::WhisperLargeV3Turbo,
         name: "Whisper Large v3 Turbo",
         lab: Lab::OpenAi,
-        repository: "handy-computer/whisper-large-v3-turbo-gguf",
+        slug: "whisper-large-v3-turbo",
         file: "whisper-large-v3-turbo-Q8_0.gguf",
-        bytes: 886_381_760,
+        bytes: 886_381_728,
         coverage: Coverage::AllExcept(&[]),
-        english_error_percent: 4.38,
-    },
-    Model {
-        id: ModelId::WhisperSmall,
-        name: "Whisper Small",
-        lab: Lab::OpenAi,
-        repository: "handy-computer/whisper-small-gguf",
-        file: "whisper-small-Q8_0.gguf",
-        bytes: 269_751_136,
-        coverage: Coverage::AllExcept(&[Language::Cantonese]),
-        english_error_percent: 6.51,
-    },
-    Model {
-        id: ModelId::ParakeetTdtCtc110m,
-        name: "Parakeet TDT-CTC 110M",
-        lab: Lab::Nvidia,
-        repository: "handy-computer/parakeet-tdt_ctc-110m-gguf",
-        file: "parakeet-tdt_ctc-110m-Q8_0.gguf",
-        bytes: 135_373_280,
-        coverage: Coverage::Only(&[Language::English]),
-        english_error_percent: 6.11,
+        sha256: "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
     },
 ];
 
+impl Model {
+    #[must_use]
+    pub fn browser_url(self) -> String {
+        format!("https://cdn.artisan.st/download/{}", self.slug)
+    }
+}
+
 #[must_use]
-pub fn recommended(tongue: Language) -> ModelId {
-    MODELS
-        .iter()
-        .find(|model| model.coverage.supports(tongue))
-        .map(|model| model.id)
-        .expect("invariant: Whisper Large v3 Turbo covers every language")
+pub fn ranked(tongue: Option<Language>, eligible: impl Fn(&Model) -> bool) -> Vec<Model> {
+    let mut models: Vec<_> = MODELS.into_iter().filter(eligible).collect();
+    if let Some(language) = tongue {
+        models.sort_by_key(|model| !model.coverage.supports(language));
+    }
+    models
 }

@@ -151,6 +151,50 @@ pub fn window_id() -> aqua::prelude::AquaWindowId {
     aqua::prelude::AquaWindowId::new(1).expect("invariant: window id 1 is non-zero")
 }
 
+#[must_use]
+pub fn render_region(
+    size: aqua_core::Size,
+    view: aqua_ui::element::Element,
+    key: &str,
+) -> image::RgbaImage {
+    use aqua::render::lower::Lowering;
+    use aqua_gpu_ref::{RefBackend, conformance::render};
+    use aqua_protocol::GpuBackend;
+
+    let runtime = aqua::Aqua::new(aqua::AquaConfig {
+        headless: true,
+        ..aqua::AquaConfig::default()
+    })
+    .expect("start a headless Aqua runtime");
+    let mut app = ShellResources::for_runtime(&runtime, 1.0)
+        .expect("configure the Editor at 100% scaling")
+        .ui;
+    app.set_viewport(size.w, size.h, 1.0);
+    app.mount(|_| view).expect("mount the view");
+    app.build_frame().expect("lay out and paint the view");
+    let bounds = app
+        .tree()
+        .visual_rect(super::ui::node_with_key(&app, key))
+        .expect("the painted region has bounds");
+    let mut gpu = RefBackend::new();
+    let frame = Lowering::new(runtime.fonts().clone(), runtime.runs().clone())
+        .at(aqua::Instant::ZERO)
+        .lower(app.scene(), size, 1.0, gpu.capabilities().plan_limits())
+        .expect("lower the painted view");
+    gpu.upload(frame.uploads)
+        .expect("upload the frame resources");
+    let pixels = render(&mut gpu, &frame.plan).expect("render the frame");
+    let image = image::RgbaImage::from_raw(pixels.extent.width, pixels.extent.height, pixels.rgba8)
+        .expect("the readback fills its extent");
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the measured region lies on whole pixels inside the test viewport"
+    )]
+    let [x, y, w, h] = [bounds.x, bounds.y, bounds.w, bounds.h].map(|v| v.round() as u32);
+    image::imageops::crop_imm(&image, x, y, w, h).to_image()
+}
+
 pub fn headless(window: aqua::prelude::ObservedWindowState) -> aqua::Aqua {
     let mut runtime = aqua::Aqua::new(aqua::AquaConfig {
         headless: true,

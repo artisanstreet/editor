@@ -52,6 +52,7 @@ pub enum SettingsSection {
     Assistance,
     Archive,
     Installation(EngineId),
+    Behaviour(EngineId),
     Account(EngineId),
     McpServers,
     Skills,
@@ -66,7 +67,9 @@ impl SettingsSection {
                 SettingsPage::General
             }
             Self::Automation | Self::Assistance | Self::Archive => SettingsPage::Threads,
-            Self::Installation(engine) | Self::Account(engine) => SettingsPage::Engine(engine),
+            Self::Installation(engine) | Self::Behaviour(engine) | Self::Account(engine) => {
+                SettingsPage::Engine(engine)
+            }
             Self::McpServers | Self::Skills | Self::Browser => SettingsPage::Extensions,
         }
     }
@@ -82,6 +85,7 @@ impl SettingsSection {
             Self::Assistance => "assistance",
             Self::Archive => "archive",
             Self::Installation(_) => "installation",
+            Self::Behaviour(_) => "behaviour",
             Self::Account(_) => "account",
             Self::McpServers => "mcp-servers",
             Self::Skills => "skills",
@@ -100,6 +104,7 @@ impl SettingsSection {
             Self::Assistance => "Assistance",
             Self::Archive => "Archive",
             Self::Installation(_) => "Installation",
+            Self::Behaviour(_) => "Behaviour",
             Self::Account(_) => "Account",
             Self::McpServers => "MCPs",
             Self::Skills => "Skills",
@@ -136,7 +141,14 @@ impl SettingsPage {
                 S::Performance,
             ],
             Self::Threads => vec![S::Automation, S::Assistance, S::Archive],
-            Self::Engine(engine) => vec![S::Installation(engine), S::Account(engine)],
+            Self::Engine(engine) => {
+                let mut sections = vec![S::Installation(engine)];
+                if !engine.behaviours().is_empty() {
+                    sections.push(S::Behaviour(engine));
+                }
+                sections.push(S::Account(engine));
+                sections
+            }
             Self::Extensions => vec![S::McpServers, S::Skills, S::Browser],
             Self::Section(_)
             | Self::Hosts

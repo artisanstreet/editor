@@ -1,7 +1,7 @@
 use super::realize::RowContext;
 use super::{RealizeRowError, RowFactory, Staleness, StoredResources, media_width};
 use crate::conversation::fold::{self, Slot};
-use crate::conversation::presentation::{BodyKey, ScopedCodeAction};
+use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::{StoredLeafServices, StoredLeafTarget};
 use crate::conversation::view::reveal::MountedReveal;
 use aqua_ui::collection::BatchedCollectionRow;
@@ -12,7 +12,6 @@ use editor_ui::markdown::visual::{BodyContext, BodyTone};
 use editor_ui::rich::actions::ResourceScope;
 use editor_ui::text::slice::slice;
 use std::rc::Rc;
-use std::rc::Weak;
 use std::sync::Arc;
 
 fn error_with_source(
@@ -164,20 +163,6 @@ impl RowFactory {
         let proof = stored
             .proof(&self.scope, &key, &source, block, item.seq, &proof_leaf)
             .ok_or(RealizeRowError::Stale(Staleness::StoredProof))?;
-        let emit = Rc::clone(&self.on_code);
-        let code_scope = self.scope.clone();
-        let code_key = key.clone();
-        let code_proof = proof.clone();
-        let code_owner = Rc::downgrade(&services.owner);
-        let code_emit = Rc::new(move |action| {
-            emit(ScopedCodeAction::stored(
-                code_scope.clone(),
-                code_key.clone(),
-                Weak::clone(&code_owner),
-                code_proof.clone(),
-                action,
-            ));
-        });
         let resource_scope = ResourceScope {
             host: self.scope.host.to_string(),
             thread: self.scope.thread.clone(),
@@ -205,8 +190,7 @@ impl RowFactory {
                 invalidate: &self.invalidate,
                 reveal: reveal.map(|(owner, _, _)| Rc::clone(owner)),
                 media,
-                code_emit,
-                instance: self.scope.instance,
+                code_emit: Rc::clone(&self.on_code),
                 reduced_motion: self.reduced_motion,
             },
         )?;

@@ -12,6 +12,16 @@ pub fn engine_icon(theme: &ArtisanTheme, engine: EngineId) -> AssetId {
     }
 }
 
+pub fn engine_glyph(theme: &ArtisanTheme, engine: EngineId) -> (AssetId, Oklch) {
+    match engine {
+        EngineId::Codex => (AssetId::SVGL_OPENAI, theme.colors.text),
+        EngineId::OpenCode => (AssetId::BRANDS_OPENCODE_FOREGROUND, theme.colors.text),
+        EngineId::Claude | EngineId::Antigravity => {
+            (engine_icon(theme, engine), theme.colors.text_muted)
+        }
+    }
+}
+
 pub fn engine_accent(theme: &ArtisanTheme, engine: EngineId) -> aqua::style::Hsla {
     engine_color(theme, engine).to_reference_paint()
 }

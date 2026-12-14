@@ -1,28 +1,33 @@
-use super::AudioBlock;
-use crate::ui::kit::Space;
+use super::{AudioBlock, Track, vinyl};
+use crate::ui::carved::face::Outline;
+use crate::ui::chrome::card::vertical;
 use crate::ui::kit::control::focus_ring;
-use crate::ui::kit::{Button, ButtonSize, ButtonTone, Corner, IconSize, TextRole};
-
-const PLAY: f32 = 28.0;
-const SEEK_STEP: Duration = Duration::from_secs(5);
+use crate::ui::kit::{
+    Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, ProblemNotice, Space,
+    Spaced, TextRole, Underlay, surface::rimmed,
+};
+use crate::ui::markdown::presenter::MediaServices;
 use crate::ui::media::{
-    audio::{AudioAssets, AudioLoadError},
+    audio::{AudioLoadError, Label, Preview},
     source::{MediaFetcher, MediaLoadError, MediaSource, Parsed},
 };
-use crate::ui::rich::narrative::callout::GlyphFactory;
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
+use crate::ui::theme::{ArtisanTheme, Opacity, ThemeMode};
 use aqua_core::{
-    BackgroundPaint, InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Rect, Role,
+    BackgroundPaint, CornerRadii, DisplayItem, InputEvent, Key, NamedKey, NumericRangeSemantics,
+    PointerButton, Rect, Role,
 };
 use aqua_text::{FontFamily, overflow::OverflowMode};
+use aqua_ui::controls::{Control, SliderControl, SliderRange};
 use aqua_ui::element::{Element, ui};
-use aqua_ui::input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedInput};
+use aqua_ui::input::{EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::{AccessibilityRequest, ActivationSource};
 use editor_assets::AssetId;
-use editor_audio::{PlaybackState, Player, Snapshot};
-use editor_core::runtime::AbortOnDropHandle;
-use editor_core::runtime::runtime;
+use editor_audio::{PlaybackState, Snapshot};
+use editor_core::{
+    Problem,
+    runtime::{AbortOnDropHandle, runtime},
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -35,22 +40,57 @@ use std::sync::{
 };
 use std::time::Duration;
 
+const SEEK_STEP: Duration = Duration::from_secs(5);
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
+
 struct Row {
     waiter: u64,
-    line: Rc<Cell<Option<Rect>>>,
-    dragging: bool,
-    hovered: bool,
-    transcript: Disclosure,
-    timer: Option<AbortOnDropHandle<()>>,
+    path: Option<PathBuf>,
+    cue: Cell<Duration>,
+    transcript: Cell<Disclosure>,
+    timer: RefCell<Option<AbortOnDropHandle<()>>>,
+    preview: RefCell<Option<Preview>>,
+    rotation: Cell<vinyl::Rotation>,
 }
+
+impl Row {
+    fn new(path: Option<PathBuf>) -> Self {
+        Self {
+            waiter: NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
+            path,
+            cue: Cell::new(Duration::ZERO),
+            transcript: Cell::new(Disclosure::Closed),
+            timer: RefCell::new(None),
+            preview: RefCell::new(None),
+            rotation: Cell::default(),
+        }
+    }
+
+    fn tick(&self, live: bool, wake: aqua::mailbox::Wake) {
+        let mut timer = self.timer.borrow_mut();
+        if live == timer.is_some() {
+            return;
+        }
+        *timer = live.then(|| {
+            AbortOnDropHandle::new(runtime().spawn(async move {
+                loop {
+                    editor_core::runtime::sleep(Duration::from_millis(200))
+                        .await
+                        .expect("invariant: Editor timers remain available");
+                    wake();
+                }
+            }))
+        });
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Disclosure {
     Closed,
     Open,
 }
 struct State {
-    rows: HashMap<String, Row>,
+    rows: HashMap<(String, usize), Rc<Row>>,
     wake: aqua::mailbox::Mailbox<()>,
 }
 #[derive(Clone)]
@@ -71,143 +111,125 @@ impl AudioState {
         !self.0.borrow_mut().wake.drain().is_empty()
     }
     pub(crate) fn release(&self, id: &str) {
-        let prefix = format!("{id}-track-");
+        self.retain_rows(id, 0);
+    }
+    fn retain_rows(&self, id: &str, count: usize) {
         self.0
             .borrow_mut()
             .rows
-            .retain(|key, _| !key.starts_with(&prefix));
+            .retain(|(block, index), _| block != id || *index < count);
     }
-    fn retain_rows(&self, id: &str, count: usize) {
-        let prefix = format!("{id}-track-");
-        self.0.borrow_mut().rows.retain(|key, _| {
-            key.strip_prefix(&prefix)
-                .and_then(|index| index.parse::<usize>().ok())
-                .is_none_or(|index| index < count)
-        });
-    }
-    fn row(&self, id: &str) -> (u64, Rc<Cell<Option<Rect>>>, bool, Disclosure) {
+    fn row(&self, id: &str, index: usize, path: Option<PathBuf>) -> Rc<Row> {
         let mut state = self.0.borrow_mut();
-        let row = state.rows.entry(id.to_owned()).or_insert_with(|| Row {
-            waiter: NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
-            line: Rc::new(Cell::new(None)),
-            dragging: false,
-            hovered: false,
-            transcript: Disclosure::Closed,
-            timer: None,
-        });
-        (
-            row.waiter,
-            Rc::clone(&row.line),
-            row.hovered,
-            row.transcript,
-        )
-    }
-    fn toggle_transcript(&self, id: &str) {
-        if let Some(row) = self.0.borrow_mut().rows.get_mut(id) {
-            row.transcript = match row.transcript {
-                Disclosure::Closed => Disclosure::Open,
-                Disclosure::Open => Disclosure::Closed,
-            };
+        let key = (id.to_owned(), index);
+        if let Some(row) = state.rows.get(&key)
+            && row.path == path
+        {
+            return Rc::clone(row);
         }
-    }
-    fn tick(&self, id: &str, live: bool) {
-        let mut state = self.0.borrow_mut();
-        let sender = state.wake.sender();
-        let Some(row) = state.rows.get_mut(id) else {
-            return;
-        };
-        if live == row.timer.is_some() {
-            return;
-        }
-        row.timer = live.then(|| {
-            AbortOnDropHandle::new(runtime().spawn(async move {
-                loop {
-                    editor_core::runtime::sleep(Duration::from_millis(200))
-                        .await
-                        .expect("invariant: Editor timers remain available");
-                    match sender.send(()) {
-                        Ok(()) | Err(aqua::mailbox::SendError::Full(())) => {}
-                        Err(aqua::mailbox::SendError::Closed(())) => break,
-                    }
-                }
-            }))
-        });
+        let row = Rc::new(Row::new(path));
+        state.rows.insert(key, Rc::clone(&row));
+        row
     }
 }
+
 #[derive(Clone, Debug, PartialEq)]
 enum Shown {
     Idle,
-    Loading,
-    Playing {
+    Cued {
         position: Duration,
         duration: Duration,
     },
+    Loading,
+    Playing {
+        position: Duration,
+        duration: Option<Duration>,
+    },
     Paused {
         position: Duration,
-        duration: Duration,
+        duration: Option<Duration>,
     },
     Ended {
         duration: Duration,
     },
     Failed(String),
 }
+
 impl Shown {
     fn of(snapshot: &Snapshot, path: &Path) -> Self {
         if snapshot.track.as_deref() != Some(path) {
             return Self::Idle;
         }
-        let duration = snapshot.duration.unwrap_or_default();
-        let position = snapshot.position.min(duration);
+        let duration = snapshot.duration.filter(|value| !value.is_zero());
+        let position = duration.map_or(snapshot.position, |end| snapshot.position.min(end));
         match &snapshot.state {
             PlaybackState::Idle => Self::Idle,
             PlaybackState::Loading => Self::Loading,
             PlaybackState::Playing => Self::Playing { position, duration },
             PlaybackState::Paused => Self::Paused { position, duration },
-            PlaybackState::Ended => Self::Ended { duration },
+            PlaybackState::Ended => Self::Ended {
+                duration: duration.unwrap_or(position),
+            },
             PlaybackState::Failed(message) => Self::Failed(message.clone()),
         }
     }
+
+    fn cued(self, row: &Row, label: &Label) -> Self {
+        match (self, label.duration) {
+            (Self::Idle, Some(duration)) => Self::Cued {
+                position: row.cue.get().min(duration),
+                duration,
+            },
+            (shown, _) => shown,
+        }
+    }
+
     fn duration(&self) -> Option<Duration> {
         match self {
-            Self::Playing { duration, .. }
-            | Self::Paused { duration, .. }
-            | Self::Ended { duration } => Some(*duration),
+            Self::Playing { duration, .. } | Self::Paused { duration, .. } => *duration,
+            Self::Cued { duration, .. } | Self::Ended { duration } => Some(*duration),
             Self::Idle | Self::Loading | Self::Failed(_) => None,
         }
     }
+
     fn position(&self) -> Duration {
         match self {
-            Self::Playing { position, .. } | Self::Paused { position, .. } => *position,
+            Self::Playing { position, .. }
+            | Self::Paused { position, .. }
+            | Self::Cued { position, .. } => *position,
             Self::Ended { duration } => *duration,
             Self::Idle | Self::Loading | Self::Failed(_) => Duration::ZERO,
         }
     }
-    fn time(&self) -> Option<String> {
+
+    fn time(&self, compact: bool) -> Option<String> {
         match self {
-            Self::Playing { position, duration } | Self::Paused { position, duration } => {
-                Some(format!("{} / {}", clock(*position), clock(*duration)))
-            }
-            Self::Ended { duration } => Some(clock(*duration)),
             Self::Loading => Some("Loading…".to_owned()),
             Self::Idle | Self::Failed(_) => None,
+            Self::Ended { duration } => Some(clock(*duration)),
+            Self::Cued { position, duration } if compact && position.is_zero() => {
+                Some(clock(*duration))
+            }
+            Self::Cued { .. } | Self::Playing { .. } | Self::Paused { .. } => {
+                let position = clock(self.position());
+                Some(match self.duration().filter(|_| !compact) {
+                    Some(duration) => format!("{position} / {}", clock(duration)),
+                    None => position,
+                })
+            }
         }
     }
+
     fn progress(&self) -> f32 {
-        match self {
-            Self::Playing { position, duration } | Self::Paused { position, duration }
-                if !duration.is_zero() =>
-            {
-                (position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
+        match self.duration() {
+            Some(duration) if !duration.is_zero() => {
+                (self.position().as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
             }
-            Self::Ended { .. } => 1.0,
-            Self::Idle
-            | Self::Loading
-            | Self::Playing { .. }
-            | Self::Paused { .. }
-            | Self::Failed(_) => 0.0,
+            _ => 0.0,
         }
     }
 }
+
 fn clock(time: Duration) -> String {
     let seconds = time.as_secs();
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -217,34 +239,24 @@ fn clock(time: Duration) -> String {
         format!("{minutes}:{seconds:02}")
     }
 }
-fn text(theme: &ArtisanTheme, value: &str, role: TextRole, color: Oklch, mono: bool) -> Element {
-    let mut style = role.style(theme);
-    if mono {
-        style.letter_spacing_em = Some(0.0);
-        style.families = vec![FontFamily::Named(theme.typography.mono.family.to_owned())];
-    }
-    ui::Text::new(value.to_owned())
+
+fn time_label(theme: &ArtisanTheme, value: String) -> Element {
+    let mut style = TextRole::Caption.style(theme);
+    style.letter_spacing_em = Some(0.0);
+    style.families = vec![FontFamily::Named(theme.typography.mono.family.to_owned())];
+    ui::Text::new(value)
         .text_style(style)
-        .hsla_color(color.to_reference_paint())
+        .hsla_color(theme.colors.text_muted.to_reference_paint())
         .wrap(false)
-        .overflow(OverflowMode::EndEllipsis)
         .build()
+        .style(Style::new().flex_shrink(0.0))
 }
-fn row() -> ui::Container {
-    ui::Container::row().style(
-        Style::new()
-            .width(Length::Pct(100.0))
-            .min_width(Length::Px(0.0))
-            .min_height(Length::Px(32.0))
-            .align(aqua_ui::AlignItems::CENTER)
-            .gap(Space::S8.px()),
-    )
-}
+
 fn track_path(source: &MediaSource, fetcher: Option<&MediaFetcher>, id: &str) -> Option<PathBuf> {
     match source.parsed() {
         Parsed::Data(payload) => {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            payload.bytes.as_ref().hash(&mut hasher);
+            payload.hash(&mut hasher);
             Some(PathBuf::from(format!("data/{}.audio", hasher.finish())))
         }
         Parsed::File { path, .. } => {
@@ -267,12 +279,6 @@ fn track_path(source: &MediaSource, fetcher: Option<&MediaFetcher>, id: &str) ->
     }
 }
 type Seek = Rc<dyn Fn(Duration)>;
-fn seek_at(seek: &Seek, line: &Rc<Cell<Option<Rect>>>, duration: Option<Duration>, x: f32) {
-    if let (Some(bounds), Some(duration)) = (line.get(), duration) {
-        let share = ((x - bounds.x) / bounds.w.max(1.0)).clamp(0.0, 1.0);
-        seek(duration.mul_f32(share));
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SeekCommand {
     Back,
@@ -302,7 +308,7 @@ impl SeekCommand {
     fn target(self, position: Duration, duration: Duration) -> Duration {
         match self {
             Self::Back => position.saturating_sub(SEEK_STEP),
-            Self::Forward => (position + SEEK_STEP).min(duration),
+            Self::Forward => position.saturating_add(SEEK_STEP).min(duration),
             Self::Start => Duration::ZERO,
             Self::End => duration,
             Self::To(seconds) => {
@@ -312,75 +318,41 @@ impl SeekCommand {
         }
     }
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the play button reads its row, state, name, hover, glyph and both callbacks"
-)]
+
 fn play_button(
     row_id: &str,
     theme: &ArtisanTheme,
     shown: &Shown,
     name: &str,
-    hovered: bool,
-    glyph: &GlyphFactory,
-    hover: Rc<dyn Fn(bool)>,
-    toggle: Rc<dyn Fn()>,
+    toggle: impl Fn() + 'static,
 ) -> Element {
-    let button_color = if hovered {
-        theme.colors.pressed
-    } else {
-        theme.colors.hover
-    };
     let (icon, action) = if matches!(shown, Shown::Playing { .. } | Shown::Loading) {
         (AssetId::TABLER_PLAYER_PAUSE_FILLED, "Pause")
     } else {
         (AssetId::TABLER_PLAYER_PLAY_FILLED, "Play")
     };
-    ui::Button::builder()
-        .style(
-            Style::new()
-                .width(Length::Px(PLAY))
-                .height(Length::Px(PLAY))
-                .flex_shrink(0.0)
-                .align(aqua_ui::AlignItems::CENTER)
-                .justify(aqua_ui::JustifyContent::CENTER)
-                .background_paint(BackgroundPaint::Solid(button_color.to_reference_paint())),
-        )
-        .radius(Corner::Full.resolve(PLAY))
-        .child(glyph(
-            icon,
-            IconSize::Sm.px(),
-            theme.colors.text.to_reference_paint(),
-        ))
-        .on_activate_event(move |event| {
-            let secondary = matches!(
-                event.source,
-                Some(ActivationSource::Pointer { button, .. }) if button != PointerButton::Primary
-            );
-            if !secondary {
-                toggle();
-            }
-        })
-        .build()
-        .with_key(format!("{row_id}-button"))
-        .role(Role::Button)
-        .aria_label(format!("{action} {name}"))
-        .keyboard_activation()
-        .focusable(true)
-        .focus_visible_style(focus_ring(theme))
-        .cursor(aqua_core::CursorIcon::Pointer)
-        .on_hover_change(move |over| hover(over))
+    let size = IconButtonSize::Md;
+    IconButton::new(
+        format!("{row_id}-button"),
+        *theme, icon, format!("{action} {name}"), size, Finish::Floating(Underlay::Card),
+    )
+    .nested(size.edge() / 2.0, 0.0)
+    .on_activate(move |event| {
+        if !matches!(event.source, Some(ActivationSource::Pointer { button, .. }) if button != PointerButton::Primary) {
+            toggle();
+        }
+    })
+    .build()
 }
+
 fn transcript_view(
     row_id: &str,
     theme: &ArtisanTheme,
     transcript: &str,
-    disclosure: Disclosure,
-    state: AudioState,
+    row: Rc<Row>,
     invalidate: Rc<dyn Fn()>,
 ) -> Element {
-    let open = disclosure == Disclosure::Open;
-    let toggle_id = row_id.to_owned();
+    let open = row.transcript.get() == Disclosure::Open;
     let toggle = Button::text(
         format!("{row_id}-transcript"),
         *theme,
@@ -393,7 +365,10 @@ fn transcript_view(
     )
     .size(ButtonSize::Sm)
     .on_activate(move |_| {
-        state.toggle_transcript(&toggle_id);
+        row.transcript.set(match row.transcript.get() {
+            Disclosure::Open => Disclosure::Closed,
+            Disclosure::Closed => Disclosure::Open,
+        });
         invalidate();
     })
     .build()
@@ -418,424 +393,391 @@ fn transcript_view(
 }
 
 impl AudioBlock {
-    #[expect(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "the audio view takes fetcher, assets, player, state and glyph; one view of every track state"
-    )]
     pub(crate) fn view(
         &self,
         id: &str,
         theme: &ArtisanTheme,
-        fetcher: Option<&MediaFetcher>,
-        assets: &AudioAssets,
-        player: &Player,
+        media: &MediaServices,
         state: &AudioState,
-        glyph: &GlyphFactory,
         invalidate: &Rc<dyn Fn()>,
     ) -> Element {
-        let theme = *theme;
+        let theme = ArtisanTheme {
+            typography: theme.typography,
+            interaction: theme.interaction,
+            ..*ArtisanTheme::for_mode_and_contrast(ThemeMode::Dark, theme.colors.contrast)
+        };
         state.retain_rows(id, self.tracks.len());
-        let mut root = ui::Container::column().style(
-            Style::new()
-                .width(Length::Pct(100.0))
-                .min_width(Length::Px(0.0))
-                .gap(Space::S4.px()),
-        );
-        for (index, track) in self.tracks.iter().enumerate() {
-            let row_id = format!("{id}-track-{index}");
-            let (waiter, line, hovered, disclosure) = state.row(&row_id);
-            let transcript = track.transcript.as_deref().map(|transcript| {
-                transcript_view(
-                    &row_id,
-                    &theme,
-                    transcript,
-                    disclosure,
-                    state.clone(),
-                    Rc::clone(invalidate),
-                )
-            });
-            let wake = crate::ui::media::wake_on(&state.0.borrow().wake);
-            let name = track.shown_name();
-            if let Some(scope) = fetcher.filter(|scope| scope.waits_for_consent(&track.src)) {
-                let scope = scope.clone();
-                let redraw = Rc::clone(invalidate);
-                root = root.child(
-                    Button::text(
-                        format!("{row_id}-allow"),
-                        theme,
-                        ButtonTone::Neutral,
-                        format!("Load remote audio · {name}"),
-                    )
-                    .size(ButtonSize::Sm)
-                    .on_activate(move |_| {
-                        scope.allow_remote();
-                        redraw();
-                    })
-                    .build(),
-                );
-                continue;
+        let tracks = self.tracks.iter().enumerate().map(|(index, track)| {
+            let key = format!("{id}-track-{index}");
+            let path = track_path(&track.src, Some(&media.fetcher), &key);
+            TrackView {
+                id: key,
+                name: track.shown_name(),
+                row: state.row(id, index, path),
+                wake: crate::ui::media::wake_on(&state.0.borrow().wake),
+                track,
+                theme: &theme,
+                media,
+                invalidate,
             }
-            let result = match assets.request(fetcher, &track.src, &row_id, waiter, wake) {
-                None => Err(Unplayable::Loading),
-                Some(Err(AudioLoadError::Remote)) => Err(Unplayable::Failed {
-                    problem: editor_core::Problem::new("Remote audio requires consent."),
-                    retryable: false,
-                }),
-                Some(Err(error)) => Err(Unplayable::Failed {
-                    retryable: matches!(error, AudioLoadError::Load(MediaLoadError::Fetch(_))),
-                    problem: editor_core::Problem::caused_by(
-                        format!("Couldn't load {name}."),
-                        &error,
-                    ),
-                }),
-                Some(Ok(bytes)) => track_path(&track.src, fetcher, &row_id)
-                    .map(|path| (path, bytes))
-                    .ok_or_else(|| Unplayable::Failed {
-                        problem: editor_core::Problem::detailed(
-                            format!("Couldn't load {name}."),
-                            format!("{} has no local path to play from", track.src.trim()),
-                        ),
-                        retryable: false,
-                    }),
-            };
-            let (path, bytes) = match result {
-                Ok(playable) => playable,
-                Err(unplayable) => {
-                    state.tick(&row_id, false);
-                    let track_row = row()
-                        .child(glyph(
-                            AssetId::TABLER_PLAYER_PLAY_FILLED,
-                            14.0,
-                            theme.colors.text_muted.to_reference_paint(),
-                        ))
-                        .child(
-                            ui::Container::new()
-                                .style(Style::new().flex_shrink(0.0))
-                                .child(crate::ui::rich::narrative::callout::text(
-                                    &theme,
-                                    &name,
-                                    TextRole::Label,
-                                    theme.colors.text,
-                                ))
-                                .build(),
-                        );
-                    root = match unplayable {
-                        Unplayable::Loading => root.child(
-                            track_row
-                                .child(text(
-                                    &theme,
-                                    "Loading…",
-                                    TextRole::Label,
-                                    theme.colors.text_muted,
-                                    false,
-                                ))
-                                .build(),
-                        ),
-                        Unplayable::Failed { problem, retryable } => {
-                            let mut notice = crate::ui::kit::ProblemNotice::new(
-                                format!("{row_id}-problem"),
-                                theme,
-                                &problem,
-                            );
-                            if retryable {
-                                let assets = assets.clone();
-                                let fetcher = fetcher.cloned();
-                                let source = track.src.clone();
-                                let part = row_id.clone();
-                                let invalidate = Rc::clone(invalidate);
-                                notice = notice.action(
-                                    Button::text(
-                                        format!("{row_id}-retry"),
-                                        theme,
-                                        ButtonTone::Neutral,
-                                        "Try again",
-                                    )
-                                    .size(ButtonSize::Sm)
-                                    .on_activate(move |_| {
-                                        assets.forget(fetcher.as_ref(), &source, &part);
-                                        invalidate();
-                                    })
-                                    .build(),
-                                );
-                            }
-                            root.child(track_row.build()).child(notice.build())
-                        }
-                    };
-                    root = root.children(transcript);
-                    continue;
-                }
-            };
-            let shown = Shown::of(&player.snapshot(), &path);
-            state.tick(
-                &row_id,
-                matches!(shown, Shown::Loading | Shown::Playing { .. }),
-            );
-            let hovering = state.clone();
-            let hover_id = row_id.clone();
-            let hover_invalidate = Rc::clone(invalidate);
-            let toggle_player = player.clone();
-            let toggle_shown = shown.clone();
-            let toggle_path = path;
-            let toggle_bytes = Arc::clone(&bytes);
-            let toggle_invalidate = Rc::clone(invalidate);
-            let button = play_button(
-                &row_id,
-                &theme,
-                &shown,
-                &name,
-                hovered,
-                glyph,
-                Rc::new(move |over| {
-                    if let Some(row) = hovering.0.borrow_mut().rows.get_mut(&hover_id) {
-                        row.hovered = over;
-                    }
-                    hover_invalidate();
-                }),
-                Rc::new(move || {
-                    match &toggle_shown {
-                        Shown::Playing { .. } | Shown::Loading => toggle_player.pause(),
-                        Shown::Paused { .. } | Shown::Ended { .. } => toggle_player.resume(),
-                        Shown::Idle | Shown::Failed(_) => {
-                            toggle_player.play_bytes(&toggle_path, Arc::clone(&toggle_bytes));
-                        }
-                    }
-                    toggle_invalidate();
-                }),
-            );
-            let title = ui::Container::new()
-                .style(Style::new().flex_shrink(0.0).max_width(Length::Pct(40.0)))
-                .clip(true)
-                .child(text(
-                    &theme,
-                    &name,
-                    TextRole::LabelStrong,
-                    theme.colors.text,
-                    false,
-                ))
-                .build();
-            let detail = match &shown {
-                Shown::Failed(message) => ui::Container::new()
-                    .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-                    .clip(true)
-                    .child(text(
-                        &theme,
-                        message,
-                        TextRole::Label,
-                        theme.colors.banner_error.text,
-                        false,
-                    ))
-                    .build(),
-                Shown::Idle
-                | Shown::Loading
-                | Shown::Playing { .. }
-                | Shown::Paused { .. }
-                | Shown::Ended { .. } => progress_line(
-                    &row_id,
-                    &theme,
-                    &shown,
-                    &name,
-                    {
-                        let player = player.clone();
-                        Rc::new(move |to| player.seek(to))
-                    },
-                    state.clone(),
-                    line,
-                    Rc::clone(invalidate),
-                ),
-            };
-            let time = shown.time();
-            let mut result = row().child(button).child(title).child(detail);
-            if let Some(time) = time {
-                result = result.child(
-                    ui::Container::new()
-                        .style(Style::new().flex_shrink(0.0))
-                        .child(text(
-                            &theme,
-                            &time,
-                            TextRole::Caption,
-                            theme.colors.text_muted,
-                            true,
-                        ))
-                        .build(),
-                );
-            }
-            root = root.child(result.build()).children(transcript);
-        }
-        root.build()
+            .card()
+        });
+        ui::Container::column()
+            .style(full_width())
+            .spaced(Space::S8)
+            .children(tracks)
+            .build()
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "the progress line reads its row, seek, state and measured line, and handles drag and keys"
-)]
-fn progress_line(
-    id: &str,
-    theme: &ArtisanTheme,
-    shown: &Shown,
-    name: &str,
-    seek: Seek,
-    state: AudioState,
-    line: Rc<Cell<Option<Rect>>>,
-    invalidate: Rc<dyn Fn()>,
-) -> Element {
-    let duration = shown.duration();
+fn full_width() -> Style {
+    Style::new()
+        .width(Length::Pct(100.0))
+        .min_width(Length::Px(0.0))
+}
+
+struct TrackView<'a> {
+    id: String,
+    name: String,
+    row: Rc<Row>,
+    wake: aqua::mailbox::Wake,
+    track: &'a Track,
+    theme: &'a ArtisanTheme,
+    media: &'a MediaServices,
+    invalidate: &'a Rc<dyn Fn()>,
+}
+
+impl TrackView<'_> {
+    fn card(&self) -> Element {
+        let theme = self.theme;
+        let audio = self.media.audio_assets.request(
+            Some(&self.media.fetcher),
+            &self.track.src,
+            &self.id,
+            self.row.waiter,
+            Arc::clone(&self.wake),
+        );
+        let (controls, art, playing) = match audio {
+            Some(Ok(bytes)) => {
+                let path = self
+                    .row
+                    .path
+                    .as_deref()
+                    .expect("invariant: loaded audio has a source identity");
+                let label = self
+                    .row
+                    .preview
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        Preview::start(Arc::clone(&bytes), Arc::clone(&self.wake))
+                    })
+                    .label(&self.media.image_assets, self.row.waiter);
+                let shown = Shown::of(&self.media.player.snapshot(), path).cued(&self.row, &label);
+                let playing = matches!(shown, Shown::Playing { .. });
+                self.row.tick(
+                    playing || matches!(shown, Shown::Loading),
+                    Arc::clone(&self.wake),
+                );
+                (self.controls(path, bytes, &shown), label.artwork, playing)
+            }
+            Some(Err(error)) => {
+                self.row.tick(false, Arc::clone(&self.wake));
+                (self.load_error(&error), None, false)
+            }
+            None => {
+                self.row.tick(false, Arc::clone(&self.wake));
+                (
+                    TextRole::Label
+                        .text(theme, "Loading…")
+                        .hsla_color(theme.colors.text_muted.to_reference_paint())
+                        .build(),
+                    None,
+                    false,
+                )
+            }
+        };
+        let details = ui::Container::column()
+            .style(
+                Style::new()
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .min_width(Length::Px(0.0)),
+            )
+            .spaced(Space::S4)
+            .child(
+                TextRole::Title
+                    .text(theme, self.name.clone())
+                    .wrap(false)
+                    .overflow(OverflowMode::EndEllipsis)
+                    .build()
+                    .style(full_width()),
+            )
+            .child(controls)
+            .build();
+        let spacing = if self.compact() {
+            Space::S12
+        } else {
+            Space::S16
+        };
+        let player = ui::Container::row()
+            .style(full_width().align(aqua_ui::AlignItems::CENTER))
+            .spaced(spacing)
+            .child(vinyl::record(theme, art, &self.row.rotation, playing))
+            .child(details)
+            .build();
+        let transcript = self.track.transcript.as_deref().map(|transcript| {
+            transcript_view(
+                &self.id,
+                theme,
+                transcript,
+                Rc::clone(&self.row),
+                Rc::clone(self.invalidate),
+            )
+        });
+        let body = ui::Container::column()
+            .style(full_width())
+            .spaced(Space::S8)
+            .child(player)
+            .children(transcript)
+            .build();
+        rimmed(theme, theme.colors.text_muted, spacing, body).style(full_width())
+    }
+
+    fn compact(&self) -> bool {
+        self.media.width < TextRole::Caption.line_px(self.theme).mul_add(8.0, 220.0)
+    }
+
+    fn load_error(&self, error: &AudioLoadError) -> Element {
+        if matches!(error, AudioLoadError::Remote) {
+            let scope = self.media.fetcher.clone();
+            let redraw = Rc::clone(self.invalidate);
+            return Button::text(
+                format!("{}-allow", self.id),
+                *self.theme,
+                ButtonTone::Neutral,
+                "Load remote audio",
+            )
+            .size(ButtonSize::Sm)
+            .on_activate(move |_| {
+                scope.allow_remote();
+                redraw();
+            })
+            .build();
+        }
+        let problem = Problem::caused_by(format!("Couldn't load {}.", self.name), error);
+        let retryable = matches!(error, AudioLoadError::Load(MediaLoadError::Fetch(_)));
+        self.notice(&problem, retryable)
+    }
+
+    fn notice(&self, problem: &Problem, retryable: bool) -> Element {
+        let mut notice = ProblemNotice::new(format!("{}-problem", self.id), *self.theme, problem);
+        if retryable {
+            let assets = self.media.audio_assets.clone();
+            let fetcher = self.media.fetcher.clone();
+            let source = self.track.src.clone();
+            let part = self.id.clone();
+            let invalidate = Rc::clone(self.invalidate);
+            notice = notice.action(
+                Button::text(
+                    format!("{}-retry", self.id),
+                    *self.theme,
+                    ButtonTone::Neutral,
+                    "Try again",
+                )
+                .size(ButtonSize::Sm)
+                .on_activate(move |_| {
+                    assets.forget(Some(&fetcher), &source, &part);
+                    invalidate();
+                })
+                .build(),
+            );
+        }
+        notice.build()
+    }
+
+    fn controls(&self, path: &Path, bytes: Arc<[u8]>, shown: &Shown) -> Element {
+        let theme = self.theme;
+        let player = self.media.player.clone();
+        let target = path.to_owned();
+        let row = Rc::clone(&self.row);
+        let redraw = Rc::clone(self.invalidate);
+        let button = play_button(&self.id, theme, shown, &self.name, move || {
+            match Shown::of(&player.snapshot(), &target) {
+                Shown::Playing { .. } | Shown::Loading => player.pause(),
+                Shown::Paused { .. } | Shown::Ended { .. } => player.resume(),
+                Shown::Idle | Shown::Cued { .. } | Shown::Failed(_) => {
+                    player.play_bytes_at(&target, Arc::clone(&bytes), row.cue.take());
+                }
+            }
+            redraw();
+        });
+        let mut controls = ui::Container::row()
+            .style(full_width().align(aqua_ui::AlignItems::CENTER))
+            .spaced(if self.compact() {
+                Space::S8
+            } else {
+                Space::S12
+            })
+            .child(button);
+        if let Shown::Failed(detail) = shown {
+            let problem = Problem::detailed("Couldn't play audio.", detail.clone());
+            return controls.child(self.notice(&problem, false)).build();
+        }
+        let player = self.media.player.clone();
+        let target = path.to_owned();
+        let row = Rc::clone(&self.row);
+        let redraw = Rc::clone(self.invalidate);
+        let seek = Rc::new(move |at| {
+            if player.snapshot().track.as_deref() == Some(&target) {
+                player.seek(at);
+            } else {
+                row.cue.set(at);
+            }
+            redraw();
+        });
+        controls = controls.child(progress_line(&self.id, theme, shown, &self.name, seek));
+        if self.media.width >= 240.0
+            && let Some(time) = shown.time(self.compact())
+        {
+            controls = controls.child(time_label(theme, time));
+        }
+        controls.build()
+    }
+}
+
+fn progress_line(id: &str, theme: &ArtisanTheme, shown: &Shown, name: &str, seek: Seek) -> Element {
     let progress = shown.progress();
-    let background = theme.colors.text.at(Opacity::Rule).to_reference_paint();
-    let foreground = theme.colors.text_muted.to_reference_paint();
-    let draw_line = Rc::clone(&line);
-    let track = ui::Canvas::new()
-        .style(
-            Style::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Px(4.0)),
-        )
+    let background = theme
+        .colors
+        .text
+        .at(Opacity::ProgressTrack)
+        .to_reference_paint();
+    let fill = vertical(theme.colors.action_top, theme.colors.action_bottom);
+    let thumb = vertical(theme.colors.white, theme.colors.text_muted);
+    let outline = Outline::of(theme);
+    let line = ui::Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_paint(move |bounds| {
-            draw_line.set(Some(bounds));
-            vec![
-                aqua_core::DisplayItem::BackgroundPaint {
-                    bounds,
-                    corners: aqua_core::CornerRadii::uniform(2.0),
-                    background: BackgroundPaint::Solid(background),
-                },
-                aqua_core::DisplayItem::BackgroundPaint {
-                    bounds: Rect {
-                        x: bounds.x,
-                        y: bounds.y,
-                        w: bounds.w * progress,
-                        h: bounds.h,
-                    },
-                    corners: aqua_core::CornerRadii::uniform(2.0),
-                    background: BackgroundPaint::Solid(foreground),
-                },
-            ]
+            let track = Rect {
+                x: bounds.x,
+                y: bounds.center().y - 2.5,
+                w: bounds.w,
+                h: 5.0,
+            };
+            let width = bounds.w * progress;
+            let grip = Rect {
+                x: bounds.x + width - 5.0,
+                y: bounds.center().y - 5.0,
+                w: 10.0,
+                h: 10.0,
+            };
+            let mut items = vec![DisplayItem::BackgroundPaint {
+                bounds: track,
+                corners: CornerRadii::uniform(2.5),
+                background: BackgroundPaint::Solid(background),
+            }];
+            if width > 0.0 {
+                items.push(DisplayItem::BackgroundPaint {
+                    bounds: Rect { w: width, ..track },
+                    corners: CornerRadii::uniform(2.5),
+                    background: fill,
+                });
+            }
+            items.push(DisplayItem::BackgroundPaint {
+                bounds: grip,
+                corners: CornerRadii::uniform(5.0),
+                background: thumb,
+            });
+            items.extend(outline.item(grip, 5.0));
+            items
         })
-        .build();
-    let mut element = ui::Container::new()
+        .build()
+        .exclude_from_hit_testing();
+    let bar = ui::Container::new()
         .style(
             Style::new()
                 .flex_grow(1.0)
-                .min_width(Length::Px(48.0))
-                .height(Length::Px(28.0))
-                .align(aqua_ui::AlignItems::CENTER),
+                .min_width(Length::Px(0.0))
+                .height(Length::Px(28.0)),
         )
-        .child(track)
-        .build()
-        .with_key(format!("{id}-line"));
-    if let Some(length) = duration {
-        let position = shown.position();
-        let key_seek = Rc::clone(&seek);
-        let key_invalidate = Rc::clone(&invalidate);
-        let request_seek = Rc::clone(&seek);
-        let request_invalidate = Rc::clone(&invalidate);
-        element = element
-            .role(Role::Slider)
-            .aria_label(format!("Seek {name}"))
-            .aria_range(NumericRangeSemantics {
-                min: 0.0,
-                max: length.as_secs_f64(),
-                value: position.as_secs_f64(),
-                step: SEEK_STEP.as_secs_f64(),
-            })
-            .aria_value(format!("{} of {}", clock(position), clock(length)))
-            .focusable(true)
-            .focus_visible_style(focus_ring(theme))
-            .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
-                    return InputResponse::default();
-                };
-                let Some(command) = SeekCommand::of_key(key.key) else {
-                    return InputResponse::default();
-                };
-                key_seek(command.target(position, length));
-                key_invalidate();
-                InputResponse {
-                    stop_propagation: true,
-                    ..InputResponse::handled()
-                }
-            })
-            .on_accessibility_request(move |request| {
-                if let Some(command) = SeekCommand::of_request(request) {
-                    request_seek(command.target(position, length));
-                    request_invalidate();
-                }
-            });
-        let pressing = state.clone();
-        let press_id = id.to_owned();
-        let press_seek = Rc::clone(&seek);
-        let press_line = Rc::clone(&line);
-        let press_invalidate = Rc::clone(&invalidate);
-        let moving = state.clone();
-        let move_id = id.to_owned();
-        let move_seek = seek;
-        let move_line = line;
-        let move_invalidate = Rc::clone(&invalidate);
-        let releasing = state;
-        let release_id = id.to_owned();
-        element = element
-            .cursor(aqua_core::CursorIcon::Pointer)
-            .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Primary)) =
-                    &event.input
-                else {
-                    return InputResponse::default();
-                };
-                seek_at(&press_seek, &press_line, duration, pointer.position.x);
-                if let Some(row) = pressing.0.borrow_mut().rows.get_mut(&press_id) {
-                    row.dragging = true;
-                }
-                press_invalidate();
-                InputResponse {
-                    stop_propagation: true,
-                    pointer_capture: CaptureRequest::Capture,
-                    ..InputResponse::default()
-                }
-            })
-            .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input else {
-                    return InputResponse::default();
-                };
-                if pointer.buttons & 1 != 0
-                    && moving
-                        .0
-                        .borrow()
-                        .rows
-                        .get(&move_id)
-                        .is_some_and(|row| row.dragging)
-                {
-                    seek_at(&move_seek, &move_line, duration, pointer.position.x);
-                    move_invalidate();
-                }
-                InputResponse::default()
-            })
-            .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
-                if !matches!(
-                    &event.input,
-                    RoutedInput::Native(InputEvent::PointerUp(_, PointerButton::Primary))
-                ) {
-                    return InputResponse::default();
-                }
-                if let Some(row) = releasing.0.borrow_mut().rows.get_mut(&release_id) {
-                    row.dragging = false;
-                }
-                invalidate();
-                InputResponse {
-                    pointer_capture: CaptureRequest::Release,
-                    ..InputResponse::default()
-                }
-            });
+        .child(line);
+    match shown.duration() {
+        Some(length) if !length.is_zero() => {
+            seekable(bar, theme, name, shown.position(), length, seek)
+        }
+        _ => bar.build(),
     }
-    element
+    .with_key(format!("{id}-line"))
 }
 
-enum Unplayable {
-    Loading,
-    Failed {
-        problem: editor_core::Problem,
-        retryable: bool,
-    },
+fn seekable(
+    bar: ui::Container,
+    theme: &ArtisanTheme,
+    name: &str,
+    position: Duration,
+    length: Duration,
+    seek: Seek,
+) -> Element {
+    let key_seek = Rc::clone(&seek);
+    let pointer_seek = Rc::clone(&seek);
+    let pointer = ui::Container::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .control(Control::Slider(SliderControl {
+            range: SliderRange::new(0.0, length.as_secs_f64(), 0.001),
+            value: position.as_secs_f64(),
+            on_change: Some(Rc::new(move |seconds| {
+                pointer_seek(SeekCommand::To(seconds).target(position, length));
+            })),
+        }))
+        .build()
+        .focusable(false)
+        .aria_hidden()
+        .cursor(aqua_core::CursorIcon::Pointer);
+    bar.child(pointer)
+        .build()
+        .role(Role::Slider)
+        .aria_label(format!("Seek {name}"))
+        .aria_range(NumericRangeSemantics {
+            min: 0.0,
+            max: length.as_secs_f64(),
+            value: position.as_secs_f64(),
+            step: SEEK_STEP.as_secs_f64(),
+        })
+        .aria_value(format!("{} of {}", clock(position), clock(length)))
+        .focusable(true)
+        .focus_visible_style(focus_ring(theme))
+        .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+            let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
+                return InputResponse::default();
+            };
+            let Some(command) = SeekCommand::of_key(key.key) else {
+                return InputResponse::default();
+            };
+            key_seek(command.target(position, length));
+
+            InputResponse {
+                stop_propagation: true,
+                ..InputResponse::handled()
+            }
+        })
+        .on_accessibility_request(move |request| {
+            if let Some(command) = SeekCommand::of_request(request) {
+                seek(command.target(position, length));
+            }
+        })
+        .on_input(InputKind::PointerDown, EventPhase::Bubble, |event| {
+            if matches!(
+                &event.input,
+                RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
+            ) {
+                return InputResponse {
+                    stop_propagation: true,
+                    focus: FocusRequest::Focus,
+                    ..InputResponse::default()
+                };
+            }
+            InputResponse::default()
+        })
 }
 
 #[cfg(test)]

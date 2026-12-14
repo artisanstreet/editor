@@ -1,3 +1,6 @@
+mod picker;
+pub use picker::PickerPan;
+
 use crate::conversation::scroll::{self, Step};
 use crate::ui::text::wheel_glide::{WheelGlide, WheelInput};
 use aqua::Instant;

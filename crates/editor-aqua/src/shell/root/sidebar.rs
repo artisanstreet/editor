@@ -132,7 +132,7 @@ impl RootViews {
                 tracing::warn!(error = %diagnostics::chain(&error), "could not advance sidebar overlays");
             }
         }
-        if let Some(editor) = self.sidebar_views.sidebar_overlays.rename_editor()
+        if let Some(editor) = self.sidebar_views.sidebar_overlays.active_editor()
             && let Some(key) = editor.text_key()
         {
             let key = aqua_ui::tree::hash_key(key);

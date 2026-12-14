@@ -1178,6 +1178,42 @@ impl ForgeClient {
             .await
     }
 
+    pub async fn open_folders(
+        &self,
+    ) -> Result<Result<artisan_folders::Opened, artisan_folders::Failure>, CallError> {
+        self.call(self.request(reqwest::Method::POST, "/fs/folders/open"))
+            .await
+    }
+
+    pub async fn folders(
+        &self,
+        selection: artisan_folders::Selection,
+    ) -> Result<Result<Vec<artisan_folders::Folder>, artisan_folders::Failure>, CallError> {
+        self.call(self.json(reqwest::Method::POST, "/fs/folders/list", &selection))
+            .await
+    }
+
+    pub async fn close_folders(
+        &self,
+        session: artisan_folders::SessionId,
+    ) -> Result<(), CallError> {
+        self.call_empty(self.json(reqwest::Method::POST, "/fs/folders/close", &session))
+            .await
+    }
+
+    pub async fn create_from_folder(
+        &self,
+        id: &ProjectId,
+        selection: artisan_folders::Selection,
+    ) -> Result<Result<Project, artisan_folders::Failure>, CallError> {
+        self.call(self.json(
+            reqwest::Method::POST,
+            &format!("/projects/{id}/folder"),
+            &selection,
+        ))
+        .await
+    }
+
     pub async fn list_dir(&self, path: Option<&str>) -> Result<DirListing, CallError> {
         let mut request = self.request(reqwest::Method::GET, "/fs/list");
         if let Some(path) = path {

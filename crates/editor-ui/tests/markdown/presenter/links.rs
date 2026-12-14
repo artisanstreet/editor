@@ -65,6 +65,24 @@ fn prose_examples_ordinary_files_and_unsafe_schemes_do_not_become_previews() {
 }
 
 #[test]
+fn an_audio_link_uses_its_label_as_the_track_title_and_preserves_surrounding_prose() {
+    let mut presenter = MarkdownPresenter::default();
+    presenter
+        .prepare(
+            &MarkdownEngine::new(),
+            "[First mix](mix.wav)\n\nTry [the edit](edit.mp3) too.",
+        )
+        .unwrap();
+    let document = presenter.projected.as_ref().unwrap();
+    let standalone = document.paragraph(0).unwrap();
+    let mut links = Vec::new();
+    collect(standalone, &mut links);
+    assert_eq!(links[0].labeled().1, "First mix");
+    assert!(!has_prose(standalone));
+    assert!(has_prose(document.paragraph(1).unwrap()));
+}
+
+#[test]
 fn image_descriptions_stay_out_of_prose_and_selection_without_hiding_adjacent_links() {
     use crate::ui::markdown::inline::flatten_inline_with_swatches;
 

@@ -3,15 +3,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aqua_core::geometry::CornerRadii;
-use aqua_core::{DisplayItem, Insets};
 use aqua_text::StyledSpan;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
 use editor_assets::AssetId;
 
 use crate::ui::kit::control::focus_ring;
-use crate::ui::kit::{IconSize, Space, Spaced, Surface, TextRole, Tone};
+use crate::ui::kit::{Space, Spaced, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 
 const STRIPE: f32 = 2.0;
@@ -64,44 +62,15 @@ pub(crate) struct CalloutNotes<'a> {
 pub type GlyphFactory = Rc<dyn Fn(AssetId, f32, aqua::style::Hsla) -> Element>;
 
 impl Kind {
-    fn presentation(self, theme: &ArtisanTheme) -> (&'static str, AssetId, Oklch, Tone) {
+    fn presentation(self, theme: &ArtisanTheme) -> (&'static str, Oklch) {
+        let colors = &theme.colors;
         match self {
-            Self::Note => (
-                "Note",
-                AssetId::TABLER_MESSAGE_CIRCLE,
-                theme.colors.banner_info.text,
-                Tone::Info,
-            ),
-            Self::Tip => (
-                "Tip",
-                AssetId::TABLER_SPARKLES,
-                theme.colors.banner_success.text,
-                Tone::Success,
-            ),
-            Self::Warning => (
-                "Warning",
-                AssetId::TABLER_ALERT_TRIANGLE,
-                theme.colors.banner_warning.text,
-                Tone::Warning,
-            ),
-            Self::Risk => (
-                "Risk",
-                AssetId::TABLER_ALERT_TRIANGLE,
-                theme.colors.banner_error.text,
-                Tone::Danger,
-            ),
-            Self::Decision => (
-                "Decision",
-                AssetId::TABLER_TARGET_ARROW,
-                theme.colors.link,
-                Tone::Info,
-            ),
-            Self::Assumption => (
-                "Assumption",
-                AssetId::TABLER_QUESTION_MARK,
-                theme.colors.text_muted,
-                Tone::Neutral,
-            ),
+            Self::Note => ("Note", colors.banner_info.text),
+            Self::Tip => ("Tip", colors.banner_success.text),
+            Self::Warning => ("Warning", colors.banner_warning.text),
+            Self::Risk => ("Risk", colors.banner_error.text),
+            Self::Decision => ("Decision", colors.link),
+            Self::Assumption => ("Assumption", colors.text_muted),
         }
     }
 }
@@ -133,17 +102,12 @@ pub(crate) fn text_with_wrap(
 }
 
 impl Callout {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one callout view: tone, glyph, title and body"
-    )]
     pub(crate) fn view(
         &self,
         id: String,
         theme: &ArtisanTheme,
         notes: CalloutNotes<'_>,
         states: CalloutState,
-        glyph: &GlyphFactory,
         invalidate: Rc<dyn Fn()>,
     ) -> Element {
         let open = *states
@@ -151,19 +115,18 @@ impl Callout {
             .borrow_mut()
             .entry(id.clone())
             .or_insert(!self.collapsed);
-        let (label, icon, color, tone) = self.kind.presentation(theme);
-        let mut header = ui::Container::row()
-            .spaced(Space::S8)
-            .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-            .child(glyph(icon, IconSize::Md.px(), color.to_reference_paint()))
-            .child(text(theme, label, TextRole::Title, color));
-        if let Some(title) = &self.title {
-            header = header.child(text(theme, title, TextRole::Title, theme.colors.text));
-        }
+        let (label, color) = self.kind.presentation(theme);
+        let title = self
+            .title
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or(label);
+        let header = text(theme, title, TextRole::Title, theme.colors.text);
         let header = if self.collapsed {
-            let name = match &self.title {
-                Some(title) => format!("{label}: {title}"),
-                None => label.to_owned(),
+            let name = if title == label {
+                label.to_owned()
+            } else {
+                format!("{label}: {title}")
             };
             let state = states;
             let key = id.clone();
@@ -180,16 +143,7 @@ impl Callout {
                     }
                     invalidate();
                 })
-                .child(header.style(Style::new().flex_grow(1.0)).build())
-                .child(glyph(
-                    if open {
-                        AssetId::TABLER_CHEVRON_UP
-                    } else {
-                        AssetId::TABLER_CHEVRON_DOWN
-                    },
-                    IconSize::Md.px(),
-                    theme.colors.text_muted.to_reference_paint(),
-                ))
+                .child(header)
                 .build()
                 .role(aqua_core::Role::Button)
                 .aria_label(name)
@@ -198,31 +152,9 @@ impl Callout {
                 .focus_visible_style(focus_ring(theme))
                 .with_key(format!("{id}-header"))
         } else {
-            header.build()
+            header
         };
-        let surface = Surface::Callout(tone);
-        let radius = surface.radius_px();
-        let edge = color.to_reference_paint();
-        let stripe = ui::Canvas::new()
-            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-            .scroll_stable()
-            .on_paint(move |bounds| {
-                vec![DisplayItem::HslaBorder {
-                    bounds,
-                    corners: CornerRadii::uniform(radius),
-                    widths: Insets {
-                        left: STRIPE,
-                        right: 0.0,
-                        top: 0.0,
-                        bottom: 0.0,
-                    },
-                    color: edge,
-                    dashed: false,
-                }]
-            })
-            .build()
-            .exclude_from_hit_testing();
-        let mut content = ui::Container::column().spaced(Space::S8).child(header);
+        let mut content = ui::Container::column().spaced(Space::S4).child(header);
         if let Some(subtitle) = notes.subtitle {
             content = content.child(text(
                 theme,
@@ -252,9 +184,30 @@ impl Callout {
                 ));
             }
         }
-        surface
-            .build(theme, vec![stripe, content.build()])
-            .style(Style::new().width(Length::Pct(100.0)))
+        let stripe = ui::Container::new()
+            .width(STRIPE)
+            .radius(STRIPE / 2.0)
+            .style(
+                Style::new()
+                    .absolute_at(Some(0.0), Some(0.0), None, Some(0.0))
+                    .background_paint(aqua_core::BackgroundPaint::Solid(
+                        color.to_reference_paint(),
+                    )),
+            )
+            .build()
+            .exclude_from_hit_testing();
+        ui::Container::column()
+            .width(Length::Pct(100.0))
+            .style(Style::new().padding_insets(aqua_core::Insets {
+                left: Space::S16.px(),
+                right: 0.0,
+                top: Space::S4.px(),
+                bottom: Space::S4.px(),
+            }))
+            .child(crate::ui::chrome::card::Glow::Left.build(color))
+            .child(stripe)
+            .child(content.build())
+            .build()
             .with_key(id)
     }
 }

@@ -44,12 +44,6 @@ pub struct Mesh {
     pub(crate) colors: Option<Vec<Vec3>>,
 }
 
-impl Mesh {
-    pub(crate) const fn triangles(&self) -> usize {
-        self.positions.len() / 3
-    }
-}
-
 #[derive(Default)]
 pub(super) struct MeshBuilder {
     positions: Vec<Vec3>,

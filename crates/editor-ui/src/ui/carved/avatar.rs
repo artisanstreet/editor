@@ -26,11 +26,8 @@ pub fn avatar(
         return portrait(account, shape.edge, shape.radius, shape.edge * 0.6);
     }
     let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
-    let mut style = Style::new()
-        .align(AlignItems::CENTER)
-        .justify(JustifyContent::CENTER)
-        .radius(Length::Px(shape.radius))
-        .flex_shrink(0.0);
+    let rounded = || Style::new().radius(Length::Px(shape.radius));
+    let mut style = rounded().flex_shrink(0.0);
     if shape.ring {
         style = style.shadows(vec![super::drop_shadow(
             0.0,
@@ -39,18 +36,26 @@ pub fn avatar(
             Carve::of(theme).ink.with_alpha(0.12),
         )]);
     }
+    let letter = shape
+        .initial
+        .text(theme, super::white(1.0), initial)
+        .wrap(false)
+        .build();
+    let content = Container::new()
+        .clip(true)
+        .style(
+            rounded()
+                .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER),
+        )
+        .child(letter)
+        .build();
     Container::new()
         .width(shape.edge)
         .height(shape.edge)
-        .clip(true)
         .style(style)
         .child(Face::avatar(shape.radius).layer())
-        .child(
-            shape
-                .initial
-                .text(theme, super::white(1.0), initial)
-                .wrap(false)
-                .build(),
-        )
+        .child(content)
         .build()
 }

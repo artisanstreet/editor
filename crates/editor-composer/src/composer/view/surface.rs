@@ -1,4 +1,4 @@
-use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE, voice_glyph};
+use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE};
 use super::{
     CardParts, ComposerAction, ComposerFailure, ComposerOwner, ModelMenuFrame, PROMPT_NAME,
     TUNING_AXES, composer_card, draft_error, goal_label, host_tab, model_menu, model_trigger,
@@ -10,11 +10,10 @@ use aqua_ui::{
     element::{Canvas, Container, Element},
     style::{Length, Style},
 };
-use editor_assets::AssetId;
 use editor_ui::{
     carved::Carve,
     chrome::card::{Surfaces, polar_face, solar_face},
-    kit::{Finish, IconButton, IconButtonSize, Radius, Space, Spaced, TextRole, surface::Depth},
+    kit::{Radius, Space, Spaced, TextRole, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
     theme::{ArtisanTheme, Oklch},
 };
@@ -28,20 +27,10 @@ const SHELL_RADIUS: f32 = FACE_RADIUS + TAB_CARD_PADDING_PX;
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "the action card clips its polar and solar faces to the concentric field radius the kit has no token for"
+    reason = "clip button feedback to the same radius as the action card faces"
 )]
 pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> Element {
     let faces = Faces::at(solar);
-    let voice = IconButton::new(
-        "composer-voice",
-        *theme,
-        AssetId::TABLER_MICROPHONE,
-        "Voice input",
-        IconButtonSize::Md,
-        Finish::Plain,
-    )
-    .disabled(true)
-    .build_with_glyph(voice_glyph(faces));
     let background = |paint: fn(aqua_core::Rect, f32, f32) -> aqua_core::DisplayItem,
                       opacity: f32,
                       key: &'static str| {
@@ -56,19 +45,23 @@ pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> El
             .exclude_from_hit_testing()
             .with_key(key)
     };
-    Container::row()
-        .spaced(Space::S4)
+    let buttons = Container::row()
+        .style(
+            Style::new()
+                .radius(Length::Px(ACTION_CARD_RADIUS))
+                .clip(true),
+        )
+        .child(send)
+        .build();
+    Container::new()
         .style(
             Style::new()
                 .margin(Length::Px(ACTION_CARD_MARGIN))
-                .radius(Length::Px(ACTION_CARD_RADIUS))
-                .flex_shrink(0.0)
-                .clip(true),
+                .flex_shrink(0.0),
         )
         .child(background(polar_face, faces.polar, POLAR_FACE))
         .child(background(solar_face, faces.solar, SOLAR_FACE))
-        .child(voice)
-        .child(send)
+        .child(buttons)
         .child(Carve::of(theme).outline().layer(ACTION_CARD_RADIUS))
         .build()
         .role(Role::Group)
@@ -211,15 +204,13 @@ impl ComposerOwner {
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
         *self.model_layout.borrow_mut() = Some((layout, list_height));
-        let engine_index =
-            spied.and_then(|engine| engines.iter().position(|status| status.engine == engine));
-        let (engine_pill_x, axis_thumbs) = {
-            let mut motion = self.picker_motion.borrow_mut();
-            let pill = motion.step_engine(engine_index, opening, self.reduced_motion, now);
-            let thumbs =
-                motion.step_axes(model_key, &axis_targets, opening, self.reduced_motion, now);
-            (pill, thumbs)
-        };
+        let axis_thumbs = self.picker_motion.borrow_mut().step_axes(
+            model_key,
+            &axis_targets,
+            opening,
+            self.reduced_motion,
+            now,
+        );
         Ok(model_menu(
             theme,
             host,
@@ -229,7 +220,6 @@ impl ComposerOwner {
             &ModelMenuFrame {
                 scroll,
                 spied,
-                engine_pill_x,
                 axis_thumbs,
             },
             (host.instance(), controller.generation()),

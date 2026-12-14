@@ -163,3 +163,81 @@ fn idle_wakes_after_an_image_load_do_not_rebind_a_mailbox_awake() {
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
+
+#[test]
+fn the_remote_folder_list_replaces_loading_without_another_input() {
+    use crate::core::{Screen, runtime::runtime};
+    use crate::sidebar::{controller::Sidebar, view::FOLDER_SCROLL};
+    use test_support::editor::{
+        core::{connect, stub_host},
+        forge::{StubForge, empty_state},
+    };
+
+    let (mut harness, _directory) = Harness::start();
+    harness.pump_until("the core to settle", |harness| {
+        settled(&harness.app.shell.core).then_some(())
+    });
+    let forge = runtime().block_on(StubForge::serve(empty_state(), axum::Router::new()));
+    let config = stub_host("studio", "Studio", &forge);
+    connect(&mut harness.app.shell.core, &config);
+    harness.pump_until("a live computer", |harness| {
+        harness
+            .app
+            .shell
+            .core
+            .host(&config.id)
+            .filter(|host| host.is_live())
+            .map(|_| ())
+    });
+    harness.app.shell.navigate(Screen::NewThread {
+        host: config.id,
+        project: None,
+    });
+    harness.aqua.dispatch_wake(&mut harness.app, harness.id);
+    harness.aqua.dispatch_window_requests(&mut harness.app);
+    harness
+        .aqua
+        .draw_ready(&mut harness.app, harness.aqua.clock());
+    harness
+        .aqua
+        .dispatch_frame_completed(&mut harness.app, harness.id, 1);
+    harness.app.ui.ui_mut().build_frame().unwrap();
+    let shell = &mut harness.app.shell;
+    let sidebar = &mut shell.entry.workspace_mut().unwrap().sidebar;
+    *sidebar = Sidebar::new(true);
+    sidebar.sync(&shell.core, 0);
+    sidebar.add_project(&shell.core);
+    harness.aqua.dispatch_wake(&mut harness.app, harness.id);
+    harness.app.ui.ui_mut().build_frame().unwrap();
+    assert!(
+        harness.app.ui.ui().host().service().topmost().is_some(),
+        "opening a remote project should show the picker while waiting for Forge"
+    );
+    let session = [9_u8; 16];
+    forge
+        .take("POST", "/fs/folders/open")
+        .respond(serde_json::json!({
+            "Ok": {"session":session, "root":"directory", "home":[{"id":4, "name":"alex", "modified":0}]}
+        }));
+    forge
+        .take("POST", "/fs/folders/list")
+        .respond(serde_json::json!({
+            "Ok": [{"id":44, "name":"Artisan", "modified":0}]
+        }));
+    harness.pump_until("the response to arrive", |harness| {
+        let sidebar = &harness.app.shell.entry.workspace()?.sidebar;
+        let picker = sidebar.picker.as_ref()?;
+        (picker.current() == Some("alex")).then_some(())
+    });
+    harness.aqua.dispatch_window_requests(&mut harness.app);
+    harness
+        .aqua
+        .draw_ready(&mut harness.app, harness.aqua.clock());
+    harness.app.ui.ui_mut().build_frame().unwrap();
+    assert!(
+        crate::shell::wheel::keyed_node(harness.app.ui.ui(), FOLDER_SCROLL).is_some(),
+        "Forge responded but the folder list did not replace the loading view"
+    );
+    drop(harness);
+    forge.take("POST", "/fs/folders/close").no_content();
+}

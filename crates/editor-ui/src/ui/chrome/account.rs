@@ -401,7 +401,6 @@ pub(crate) fn portrait(account: &Account, edge: f32, radius: f32, fallback: f32)
                     .width(edge)
                     .height(edge)
                     .fit(ImageFit::Cover)
-                    .styles([Style::new().radius(px(radius))])
                     .build(),
             )
             .build(),

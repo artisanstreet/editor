@@ -8,7 +8,7 @@ use artisan_paths::{App, RootError};
 pub use install::InstallError;
 use model::{Entry, Existing, Setup};
 pub(crate) use payload::LICENCES;
-pub use payload::{StageError, WriteNoticesError};
+pub use payload::StageError;
 use std::path::PathBuf;
 pub use window::SetupWindowError;
 

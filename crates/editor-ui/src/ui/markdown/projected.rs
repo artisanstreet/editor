@@ -624,6 +624,12 @@ fn render_leaf(
         ordinary,
     } = render;
     let theme = body.theme;
+    let quote_depth = target.context.quote_depth;
+    let body = if quote_depth > 0 {
+        body.with_tone(BodyTone::Muted)
+    } else {
+        body
+    };
     let target_ids: Vec<_> = target_sources.iter().map(|source| source.id).collect();
     let text_key = |id: SelectionSourceId| format!("markdown-reveal-{batch_owner:?}-{}", id.0);
     let text_slots = matches!(
@@ -772,19 +778,45 @@ fn render_leaf(
         .map(indexed_gap)
         .sum();
     let indent = target.context.lists.len();
+    let quote_inset = crate::ui::rich::charts::scale::f32_of_count(quote_depth)
+        * ProseTypography::QUOTE_INDENT_PX;
     let measure = prose_measure(matches!(
         target.content,
         IndexedLeafContent::Block(Block::Code(_))
     ));
     let mut frame = ui::Container::column()
         .width(Length::Pct(100.0))
-        .style(Style::new().max_width(measure).padding_insets(Insets {
-            left: crate::ui::rich::charts::scale::f32_of_count(indent)
-                * ProseTypography::LIST_INDENT_PX,
-            top: gap,
-            ..Insets::default()
-        }))
+        .style(
+            Style::new().max_width(measure).padding_insets(Insets {
+                left: crate::ui::rich::charts::scale::f32_of_count(indent)
+                    .mul_add(ProseTypography::LIST_INDENT_PX, quote_inset),
+                top: gap,
+                ..Insets::default()
+            }),
+        )
         .child(content);
+    for depth in 0..quote_depth {
+        frame = frame.child(
+            ui::Container::new()
+                .style(
+                    Style::new()
+                        .absolute_at(
+                            Some(
+                                crate::ui::rich::charts::scale::f32_of_count(depth)
+                                    * ProseTypography::QUOTE_INDENT_PX,
+                            ),
+                            Some(gap + ProseTypography::QUOTE_BAR_INSET_PX),
+                            None,
+                            Some(ProseTypography::QUOTE_BAR_INSET_PX),
+                        )
+                        .width(Length::Px(ProseTypography::QUOTE_BAR_PX))
+                        .radius(Length::Px(ProseTypography::QUOTE_BAR_PX / 2.0))
+                        .background(theme.colors.text_faint.to_paint()),
+                )
+                .build()
+                .aria_hidden(),
+        );
+    }
     for (depth, level) in target
         .context
         .lists
@@ -821,15 +853,17 @@ fn render_leaf(
         }
         frame = frame.child(
             ui::Container::new()
-                .style(Style::new().absolute_at(
-                    Some(
-                        crate::ui::rich::charts::scale::f32_of_count(depth)
-                            * ProseTypography::LIST_INDENT_PX,
+                .style(
+                    Style::new().absolute_at(
+                        Some(
+                            crate::ui::rich::charts::scale::f32_of_count(depth)
+                                .mul_add(ProseTypography::LIST_INDENT_PX, quote_inset),
+                        ),
+                        Some(gap),
+                        None,
+                        None,
                     ),
-                    Some(gap),
-                    None,
-                    None,
-                ))
+                )
                 .child(marker)
                 .build(),
         );

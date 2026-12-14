@@ -36,6 +36,7 @@ fn check_thread_visuals(selected: bool) {
     let row = RowData {
         host: editor_core::HostId("test".into()),
         repository: None,
+        engine: artisan_api::EngineId::Claude,
         activity: (0, 0),
         face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),
@@ -394,28 +395,7 @@ fn projection_prioritizes_live_state_and_preserves_history_age() {
     assert_eq!(result.next_tick, Some(1_000_000_000 + day));
 }
 
-#[test]
-fn picker_retries_same_identity_until_successful_browse() {
-    let mut picker = FolderPicker::default();
-    assert!(picker.begin_browse());
-    picker.finish_browse(Ok(DirListing {
-        path: "/work".into(),
-        parent: None,
-        entries: vec![],
-    }));
-    let first = picker.begin_create().unwrap();
-    assert!(!picker.begin_browse());
-    picker.finish_create(Some(editor_aqua::core::Problem::new("connection lost")));
-    assert_eq!(picker.begin_create().unwrap(), first);
-    picker.finish_create(Some(editor_aqua::core::Problem::new("connection lost")));
-    assert!(picker.begin_browse());
-    picker.finish_browse(Ok(DirListing {
-        path: "/other".into(),
-        parent: None,
-        entries: vec![],
-    }));
-    assert_ne!(picker.begin_create().unwrap().id, first.id);
-}
+mod picker;
 
 #[test]
 fn paging_retries_only_after_scroll_and_closed_history_stops_older_loading() {
@@ -464,6 +444,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
     let mut sidebar = Sidebar::new(false);
     sidebar.sync(&core, 0);
     sidebar.add_project(&core);
+    picker::legacy(&forge);
     forge.take("GET", "/fs/list").respond(folder("/root"));
     drain_until(
         &mut sidebar,
@@ -473,12 +454,12 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
             sidebar
                 .picker
                 .as_ref()
-                .is_some_and(|picker| picker.listing.is_some())
+                .is_some_and(|picker| picker.current().is_some())
         },
     );
     let create = add_this_folder(&sidebar, &core);
     editor_aqua::sidebar::view::dispatch(&mut sidebar, &mut core, create);
-    assert!(sidebar.picker.as_ref().unwrap().creating);
+    assert!(sidebar.picker.as_ref().unwrap().creating());
     let late_create = forge.take("POST", "/projects");
     let old_project = Project {
         id: ProjectId::new(),
@@ -569,18 +550,13 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         },
     ));
     sidebar.add_project(&core);
+    picker::legacy(&forge);
     forge.take("GET", "/fs/list").respond(folder("/new"));
     drain_until(
         &mut sidebar,
         &mut core,
         "the replacement's folder listing",
-        |sidebar| {
-            sidebar
-                .picker
-                .as_ref()
-                .and_then(|picker| picker.listing.as_ref())
-                .is_some_and(|listing| listing.path == "/new")
-        },
+        |sidebar| sidebar.picker.as_ref().and_then(FolderPicker::current) == Some("/new"),
     );
     let new_rename = ThreadId::new();
     sidebar.rename = Some(editor_aqua::sidebar::controller::ThreadTarget {
@@ -627,15 +603,8 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
     );
     assert!(sidebar.picker.is_some());
     assert_eq!(
-        sidebar
-            .picker
-            .as_ref()
-            .unwrap()
-            .listing
-            .as_ref()
-            .unwrap()
-            .path,
-        "/new"
+        sidebar.picker.as_ref().and_then(FolderPicker::current),
+        Some("/new")
     );
     assert_eq!(
         core.screen(),
@@ -1131,6 +1100,14 @@ fn add_this_folder(
     sidebar: &editor_aqua::sidebar::controller::Sidebar,
     core: &editor_aqua::core::Core,
 ) -> editor_aqua::sidebar::view::ViewAction {
+    picker_action(sidebar, core, "sidebar-folder-add")
+}
+
+fn picker_action(
+    sidebar: &editor_aqua::sidebar::controller::Sidebar,
+    core: &editor_aqua::core::Core,
+    key: &str,
+) -> editor_aqua::sidebar::view::ViewAction {
     use aqua_ui::element::Container;
     use editor_aqua::sidebar::overlay::SidebarOverlays;
     use editor_aqua::sidebar::view::ViewAction;
@@ -1143,11 +1120,11 @@ fn add_this_folder(
     let fonts = aqua_text::SharedFonts::new();
     editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
     let mut app = aqua::UiApp::new(fonts, aqua_text::SharedRuns::new());
-    app.set_viewport(800.0, 600.0, 1.0);
+    app.set_viewport(390.0, 844.0, 1.0);
     app.mount(|_| {
         Container::new()
-            .width(800.0)
-            .height(600.0)
+            .width(390.0)
+            .height(844.0)
             .build()
             .with_key("sidebar-owner")
     })
@@ -1167,10 +1144,9 @@ fn add_this_folder(
         )
         .expect("open the folder picker");
     app.build_frame().expect("lay out the folder picker");
-    test_support::editor::ui::click(&mut app, "sidebar-folder-add");
-    let action = emitted.borrow_mut().pop();
-    match action {
-        Some(action @ ViewAction::CreateProject(_)) => action,
-        other => panic!("Add this folder emitted {other:?}"),
-    }
+    test_support::editor::ui::click(&mut app, key);
+    emitted
+        .borrow_mut()
+        .pop()
+        .unwrap_or_else(|| panic!("expected a picker action from {key}"))
 }

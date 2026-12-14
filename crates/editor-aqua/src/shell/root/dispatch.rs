@@ -243,15 +243,25 @@ impl RootViews {
         self.warm_browser(shell);
         changed |= self.open_selection_menu(shell, ui, ctx);
         let effects = std::mem::take(&mut *self.menus.color_effects.borrow_mut());
+        let mut chosen = false;
         for effect in effects {
             match effect {
                 ColorCopyEffect::Clipboard(text) => {
+                    chosen = true;
                     if let Err(error) = ctx.clipboard().set_text(text) {
                         shell.failures.copy(CopySubject::Color, &error);
                         changed = true;
                     }
                 }
+                ColorCopyEffect::Quote(text) => {
+                    chosen = true;
+                    if let Some(workspace) = shell.entry.workspace_mut() {
+                        workspace.quote_in_composer(&text);
+                    }
+                    changed = true;
+                }
                 ColorCopyEffect::Search(text) => {
+                    chosen = true;
                     let browser = self
                         .browser_lookup
                         .browser
@@ -277,6 +287,11 @@ impl RootViews {
                     self.menus.color_scope = None;
                 }
             }
+        }
+        if chosen {
+            self.menus.dispose(ui);
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+            changed = true;
         }
         changed
     }

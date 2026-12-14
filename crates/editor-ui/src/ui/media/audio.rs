@@ -1,3 +1,6 @@
+mod metadata;
+pub(crate) use metadata::{Label, Preview};
+
 use super::{
     loads::Loads,
     resource_cache::{Load, ResourceLoader},

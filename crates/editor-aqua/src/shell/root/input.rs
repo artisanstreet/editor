@@ -232,6 +232,9 @@ impl RootViews {
         input: &InputEvent,
         consumed: bool,
     ) -> bool {
+        if self.scroll.picker_pan.offer(ui, input) {
+            ctx.request_frame(window, aqua::prelude::FrameReason::INPUT);
+        }
         self.sync_context(shell, ui, ctx, window);
         if self.sync_navigation(ui, ctx, window, shell.core.clock().now()) {
             crate::core::diagnostics::rebuild_stats::record_event("inv_nav_input");

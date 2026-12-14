@@ -225,7 +225,7 @@ fn monitor(theme: &ArtisanTheme, carve: &Carve, picture: Option<ImageRef>) -> El
                 .build()
         },
     );
-    let screen = Container::new()
+    let picture = Container::new()
         .width(144.0)
         .height(81.0)
         .clip(true)
@@ -236,6 +236,10 @@ fn monitor(theme: &ArtisanTheme, carve: &Carve, picture: Option<ImageRef>) -> El
                 .justify(JustifyContent::CENTER),
         )
         .child(image)
+        .build();
+    let screen = Container::new()
+        .style(Radius::Field.style())
+        .child(picture)
         .child(carve.outline().layer(Radius::Field.px()))
         .build();
     let bezel = Container::new()

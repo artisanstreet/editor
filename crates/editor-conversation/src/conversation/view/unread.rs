@@ -5,26 +5,27 @@ use aqua_ui::{
     style::{Length, Style},
 };
 use editor_ui::{
-    kit::{Space, Spaced, control::link::gradient_label},
+    kit::{Space, Spaced, TextRole},
     theme::ArtisanTheme,
 };
 
 pub(crate) fn divider(theme: &ArtisanTheme) -> Element {
-    let rule = |angle| {
+    let line = theme.colors.line;
+    let rule = |fade_to| {
         Container::new()
             .height(1.0)
             .style(
                 Style::new().background_paint(BackgroundPaint::LinearGradient {
-                    angle,
+                    angle: 90.0,
                     color_space: GradientColorSpace::Oklab,
                     stops: [
                         BackgroundStop {
                             percentage: 0.0,
-                            color: theme.colors.unread.fade(0.8).to_reference_paint(),
+                            color: line.to_reference_paint(),
                         },
                         BackgroundStop {
                             percentage: 1.0,
-                            color: theme.colors.unread.fade(0.12).to_reference_paint(),
+                            color: line.fade(fade_to).to_reference_paint(),
                         },
                     ],
                 }),
@@ -34,10 +35,15 @@ pub(crate) fn divider(theme: &ArtisanTheme) -> Element {
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
-        .child(rule(270.0).width(Space::S32.px()).build())
-        .child(gradient_label(theme, "Unread"))
+        .child(rule(1.0).width(Space::S32.px()).build())
         .child(
-            rule(90.0)
+            TextRole::Label
+                .text(theme, "Unread")
+                .style(Style::new().text_wrap(false))
+                .build(),
+        )
+        .child(
+            rule(0.0)
                 .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .build(),
         )

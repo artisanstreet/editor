@@ -14,6 +14,8 @@ mod browser_history;
 mod browser_input;
 #[cfg(target_arch = "wasm32")]
 mod browser_paste;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod browser_startup;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
@@ -179,6 +181,7 @@ pub struct ShellApplication<V> {
     pub initial: Option<ShellUpdates>,
     pub mounted: bool,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub speech_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -192,7 +195,7 @@ pub struct ShellApplication<V> {
     #[cfg(feature = "capture")]
     pub render_tap: Option<std::rc::Rc<std::cell::RefCell<Vec<aqua_protocol::RenderCommand>>>>,
     #[cfg(target_arch = "wasm32")]
-    pub startup_canvas: Option<web_sys::HtmlCanvasElement>,
+    pub browser_startup: browser_startup::Startup<web_sys::HtmlCanvasElement>,
     #[cfg(target_arch = "wasm32")]
     pub browser_history: Option<browser_history::BrowserHistory>,
     #[cfg(target_arch = "wasm32")]
@@ -321,6 +324,7 @@ impl<V: SectionViews> ShellApplication<V> {
     fn advance_hover_animations(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         for popup in [
             &mut self.font_popup,
+            &mut self.speech_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
@@ -422,7 +426,7 @@ impl<V: SectionViews> ShellApplication<V> {
             Ok(paste) => app.browser_paste = Some(paste),
             Err(error) => web_sys::console::warn_1(&error),
         }
-        app.startup_canvas = Some(canvas);
+        app.browser_startup = browser_startup::Startup::FirstFrame(canvas);
         app
     }
 
@@ -449,6 +453,7 @@ impl<V: SectionViews> ShellApplication<V> {
             initial: Some(initial),
             mounted: false,
             font_popup: None,
+            speech_popup: None,
             streaming_popup: None,
             artwork_popup: None,
             zoom_popup: None,
@@ -462,7 +467,7 @@ impl<V: SectionViews> ShellApplication<V> {
             #[cfg(feature = "capture")]
             render_tap: None,
             #[cfg(target_arch = "wasm32")]
-            startup_canvas: None,
+            browser_startup: browser_startup::Startup::Finished,
             #[cfg(target_arch = "wasm32")]
             browser_history: None,
             #[cfg(target_arch = "wasm32")]
@@ -834,21 +839,30 @@ impl<V: SectionViews> ShellApplication<V> {
         ctx.request_frame(id, reason);
     }
 
+    fn close_settings_popups(&mut self) {
+        close_popup(self.ui.ui_mut(), &mut self.font_popup);
+        close_popup(self.ui.ui_mut(), &mut self.speech_popup);
+        close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
+        close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
+        close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
+        close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
+        close_popup(self.ui.ui_mut(), &mut self.retention_popup);
+        close_popup(self.ui.ui_mut(), &mut self.version_popup);
+        close_popup(self.ui.ui_mut(), &mut self.gear_popup);
+        self.gear_anchor = None;
+    }
+
     fn sync_settings_popups(&mut self, now: f64) {
         let Some(workspace) = self.shell.entry.workspace() else {
-            close_popup(self.ui.ui_mut(), &mut self.font_popup);
-            close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
-            close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
-            close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
-            close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
-            close_popup(self.ui.ui_mut(), &mut self.retention_popup);
-            close_popup(self.ui.ui_mut(), &mut self.version_popup);
-            close_popup(self.ui.ui_mut(), &mut self.gear_popup);
-            self.gear_anchor = None;
+            self.close_settings_popups();
             return;
         };
         let settings_open = matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
         let font_open = settings_open && workspace.settings.font_select.borrow().is_open();
+        let speech_open = matches!(
+            self.shell.core.screen(),
+            crate::core::Screen::Settings(editor_core::SettingsPage::Speech)
+        ) && workspace.settings.speech_select.borrow().is_open();
         let streaming_open =
             settings_open && workspace.settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
@@ -864,6 +878,14 @@ impl<V: SectionViews> ShellApplication<V> {
                 workspace.settings_emit(),
             )
             .into_parts()
+        });
+        let speech = speech_open.then(|| {
+            crate::settings::view::speech_menu(
+                &workspace.settings,
+                &self.shell.core,
+                &theme,
+                workspace.settings_emit(),
+            )
         });
         let streaming = streaming_open.then(|| {
             crate::settings::view::streaming_menu(
@@ -901,6 +923,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let ui = self.ui.ui_mut();
         for (popup, key, content) in [
             (&mut self.font_popup, "settings-font-set", font),
+            (&mut self.speech_popup, "settings-speech-language", speech),
             (
                 &mut self.streaming_popup,
                 "settings-streaming-mode",
@@ -1034,7 +1057,7 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(workspace) = self.shell.entry.workspace_mut() {
             domain_changed |= causes.note(
                 Cause::CodeActions,
-                workspace.drain_code_actions(&self.shell.core, &mut self.shell.failures, ctx, id),
+                workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
             domain_changed |= causes.note(
                 Cause::QuestionSource,
@@ -1127,6 +1150,20 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(input) = &self.browser_input {
             input.sync(self.ui.ui());
         }
+        #[cfg(target_arch = "wasm32")]
+        self.update_browser_startup(browser_startup::Event::Drained);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn update_browser_startup(&mut self, event: browser_startup::Event) {
+        self.browser_startup.update(event, |canvas| {
+            let core = &self.shell.core;
+            let ready = crate::web::finish_startup(canvas, core, self.ui.ui());
+            if !ready {
+                update_browser_startup_stage(canvas, core);
+            }
+            ready
+        });
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1307,13 +1344,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         crate::core::diagnostics::open_timing::presented();
         self.ui.on_frame_completed(ctx, id, sequence);
         #[cfg(target_arch = "wasm32")]
-        if let Some(canvas) = self.startup_canvas.as_ref() {
-            if crate::web::finish_startup(canvas, &self.shell.core, self.ui.ui()) {
-                self.startup_canvas = None;
-            } else {
-                update_browser_startup_stage(canvas, &self.shell.core);
-            }
-        }
+        self.update_browser_startup(browser_startup::Event::Presented);
         self.shell.bind(ctx, id);
         let views_changed =
             self.views
@@ -1367,7 +1398,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             }
             refresh |= causes.note(
                 Cause::CodeActions,
-                workspace.drain_code_actions(&self.shell.core, &mut self.shell.failures, ctx, id),
+                workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
             refresh |= causes.note(Cause::CodeFrame, workspace.take_code_frame(ctx.now()));
             if workspace
@@ -1519,6 +1550,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.drain_browser_input(ctx, id);
         for popup in [
             &mut self.font_popup,
+            &mut self.speech_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,

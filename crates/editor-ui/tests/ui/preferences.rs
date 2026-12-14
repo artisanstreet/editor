@@ -195,6 +195,114 @@ fn a_larger_text_size_reflows_labels() {
 }
 
 #[test]
+fn artisan_scales_optically_and_keeps_rolling_counters_aligned() {
+    use aqua_text::{SharedFonts, style::FontFeature};
+    use editor_ui::carved::Type;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    core.set_setting("font_set", "artisan".into()).unwrap();
+    let theme = Preferences::from_core(&core, SystemAccess::default()).theme();
+    let fonts = SharedFonts::without_system_fonts();
+    editor_ui::fonts::register_bundled_fonts(&fonts);
+    let width = |style: &_, words: &str| {
+        aqua_text::layout::measure_text(&mut fonts.lock(), words, style, None, 1.0).0
+    };
+    let mut label = TextRole::Label.style(&theme);
+    let display = Type::sans(64.0, 76.0, 400).style(&theme);
+    let sample = "Ålesund 111 → 888";
+    assert!(width(&display, sample) / display.size_px < width(&label, sample) / label.size_px);
+    assert!(width(&label, sample) < width(&TextRole::LabelStrong.style(&theme), sample));
+    assert!(width(&label, "111") < width(&label, "888"));
+    label.font_features.push(FontFeature {
+        tag: *b"tnum",
+        value: 1,
+    });
+    assert!((width(&label, "111") - width(&label, "888")).abs() < 0.01);
+}
+
+#[test]
+fn artisan_mono_preserves_each_caret_stop_when_joining_operators() {
+    use aqua_text::{SharedFonts, layout::TextLayout, style::FontFeature};
+
+    let fonts = SharedFonts::without_system_fonts();
+    editor_ui::fonts::register_bundled_fonts(&fonts);
+    let theme = Preferences {
+        fonts: FontSet::Artisan,
+        ..preferences(SystemAccess::default())
+    }
+    .theme();
+    let mut style = TextRole::Code.style(&theme);
+    let sample = "std::path -> ΩЖ ≠ ⌘ ┌─┐ ⣿";
+    let mut layout = TextLayout::new();
+    layout.set_text(sample, &style);
+    let joined = layout.layout(&mut fonts.lock());
+    let glyphs = &joined.lines[0].glyphs;
+    assert_eq!(glyphs.len(), sample.chars().count());
+    let cell_width = style.size_px * 0.6;
+    let mut x = 0.0;
+    for (byte, _) in sample.char_indices() {
+        assert!(
+            (layout.caret(byte).unwrap().x - x).abs() < 0.01,
+            "byte {byte}"
+        );
+        x += cell_width;
+    }
+    assert!((layout.caret(sample.len()).unwrap().x - x).abs() < 0.01);
+    for glyph in glyphs {
+        assert_ne!(glyph.glyph_id, 0);
+        assert_eq!(glyph.font_id, glyphs[0].font_id);
+    }
+    style.font_features.push(FontFeature {
+        tag: *b"calt",
+        value: 0,
+    });
+    layout.set_text(sample, &style);
+    let plain = layout.layout(&mut fonts.lock());
+    assert_ne!(glyphs[3].glyph_id, plain.lines[0].glyphs[3].glyph_id);
+    assert!((joined.size.0 - plain.size.0).abs() < 0.01);
+}
+
+#[test]
+fn combining_marks_follow_both_forms_of_a_and_stack_above_existing_accents() {
+    use aqua_text::{SharedFonts, layout::TextLayout, style::FontFeature};
+
+    let fonts = SharedFonts::without_system_fonts();
+    editor_ui::fonts::register_bundled_fonts(&fonts);
+    let theme = Preferences {
+        fonts: FontSet::Artisan,
+        ..preferences(SystemAccess::default())
+    }
+    .theme();
+    for role in [TextRole::Label, TextRole::Code] {
+        let mut style = role.style(&theme);
+        let mut layout = TextLayout::new();
+        let sample = "a\u{030d}ä\u{030d}";
+        layout.set_text(sample, &style);
+        let regular = layout.layout(&mut fonts.lock());
+        style.font_features.push(FontFeature {
+            tag: *b"ss03",
+            value: 1,
+        });
+        layout.set_text(sample, &style);
+        let alternate = layout.layout(&mut fonts.lock());
+        let default = &regular.lines[0].glyphs;
+        let single = &alternate.lines[0].glyphs;
+        assert_ne!(default[0].glyph_id, single[0].glyph_id);
+        assert_ne!(default[2].glyph_id, single[2].glyph_id);
+        for glyphs in [default, single] {
+            assert_eq!(glyphs.len(), 4);
+            assert!(glyphs[1].y_offset > 0.0);
+            assert!(glyphs[3].y_offset > glyphs[1].y_offset);
+            for [base, mark] in glyphs.as_chunks::<2>().0 {
+                let x = mark.x + mark.x_offset;
+                assert!(base.x < x && x < base.x + base.w);
+            }
+        }
+    }
+}
+
+#[test]
 fn font_preferences_keep_label_measurement_and_nested_text_in_sync() {
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::element::Container;
@@ -207,19 +315,24 @@ fn font_preferences_keep_label_measurement_and_nested_text_in_sync() {
     let width =
         |style| aqua_text::layout::measure_text(&mut fonts.lock(), words, &style, None, 1.0).0;
     let spline = preferences(SystemAccess::default()).theme();
+    let artisan = Preferences {
+        fonts: FontSet::Artisan,
+        ..preferences(SystemAccess::default())
+    }
+    .theme();
     let system = Preferences {
         fonts: FontSet::System,
         ..preferences(SystemAccess::default())
     }
     .theme();
-    for (theme, parent) in [(&spline, &system), (&system, &spline)] {
+    for (theme, parent) in [(&spline, &system), (&system, &spline), (&artisan, &spline)] {
         let label = TextRole::Label.style(theme);
         let mut natural = label.clone();
         natural.letter_spacing_em = Some(0.0);
         let measured = width(label);
         match theme.typography.fonts {
             FontSet::Spline => assert!(measured < width(natural)),
-            FontSet::System => assert!((measured - width(natural)).abs() < 0.01),
+            FontSet::System | FontSet::Artisan => assert!((measured - width(natural)).abs() < 0.01),
         }
         let control = Type::sans(14.0, 20.0, 400);
         let mut app = aqua::UiApp::new(fonts.clone(), SharedRuns::new());

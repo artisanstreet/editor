@@ -9,3 +9,18 @@ rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=+crt-static", "
 
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", 'getrandom_backend="wasm_js"', "-C", "link-arg=-z", "-C", "link-arg=stack-size=33554432"]
+
+[profile.dev]
+codegen-backend = "cranelift"
+
+[profile.dev.package."*"]
+codegen-backend = "llvm"
+
+[profile.dev.package.ae]
+codegen-backend = "llvm"
+
+[profile.dev.package.diagnostics]
+codegen-backend = "llvm"
+
+[profile.dev.package.forge-runs]
+codegen-backend = "llvm"
