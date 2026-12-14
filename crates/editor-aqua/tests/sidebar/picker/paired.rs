@@ -63,6 +63,12 @@ fn register_home(interface: Interface) {
     wait_until("the selected project", Duration::from_secs(120), || {
         core.drain_with(|_, _| {});
         sidebar.drain(&mut core, 0);
+        if let (Interface::System, Some(picker)) = (interface, &sidebar.picker) {
+            assert!(
+                picker.creating() || picker.current().is_none(),
+                "the system dialog fell back to the in-app browser"
+            );
+        }
         sidebar.picker.is_none()
     });
     let Screen::NewThread {
@@ -98,5 +104,6 @@ fn the_browser_registers_the_selected_computers_home() {
 #[test]
 #[ignore = "requires a desktop session, select the initial home folder on Studio"]
 fn the_system_dialog_registers_the_forge_path_after_the_volume_is_gone() {
+    diagnostics::subscribe("editor_sidebar=warn,artisan_folders=warn", std::io::stderr).unwrap();
     register_home(Interface::System);
 }
