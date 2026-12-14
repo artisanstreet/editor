@@ -52,13 +52,22 @@ async fn request(dialog: &Dialog, title: &str) -> Result<Option<PathBuf>, PanelE
     if let Dialog::Remote { initial, .. } = dialog {
         request = request.current_folder(initial)?;
     }
-    let selected = match request
-        .send()
-        .await
-        .and_then(|response| response.response())
-    {
+    selected_folder(
+        request
+            .send()
+            .await
+            .and_then(|response| response.response()),
+    )
+}
+
+fn selected_folder(
+    response: Result<SelectedFiles, ashpd::Error>,
+) -> Result<Option<PathBuf>, PanelError> {
+    let selected = match response {
         Ok(files) => files,
-        Err(ashpd::Error::Response(ResponseError::Cancelled)) => return Ok(None),
+        Err(ashpd::Error::Response(ResponseError::Cancelled | ResponseError::Other)) => {
+            return Ok(None);
+        }
         Err(error) => return Err(error.into()),
     };
     let [uri] = selected.uris() else {
@@ -70,3 +79,7 @@ async fn request(dialog: &Dialog, title: &str) -> Result<Option<PathBuf>, PanelE
         Err(()) => Err(PanelError::NotMounted),
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/launch/folders/linux.rs"]
+mod tests;
