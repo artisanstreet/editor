@@ -110,6 +110,7 @@ impl Location {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Discovery {
+    LocalOnly,
     Searching,
     Found,
     Failed(String),
@@ -281,6 +282,20 @@ pub struct Setup {
 impl Setup {
     #[must_use]
     pub fn fresh(version: &str, default_location: PathBuf, relocatable: bool) -> Self {
+        Self::choosing(version, default_location, relocatable, Discovery::Searching)
+    }
+
+    #[must_use]
+    pub fn local(version: &str, default_location: PathBuf, relocatable: bool) -> Self {
+        Self::choosing(version, default_location, relocatable, Discovery::LocalOnly)
+    }
+
+    fn choosing(
+        version: &str,
+        default_location: PathBuf,
+        relocatable: bool,
+        discovery: Discovery,
+    ) -> Self {
         let location = if relocatable {
             Location::Movable {
                 chosen: default_location.clone(),
@@ -295,7 +310,7 @@ impl Setup {
                 location,
                 machines: vec![Machine::ThisPc],
                 selected: Machine::ThisPc,
-                discovery: Discovery::Searching,
+                discovery,
             }),
         }
     }
@@ -337,7 +352,9 @@ impl Setup {
     #[must_use]
     pub fn started(&self) -> Option<Effect> {
         match &self.state {
-            State::Choosing(_) => Some(Effect::FindDistros),
+            State::Choosing(choices) => {
+                (choices.discovery == Discovery::Searching).then_some(Effect::FindDistros)
+            }
             State::Installing { job, .. } => Some(Effect::Install(job.plan().arguments())),
             State::Cancelling { .. } | State::Failed { .. } | State::Done { .. } => None,
         }
@@ -345,6 +362,15 @@ impl Setup {
 
     pub fn apply(&mut self, event: Event) -> Option<Effect> {
         match (&mut self.state, event) {
+            (
+                State::Choosing(Choices {
+                    discovery: Discovery::LocalOnly,
+                    ..
+                }),
+                Event::Chose(Choice::FindDistros)
+                | Event::DistrosFound(_)
+                | Event::DistrosUnavailable(_),
+            ) => None,
             (State::Choosing(choices), Event::Chose(Choice::Selected(index))) => {
                 choices.select(index);
                 None
@@ -384,9 +410,11 @@ impl Setup {
                 Event::Chose(Choice::Back),
             ) => {
                 let mut choices = choices.clone();
-                choices.discovery = Discovery::Searching;
+                if choices.discovery != Discovery::LocalOnly {
+                    choices.discovery = Discovery::Searching;
+                }
                 self.state = State::Choosing(choices);
-                Some(Effect::FindDistros)
+                self.started()
             }
             (State::Installing { line, .. }, Event::Progressed(next)) => {
                 *line = next;

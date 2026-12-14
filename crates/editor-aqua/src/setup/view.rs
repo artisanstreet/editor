@@ -179,16 +179,17 @@ fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<E
         .child(machines)
         .children(discovery(theme, props, choices.discovery()))
         .build();
-    vec![
-        section(theme, "Install location", location),
-        section(theme, "Where should agents work?", machines),
-        install,
-    ]
+    let mut sections = vec![section(theme, "Install location", location)];
+    if choices.discovery() != &Discovery::LocalOnly {
+        sections.push(section(theme, "Where should agents work?", machines));
+    }
+    sections.push(install);
+    sections
 }
 
 fn discovery(theme: &ArtisanTheme, props: &Props<'_>, discovery: &Discovery) -> Option<Element> {
     match discovery {
-        Discovery::Found => None,
+        Discovery::LocalOnly | Discovery::Found => None,
         Discovery::Searching => Some(muted(
             theme,
             TextRole::Caption,
