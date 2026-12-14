@@ -276,7 +276,7 @@ jobs:
         if: needs.changes.outputs.aqua == 'true'
         run: |
           rm -- "$RUNNER_TEMP/workspace.tar.zst"
-          find "target/$TARGET/debug/deps" -maxdepth 1 -type f -name '*.exe' -delete
+          find "target/$TARGET/debug" -type f \( -path '*/deps/*.exe' -o -path '*/build/*/*/out/*-*.exe' \) -delete
       - name: Cross-build the Editor tests with capture
         if: needs.changes.outputs.aqua == 'true'
         run: $CARGO_COMMAND nextest archive --locked --target "$TARGET" -p editor-aqua --features capture --archive-file "$RUNNER_TEMP/aqua.tar.zst"
