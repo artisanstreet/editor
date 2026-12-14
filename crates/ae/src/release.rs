@@ -201,9 +201,15 @@ impl Source {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct CarriedEditor {
+    pub program: PathBuf,
+    pub notices: Option<PathBuf>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Carried {
-    pub editor: Option<PathBuf>,
+    pub editor: Option<CarriedEditor>,
     pub linux_ae: Option<PathBuf>,
 }
 
@@ -694,8 +700,11 @@ impl Feed {
         &self.manifest.version
     }
 
-    pub(crate) fn update_feed(&self) -> Option<&str> {
-        self.source.update_feed()
+    pub(crate) fn install_origin(&self) -> Option<&str> {
+        match &self.source {
+            Source::Pinned(pin) => Some(&pin.manifest),
+            Source::Url(_) | Source::Bundled | Source::Dir(_) => self.source.update_feed(),
+        }
     }
 
     pub(crate) fn carries(&self, os: &str) -> bool {
@@ -1002,7 +1011,19 @@ impl Release {
                             source,
                         })
                 }
-                (App::Editor, true) => copy(carried.editor.as_deref().ok_or_else(not_carried)?),
+                (App::Editor, true) => {
+                    let editor = carried.editor.as_ref().ok_or_else(not_carried)?;
+                    copy(&editor.program)?;
+                    if let Some(notices) = &editor.notices {
+                        let to = dest.join("NOTICES.txt");
+                        std::fs::copy(notices, &to).map_err(|source| UnpackError::Copy {
+                            from: notices.clone(),
+                            to,
+                            source,
+                        })?;
+                    }
+                    Ok(())
+                }
                 (App::Forge | App::Editor, false) => Err(not_carried()),
             },
         }

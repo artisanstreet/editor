@@ -1,4 +1,4 @@
-use super::payload::{self, StageError, Staged, WriteNoticesError};
+use super::payload::{self, StageError, Staged};
 use std::io::{BufRead as _, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -21,8 +21,6 @@ pub enum InstallError {
     Wait(#[source] std::io::Error),
     #[error("{reason}")]
     Refused { code: Option<i32>, reason: String },
-    #[error("write the third-party notices")]
-    Notices(#[source] WriteNoticesError),
     #[error("setup was closed before the installer finished")]
     Cancelled,
 }
@@ -81,6 +79,8 @@ fn command(staged: &Staged, arguments: &[String]) -> Result<Command, InstallErro
         .args(arguments)
         .arg("--bundled-editor")
         .arg(std::env::current_exe().map_err(InstallError::CurrentExe)?)
+        .arg("--bundled-editor-notices")
+        .arg(&staged.notices)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -143,7 +143,7 @@ pub(super) fn run(
             reason: failure(&lines),
         });
     }
-    payload::write_notices().map_err(InstallError::Notices)
+    Ok(())
 }
 
 #[expect(

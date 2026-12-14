@@ -551,6 +551,10 @@ fn the_installed_ae_replaces_itself_with_a_newer_build_while_it_runs() {
 }
 
 #[cfg(unix)]
+#[path = "ae/automatic.rs"]
+mod automatic;
+
+#[cfg(unix)]
 #[path = "ae/release-feed.rs"]
 mod release_feed;
 

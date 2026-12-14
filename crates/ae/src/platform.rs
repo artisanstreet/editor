@@ -497,6 +497,25 @@ fn uninstall_key(app: App) -> String {
     )
 }
 
+pub(crate) fn refresh_uninstall_version(
+    app: App,
+    version: &str,
+) -> Result<(), RegisterUninstallError> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    sys::powershell(&format!(
+        "$key = {key}; if ((Test-Path -LiteralPath $key) -and \
+         ((Get-ItemProperty -LiteralPath $key).InstallLocation -eq {location})) {{ \
+         Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value {version} }}",
+        key = ps_string(&uninstall_key(app)),
+        location = ps_quote(&paths::dir(app)?),
+        version = ps_string(version),
+    ))
+    .map(drop)
+    .map_err(|source| RegisterUninstallError::PowerShell { app, source })
+}
+
 pub(crate) fn register_uninstall(app: App, version: &str) -> Result<(), RegisterUninstallError> {
     if !cfg!(windows) {
         return Ok(());
