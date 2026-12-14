@@ -224,7 +224,7 @@ pub(super) struct Queue {
 pub(super) struct Full;
 
 impl Queue {
-    pub(super) fn new(initial: Poll) -> Self {
+    fn new(initial: Poll) -> Self {
         Self {
             pending: Arc::new(Mutex::new(initial)),
             changed: Arc::new(Notify::new()),

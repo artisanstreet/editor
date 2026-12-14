@@ -330,7 +330,7 @@ pub enum SendAsAgentError {
 
 impl SendAsAgentError {
     #[must_use]
-    pub fn class(&self) -> ErrorClass {
+    fn class(&self) -> ErrorClass {
         match self {
             Self::NoThread { .. } => ErrorClass::Conflict,
             Self::CallerNotFound { .. } => ErrorClass::NotFound,

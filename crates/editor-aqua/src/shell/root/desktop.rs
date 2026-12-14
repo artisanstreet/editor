@@ -81,7 +81,7 @@ enum Action {
 }
 
 impl Desktop {
-    pub(super) fn sync(&mut self, core: &Core) {
+    fn sync(&mut self, core: &Core) {
         let host = if let Screen::RemoteDesktop { host } = core.workspace_screen() {
             core.host(host)
         } else {

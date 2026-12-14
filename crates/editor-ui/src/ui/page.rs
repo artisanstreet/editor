@@ -46,7 +46,8 @@ pub fn preview_lines(text: &str) -> Vec<String> {
     }
     shown
 }
-pub fn header(
+#[cfg(test)]
+fn header(
     theme: &ArtisanTheme,
     title: impl Into<String>,
     description: impl Into<String>,

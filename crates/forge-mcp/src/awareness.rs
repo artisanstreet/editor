@@ -150,13 +150,13 @@ fn normalized(path: &str) -> Result<String, AwarenessError> {
 
 type Result<T, E = AwarenessError> = std::result::Result<T, E>;
 
-pub(crate) fn object(required: &[&str], properties: Value) -> Value {
+fn object(required: &[&str], properties: Value) -> Value {
     let mut schema = json!({"type":"object","required":required});
     schema["properties"] = properties;
     schema
 }
 
-pub(crate) fn nullable(kind: &str) -> Value {
+fn nullable(kind: &str) -> Value {
     json!({"type":[kind,"null"]})
 }
 
@@ -264,7 +264,7 @@ fn models_output() -> Value {
     )
 }
 
-pub(crate) fn tool(
+fn tool(
     name: &'static str,
     description: &'static str,
     properties: fn() -> Value,
@@ -399,7 +399,7 @@ struct List {
     state: Option<String>,
 }
 
-pub(crate) async fn project_scope(
+async fn project_scope(
     hub: &Hub,
     caller: &ThreadId,
     scope: Option<&str>,

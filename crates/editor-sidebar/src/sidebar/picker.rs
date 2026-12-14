@@ -164,7 +164,7 @@ impl Directory {
 
 #[derive(Debug)]
 pub(super) struct Page {
-    pub(super) directory: Directory,
+    directory: Directory,
     id: ProjectId,
 }
 

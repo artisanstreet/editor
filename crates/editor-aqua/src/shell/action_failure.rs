@@ -114,7 +114,7 @@ impl std::fmt::Debug for ActionFailureDialog {
 
 impl ActionFailureDialog {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn reveal(&mut self, path: String, error: &dyn std::error::Error) {
+    pub(crate) fn reveal(&mut self, path: String, error: &dyn std::error::Error) {
         let problem = Problem::caused_by("Couldn't show the file in its folder.", error);
         tracing::warn!(%path, error = problem.detail(), "could not reveal file");
         self.failure = Some(ActionFailure::Link { url: path, problem });

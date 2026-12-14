@@ -1,4 +1,4 @@
-use super::{Event, Startup};
+use super::browser_startup::{Event, Startup};
 
 #[test]
 fn connection_after_the_first_frame_releases_the_browser_without_another_repaint() {

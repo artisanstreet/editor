@@ -1,19 +1,19 @@
 use artisan_api::{Collection, Item, ItemKind, Question, QuestionAnswer};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Reply {
+pub(super) enum Reply {
     Given(String),
     Skipped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answered {
+pub(super) enum Answered {
     Text,
     Replies(Vec<Reply>),
 }
 
 #[must_use]
-pub fn answered(item: &Item) -> Option<Answered> {
+pub(super) fn answered(item: &Item) -> Option<Answered> {
     let ItemKind::Question {
         questions,
         answers,

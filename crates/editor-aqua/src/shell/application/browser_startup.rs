@@ -27,7 +27,3 @@ impl<Canvas> Startup<Canvas> {
         };
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/shell/application/browser_startup.rs"]
-mod tests;

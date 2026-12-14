@@ -49,7 +49,7 @@ pub struct Flight {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Expansion {
+struct Expansion {
     open: bool,
     from: f32,
     velocity: f32,
@@ -57,7 +57,7 @@ pub(crate) struct Expansion {
 }
 
 impl Expansion {
-    pub(crate) const fn new(open: bool, from: f32, started: Instant) -> Self {
+    const fn new(open: bool, from: f32, started: Instant) -> Self {
         Self {
             open,
             from,
@@ -66,7 +66,7 @@ impl Expansion {
         }
     }
 
-    pub(crate) fn retarget(self, open: bool, now: Instant) -> Self {
+    fn retarget(self, open: bool, now: Instant) -> Self {
         if open == self.open {
             return self;
         }
@@ -100,7 +100,7 @@ impl Expansion {
         Some((position.clamp(0.0, 1.0), velocity))
     }
 
-    pub(crate) fn sample(self, now: Instant) -> Option<f32> {
+    fn sample(self, now: Instant) -> Option<f32> {
         self.position(now).map(|(fraction, _)| fraction)
     }
 

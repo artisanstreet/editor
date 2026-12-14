@@ -139,6 +139,7 @@ pub const MODELS: [Model; 3] = [
     },
 ];
 
+#[cfg(target_arch = "wasm32")]
 impl Model {
     #[must_use]
     pub fn browser_url(self) -> String {

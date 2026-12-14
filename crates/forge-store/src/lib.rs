@@ -310,7 +310,6 @@ struct Inner {
     revocations: broadcast::Sender<DeviceId>,
     head: Arc<AtomicU64>,
     live_revision: AtomicU64,
-    reads: AtomicU64,
     commits: Arc<AtomicU64>,
     committed: Arc<watch::Sender<u64>>,
     lock_waits: Arc<watch::Sender<u64>>,
@@ -965,7 +964,6 @@ impl Store {
                 revocations,
                 head,
                 live_revision: AtomicU64::new(0),
-                reads: AtomicU64::new(0),
                 commits,
                 committed: committed_watch,
                 lock_waits,
@@ -1058,11 +1056,6 @@ impl Store {
             live_revision,
             event,
         });
-    }
-
-    #[must_use]
-    pub fn reads(&self) -> u64 {
-        self.inner.reads.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -1230,7 +1223,6 @@ impl Store {
         E: From<StorageError> + Send + 'static,
         F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
     {
-        self.inner.reads.fetch_add(1, Ordering::AcqRel);
         let inner = Arc::clone(&self.inner);
         let asked = std::time::Instant::now();
         let slot = Arc::clone(slots)

@@ -129,7 +129,7 @@ pub fn token_count(tokens: u64) -> String {
 }
 
 #[must_use]
-pub fn body(context_tokens: u64) -> String {
+fn body(context_tokens: u64) -> String {
     format!(
         "Cache expired · Next message may use {} tokens",
         token_count(context_tokens)

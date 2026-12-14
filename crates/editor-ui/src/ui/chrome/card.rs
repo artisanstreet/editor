@@ -12,7 +12,7 @@ pub enum Glow {
 }
 impl Glow {
     #[must_use]
-    pub fn build(self, color: Oklch) -> Element {
+    pub(crate) fn build(self, color: Oklch) -> Element {
         use aqua_ui::{element::Canvas, style::Style};
         let color = hex(color);
         Canvas::new()

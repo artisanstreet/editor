@@ -7,7 +7,7 @@ use aqua_ui::{
     element::{Canvas, Container, Element},
     style::{ClipPath, Length, Style},
 };
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 mod arrival;
 
@@ -21,7 +21,6 @@ use super::{
 };
 
 pub const SURFACE: Surface = Surface::Bubble;
-const LIP: &str = "artisan-message-slip-lip";
 const MESSAGE_RADIUS: f32 = 20.0;
 const MESSAGE_TAIL_HEIGHT: f32 = 7.0;
 
@@ -78,7 +77,6 @@ pub struct ChatBubbleSegment {
     position: SegmentPosition,
     content: Element,
     answer: bool,
-    lip: Option<Element>,
     selector: Option<String>,
     sticker: Option<Sticker>,
     arrival: Option<MessageArrival>,
@@ -98,7 +96,6 @@ impl ChatBubbleSegment {
             position,
             content,
             answer: false,
-            lip: None,
             selector: None,
             sticker: None,
             arrival: None,
@@ -109,12 +106,6 @@ impl ChatBubbleSegment {
     #[must_use]
     pub const fn answer(mut self) -> Self {
         self.answer = true;
-        self
-    }
-
-    #[must_use]
-    pub fn lip(mut self, lip: Option<Element>) -> Self {
-        self.lip = lip;
         self
     }
 
@@ -130,10 +121,6 @@ impl ChatBubbleSegment {
         self
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one bubble build with its layers, segment corners and content insets"
-    )]
     pub fn build(self) -> Element {
         let first = self.position.first();
         let last = self.position.last();
@@ -163,31 +150,6 @@ impl ChatBubbleSegment {
                 Style::new()
                     .width(Length::Pct(100.0))
                     .min_width(Length::Px(0.0)),
-            );
-        }
-        if let Some(lip) = self.lip {
-            column = column.child(
-                Container::new()
-                    .style(
-                        Style::new()
-                            .align_self(aqua_ui::AlignSelf::END)
-                            .min_height(Length::Px(30.0))
-                            .max_width(Length::Pct(100.0))
-                            .margin_insets(Insets {
-                                left: 24.0,
-                                ..Insets::default()
-                            })
-                            .padding_insets(Insets {
-                                top: 5.0,
-                                right: 10.0,
-                                bottom: 4.0,
-                                left: 10.0,
-                            })
-                            .align(aqua_ui::AlignItems::CENTER),
-                    )
-                    .child(lip)
-                    .build()
-                    .debug_selector(LIP),
             );
         }
         let pad = SURFACE.padding_px();
@@ -406,39 +368,16 @@ fn slip_face(theme: &ArtisanTheme, position: SegmentPosition) -> Element {
     let (first, last) = (position.first(), position.last());
     let fill = slip_fill(theme, first);
     let outline = segment_outline(theme, position);
-    let lip = Rc::new(Cell::new(None));
-    let measured = Rc::clone(&lip);
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .on_prepaint(move |tree, canvas| {
-            measured.set(
-                tree.get(canvas)
-                    .and_then(|record| record.parent)
-                    .and_then(|parent| tree.get(parent))
-                    .and_then(|parent| {
-                        parent.children.iter().copied().find(|node| {
-                            tree.get(*node)
-                                .and_then(|record| record.debug_selector.as_deref())
-                                == Some(LIP)
-                        })
-                    })
-                    .and_then(|node| tree.rect(node)),
-            );
-        })
         .on_paint(move |bounds| {
-            let (lip_width, lip_height) = lip.get().map_or((0.0, 0.0), |lip: Rect| (lip.w, lip.h));
             let shape = SlipShape {
                 width: bounds.w,
                 height: bounds.h,
-                lip_width,
-                lip_height,
                 first,
                 last,
             };
-            if !bounds.w.is_finite()
-                || !bounds.h.is_finite()
-                || bounds.w <= 0.0
-                || bounds.h <= lip_height
+            if !bounds.w.is_finite() || !bounds.h.is_finite() || bounds.w <= 0.0 || bounds.h <= 0.0
             {
                 return Vec::new();
             }
@@ -486,8 +425,6 @@ fn slip_fill(theme: &ArtisanTheme, first: bool) -> BackgroundPaint {
 struct SlipShape {
     width: f32,
     height: f32,
-    lip_width: f32,
-    lip_height: f32,
     first: bool,
     last: bool,
 }
@@ -499,13 +436,11 @@ impl SlipShape {
     )]
     fn trace(&self, inset: f32, fill: bool) -> Vec<PathCommand> {
         use PathCommand::{Close, Line, Move};
-        let outer_top = self.lip_height;
-        let outer_span = self.height - outer_top;
-        let body_top = outer_top + if self.first { inset } else { 0.0 };
+        let body_top = if self.first { inset } else { 0.0 };
         let bottom = (self.height - if self.last { inset } else { 0.0 }).max(body_top);
         let right = (self.width - inset).max(inset);
-        let teeth = (outer_span / 8.0).round().max(3.0);
-        let stride = outer_span / teeth;
+        let teeth = (self.height / 8.0).round().max(3.0);
+        let stride = self.height / teeth;
         let slope = 4.0 / (stride * 0.5).max(0.25);
         let peak = inset * slope.hypot(1.0);
         let valley = 4.0 + peak;
@@ -528,27 +463,7 @@ impl SlipShape {
             }
         };
         let mut path = Vec::new();
-        if self.first && outer_top > 0.0 {
-            let top = inset;
-            let lip_left = (self.width - self.lip_width + inset)
-                .max(valley + 8.0)
-                .min(right);
-            let cap = (9.5 - inset)
-                .min((right - lip_left) * 0.5)
-                .min(outer_top * 0.5);
-            let shoulder = (9.0 + inset)
-                .min((lip_left - edge).max(0.0))
-                .min(outer_top - cap);
-            path.extend([
-                Move(Point::new(edge, body_top)),
-                line(lip_left - shoulder, body_top),
-                arc(shoulder, false, lip_left, body_top - shoulder),
-                line(lip_left, top + cap),
-                arc(cap, true, lip_left + cap, top),
-                line(right - cap, top),
-                arc(cap, true, right, top + cap),
-            ]);
-        } else if self.first {
+        if self.first {
             path.extend([
                 Move(Point::new(edge, body_top)),
                 line(right - radius, body_top),
@@ -572,8 +487,8 @@ impl SlipShape {
         }
         let mut tooth = teeth;
         while tooth > 0.0 {
-            let crest = (tooth - 0.5).mul_add(stride, outer_top);
-            let root = (tooth - 1.0).mul_add(stride, outer_top);
+            let crest = (tooth - 0.5) * stride;
+            let root = (tooth - 1.0) * stride;
             if crest < bottom && crest > body_top {
                 path.push(line(peak, crest));
             }
