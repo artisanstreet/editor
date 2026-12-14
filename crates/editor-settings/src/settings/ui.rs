@@ -822,3 +822,84 @@ pub(crate) fn machine_row(
         }))
         .build()
 }
+
+pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
+    let carve = Carve::of(theme);
+    aqua_ui::element::Button::builder()
+        .child(
+            Type::sans(15.0, 20.0, 500)
+                .text(theme, carve.ink, name.to_owned())
+                .build(),
+        )
+        .child(
+            Container::new()
+                .height(1.0)
+                .fill(carve.ink.with_alpha(0.45).to_paint())
+                .style(Style::new().absolute_at(Some(0.0), None, Some(0.0), Some(0.0)))
+                .build(),
+        )
+}
+
+pub(crate) fn language_card(
+    theme: &ArtisanTheme,
+    select: Element,
+    body: &'static str,
+    flag: Option<(&aqua_core::ImageRef, f32)>,
+) -> Element {
+    use aqua_ui::element::Media;
+    const HEIGHT: f32 = 76.0;
+    const PAD: f32 = 6.0;
+    const FLAG_HEIGHT: f32 = HEIGHT - 2.0 * PAD;
+    let carve = Carve::of(theme);
+    let mut card = Container::column()
+        .width(Length::Pct(100.0))
+        .height(HEIGHT)
+        .style(
+            Depth::Raised
+                .style(theme, carve.card)
+                .radius(Length::Px(RADIUS_MD))
+                .shadows(carve.rest())
+                .flex_shrink(0.0),
+        );
+    if let Some((field, aspect)) = flag {
+        let radius = editor_ui::carved::RADIUS_SM;
+        card = card.child(
+            Media::new(field.clone())
+                .height(FLAG_HEIGHT)
+                .width(FLAG_HEIGHT * aspect)
+                .style(Style::new().radius(Length::Px(radius)).absolute_at(
+                    None,
+                    Some(PAD),
+                    Some(PAD),
+                    None,
+                ))
+                .child(editor_ui::progress::glass_rim(radius))
+                .build(),
+        );
+    }
+    let muted = |text: &'static str| LABEL.text(theme, carve.ink_dim, text).build();
+    let mut title = Container::new().style(Style::new().align(AlignItems::CENTER));
+    if flag.is_some() {
+        title = title
+            .child(muted("You speak"))
+            .child(Container::new().width(4.0).build())
+            .child(select)
+            .child(muted("."));
+    } else {
+        title = title.child(select);
+    }
+    card.child(
+        stack_gap(3.0)
+            .style(Style::new().padding_insets(aqua_core::Insets {
+                left: PAD_X,
+                right: PAD_X,
+                top: 17.0,
+                bottom: 17.0,
+            }))
+            .child(title.build())
+            .child(desc(theme, body))
+            .build(),
+    )
+    .child(outline_layer(&carve, RADIUS_MD))
+    .build()
+}

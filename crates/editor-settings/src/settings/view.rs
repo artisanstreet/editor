@@ -1,3 +1,4 @@
+pub use super::speech_view::speech_menu;
 use std::rc::Rc;
 
 use aqua_ui::{
@@ -89,6 +90,7 @@ pub enum ViewAction {
     McpSignOut(String),
     PairBrowser(editor_core::HostInstance),
     RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
+    DownloadSpeech(editor_speech::ModelId),
     OpenUrl(String),
     ToggleLicence(usize),
     ExportDiagnostics,
@@ -101,6 +103,8 @@ pub enum ViewAction {
     RetryPrompt,
     ResolvePrompt(artisan_api::ResolvePrompt),
     FontMenu(bool),
+    SpeechMenu(bool),
+    Speak(editor_speech::Language),
     SetFont(&'static str),
     SetDarkMode(bool),
     SetTheme(editor_core::ThemePreference),
@@ -172,6 +176,12 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
     }
     let before = ViewSnapshot::capture(controller, core);
     match action {
+        ViewAction::DownloadSpeech(id) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            return controller.downloads.start(id);
+            #[cfg(target_arch = "wasm32")]
+            unreachable!("native model download {id:?} dispatched in a browser");
+        }
         ViewAction::Navigate(screen) => {
             let cleared = controller.clear_search();
             core.navigate(screen);
@@ -350,6 +360,16 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             }
         }
         ViewAction::FontMenu(open) => controller.reported_menus.report(Menu::Font, open),
+        ViewAction::SpeechMenu(open) => controller.reported_menus.report(Menu::Speech, open),
+        ViewAction::Speak(language) => {
+            let preference = if controller.speech.predicted(core) == Some(language) {
+                "auto"
+            } else {
+                language.code()
+            };
+            controller.set_editor_setting(core, "speech_language", preference.into());
+            return true;
+        }
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
         ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
         ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
@@ -629,7 +649,7 @@ pub fn build_with_account(
             super::account_view::page(controller, core, theme, account, &emit)
         }
         (SettingsPage::About, _) => about(controller, theme, build_info, &emit),
-        (SettingsPage::Speech, _) => super::speech_view::page(controller, core, theme),
+        (SettingsPage::Speech, _) => super::speech_view::page(controller, core, theme, &emit),
         (SettingsPage::Hosts, _) => hosts(controller, theme, core, &emit),
         _ => ui::section(
             theme,
@@ -858,7 +878,11 @@ fn settings_search(
             } else {
                 format!("{name} engine account version install")
             };
-            if matches(&terms) {
+            if matches(&terms)
+                || status.engine.behaviours().iter().any(|option| {
+                    matches(&format!("{name} Behaviour {}", option.declaration().label))
+                })
+            {
                 let send = Rc::clone(emit);
                 let engine = status.engine;
                 engines.push(ui::row(
@@ -2129,6 +2153,7 @@ fn font_entries() -> Vec<SelectEntry<&'static str>> {
     vec![
         SelectEntry::item("system", "System"),
         SelectEntry::item("spline", "Spline"),
+        SelectEntry::item("artisan", "Artisan Neo"),
     ]
 }
 
@@ -2136,6 +2161,7 @@ fn font_value(core: &Core) -> &'static str {
     match core.settings().preferences().fonts {
         editor_core::Fonts::Spline => "spline",
         editor_core::Fonts::System => "system",
+        editor_core::Fonts::Artisan => "artisan",
     }
 }
 
@@ -2222,7 +2248,7 @@ fn appearance_rows(
             ui::row(theme, "Theme", "", Some(appearance)),
         ),
         (
-            "fonts font family spline typography",
+            "fonts font family artisan neo mono sans spline typography",
             ui::row(theme, "Fonts", "", Some(ui::fixed(fonts))),
         ),
         (
@@ -2381,7 +2407,13 @@ impl ViewSnapshot {
         ];
         let host_keys = host_keys
             .into_iter()
-            .chain(artisan_api::EngineId::ALL.map(artisan_api::EngineId::enabled_setting));
+            .chain(artisan_api::EngineId::ALL.map(artisan_api::EngineId::enabled_setting))
+            .chain(
+                artisan_api::EngineId::ALL
+                    .into_iter()
+                    .flat_map(artisan_api::EngineId::behaviours)
+                    .map(|option| option.declaration().key),
+            );
         Self {
             screen: core.screen().clone(),
             account: core.account().phase().clone(),

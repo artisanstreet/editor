@@ -1,4 +1,4 @@
-use super::{Format, Model, Up, parse};
+use super::{Format, Mesh, Up, parse};
 use crate::ui::media::{
     loads::Loads,
     resource_cache::{Load, ResourceLoader},
@@ -26,24 +26,17 @@ struct Request {
 #[derive(Debug)]
 pub enum Geometry {
     Mesh(Arc<TriangleMesh>),
-    Software(super::Mesh),
+    Software(Mesh),
 }
 
 #[derive(Debug)]
 pub struct LoadedModel {
     pub(crate) geometry: Geometry,
-    pub(crate) triangles: usize,
-    pub(crate) format: Format,
     resident_bytes: usize,
 }
 
 impl LoadedModel {
-    pub(crate) fn from_model(model: Model, renderer: RendererCapability) -> Self {
-        let Model {
-            mesh,
-            triangles,
-            format,
-        } = model;
+    pub(crate) fn from_mesh(mesh: Mesh, renderer: RendererCapability) -> Self {
         let (geometry, resident_bytes) = match renderer {
             RendererCapability::Software => {
                 let bytes = mesh.positions.capacity() * size_of::<glam::Vec3>()
@@ -74,8 +67,6 @@ impl LoadedModel {
         };
         Self {
             geometry,
-            triangles,
-            format,
             resident_bytes,
         }
     }
@@ -181,7 +172,7 @@ impl ModelAssets {
                         Ok(bytes) => editor_core::runtime::spawn_blocking(move || {
                             let _permit = bytes.permit;
                             parse(&bytes.bytes, format, up)
-                                .map(|model| Arc::new(LoadedModel::from_model(model, renderer)))
+                                .map(|mesh| Arc::new(LoadedModel::from_mesh(mesh, renderer)))
                         })
                         .await
                         .unwrap_or_else(|error| Err(format!("the model reader stopped: {error}"))),

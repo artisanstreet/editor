@@ -46,8 +46,6 @@ fn a_collapsed_callout_opens_from_the_keyboard_and_assistive_tech() {
     .unwrap();
     let states = CalloutState::default();
     let render = || {
-        let glyph: GlyphFactory =
-            Rc::new(|_, size, _| ui::Container::new().width(size).height(size).build());
         let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
         mounted(callout.view(
             "c".to_owned(),
@@ -57,7 +55,6 @@ fn a_collapsed_callout_opens_from_the_keyboard_and_assistive_tech() {
                 caption: None,
             },
             states.clone(),
-            &glyph,
             invalidate,
         ))
     };

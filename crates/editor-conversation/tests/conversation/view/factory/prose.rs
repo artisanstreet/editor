@@ -373,7 +373,6 @@ fn a_streamed_tight_list_item_followed_by_a_blockquote_renders_without_error() {
 
 #[test]
 fn copying_code_still_copies_after_the_conversation_moved_on_from_the_rendered_row() {
-    use crate::conversation::presentation::CodeAction;
     use editor_ui::code_copy::CopyEffect;
     let mut streaming = Streaming::start();
     let mut transcript = Transcript::open(&streaming.conversation, &streaming.core);
@@ -394,20 +393,11 @@ fn copying_code_still_copies_after_the_conversation_moved_on_from_the_rendered_r
     let clicks: Vec<_> = (0..3)
         .flat_map(|_| transcript.click_code("streaming-reply-code-1"))
         .collect();
-    let owners = transcript.markdown().borrow();
     let copied: Vec<String> = clicks
         .into_iter()
-        .filter_map(|action| {
-            match action.accept(&streaming.conversation, &streaming.core, &owners) {
-                Some(CodeAction::Copy(CopyEffect::Clipboard(request))) => {
-                    Some(request.text().to_owned())
-                }
-                Some(
-                    CodeAction::Copy(CopyEffect::RequestFrame | CopyEffect::WakeAt(_))
-                    | CodeAction::Reference(_),
-                )
-                | None => None,
-            }
+        .filter_map(|action| match action {
+            CopyEffect::Clipboard(request) => Some(request.text().to_owned()),
+            CopyEffect::RequestFrame | CopyEffect::WakeAt(_) => None,
         })
         .collect();
     assert_eq!(copied, ["cargo test", "cargo test", "cargo test"]);

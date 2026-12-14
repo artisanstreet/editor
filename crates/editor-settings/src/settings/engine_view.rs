@@ -145,6 +145,48 @@ fn spinner(theme: &ArtisanTheme) -> Element {
     glyph(Icon::Spinner, 16.0, Carve::of(theme).ink_dim)
 }
 
+fn setting_switch(
+    host: &HostData,
+    theme: &ArtisanTheme,
+    setting: artisan_api::SettingDecl,
+    id: String,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let host_id = host.id.clone();
+    let instance = host.instance();
+    let toggle = Rc::clone(emit);
+    let enabled = setting.switch(host.setting(setting.key)).on();
+    Switch::new(id, *theme, enabled, setting.label)
+        .on_change(move |enabled| {
+            toggle(ViewAction::SetHostSetting(
+                host_id.clone(),
+                instance,
+                setting.key,
+                enabled,
+            ));
+        })
+        .build()
+}
+
+fn behaviour(
+    host: &HostData,
+    engine: EngineId,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let rows = engine
+        .behaviours()
+        .iter()
+        .map(|option| {
+            let setting = option.declaration();
+            let id = format!("settings-engine-{}", setting.key);
+            let control = setting_switch(host, theme, setting, id, emit);
+            ui::row(theme, setting.label, "", Some(control))
+        })
+        .collect();
+    ui::section(theme, "Behaviour", None, ui::card(theme, rows))
+}
+
 fn installation(
     controller: &SettingsController,
     host: &HostData,
@@ -154,26 +196,13 @@ fn installation(
 ) -> Element {
     let engine = status.engine;
     let busy = controller.engines.busy.contains(&engine);
-    let key = engine.enabled_setting();
-    let enabled = artisan_api::switch_decl(key).switch(host.setting(key)).on();
-    let host_id = host.id.clone();
-    let instance = host.instance();
-    let toggle = Rc::clone(emit);
-    let enabled = Switch::new(
+    let enabled = setting_switch(
+        host,
+        theme,
+        *artisan_api::switch_decl(engine.enabled_setting()),
         format!("settings-engine-enabled-{engine}"),
-        *theme,
-        enabled,
-        engine.display_name(),
-    )
-    .on_change(move |enabled| {
-        toggle(ViewAction::SetHostSetting(
-            host_id.clone(),
-            instance,
-            key,
-            enabled,
-        ));
-    })
-    .build();
+        emit,
+    );
     let control = match &status.install {
         InstallState::Absent | InstallState::Failed { .. } => button(
             theme,
@@ -700,6 +729,9 @@ pub(crate) fn page(
     };
     if selected.shows(SettingsSection::Installation(engine)) {
         content = content.child(installation(controller, host, status, theme, emit));
+    }
+    if !engine.behaviours().is_empty() && selected.shows(SettingsSection::Behaviour(engine)) {
+        content = content.child(behaviour(host, engine, theme, emit));
     }
     if selected.shows(SettingsSection::Account(engine)) {
         content = content.child(account(controller, status, theme, emit));

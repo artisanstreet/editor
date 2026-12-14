@@ -13,6 +13,7 @@ pub mod model_switch;
 pub mod persistence;
 pub mod picker;
 pub mod questionnaire;
+pub mod quote;
 pub mod sliding_tab;
 pub mod spool;
 pub mod swap;

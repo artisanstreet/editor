@@ -32,7 +32,7 @@ async fn an_image_a_reply_shows_outlives_its_file_and_later_versions() {
     let fixture = fixture(Arc::new(|turn, io| {
         Box::pin(async move {
             let key = format!("reply-{}", turn.input.text);
-            let text = "```artisan-image\n{ \"src\": \"shots/latest.png\" }\n```";
+            let text = "[Latest](shots/latest.png)";
             io.emit(reply(&key, text)).await;
             Outcome::done()
         })
@@ -288,8 +288,7 @@ async fn a_screenshot_saved_outside_the_project_is_shown_and_kept_unless_denied(
     std::fs::write(&denied, PNG).unwrap();
     let (shown_shot, shown_denied) = (shot.display().to_string(), denied.display().to_string());
     let fixture = fixture(Arc::new(move |_, io| {
-        let text =
-            format!("```artisan-image\n{{ \"images\": [{shown_shot:?}, {shown_denied:?}] }}\n```");
+        let text = format!("[Shot](<{shown_shot}>) [Private](<{shown_denied}>)");
         Box::pin(async move {
             io.emit(reply("reply", &text)).await;
             Outcome::done()

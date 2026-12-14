@@ -20,7 +20,23 @@ whatlang.workspace = true
 windows-registry = "0.6"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+artisan-paths.workspace = true
+fs2.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+sha2.workspace = true
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
 workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+http = "=1.5.0"
+tokio = { workspace = true, features = ["rt", "macros"] }
 
 [lints]
 workspace = true

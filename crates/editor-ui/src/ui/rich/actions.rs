@@ -21,6 +21,7 @@ pub struct CopyEntry {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CopyKind {
     Primary,
+    Quote,
     Alternative,
     Search,
 }
@@ -31,6 +32,14 @@ impl CopyEntry {
             label: label.into(),
             text: text.into(),
             kind: CopyKind::Primary,
+        }
+    }
+
+    pub fn quote(label: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            text: text.into(),
+            kind: CopyKind::Quote,
         }
     }
 

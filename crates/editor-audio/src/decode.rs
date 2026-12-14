@@ -94,7 +94,12 @@ impl StreamDecoder {
         Self::new(Decoder::try_from(file).map_err(undecodable)?)
     }
     pub(crate) fn bytes(bytes: Arc<[u8]>) -> Result<Self, OpenAudioError> {
-        Self::new(Decoder::try_from(std::io::Cursor::new(bytes)).map_err(undecodable)?)
+        let decoder = Decoder::builder()
+            .with_byte_len(bytes.len() as u64)
+            .with_data(std::io::Cursor::new(bytes))
+            .build()
+            .map_err(undecodable)?;
+        Self::new(decoder)
     }
     fn new(source: impl Source + Send + 'static) -> Result<Self, OpenAudioError> {
         let input_channels = usize::from(source.channels());

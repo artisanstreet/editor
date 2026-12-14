@@ -93,7 +93,12 @@ pub(crate) fn view(
             .children(list)
             .children(no_results.then(|| {
                 Container::column()
-                    .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), None)])
+                    .styles([Style::new().absolute_at(
+                        Some(0.0),
+                        Some(viewport.top),
+                        Some(0.0),
+                        None,
+                    )])
                     .child(guidance(&theme, "No search results found.".to_owned()))
                     .build()
             }))

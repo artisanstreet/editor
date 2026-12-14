@@ -14,6 +14,7 @@ use crate::ui::{self, AskError};
 use crate::{service, wsl};
 use swap::{JournalError, ReplaceError, RestoreFailures, Undone, Unreplaced, replace};
 
+pub(crate) mod automatic;
 mod swap;
 use artisan_paths::{App, ChooseRootError, EnvPathError, RootError};
 use clap::Args;
@@ -31,6 +32,8 @@ const ORIGIN_FILE: &str = "release-feed";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum InstallError {
+    #[error(transparent)]
+    Automatic(#[from] automatic::ApplyError),
     #[error("--editor windows is for installing from inside WSL")]
     EditorWindowsOutsideWsl,
     #[error("--forge wsl:<distro> is for installing from Windows")]
@@ -218,6 +221,12 @@ pub(crate) enum InstallHereError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum InstallAppError {
+    #[error("Forge is still handling requests")]
+    Busy,
+    #[error(transparent)]
+    Activity(#[from] forge_runs::maintenance::LockError),
+    #[error("check whether Forge was running before the automatic update")]
+    Running(#[source] service::RunningError),
     #[error(transparent)]
     Locate(#[from] LocateError),
     #[error("remove the old installation files")]
@@ -703,8 +712,12 @@ pub(crate) struct InstallArgs {
     feed: Option<String>,
     #[arg(long, hide = true)]
     apply: bool,
+    #[arg(long, hide = true, requires_all = ["apply","feed"], conflicts_with_all = ["from","version","location"])]
+    automatic: Option<semver::Version>,
     #[arg(long, hide = true)]
     bundled_editor: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "bundled_editor")]
+    bundled_editor_notices: Option<PathBuf>,
     #[arg(long, hide = true)]
     bundled_linux_ae: Option<PathBuf>,
     #[arg(long, hide = true, value_name = "PATH", requires = "replace_ae_found")]
@@ -714,6 +727,19 @@ pub(crate) struct InstallArgs {
 }
 
 impl InstallArgs {
+    fn carried(&self) -> Carried {
+        Carried {
+            editor: self
+                .bundled_editor
+                .as_ref()
+                .map(|program| release::CarriedEditor {
+                    program: program.clone(),
+                    notices: self.bundled_editor_notices.clone(),
+                }),
+            linux_ae: self.bundled_linux_ae.clone(),
+        }
+    }
+
     fn agreed(&self) -> Option<platform::Consent> {
         Some(platform::Consent {
             path: self.replace_ae.clone()?,
@@ -1231,6 +1257,9 @@ fn staging_in(dir: &Path, prefix: &str) -> Result<tempfile::TempDir, StagingErro
 }
 
 pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
+    if let Some(version) = &args.automatic {
+        return Ok(automatic::apply(args, version)?);
+    }
     if !args.apply {
         ui::intro("Artisan installer");
     }
@@ -1243,11 +1272,7 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
     recover_interrupted()?;
     let source = Source::new(args.from.as_deref(), args.version.as_deref(), args.apply)?;
     let runtime = tokio::runtime::Runtime::new().map_err(InstallError::Runtime)?;
-    let carried = Carried {
-        editor: args.bundled_editor.clone(),
-        linux_ae: args.bundled_linux_ae.clone(),
-    };
-    let release = resolve(&runtime, &source, carried)?;
+    let release = resolve(&runtime, &source, args.carried())?;
     let version = release.version(os())?;
     let relocated = match &args.location {
         Some(location) => relocation(location)?,
@@ -1295,7 +1320,7 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
         if args.apply {
             return Err(InstallError::FeedApply);
         }
-        let forwarded = Forwarded {
+        let forwarded = Forwarded::Manual {
             yes: args.yes,
             replace_ae: placement.agreed,
         };
@@ -1390,18 +1415,29 @@ fn place_ae(
 }
 
 #[derive(Debug)]
-struct Forwarded {
-    yes: bool,
-    replace_ae: Option<platform::Consent>,
+enum Forwarded {
+    Manual {
+        yes: bool,
+        replace_ae: Option<platform::Consent>,
+    },
+    Automatic {
+        version: semver::Version,
+    },
 }
 
 impl Forwarded {
     fn arguments(&self) -> Vec<std::ffi::OsString> {
         let mut arguments = Vec::new();
-        if self.yes {
+        let (yes, replace_ae) = match self {
+            Self::Automatic { version } => {
+                return vec!["--automatic".into(), version.to_string().into()];
+            }
+            Self::Manual { yes, replace_ae } => (*yes, replace_ae),
+        };
+        if yes {
             arguments.push("--yes".into());
         }
-        if let Some(consent) = &self.replace_ae {
+        if let Some(consent) = replace_ae {
             arguments.push("--replace-ae".into());
             arguments.push(consent.path.clone().into_os_string());
             arguments.push("--replace-ae-found".into());
@@ -1448,7 +1484,7 @@ fn apply_all(
     artisan_paths::migrate_location().map_err(ApplyError::Location)?;
     let here = plan.here();
     let earlier = legacy::migrate(&here)?;
-    install_here(release, origin, &here, replaceable, editor)?;
+    install_here(release, origin, &here, Mode::Manual(replaceable), editor)?;
     earlier.retire().map_err(ApplyError::Retire)?;
     for distro in &plan.distros {
         install_in_wsl(release, source, origin, distro, yes)?;
@@ -1466,7 +1502,9 @@ fn hand_over(
     forge: &ForgePlace,
     forwarded: &Forwarded,
 ) -> Result<(), HandOverError> {
-    let remembered: Vec<&str> = feed.update_feed().map_or_default(|url| vec!["--feed", url]);
+    let remembered: Vec<&str> = feed
+        .install_origin()
+        .map_or_default(|url| vec!["--feed", url]);
     let mut editor = editor.clone();
     if editor == EditorPlace::Windows {
         let (staging, windows_folder) = windows_temp()?;
@@ -1500,6 +1538,11 @@ fn hand_over(
     if feed.ships_editor_apart(os()) && editor_goes_here(&editor)? {
         let editor = runtime.block_on(feed.fetch_editor(os(), staging.path()))?;
         command.arg("--bundled-editor").arg(editor);
+    }
+    #[cfg(windows)]
+    if matches!(forwarded, Forwarded::Automatic { .. }) {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
     }
     let status = command
         .args(["--editor", editor.argument()])
@@ -1561,19 +1604,18 @@ fn origin_file() -> Result<PathBuf, LocateError> {
 fn remembered_origin() -> Result<Origin, RememberedFeedError> {
     let path = origin_file()?;
     match std::fs::read_to_string(&path) {
-        Ok(text) => Origin::parse(&text).ok_or_else(|| RememberedFeedError::Unparseable {
-            path,
-            text: text.trim().to_owned(),
-        }),
+        Ok(text) => match Origin::parse(&text) {
+            Some(Origin::Feed(url)) if url.starts_with(release::RELEASES) => {
+                Ok(Origin::Feed(release::DEFAULT_FEED.to_owned()))
+            }
+            Some(origin) => Ok(origin),
+            None => Err(RememberedFeedError::Unparseable {
+                path,
+                text: text.trim().to_owned(),
+            }),
+        },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let ours = match installed(App::Ae)? {
-                Installed::Present(InstalledVersion::Known(version)) => version,
-                Installed::Present(
-                    InstalledVersion::Missing | InstalledVersion::Unreadable { .. },
-                )
-                | Installed::Absent => env!("CARGO_PKG_VERSION").to_owned(),
-            };
-            Ok(Origin::Feed(release::feed_for(&ours).to_owned()))
+            Ok(Origin::Feed(release::DEFAULT_FEED.to_owned()))
         }
         Err(source) => Err(RememberedFeedError::Read { path, source }),
     }
@@ -1746,16 +1788,30 @@ fn upgrade_forge_online(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Manual(&'a platform::Replaceable),
+    Automatic,
+}
+
+#[derive(Clone, Copy)]
+enum Activation {
+    Files,
+    #[cfg(unix)]
+    Online,
+    Restart(StoredBefore),
+}
+
 fn install_here(
     release: &Release,
     origin: &Origin,
     apps: &[App],
-    replaceable: &platform::Replaceable,
+    mode: Mode<'_>,
     editor: &mut RunningEditor,
 ) -> Result<(), InstallHereError> {
     let version = release.version(os())?;
     for app in apps {
-        install_app(release, origin, *app, &version, replaceable, editor).map_err(|source| {
+        install_app(release, origin, *app, &version, mode, editor).map_err(|source| {
             InstallHereError::App {
                 app: *app,
                 version: version.clone(),
@@ -1771,10 +1827,13 @@ fn install_app(
     origin: &Origin,
     app: App,
     version: &str,
-    replaceable: &platform::Replaceable,
+    mode: Mode<'_>,
     editor: &mut RunningEditor,
 ) -> Result<(), InstallAppError> {
-    let dir = paths::install_dir(app)?;
+    let dir = match mode {
+        Mode::Manual(_) => paths::install_dir(app)?,
+        Mode::Automatic => paths::dir(app)?,
+    };
     std::fs::create_dir_all(&dir).map_err(|source| InstallAppError::CreateDir {
         path: dir.clone(),
         source,
@@ -1784,24 +1843,17 @@ fn install_app(
     release.unpack(app, os(), incoming.path())?;
 
     let progress = ui::Progress::spinner(format!("Installing {} {version}", app.display_name()));
-    if app == App::Editor
+    if matches!(mode, Mode::Manual(_))
+        && app == App::Editor
         && platform::close_processes(&[paths::binary(app)?]).map_err(InstallAppError::Close)? > 0
     {
         *editor = RunningEditor::Closed;
         progress.message("Closed the running Editor");
     }
-    match put_in_place(
-        origin,
-        app,
-        version,
-        &dir,
-        incoming.path(),
-        replaceable,
-        &progress,
-    ) {
+    match put_in_place(origin, app, version, &dir, incoming.path(), mode, &progress) {
         Ok(message) => {
             let legacy = paths::legacy_dir(app)?;
-            if legacy != dir {
+            if matches!(mode, Mode::Manual(_)) && legacy != dir {
                 remove_legacy_files(app, &legacy).map_err(InstallAppError::Retire)?;
             }
             progress.done(message);
@@ -1820,12 +1872,18 @@ fn put_in_place(
     version: &str,
     dir: &Path,
     incoming: &Path,
-    replaceable: &platform::Replaceable,
+    mode: Mode<'_>,
     progress: &ui::Progress,
 ) -> Result<String, InstallAppError> {
     let binary = paths::binary(app)?;
     let relocated = binary.parent() != Some(dir);
     let database = match app {
+        App::Forge
+            if matches!(mode, Mode::Automatic)
+                && !service::is_running().map_err(InstallAppError::Running)? =>
+        {
+            None
+        }
         App::Forge => {
             let data = paths::data(App::Forge)?;
             Some(
@@ -1839,13 +1897,6 @@ fn put_in_place(
         }
         App::Editor | App::Ae => None,
     };
-    #[cfg(unix)]
-    let upgraded = match database {
-        Some(database) if !relocated => upgrade_forge_online(incoming, database, progress)?,
-        Some(_) | None => false,
-    };
-    #[cfg(not(unix))]
-    let upgraded = false;
     write_beside(incoming, "LICENSE.md", LICENSE)?;
     if let Some(notices) = crate::bundle::notices(app) {
         let path = incoming.join("NOTICES.txt");
@@ -1856,17 +1907,37 @@ fn put_in_place(
     write_beside(incoming, ORIGIN_FILE, &origin.record())?;
     write_beside(incoming, "version", &format!("{version}\n"))?;
     let previous = previous(&binary)?;
-    let before = database.map_or(Before::Files, |database| {
-        let database = StoredBefore::of(database);
-        if relocated && matches!(previous, Previous::Installed) {
-            Before::RelocatedForge { database }
-        } else {
-            Before::Forge { database }
+    let activation = match database {
+        #[cfg(unix)]
+        Some(database) if !relocated && upgrade_forge_online(incoming, database, progress)? => {
+            Activation::Online
         }
-    });
-    if app == App::Forge && !upgraded {
+        Some(database) => Activation::Restart(StoredBefore::of(database)),
+        None => Activation::Files,
+    };
+    let _pause = if matches!(mode, Mode::Automatic) && matches!(activation, Activation::Restart(_))
+    {
+        Some(
+            forge_runs::maintenance::pause_if_idle(&paths::data(App::Forge)?)?
+                .ok_or(InstallAppError::Busy)?,
+        )
+    } else {
+        None
+    };
+    let before = match activation {
+        Activation::Restart(database) if relocated && matches!(previous, Previous::Installed) => {
+            Before::RelocatedForge { database }
+        }
+        Activation::Restart(database) => Before::Forge { database },
+        Activation::Files => Before::Files,
+        #[cfg(unix)]
+        Activation::Online => Before::Files,
+    };
+    if matches!(activation, Activation::Restart(_)) {
         progress.message("Stopping Forge");
-        service::prepare_bootstrap_stop().map_err(InstallAppError::PrepareStop)?;
+        if matches!(mode, Mode::Manual(_)) {
+            service::prepare_bootstrap_stop().map_err(InstallAppError::PrepareStop)?;
+        }
         service::stop()?;
     }
     let replaced = match replace(dir, incoming, before) {
@@ -1878,12 +1949,13 @@ fn put_in_place(
             return Err(ReplaceError::Restore { failed, restore }.into());
         }
     };
-    match finish(app, version, upgraded, replaceable, progress) {
+    match finish(app, version, activation, mode, progress) {
         Ok(message) => {
             replaced.keep().map_err(InstallAppError::Settle)?;
             Ok(message)
         }
-        Err(failed) if upgraded => Err(match replaced.keep() {
+        #[cfg(unix)]
+        Err(failed) if matches!(activation, Activation::Online) => Err(match replaced.keep() {
             Ok(()) => failed,
             Err(settle) => InstallAppError::Unsettled {
                 failed: Box::new(failed),
@@ -2065,20 +2137,32 @@ fn restore_database(
 fn finish(
     app: App,
     version: &str,
-    upgraded: bool,
-    replaceable: &platform::Replaceable,
+    activation: Activation,
+    mode: Mode<'_>,
     progress: &ui::Progress,
 ) -> Result<String, InstallAppError> {
-    platform::register_uninstall(app, version)?;
+    match mode {
+        Mode::Manual(_) => platform::register_uninstall(app, version)?,
+        Mode::Automatic => platform::refresh_uninstall_version(app, version)?,
+    }
     Ok(match app {
-        App::Ae => platform::add_to_path(replaceable)?.map_or_else(
-            || format!("ae {version} installed, on PATH"),
-            |hint| format!("ae {version} installed. {hint}"),
-        ),
+        App::Ae => match mode {
+            Mode::Automatic => format!("ae {version} updated"),
+            Mode::Manual(replaceable) => platform::add_to_path(replaceable)?.map_or_else(
+                || format!("ae {version} installed, on PATH"),
+                |hint| format!("ae {version} installed. {hint}"),
+            ),
+        },
+        App::Forge if matches!(mode, Mode::Automatic) => {
+            if matches!(activation, Activation::Restart(_)) {
+                service::start(service::Readiness::Recorded)?;
+            }
+            format!("Forge {version} updated")
+        }
         App::Forge => {
             progress.message("Starting Forge");
             let autostart = service::enable_autostart().map_err(InstallAppError::Autostart)?;
-            if !upgraded {
+            if matches!(activation, Activation::Restart(_)) {
                 service::start(service::Readiness::Recorded)?;
             }
             format!(
@@ -2087,7 +2171,13 @@ fn finish(
             )
         }
         App::Editor => {
-            platform::integrate_editor()?;
+            match mode {
+                Mode::Manual(_) => platform::integrate_editor()?,
+                Mode::Automatic => {
+                    #[cfg(target_os = "macos")]
+                    platform::refresh_editor()?;
+                }
+            }
             format!("Editor {version} installed")
         }
     })
@@ -2327,7 +2417,7 @@ pub(crate) fn update(yes: bool) -> Result<(), UpdateError> {
         &feed,
         &EditorPlace::Keep,
         &ForgePlace::Keep,
-        &Forwarded {
+        &Forwarded::Manual {
             yes,
             replace_ae: placement.agreed,
         },

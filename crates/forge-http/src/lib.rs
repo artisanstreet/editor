@@ -6,6 +6,7 @@ mod desktop;
 pub mod endpoints;
 mod events;
 mod extensions;
+mod folders;
 #[cfg(unix)]
 mod forwarded;
 mod gateway;
@@ -493,9 +494,11 @@ async fn start_services(
         repositories: Arc::new(repository::Repositories::new().map_err(StartError::Repositories)?),
         icons: Arc::default(),
         pair_limiter: Arc::default(),
+        folders: Arc::default(),
         browsers: browsers.clone(),
         updates: Arc::new(update::Updates::new(update::Detached)),
     };
+    tasks.spawn(Arc::clone(&routes_app.folders).expire(shutdown.clone()));
     let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;
     let app = routes::router(routes_app.clone()).merge(relay::local::router(
         routes_app.clone(),
@@ -592,6 +595,23 @@ impl Server {
 
     pub const fn hub(&self) -> &Hub {
         &self.hub
+    }
+
+    pub fn maintain_engines(&self) {
+        let engines = self.hub.engines().clone();
+        let generation = self.hub.generation().cloned();
+        let stop = self.shutdown.clone();
+        self.tasks.spawn(async move {
+            tokio::select! {
+                () = stop.cancelled() => {}
+                () = async {
+                    match &generation {
+                        Some(generation) => generation::while_active(generation, || engines.keep_updated()).await,
+                        None => engines.keep_updated().await,
+                    }
+                } => {}
+            }
+        });
     }
 
     pub async fn run(self) {

@@ -20,6 +20,7 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ColorCopyEffect {
     Clipboard(String),
+    Quote(String),
     Search(String),
     RequestFrame,
     Dismissed,
@@ -41,7 +42,7 @@ impl Panel {
             Container::new().style(Style::new().axis(Axis::Column).min_width(Length::Px(160.0)));
         for (index, entry) in self.menu.entries.iter().enumerate() {
             let kind = entry.kind;
-            if index > 0 && self.menu.entries[index - 1].kind != kind {
+            if index > 0 && !same_section(self.menu.entries[index - 1].kind, kind) {
                 rows = rows.child(Divider::Rule.build(&theme, Surface::Menu.padding_px()));
             }
             let icon = Container::new()
@@ -57,6 +58,7 @@ impl Panel {
             };
             let icon = match (kind, &self.search_icon) {
                 (CopyKind::Primary, _) => icon.child(glyph(AssetId::TABLER_COPY)),
+                (CopyKind::Quote, _) => icon.child(glyph(AssetId::TABLER_QUOTE)),
                 (CopyKind::Search, Some(image)) => icon.child(
                     aqua_ui::element::Media::new(image.clone())
                         .width(IconSize::Md.px())
@@ -88,6 +90,7 @@ impl Panel {
                         CopyKind::Primary | CopyKind::Alternative => {
                             ColorCopyEffect::Clipboard(text.clone())
                         }
+                        CopyKind::Quote => ColorCopyEffect::Quote(text.clone()),
                         CopyKind::Search => ColorCopyEffect::Search(text.clone()),
                     });
                     select_pending.set(true);
@@ -131,6 +134,7 @@ pub struct ColorCopyMenuHost {
     overlay: OverlayId,
     panel: Panel,
     popup: AnimatedPickerHost,
+    return_focus: Option<NodeId>,
 }
 
 impl std::fmt::Debug for ColorCopyMenuHost {
@@ -170,6 +174,7 @@ impl ColorCopyMenuHost {
             pending_close: Rc::new(Cell::new(false)),
         };
         let (element, mut options) = panel.popover(app.viewport()).into_parts();
+        options.focus = aqua_ui::popup::PopupFocus::Preserve;
         let closed_alive = Rc::clone(&panel.alive);
         let closed_effect = Rc::clone(&panel.effect);
         options.on_close = Some(Rc::new(move |_| {
@@ -177,6 +182,7 @@ impl ColorCopyMenuHost {
                 closed_effect(ColorCopyEffect::Dismissed);
             }
         }));
+        let return_focus = app.tree().focused();
         let mut popup = AnimatedPickerHost::open_options(app, owner, element, options, now)?;
         popup.set_reduced_motion(reduced_motion);
         let overlay = popup.overlay();
@@ -185,9 +191,41 @@ impl ColorCopyMenuHost {
             overlay,
             panel,
             popup,
+            return_focus,
         };
         host.advance(app, now)?;
         Ok(Some(host))
+    }
+
+    fn left_behind(&self, app: &aqua::UiApp, event: &InputEvent) -> Option<bool> {
+        let outside = |at: aqua_core::Point| {
+            app.host()
+                .service()
+                .bounds(self.overlay)
+                .is_none_or(|bounds| !bounds.contains(at))
+        };
+        match event {
+            InputEvent::PointerDown(pointer, button)
+                if *button != aqua_core::PointerButton::Primary && outside(pointer.position) =>
+            {
+                Some(true)
+            }
+            InputEvent::Scroll { at, .. } if outside(*at) => Some(false),
+            InputEvent::Focused(false) => Some(false),
+            InputEvent::PointerDown(..)
+            | InputEvent::Scroll { .. }
+            | InputEvent::Focused(true)
+            | InputEvent::PointerMove(_)
+            | InputEvent::PointerUp(..)
+            | InputEvent::PointerCancel { .. }
+            | InputEvent::KeyDown(_)
+            | InputEvent::KeyUp(_)
+            | InputEvent::ModifiersChanged(_)
+            | InputEvent::TextInput { .. }
+            | InputEvent::Ime(_)
+            | InputEvent::ImeReplace { .. }
+            | InputEvent::ImeSelect { .. } => None,
+        }
     }
 
     fn root(&self, app: &aqua::UiApp) -> Option<NodeId> {
@@ -199,8 +237,22 @@ impl ColorCopyMenuHost {
     }
 
     pub fn dispose(self, app: &mut aqua::UiApp) {
+        let focused_inside = self.holds_focus(app);
         self.popup.dispose(app);
         self.panel.alive.set(false);
+        if focused_inside {
+            give_back_focus(app, self.return_focus);
+        }
+    }
+
+    fn holds_focus(&self, app: &aqua::UiApp) -> bool {
+        let Some(root) = self.root(app) else {
+            return false;
+        };
+        std::iter::successors(app.tree().focused(), |node| {
+            app.tree().get(*node).and_then(|record| record.parent)
+        })
+        .any(|node| node == root)
     }
 
     pub fn intercept(
@@ -215,6 +267,11 @@ impl ColorCopyMenuHost {
         if self.popup.request_dismissal(app, event, now)? {
             (self.panel.effect)(ColorCopyEffect::RequestFrame);
             return Ok(true);
+        }
+        if let Some(consumed) = self.left_behind(app, event) {
+            self.popup.begin_close(app, now)?;
+            (self.panel.effect)(ColorCopyEffect::RequestFrame);
+            return Ok(consumed);
         }
         let InputEvent::KeyDown(key) = event else {
             return Ok(false);
@@ -271,11 +328,31 @@ impl ColorCopyMenuHost {
     }
 
     pub fn advance(&mut self, app: &mut aqua::UiApp, now: f64) -> Result<bool, PopoverError> {
+        let focused_inside = self.holds_focus(app);
         if self.panel.pending_close.replace(false) && self.is_open(app) {
             self.popup.begin_close(app, now)?;
         } else if self.popup.is_open(app) {
             self.popup.advance(app, now)?;
         }
+        if focused_inside && !self.popup.is_open(app) {
+            give_back_focus(app, self.return_focus);
+        }
         Ok(self.root(app).is_some() && self.popup.is_animating(app))
+    }
+}
+
+fn same_section(previous: CopyKind, next: CopyKind) -> bool {
+    matches!(
+        (previous, next),
+        (
+            CopyKind::Primary | CopyKind::Quote,
+            CopyKind::Primary | CopyKind::Quote
+        )
+    ) || previous == next
+}
+
+fn give_back_focus(app: &mut aqua::UiApp, return_focus: Option<NodeId>) {
+    if let Some(node) = return_focus.filter(|node| app.tree().get(*node).is_some()) {
+        app.tree_mut().set_focused(Some(node));
     }
 }

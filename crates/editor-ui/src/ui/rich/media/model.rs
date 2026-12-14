@@ -20,17 +20,6 @@ pub(crate) enum Shading {
     Wireframe,
 }
 
-impl Shading {
-    const ALL: [Self; 2] = [Self::Shaded, Self::Wireframe];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Shaded => "Shaded",
-            Self::Wireframe => "Wireframe",
-        }
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "Spec")]
 pub(crate) struct ModelBlock {
@@ -125,66 +114,40 @@ impl ModelBlock {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the model services bundle its assets, capability, effect, hover and invalidation; one wiring of every model callback"
-)]
 pub(crate) fn services(
     id: &str,
     theme: &crate::ui::theme::ArtisanTheme,
     assets: crate::ui::media::model::load::ModelAssets,
     capability: Rc<dyn Fn() -> Option<crate::ui::media::model::load::RendererCapability>>,
     effect: Rc<dyn Fn(crate::ui::media::preview::Effect)>,
-    hovered: Rc<std::cell::Cell<bool>>,
     invalidate: Rc<dyn Fn()>,
 ) -> ModelServices {
-    use crate::ui::kit::{Button, ButtonTone, Media, Space, Spaced, Surface};
+    use crate::ui::kit::{Media, Space, Spaced, Surface};
     use aqua::style::BackgroundPaint;
     use aqua_ui::{
         element::{Element, ui},
         style::{Length, Style},
     };
     let theme = *theme;
-    let frame_hover = hovered;
-    let frame_invalidate = Rc::clone(&invalidate);
+    let reset_id = format!("{id}-reset");
     let frame = Rc::new(
-        move |content: Element, width: f32, aspect: f32, _name: &str, dragging: Option<bool>| {
+        move |content: Element, width: f32, aspect: f32, reset: Option<Rc<dyn Fn()>>| {
             let mut layers = vec![content];
-            if dragging == Some(false) && frame_hover.get() {
-                let shortcut = if cfg!(target_os = "macos") {
-                    "⌘-scroll"
-                } else {
-                    "Ctrl-scroll"
-                };
-                let hint = crate::ui::rich::narrative::callout::text_with_wrap(
+            if let Some(reset) = reset {
+                layers.push(crate::ui::media::preview::frame_button(
                     &theme,
-                    &format!("Drag to turn · Shift-drag to pan · {shortcut} to zoom"),
-                    TextRole::Caption,
-                    theme.colors.text_muted,
-                    false,
-                )
-                .exclude_from_hit_testing();
-                let inset = Space::S8.px();
-                layers.push(
-                    ui::Container::new()
-                        .style(Style::new().absolute_at(Some(inset), None, None, Some(inset)))
-                        .child(hint)
-                        .build()
-                        .exclude_from_hit_testing(),
-                );
+                    &reset_id,
+                    editor_assets::AssetId::TABLER_ARROW_BACK_UP,
+                    "Reset view",
+                    Space::S12,
+                    move || reset(),
+                ));
             }
-            let hover = Rc::clone(&frame_hover);
-            let notify = Rc::clone(&frame_invalidate);
-            let frame = Surface::Media(Media::Frame).build(&theme, layers).style(
+            Surface::Media(Media::Frame).build(&theme, layers).style(
                 Style::new()
                     .width(Length::Px(width))
                     .height(Length::Px(width / aspect)),
-            );
-            frame.on_hover_change(move |over| {
-                if hover.replace(over) != over {
-                    notify();
-                }
-            })
+            )
         },
     );
     let placeholder_id = id.to_owned();
@@ -225,63 +188,6 @@ pub(crate) fn services(
                 .build(),
         }
     });
-    let toolbar_id = id.to_owned();
-    let toolbar = Rc::new(
-        move |shading: Shading,
-              moved: bool,
-              facts: &str,
-              change: Rc<dyn Fn(Shading)>,
-              reset: Rc<dyn Fn()>| {
-            let selection = crate::ui::segmented_control::SegmentedControl::new(
-                format!("{toolbar_id}-shading"),
-                theme,
-                "Model shading",
-                shading,
-                crate::ui::segmented_control::Segment::new(
-                    Shading::ALL[0],
-                    Shading::ALL[0].label(),
-                ),
-            )
-            .options(Shading::ALL[1..].iter().map(|shading| {
-                crate::ui::segmented_control::Segment::new(*shading, shading.label())
-            }))
-            .on_change(move |value| change(value))
-            .build();
-            let mut controls = ui::Container::row()
-                .spaced(Space::S2)
-                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                .child(selection);
-            if moved {
-                controls = controls.child(
-                    Button::text(
-                        format!("{toolbar_id}-reset"),
-                        theme,
-                        ButtonTone::Quiet,
-                        "Reset view",
-                    )
-                    .on_activate(move |_| reset())
-                    .build(),
-                );
-            }
-            ui::Container::row()
-                .width(Length::Pct(100.0))
-                .spaced(Space::S8)
-                .style(
-                    Style::new()
-                        .align(aqua_ui::AlignItems::CENTER)
-                        .justify(aqua_ui::JustifyContent::SPACE_BETWEEN),
-                )
-                .child(controls.build())
-                .child(crate::ui::rich::narrative::callout::text_with_wrap(
-                    &theme,
-                    facts,
-                    TextRole::Caption,
-                    theme.colors.text_muted,
-                    false,
-                ))
-                .build()
-        },
-    );
     let copy = Rc::new(move |position, path: &str| {
         effect(crate::ui::media::preview::Effect::ShowCopyMenu(
             crate::ui::rich::actions::ShowCopyMenu {
@@ -298,7 +204,6 @@ pub(crate) fn services(
         capability,
         frame,
         placeholder,
-        toolbar,
         copy,
         focus_ring: crate::ui::kit::control::focus_ring(&theme),
         invalidate,

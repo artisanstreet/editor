@@ -77,6 +77,13 @@ pub type MediaFetch = editor_core::runtime::BoxFuture<'static, Result<Arc<[u8]>,
 static MEDIA_WORK: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
 
+pub(super) async fn media_permit() -> tokio::sync::OwnedSemaphorePermit {
+    Arc::clone(&MEDIA_WORK)
+        .acquire_owned()
+        .await
+        .expect("invariant: the media work semaphore is never closed")
+}
+
 #[derive(Debug)]
 pub struct MediaBytes {
     pub bytes: Arc<[u8]>,
@@ -439,11 +446,7 @@ pub async fn load_image_bytes(
     http: &editor_core::media_http::MediaHttpClient,
     size: artisan_api::ImageSize,
 ) -> Result<MediaBytes, MediaLoadError> {
-    let permit = MEDIA_WORK
-        .clone()
-        .acquire_owned()
-        .await
-        .expect("invariant: the media work semaphore is never closed");
+    let permit = media_permit().await;
     let bytes = match &source.parsed() {
         Parsed::Url(url) => {
             let response = http.get(url, true).await.map_err(|error| {

@@ -72,6 +72,7 @@ impl Gear {
 pub(crate) enum Menu {
     Version,
     Font,
+    Speech,
     Streaming,
     Artwork,
     Subagents,
@@ -99,6 +100,7 @@ pub struct SettingsController {
     pub subagent_select: Rc<RefCell<editor_ui::select::SelectState<artisan_api::SubagentLimit>>>,
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
+    pub speech_select: Rc<RefCell<editor_ui::select::SelectState<editor_speech::Language>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
@@ -123,6 +125,8 @@ pub struct SettingsController {
     pub(crate) editor_setting_error: Option<Problem>,
     parked_prompts: HashMap<String, (PromptForm, String)>,
     setting_writes: SettingWrites,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) downloads: super::downloads::Downloads,
     completion: OwnedDelivery<HostCompletion>,
     tasks: Vec<runtime::AbortOnDropHandle<()>>,
     active_instance: Option<HostInstance>,
@@ -132,6 +136,9 @@ pub struct SettingsController {
 
 impl Default for SettingsController {
     fn default() -> Self {
+        let completion = OwnedDelivery::new(
+            NonZeroUsize::new(64).expect("invariant: the settings delivery capacity is non-zero"),
+        );
         Self {
             reported_prompt_dirty: false,
             reported_menus: OpenMenus::default(),
@@ -145,6 +152,9 @@ impl Default for SettingsController {
                 web_time::Instant::now(),
             ))),
             font_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
+                web_time::Instant::now(),
+            ))),
+            speech_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
@@ -179,10 +189,9 @@ impl Default for SettingsController {
             editor_setting_error: None,
             parked_prompts: HashMap::new(),
             setting_writes: SettingWrites::default(),
-            completion: OwnedDelivery::new(
-                NonZeroUsize::new(64)
-                    .expect("invariant: the settings delivery capacity is non-zero"),
-            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            downloads: super::downloads::Downloads::new(completion.mailbox().sender()),
+            completion,
             tasks: Vec::new(),
             active_instance: None,
             display_rate: super::display::DisplayRate::Unknown,
@@ -223,6 +232,10 @@ impl SettingsController {
                 .advance_edges(ui, theme, reduced, now),
             Menu::Streaming => self
                 .streaming_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Speech => self
+                .speech_select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
             Menu::Artwork => self
@@ -291,8 +304,7 @@ impl SettingsController {
         }
     }
 
-    pub fn sync(&mut self, core: &mut Core) {
-        self.management.sync(core);
+    fn sync_instance(&mut self, core: &Core) {
         let instance = core.active_host().map(editor_core::HostData::instance);
         if self.active_instance != instance {
             self.active_instance = instance;
@@ -304,6 +316,15 @@ impl SettingsController {
             self.prompt.sync_host(None);
             self.prompt_editor.borrow_mut().set_text("");
         }
+    }
+
+    pub fn sync(&mut self, core: &mut Core) {
+        self.management.sync(core);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !matches!(core.screen(), Screen::Settings(SettingsPage::Speech)) {
+            self.downloads.invalidate();
+        }
+        self.sync_instance(core);
         let host = core.active_host().map(|host| host.id.clone());
         let host_name = host.as_ref().map(|host| host.0.clone());
         if self.prompt.host != host_name {
@@ -926,6 +947,8 @@ impl SettingsController {
     pub fn drain(&mut self, core: &mut Core) -> bool {
         let completions = self.completion.drain();
         let changed = !completions.is_empty();
+        #[cfg(not(target_arch = "wasm32"))]
+        let changed = self.downloads.drain() || changed;
         self.setting_writes
             .retain_instances(|id, instance| core.host_if_instance(id, instance).is_some());
         for completion in completions {

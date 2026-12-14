@@ -42,6 +42,7 @@ impl SettingsPlatformEffect {
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
             ViewAction::Navigate(_)
+            | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
             | ViewAction::ToggleLicence(_)
             | ViewAction::DiagnosticsExported(_)
@@ -101,6 +102,8 @@ impl SettingsPlatformEffect {
             | ViewAction::RetryPrompt
             | ViewAction::ResolvePrompt(_)
             | ViewAction::FontMenu(_)
+            | ViewAction::Speak(_)
+            | ViewAction::SpeechMenu(_)
             | ViewAction::SetFont(_)
             | ViewAction::SetDarkMode(_)
             | ViewAction::SetTheme(_)
@@ -175,7 +178,7 @@ pub struct Workspace {
     pub(crate) markdown: Rc<RefCell<crate::conversation::presentation::MarkdownOwners>>,
     pub(crate) status_shimmers: Rc<RefCell<crate::conversation::view::status::StatusShimmers>>,
     pub(crate) images: Rc<crate::ui::media::image::Images>,
-    code_actions: Rc<RefCell<VecDeque<crate::conversation::presentation::ScopedCodeAction>>>,
+    code_actions: Rc<RefCell<VecDeque<crate::ui::code_copy::CopyEffect>>>,
     code_frame_pending: bool,
     code_deadline: Option<aqua::Instant>,
     inspector_actions: Rc<RefCell<VecDeque<crate::inspector::OwnerAction>>>,
@@ -296,8 +299,8 @@ impl Workspace {
             terminal_content: None,
             terminal_dismissed: Rc::new(Cell::new(false)),
             titles: crate::frame::projects::Titles::default(),
-            sidebar: crate::sidebar::controller::Sidebar::new(true),
-            settings_sidebar: crate::sidebar::controller::Sidebar::new(false),
+            sidebar: workspace_sidebar(true),
+            settings_sidebar: workspace_sidebar(false),
             usage: crate::sidebar::usage::controller::UsagePage::default(),
             usage_actions: Rc::new(RefCell::new(VecDeque::new())),
             conversation: crate::conversation::controller::Conversation::new(core),
@@ -422,6 +425,16 @@ impl Workspace {
                 .controller
                 .borrow_mut()
                 .reclaim_cancelled_item(host, item)
+        {
+            self.composer_editor_dirty = true;
+            self.composer_focus_pending = true;
+            self.composer_mentions_dirty = true;
+        }
+    }
+
+    pub(crate) fn quote_in_composer(&mut self, selection: &str) {
+        if let Some(owner) = &self.composer
+            && owner.controller.borrow_mut().quote(selection)
         {
             self.composer_editor_dirty = true;
             self.composer_focus_pending = true;
@@ -720,31 +733,23 @@ impl Workspace {
         changed
     }
 
-    pub(crate) fn code_action_emit(
-        &self,
-    ) -> Rc<dyn Fn(crate::conversation::presentation::ScopedCodeAction)> {
+    pub(crate) fn code_action_emit(&self) -> Rc<dyn Fn(crate::ui::code_copy::CopyEffect)> {
         let actions = Rc::clone(&self.code_actions);
         Rc::new(move |action| actions.borrow_mut().push_back(action))
     }
 
     pub(crate) fn drain_code_actions(
         &mut self,
-        core: &Core,
         failures: &mut crate::shell::action_failure::ActionFailureDialog,
         ctx: &mut aqua::AppCtx<'_>,
         window: aqua::prelude::AquaWindowId,
     ) -> bool {
-        use crate::conversation::presentation::CodeAction;
         use crate::ui::code_copy::CopyEffect;
         let actions = std::mem::take(&mut *self.code_actions.borrow_mut());
         let mut changed = false;
         for action in actions {
-            let Some(action) = action.accept(&self.conversation, core, &self.markdown.borrow())
-            else {
-                continue;
-            };
             match action {
-                CodeAction::Copy(CopyEffect::Clipboard(request)) => {
+                CopyEffect::Clipboard(request) => {
                     match ctx.clipboard().set_text(request.text().to_owned()) {
                         Ok(()) => {
                             let deadline = request.copied(self.clock.now());
@@ -757,16 +762,9 @@ impl Workspace {
                         }
                     }
                 }
-                CodeAction::Copy(CopyEffect::RequestFrame) => self.request_code_frame(ctx, window),
-                CodeAction::Copy(CopyEffect::WakeAt(deadline)) => {
+                CopyEffect::RequestFrame => self.request_code_frame(ctx, window),
+                CopyEffect::WakeAt(deadline) => {
                     self.wake_code_at(ctx, window, deadline);
-                }
-                CodeAction::Reference(reference) => {
-                    let scope = reference
-                        .scope
-                        .map(|scope| (crate::core::HostId(scope.host), scope.thread));
-                    self.open_reference(core, reference.path, reference.line, scope);
-                    changed = true;
                 }
             }
         }
@@ -873,6 +871,11 @@ impl Workspace {
                         &composer.picker,
                         composer.project(host).as_ref(),
                         viewport,
+                        if owner.popup_is_open(kind, ui) {
+                            crate::shell::wheel::kept_offset(ui, view::PROJECT_SCROLL)
+                        } else {
+                            aqua_core::Point::ZERO
+                        },
                         &emit,
                     ))
                 }
@@ -1662,7 +1665,6 @@ impl Workspace {
             theme,
             viewport,
             true,
-            reduced_motion,
             now,
             self.settings_sidebar
                 .thread_visual_factory(theme, reduced_motion),
@@ -1872,7 +1874,9 @@ impl Workspace {
         }
         self.sync_question_pages(core);
         let now = self.clock.timestamp();
+        let revision = self.sidebar.picker_revision();
         let sidebar = self.sidebar.drain(core, now);
+        let picker_changed = revision != self.sidebar.picker_revision();
         let settings_sidebar = self.settings_sidebar.drain(core, now);
         let usage = self.usage.drain(core);
         let marketplace = self.marketplace.drain(core);
@@ -1887,7 +1891,7 @@ impl Workspace {
         causes.note(Cause::SidebarState, sidebar);
         causes.note(
             Cause::ScreenState,
-            settings_sidebar || usage || marketplace || settings || home,
+            picker_changed || settings_sidebar || usage || marketplace || settings || home,
         );
         causes
     }
@@ -2139,6 +2143,23 @@ fn keyed_descendant(
 }
 
 impl Workspace {}
+
+fn workspace_sidebar(background: bool) -> crate::sidebar::controller::Sidebar {
+    let sidebar = crate::sidebar::controller::Sidebar::new(background);
+    #[cfg(all(not(target_arch = "wasm32"), feature = "capture"))]
+    if std::env::var_os("ARTISAN_EDITOR_SCRIPT").is_some() {
+        return sidebar;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let sidebar = match std::env::current_exe() {
+        Ok(executable) => sidebar.with_system_dialogs(executable),
+        Err(error) => {
+            tracing::warn!(%error, "Could not locate the Editor to launch a project dialog");
+            sidebar
+        }
+    };
+    sidebar
+}
 
 fn popup_anchor(kind: crate::composer::view::PopupKind, ui: &aqua::UiApp) -> &'static str {
     use crate::composer::view::PopupKind;

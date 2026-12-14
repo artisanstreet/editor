@@ -147,14 +147,12 @@ impl Sidebar {
     }
 
     pub(crate) fn thread_viewport(&self, height: f32) -> crate::sidebar::view::ThreadViewport {
-        crate::sidebar::view::ThreadViewport {
-            height,
-            left: if self.searching() {
-                0.0
-            } else {
-                crate::frame::view::TREE_LEFT
-            },
-        }
+        let (left, top) = if self.searching() {
+            (0.0, crate::frame::search::RESULTS_INSET)
+        } else {
+            (crate::frame::view::TREE_LEFT, 0.0)
+        };
+        crate::sidebar::view::ThreadViewport { height, left, top }
     }
 
     pub(crate) fn take_search_focus(&mut self) -> bool {

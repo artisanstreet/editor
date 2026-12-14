@@ -1172,7 +1172,8 @@ pub fn attachments(
     )
 }
 
-const PROJECT_SCROLL: &str = "composer-project-scroll";
+pub const PROJECT_ACTIONS: &str = "composer-project-actions";
+pub const PROJECT_SCROLL: &str = "composer-project-scroll";
 const PROMPT_SCROLL: &str = "composer-prompt-scroll";
 const PROMPT_EDGE_TOP: &str = "composer-prompt-edge-top";
 const PROMPT_EDGE_BOTTOM: &str = "composer-prompt-edge-bottom";
@@ -1197,7 +1198,6 @@ impl PopupKind {
 pub(crate) struct ModelMenuFrame {
     scroll: f32,
     spied: Option<artisan_api::EngineId>,
-    engine_pill_x: Option<f32>,
     axis_thumbs: Vec<(super::picker::Axis, f32)>,
 }
 

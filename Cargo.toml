@@ -3,10 +3,12 @@ members = [
     "crates/ae",
     "crates/artisan-account",
     "crates/artisan-api",
+    "crates/artisan-folders",
     "crates/artisan-markdown-index",
     "crates/artisan-paths",
     "crates/artisan-payload",
     "crates/artisan-runtime",
+    "crates/artisan-updates",
     "crates/build-info",
     "crates/artisan-mentions",
     "crates/diagnostics",
@@ -51,11 +53,13 @@ version = "0.0.0"
 [workspace.dependencies]
 artisan-account = { path = "crates/artisan-account" }
 artisan-api = { path = "crates/artisan-api" }
+artisan-folders = { path = "crates/artisan-folders" }
 artisan-markdown-index = { path = "crates/artisan-markdown-index" }
 artisan-mentions = { path = "crates/artisan-mentions" }
 artisan-paths = { path = "crates/artisan-paths" }
 artisan-payload = { path = "crates/artisan-payload" }
 artisan-runtime = { path = "crates/artisan-runtime" }
+artisan-updates = { path = "crates/artisan-updates" }
 build-info = { path = "crates/build-info" }
 diagnostics = { path = "crates/diagnostics" }
 editor-aqua = { path = "crates/editor-aqua" }
@@ -86,25 +90,32 @@ palette = "0.7"
 rustix = "=1.1.6"
 notify = "=8.2.0"
 windows = "=0.62.2"
+windows-core = "=0.62.2"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
+xmlwriter = "=0.1.0"
+percent-encoding = "=2.3.2"
+httpdate = "=1.0.3"
 addr2line = { version = "=0.27.1", default-features = false, features = ["std", "loader"] }
 backtrace = "=0.3.76"
 libc = "=0.2.189"
 object = { version = "=0.37.3", default-features = false, features = ["read", "std"] }
-aqua = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a", features = ["host"] }
-aqua-core = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-protocol = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-text = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-ui = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-reactive = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-runtime = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-media = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-gpu-d3d11 = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-gpu-ref = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-shader-build = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-fonts-system = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
+aqua = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168", features = ["host"] }
+aqua-core = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-protocol = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-text = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-ui = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-reactive = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-runtime = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-media = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-gpu-d3d11 = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-gpu-ref = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-shader-build = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-fonts-system = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
 accesskit_consumer = "=0.39.2"
-aqua-a11y-uia = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
-aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "88afed9e189e5f0f071248955b397ddd8a6a732a" }
+aqua-a11y-uia = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
+aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168" }
 ropey = "=1.6.1"
 glam = "=0.34.1"
 color = "=0.3.3"
@@ -171,6 +182,7 @@ serde = { version = "=1.0.230", default-features = false, features = ["derive", 
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 sse-core = { version = "=0.2.3", default-features = false, features = ["std", "stream"] }
 rodio = { version = "=0.21.1", default-features = false, features = ["symphonia-all"] }
+symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "aiff", "flac", "isomp4", "mp3", "ogg", "wav"] }
 crossbeam-channel = "=0.5.15"
 tree-sitter = "=0.27.2"
 tree-sitter-highlight = "=0.27.2"
@@ -236,21 +248,10 @@ unused_qualifications = "deny"
 opt-level = 1
 codegen-units = 16
 debug = "line-tables-only"
-codegen-backend = "cranelift"
 
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
-codegen-backend = "llvm"
-
-[profile.dev.package.ae]
-codegen-backend = "llvm"
-
-[profile.dev.package.diagnostics]
-codegen-backend = "llvm"
-
-[profile.dev.package.forge-runs]
-codegen-backend = "llvm"
 
 [profile.test.package.diagnostics]
 debug = "line-tables-only"

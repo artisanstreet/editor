@@ -33,8 +33,6 @@ mod marketplace;
 mod media;
 #[path = "qualification.rs"]
 mod qualification;
-#[path = "sankey.rs"]
-mod sankey;
 #[path = "scenario.rs"]
 mod scenario;
 #[path = "screens.rs"]

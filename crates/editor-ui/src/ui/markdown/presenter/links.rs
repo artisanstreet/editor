@@ -28,13 +28,7 @@ fn has_prose(spans: &[Span]) -> bool {
         Span::Image { .. } => false,
         Span::Text(text) => !text.trim().is_empty(),
         Span::Emphasis(inner) | Span::Strong(inner) => has_prose(inner),
-        Span::Link { destination, .. } => !matches!(
-            MediaLink::parse(destination),
-            Some(MediaLink {
-                kind: MediaKind::Image | MediaKind::Video,
-                ..
-            })
-        ),
+        Span::Link { destination, .. } => MediaLink::parse(destination).is_none(),
         Span::Html(_)
         | Span::Code(_)
         | Span::Command(_)
@@ -203,11 +197,8 @@ impl MarkdownPresenter {
                         column = column.child(block.view(
                             &key,
                             theme,
-                            Some(&media.fetcher),
-                            &media.audio_assets,
-                            &media.player,
+                            &media,
                             &self.audio,
-                            services.glyph,
                             services.invalidate,
                         ));
                     }

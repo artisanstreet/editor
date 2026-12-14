@@ -881,6 +881,27 @@ impl Composer {
         self.save();
     }
 
+    pub fn quote(&mut self, selection: &str) -> bool {
+        if !self.draft_editable() {
+            self.notice = Some(editor_core::Problem::new(
+                "Wait for the message to finish sending before quoting into it.",
+            ));
+            return false;
+        }
+        let existing = self
+            .questionnaire
+            .aside_text()
+            .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned);
+        let Some(combined) = super::quote::appended(&existing, selection) else {
+            return false;
+        };
+        if !self.questionnaire.restore_aside_text(&combined) {
+            self.editor.borrow_mut().set_text(&combined);
+        }
+        self.edited();
+        true
+    }
+
     pub fn reclaim_cancelled_item(&mut self, host: &HostData, item: &Item) -> bool {
         let ComposerTarget::Thread {
             host: target_host,

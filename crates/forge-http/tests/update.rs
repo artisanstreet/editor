@@ -57,6 +57,7 @@ fn router(launcher: Recorder) -> axum::Router {
         repositories: Arc::new(crate::repository::Repositories::new().unwrap()),
         icons: Arc::default(),
         pair_limiter: Arc::default(),
+        folders: Arc::default(),
         browsers,
         updates: Arc::new(Updates::new(launcher)),
     })

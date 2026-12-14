@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use artisan_api::{DirListing, Project, ProjectId, ThreadId, Timestamp};
+use artisan_api::{Project, ProjectId, ThreadId, Timestamp};
 
 use editor_core::client::CallError;
 use editor_core::delivery::Delivery;
@@ -14,7 +14,7 @@ use super::geometry::{
     HistoryPane, PageDirection, PageLoad, PageState, PaneDistances, PaneViewports, ThreadPane,
 };
 use super::list::Lists;
-use super::picker::FolderPicker;
+use super::picker::{self, FolderPicker};
 use super::row::rename_value;
 
 const MIN_TEXT_QUERY: usize = 3;
@@ -26,16 +26,12 @@ enum Completion {
         error: EditThreadError,
     },
     Browse {
-        host: HostId,
-        instance: HostInstance,
-        generation: u64,
-        result: Result<DirListing, CallError>,
+        picker: PickerIdentity,
+        result: Result<Option<picker::Directory>, picker::OperationError>,
     },
     Create {
-        host: HostId,
-        instance: HostInstance,
-        generation: u64,
-        result: Result<Project, CallError>,
+        picker: PickerIdentity,
+        result: Result<Project, picker::OperationError>,
     },
     Search {
         key: CompletionKey,
@@ -87,7 +83,6 @@ pub struct Sidebar {
     history_motion: Option<(web_time::Instant, f32)>,
     motion_live: bool,
     pub(crate) rail_motion: super::rail::RailMotion,
-    pub(crate) settings_motion: super::settings_nav::NavMotion,
     pub threads_edges: editor_ui::scroll_edge::ScrollEdges,
     working_pulses: std::rc::Rc<
         std::cell::RefCell<
@@ -103,11 +98,10 @@ pub struct Sidebar {
     pub(super) drag: Option<(HostId, HostInstance, ThreadId)>,
     pub(super) effects: Vec<SidebarEffect>,
     pub picker: Option<FolderPicker>,
-    picker_host: Option<HostId>,
-    picker_instance: Option<HostInstance>,
     picker_generation: u64,
-    browse_generation: u64,
-    browse_task: Option<editor_core::runtime::JoinHandle<()>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dialog_executable: Option<std::path::PathBuf>,
+    browse_task: Option<editor_core::runtime::AbortOnDropHandle<()>>,
     text_search: CompletionSlot,
     actions: CompletionScope,
     text_results: TextResults,
@@ -222,7 +216,6 @@ impl Sidebar {
             history_motion: None,
             motion_live: false,
             rail_motion: super::rail::RailMotion::default(),
-            settings_motion: super::settings_nav::NavMotion::default(),
             threads_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             working_pulses: std::rc::Rc::default(),
             thread_viewports: PaneViewports::default(),
@@ -234,10 +227,9 @@ impl Sidebar {
             drag: None,
             effects: Vec::new(),
             picker: None,
-            picker_host: None,
-            picker_instance: None,
             picker_generation: 0,
-            browse_generation: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            dialog_executable: None,
             browse_task: None,
             text_search: CompletionSlot::default(),
             actions: CompletionScope::default(),
@@ -266,35 +258,41 @@ impl Sidebar {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn with_system_dialogs(mut self, executable: std::path::PathBuf) -> Self {
+        self.dialog_executable = Some(executable);
+        self
+    }
+
+    pub fn picker_revision(&self) -> Option<u64> {
+        self.picker.as_ref().map(FolderPicker::revision)
+    }
+
     pub(crate) fn visible_picker(&self, core: &Core) -> Option<&FolderPicker> {
-        let (id, instance) = self.picker_host.as_ref().zip(self.picker_instance)?;
-        let host = core.host_if_instance(id, instance)?;
-        if core.active_host().map(editor_core::HostData::instance) != Some(host.instance()) {
-            return None;
-        }
-        self.picker.as_ref()
+        let picker = self.picker.as_ref()?;
+        (picker.visible()
+            && core
+                .active_host()
+                .is_some_and(|host| host.instance() == picker.identity.instance))
+        .then_some(picker)
     }
 
     pub(crate) fn picker_identity(&self, core: &Core) -> Option<PickerIdentity> {
-        self.visible_picker(core)?;
-        Some(PickerIdentity {
-            host: self.picker_host.clone()?,
-            instance: self.picker_instance?,
-            generation: self.picker_generation,
-        })
+        Some(self.visible_picker(core)?.identity.clone())
+    }
+
+    fn owns_picker(&self, core: &Core, key: &PickerIdentity) -> bool {
+        self.picker
+            .as_ref()
+            .is_some_and(|picker| &picker.identity == key)
+            && core.host_if_instance(&key.host, key.instance).is_some()
     }
 
     pub(crate) fn dismiss_picker(&mut self) {
-        if self.picker.as_ref().is_some_and(|picker| picker.creating) {
-            return;
-        }
-        self.picker = None;
-        self.picker_host = None;
-        self.picker_instance = None;
-        self.picker_generation = self.picker_generation.wrapping_add(1);
-        self.browse_generation = self.browse_generation.wrapping_add(1);
-        if let Some(task) = self.browse_task.take() {
-            task.abort();
+        if !self.picker.as_ref().is_some_and(FolderPicker::creating) {
+            self.picker = None;
+            self.browse_task = None;
         }
     }
 
@@ -316,11 +314,6 @@ impl Sidebar {
             | Screen::RemoteDesktop { .. }
             | Screen::Usage => None,
         };
-        if let Screen::Settings(page) = screen {
-            let motion_now = core.clock().now();
-            self.settings_motion.sync(*page, motion_now);
-            self.motion_live |= self.settings_motion.animating(motion_now);
-        }
         let host_changed = self.host != host || self.host_instance != instance;
         if host_changed {
             if self.drag.take().is_some() {
@@ -338,24 +331,13 @@ impl Sidebar {
             self.text_results = TextResults::Idle;
             self.actions.renew();
         }
-        let picker_alive = self
-            .picker_host
-            .as_ref()
-            .zip(self.picker_instance)
-            .is_some_and(|(id, instance)| core.host_if_instance(id, instance).is_some());
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| !picker_alive || (host_changed && !picker.creating))
-        {
+        if self.picker.as_ref().is_some_and(|picker| {
+            let key = &picker.identity;
+            core.host_if_instance(&key.host, key.instance).is_none()
+                || (instance != Some(key.instance) && !picker.creating())
+        }) {
             self.picker = None;
-            self.picker_host = None;
-            self.picker_instance = None;
-            self.picker_generation = self.picker_generation.wrapping_add(1);
-            self.browse_generation = self.browse_generation.wrapping_add(1);
-            if let Some(task) = self.browse_task.take() {
-                task.abort();
-            }
+            self.browse_task = None;
         }
         self.host = host;
         self.host_instance = instance;
@@ -435,24 +417,22 @@ impl Sidebar {
                     self.error = Some(error.problem());
                 }
                 Completion::Browse {
-                    host,
-                    instance,
-                    generation,
+                    picker: key,
                     result,
-                } if generation == self.browse_generation
-                    && self.picker_host.as_ref() == Some(&host)
-                    && self.picker_instance == Some(instance)
-                    && core.host_if_instance(&host, instance).is_some() =>
-                {
+                } if self.owns_picker(core, &key) => {
                     self.browse_task = None;
-                    if let Some(picker) = &mut self.picker {
-                        accepted = true;
-                        picker.finish_browse(result.map_err(|error| {
-                            editor_core::Problem::calling_forge(
-                                "Couldn't open this folder.",
-                                &error,
-                            )
-                        }));
+                    accepted = true;
+                    match result.transpose() {
+                        None => self.dismiss_picker(),
+                        Some(listing) => {
+                            let picker = self
+                                .picker
+                                .as_mut()
+                                .expect("invariant: accepted folder requests have a picker");
+                            if picker.loaded(listing) {
+                                self.create_project(core);
+                            }
+                        }
                     }
                 }
                 Completion::Search { key, query, result }
@@ -462,38 +442,30 @@ impl Sidebar {
                     self.finish_text_search(core, now, key.host(), query, result);
                 }
                 Completion::Create {
-                    host,
-                    instance,
-                    generation,
+                    picker: key,
                     result,
-                } if generation == self.picker_generation
-                    && self.picker_host.as_ref() == Some(&host)
-                    && self.picker_instance == Some(instance)
-                    && core.host_if_instance(&host, instance).is_some() =>
-                {
-                    if let Some(picker) = &mut self.picker {
-                        accepted = true;
-                        match result {
-                            Ok(project) => {
-                                self.picker = None;
-                                if self.host.as_ref() == Some(&host)
-                                    && self.host_instance == Some(instance)
-                                    && core
-                                        .active_host()
-                                        .is_some_and(|current| current.instance() == instance)
-                                {
-                                    core.navigate(Screen::NewThread {
-                                        host,
-                                        project: Some(project.id),
-                                    });
-                                }
+                } if self.owns_picker(core, &key) => {
+                    accepted = true;
+                    match result {
+                        Ok(project) => {
+                            self.picker = None;
+                            if self.host.as_ref() == Some(&key.host)
+                                && self.host_instance == Some(key.instance)
+                                && core
+                                    .active_host()
+                                    .is_some_and(|current| current.instance() == key.instance)
+                            {
+                                core.navigate(Screen::NewThread {
+                                    host: key.host,
+                                    project: Some(project.id),
+                                });
                             }
-                            Err(error) => {
-                                picker.finish_create(Some(editor_core::Problem::calling_forge(
-                                    "Couldn't add this folder.",
-                                    &error,
-                                )));
-                            }
+                        }
+                        Err(error) => {
+                            self.picker
+                                .as_mut()
+                                .expect("invariant: accepted project requests have a picker")
+                                .failed("Couldn't add this folder.", &error);
                         }
                     }
                 }
@@ -758,10 +730,7 @@ impl Sidebar {
         self.advance_history(now, reduced_motion);
         self.thread_turn = self.thread_turn.advance(now, reduced_motion);
         let turning = matches!(self.thread_turn, super::faces::Turn::Settle { .. });
-        let live = history
-            || turning
-            || self.rail_motion.animating(now)
-            || self.settings_motion.animating(now);
+        let live = history || turning || self.rail_motion.animating(now);
         std::mem::replace(&mut self.motion_live, live) || live
     }
 
@@ -818,60 +787,65 @@ impl Sidebar {
     }
 
     pub fn add_project(&mut self, core: &Core) {
-        if self.picker.as_ref().is_some_and(|picker| picker.creating) {
+        if self.picker.is_some() {
             return;
         }
-        let Some(host) = self
-            .host
-            .as_ref()
-            .zip(self.host_instance)
-            .and_then(|(id, instance)| core.host_if_instance(id, instance))
-        else {
+        let Some(host) = self.host_data(core) else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let mode = match &self.dialog_executable {
+            None => picker::Mode::Browser,
+            Some(executable)
+                if core.hosts().any(|(config, data)| {
+                    data.instance() == host.instance()
+                        && config.kind == editor_core::HostKind::Local
+                        && editor_core::hosts::is_loopback(&config.address)
+                }) =>
+            {
+                picker::Mode::Local(executable.clone())
+            }
+            Some(executable) => picker::Mode::Remote(executable.clone()),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let mode = picker::Mode::Browser;
         self.picker_generation = self.picker_generation.wrapping_add(1);
-        self.picker_host = Some(host.id.clone());
-        self.picker_instance = Some(host.instance());
-        self.picker = Some(FolderPicker::default());
-        self.browse(core, None);
+        let identity = PickerIdentity {
+            host: host.id.clone(),
+            instance: host.instance(),
+            generation: self.picker_generation,
+        };
+        self.picker = Some(FolderPicker::new(identity, host.name.clone(), &mode));
+        self.request_folders(core, picker::Request::Open(mode));
     }
 
-    pub(crate) fn browse(&mut self, core: &Core, path: Option<String>) {
-        let Some(picker) = &mut self.picker else {
-            return;
-        };
-        if !picker.begin_browse() {
-            return;
+    pub(crate) fn browse(&mut self, core: &Core, destination: picker::Destination) {
+        if let Some(request) = self
+            .picker
+            .as_mut()
+            .and_then(|picker| picker.navigate(destination))
+        {
+            self.request_folders(core, request);
         }
-        let Some(host) = self
-            .picker_host
+    }
+
+    fn request_folders(&mut self, core: &Core, request: picker::Request) {
+        let source = self
+            .picker
             .as_ref()
-            .zip(self.picker_instance)
-            .and_then(|(id, instance)| core.host_if_instance(id, instance))
-        else {
-            picker.loading = false;
-            return;
-        };
-        if let Some(task) = self.browse_task.take() {
-            task.abort();
-        }
-        self.browse_generation = self.browse_generation.wrapping_add(1);
-        let generation = self.browse_generation;
-        let host_id = host.id.clone();
-        let instance = host.instance();
+            .expect("invariant: browsing belongs to an open picker");
+        let picker = source.identity.clone();
+        let machine = source.machine.clone();
+        let host = core
+            .host_if_instance(&picker.host, picker.instance)
+            .expect("invariant: the current picker belongs to a connected Forge");
         let client = host.client.clone();
         let sender = self.completions.sender();
-        self.browse_task = Some(editor_core::runtime::runtime().spawn(async move {
-            let result = client.list_dir(path.as_deref()).await;
-            sender
-                .offer(Completion::Browse {
-                    host: host_id,
-                    instance,
-                    generation,
-                    result,
-                })
-                .await;
-        }));
+        let task = editor_core::runtime::runtime().spawn(async move {
+            let result = request.run(client, machine).await;
+            sender.offer(Completion::Browse { picker, result }).await;
+        });
+        self.browse_task = Some(editor_core::runtime::AbortOnDropHandle::new(task));
     }
 
     pub fn search_text(&mut self, core: &Core) {
@@ -935,32 +909,21 @@ impl Sidebar {
     }
 
     pub(crate) fn create_project(&mut self, core: &Core) {
-        let Some(host) = self
-            .picker_host
-            .as_ref()
-            .zip(self.picker_instance)
-            .and_then(|(id, instance)| core.host_if_instance(id, instance))
-        else {
+        let Some(current) = &mut self.picker else {
             return;
         };
-        let Some(request) = self.picker.as_mut().and_then(FolderPicker::begin_create) else {
+        let picker = current.identity.clone();
+        let Some(host) = core.host_if_instance(&picker.host, picker.instance) else {
             return;
         };
-        let host_id = host.id.clone();
-        let instance = host.instance();
+        let Some(request) = current.begin_create() else {
+            return;
+        };
         let client = host.client.clone();
         let sender = self.completions.sender();
-        let generation = self.picker_generation;
         editor_core::runtime::runtime().spawn(async move {
-            let result = client.create_project(&request).await;
-            sender
-                .offer(Completion::Create {
-                    host: host_id,
-                    instance,
-                    generation,
-                    result,
-                })
-                .await;
+            let result = request.create(&client).await;
+            sender.offer(Completion::Create { picker, result }).await;
         });
     }
 }

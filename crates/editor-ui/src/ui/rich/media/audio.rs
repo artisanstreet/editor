@@ -1,7 +1,8 @@
 mod view;
+mod vinyl;
 pub(crate) use view::AudioState;
 
-use crate::ui::media::source::MediaSource;
+use crate::ui::media::source::{MediaSource, Parsed};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -66,11 +67,19 @@ impl Track {
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty());
-        let file = || {
-            let src = self.src.trim().trim_end_matches('/');
-            src.rsplit(['/', '\\']).next().unwrap_or(src).to_owned()
+        let file = || match self.src.parsed() {
+            Parsed::File { path, .. } => path
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next(),
+            Parsed::Url(url) => url.split(['?', '#']).next()?.rsplit('/').next(),
+            Parsed::Data(_) | Parsed::Invalid => None,
         };
-        named.map_or_else(file, str::to_owned)
+        named
+            .or_else(file)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Audio")
+            .to_owned()
     }
 }
 

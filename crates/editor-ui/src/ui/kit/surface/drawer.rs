@@ -1,12 +1,25 @@
 use super::Surface;
 use crate::ui::kit::{Inset, Radius};
 use crate::ui::theme::ArtisanTheme;
-use aqua_core::{CornerRadii, Insets, Transform2D};
+use aqua_core::{BackgroundPaint, CornerRadii, Hsla, Insets, Transform2D};
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 
 pub const TURN_SHEET: &str = "turn-navigator-sheet";
 const SHEET: Surface = Surface::Menu;
+
+fn fill(theme: &ArtisanTheme) -> BackgroundPaint {
+    let surfaces = crate::ui::chrome::card::Surfaces::of(theme);
+    super::Depth::Raised.paint(theme, super::Underlay::Card.floating_fill(&surfaces))
+}
+
+#[must_use]
+pub fn header_color(theme: &ArtisanTheme) -> Hsla {
+    match fill(theme) {
+        BackgroundPaint::Solid(color) => color,
+        BackgroundPaint::LinearGradient { stops, .. } => stops[0].color,
+    }
+}
 
 #[must_use]
 pub fn build(theme: &ArtisanTheme, width: f32, progress: f32, children: Vec<Element>) -> Element {
@@ -24,17 +37,10 @@ pub fn build(theme: &ArtisanTheme, width: f32, progress: f32, children: Vec<Elem
                 })
                 .padding_insets(Insets::uniform(pad))
                 .shadows(SHEET.elevation().shadows(theme))
-                .background_paint(
-                    super::Depth::Raised.paint(
-                        theme,
-                        super::Underlay::Card
-                            .floating_fill(&crate::ui::chrome::card::Surfaces::of(theme)),
-                    ),
-                )
+                .background_paint(fill(theme))
                 .transform(Transform2D::translate(-width * hidden, 0.0)),
         )
         .children(children)
-        .child(crate::ui::carved::face::Outline::of(theme).layer(Radius::Well.px()))
         .build()
         .with_key(TURN_SHEET);
     Container::column()

@@ -151,30 +151,37 @@ impl Inner {
         ) {
             return;
         }
-        let Some(audio) = &mut self.audio else {
-            return;
-        };
+        let audio = self
+            .audio
+            .as_mut()
+            .expect("invariant: a seekable player owns its audio");
         self.reset_phase = true;
         if let Some(stream) = &mut self.stream {
             let position = stream
                 .duration
                 .map_or(position, |duration| position.min(duration));
             stream.epoch = stream.epoch.wrapping_add(1);
-            stream.seek = Some(position);
+            stream.ended = stream.duration == Some(position);
+            stream.seek = (!stream.ended).then_some(position);
             stream.start = audio.absolute_frame_at(position);
-            stream.ended = false;
             audio.samples.clear();
             self.cursor = 0;
             while stream.pcm.try_recv().is_ok() {}
-            match stream.signal.try_send(()) {
-                Ok(()) | Err(TrySendError::Full(()) | TrySendError::Disconnected(())) => {}
-            }
-            if self.state == PlaybackState::Ended {
-                self.state = PlaybackState::Paused;
+            if stream.ended {
+                self.state = PlaybackState::Ended;
+            } else {
+                match stream.signal.try_send(()) {
+                    Ok(()) | Err(TrySendError::Full(()) | TrySendError::Disconnected(())) => {}
+                }
+                if self.state == PlaybackState::Ended {
+                    self.state = PlaybackState::Paused;
+                }
             }
         } else {
             self.cursor = audio.frame_at(position);
-            if self.state == PlaybackState::Ended && self.cursor < audio.frames() {
+            if self.cursor >= audio.frames() {
+                self.state = PlaybackState::Ended;
+            } else if self.state == PlaybackState::Ended {
                 self.state = PlaybackState::Paused;
             }
         }
