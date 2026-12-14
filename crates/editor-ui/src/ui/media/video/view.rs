@@ -353,7 +353,7 @@ impl Video {
                         .radius(FRAME.radius_px())
                         .border((1.0, theme.colors.line.to_paint()))
                         .child(
-                            Media::new(frame.image.clone())
+                            Media::new(frame.surface.image())
                                 .style(
                                     Style::new()
                                         .radius(Length::Px(concentric(FRAME.radius_px(), 1.0))),
