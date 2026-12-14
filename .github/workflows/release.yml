@@ -92,7 +92,6 @@ jobs:
       RELEASE_TARGET: ${{ matrix.target }}
       RELEASE_OS: ${{ matrix.os }}
       RELEASE_ARCH: ${{ matrix.arch }}
-      LUNARG_SDK: 1.4.363.1
       CARGO_BUILD_JOBS: ${{ matrix.os == 'macos' && 6 || 2 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -111,9 +110,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev
       - name: Build the Editor carrying ae
         run: |
-          if [[ "$RELEASE_OS" == macos ]]; then
-            export AQUA_DXC_SPIRV="$HOME/VulkanSDK/$LUNARG_SDK/macOS/bin/dxc"
-          fi
           export ARTISAN_AE_PAYLOAD="$PWD/target/$RELEASE_TARGET/release/ae"
           cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
       - name: Package the Linux Editor
