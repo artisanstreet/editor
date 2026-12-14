@@ -1,4 +1,3 @@
-import datetime
 import hashlib
 import importlib.util
 import json
@@ -32,33 +31,27 @@ def throwaway_key():
 
 
 class Release(unittest.TestCase):
-    def test_refs_and_nightly_ordering(self):
-        sha = "a" * 40
-        self.assertEqual(release.version_for("v1.2.3", sha, "20261111031700"), ("1.2.3", "v1.2.3"))
-        self.assertEqual(release.version_for("master", sha, "20261111031700"), ("0.0.0-nightly.20261111031700+aaaaaaaaaaaa", "nightly"))
-        for reference in ("v01.2.3", "v1.2.3-rc1", "feature/branch", "--help"):
+    def test_a_version_bump_publishes_once_and_only_forward(self):
+        self.assertIsNone(release.due("0.0.0", set()))
+        self.assertEqual(release.due("0.1.0", set()), "v0.1.0")
+        self.assertEqual(release.due("0.1.0", {"nightly", "v0.0.0-nightly.20261211113632"}), "v0.1.0")
+        self.assertIsNone(release.due("0.1.0", {"v0.1.0"}))
+        self.assertEqual(release.due("0.2.0", {"v0.1.0", "v0.1.1"}), "v0.2.0")
+        self.assertEqual(release.due("0.10.0", {"v0.9.0"}), "v0.10.0")
+        for stale in ("0.1.0", "0.0.9"):
             with self.assertRaises(ValueError):
-                release.version_for(reference, sha, "20261111031700")
+                release.due(stale, {"v0.1.1"})
 
-    def test_nightly_pins_the_last_oslo_midnight_however_late_the_schedule_fires(self):
-        utc = lambda month, day, hour: datetime.datetime(2026, month, day, hour, 20, tzinfo=datetime.timezone.utc)
-        midnight = lambda month, day, offset: datetime.datetime(2026, month, day, 24 - offset, tzinfo=datetime.timezone.utc)
-        self.assertEqual(release.nightly_cutoff(utc(7, 14, 22)), midnight(7, 14, 2))
-        self.assertEqual(release.nightly_cutoff(utc(7, 14, 21)), midnight(7, 13, 2))
-        self.assertEqual(release.nightly_cutoff(utc(7, 15, 19)), midnight(7, 14, 2))
-        self.assertEqual(release.nightly_cutoff(utc(1, 14, 22)), midnight(1, 13, 1))
-        self.assertEqual(release.nightly_cutoff(utc(1, 14, 23)), midnight(1, 14, 1))
-        self.assertEqual(release.nightly_cutoff(utc(1, 15, 18)), midnight(1, 14, 1))
-        self.assertEqual(release.nightly_cutoff(utc(3, 29, 20)), midnight(3, 28, 1))
-
-    def test_gate_rejects_pr_runs_and_newer_failed_or_pending_runs(self):
-        sha = "a" * 40
-        good = {"id": 1, "head_sha": sha, "event": "push", "head_branch": "master", "conclusion": "success"}
-        self.assertTrue(release.ci_green([good], sha))
-        for changes in ({"event": "pull_request"}, {"head_branch": "other"}, {"head_sha": "b" * 40}):
-            self.assertFalse(release.ci_green([good | changes], sha))
-        for conclusion in ("failure", "cancelled", None):
-            self.assertFalse(release.ci_green([good, good | {"id": 2, "conclusion": conclusion}], sha))
+    def test_the_workspace_version_must_be_a_plain_release_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for version, valid in (("1.2.3", True), ("1.2", False), ("1.2.3-rc.1", False)):
+                (root / "Cargo.toml").write_text(f'[workspace]\nmembers = []\n\n[workspace.package]\nversion = "{version}"\n')
+                if valid:
+                    self.assertEqual(release.workspace_version(root), version)
+                else:
+                    with self.assertRaises(ValueError):
+                        release.workspace_version(root)
 
     def test_key_normalizes_only_the_expected_der_or_raw_anchor(self):
         self.assertEqual(release.public_key(release.ANCHOR), release.ANCHOR)
@@ -152,10 +145,10 @@ class Release(unittest.TestCase):
     def test_a_release_lists_readable_names(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            self.fixture(root, version="0.0.0-nightly.20261111220000+aaaaaaaaaaaa")
+            self.fixture(root, version="1.2.3")
             for app, system, arch in release.EXPECTED:
                 release.package(root / "bin", root / "input", app, system, arch)
-            release.assemble(root, root / "input", root / "dist", "0.0.0-nightly.20261111220000+aaaaaaaaaaaa", "a" * 40, release.ANCHOR)
+            release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
             listed = dict(line.rsplit("#", 1) for line in release.assets(root / "dist"))
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-x86_64.exe")], "Artisan Editor for Windows (x86_64)")
             self.assertEqual(listed[str(root / "dist/ae-macos-aarch64")], "ae CLI for macOS (Apple Silicon)")
@@ -166,8 +159,7 @@ class Release(unittest.TestCase):
             for path in listed:
                 self.assertTrue(path.endswith((".sig", ".sshsig")) or Path(path).is_file(), path)
             installer = (root / "dist/install.sh").read_text()
-            self.assertIn(release.NIGHTLY, installer)
-            self.assertNotIn(release.LATEST, installer)
+            self.assertIn(release.LATEST, installer)
 
     def test_each_shipped_binary_has_an_sbom_for_the_release_that_the_signature_covers(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -196,7 +188,7 @@ class Release(unittest.TestCase):
     def test_the_mac_editor_ships_as_a_signed_app_that_opens_the_editor(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            self.fixture(root, version="0.0.0-nightly.20261211000000+aaaaaaaaaaaa")
+            self.fixture(root, version="1.2.4")
             (root / "bin" / release.BUNDLE / release.SEAL).unlink()
             with self.assertRaisesRegex(ValueError, "not signed"):
                 release.package(root / "bin", root / "input", "editor", "macos", "aarch64")
@@ -219,7 +211,7 @@ class Release(unittest.TestCase):
                 info = release.plistlib.loads(tar.extractfile("Artisan Editor.app/Contents/Info.plist").read())
             self.assertEqual(info["CFBundleExecutable"], "artisan-editor")
             self.assertEqual(info["CFBundleIdentifier"], "com.artisanstreet.editor")
-            self.assertEqual(info["CFBundleShortVersionString"], "0.0.0-nightly.20261211000000+aaaaaaaaaaaa")
+            self.assertEqual(info["CFBundleShortVersionString"], "1.2.4")
             self.assertEqual(info["CFBundleIconFile"], "artisan-editor")
             self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["artisan"])
 
@@ -292,10 +284,9 @@ class Release(unittest.TestCase):
             self.assertIn("needs ssh-keygen (OpenSSH) or OpenSSL 3", result.stderr)
             self.assertIsNone(ran)
 
-    def test_versions_name_their_immutable_tag_and_order_the_channels(self):
+    def test_versions_name_their_immutable_tag_and_order_releases(self):
         self.assertEqual(release.tag_for("1.2.3"), "v1.2.3")
-        self.assertEqual(release.tag_for("0.0.0-nightly.20261111220000+aaaaaaaaaaaa"), "v0.0.0-nightly.20261111220000")
-        for version in ("1.2", "v1.2.3", "0.0.0-nightly.2026+aaaaaaaaaaaa", "1.2.3/../evil"):
+        for version in ("1.2", "v1.2.3", "0.0.0-nightly.20261111220000+aaaaaaaaaaaa", "1.2.3/../evil"):
             with self.assertRaises(ValueError):
                 release.tag_for(version)
         self.assertTrue(release.advances("1.2.3", None))
@@ -303,8 +294,6 @@ class Release(unittest.TestCase):
         self.assertTrue(release.advances("1.10.0", "1.9.0"))
         self.assertFalse(release.advances("1.9.1", "2.0.0"))
         self.assertFalse(release.advances("2.0.0", "2.0.0"))
-        self.assertTrue(release.advances("0.0.0-nightly.20261112220000+bbbbbbbbbbbb", "0.0.0-nightly.20261111220000+aaaaaaaaaaaa"))
-        self.assertFalse(release.advances("0.0.0-nightly.20261110220000+bbbbbbbbbbbb", "0.0.0-nightly.20261111220000+aaaaaaaaaaaa"))
 
     def test_a_web_release_ships_every_file_the_hosted_page_loads(self):
         root = Path(__file__).resolve().parents[1]
@@ -314,7 +303,7 @@ class Release(unittest.TestCase):
             (bundle / "editor_aqua.js").write_text("export default async () => {};")
             (bundle / "editor_aqua_bg.wasm").write_bytes(b"\0asm")
             output = Path(temporary) / "web"
-            release.web(root, bundle, output, "0.0.0-nightly.20261211000000+aaaaaaaaaaaa")
+            release.web(root, bundle, output, "1.2.4")
             manifest = json.loads((output / "editor-web.json").read_text())
             shipped = {entry["name"]: entry["sha256"] for entry in manifest["files"]}
             page = (root / "crates/editor-aqua/src/web/index.html").read_text()

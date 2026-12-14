@@ -1564,19 +1564,18 @@ fn origin_file() -> Result<PathBuf, LocateError> {
 fn remembered_origin() -> Result<Origin, RememberedFeedError> {
     let path = origin_file()?;
     match std::fs::read_to_string(&path) {
-        Ok(text) => Origin::parse(&text).ok_or_else(|| RememberedFeedError::Unparseable {
-            path,
-            text: text.trim().to_owned(),
-        }),
+        Ok(text) => match Origin::parse(&text) {
+            Some(Origin::Feed(url)) if url.starts_with(release::RELEASES) => {
+                Ok(Origin::Feed(release::DEFAULT_FEED.to_owned()))
+            }
+            Some(origin) => Ok(origin),
+            None => Err(RememberedFeedError::Unparseable {
+                path,
+                text: text.trim().to_owned(),
+            }),
+        },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let ours = match installed(App::Ae)? {
-                Installed::Present(InstalledVersion::Known(version)) => version,
-                Installed::Present(
-                    InstalledVersion::Missing | InstalledVersion::Unreadable { .. },
-                )
-                | Installed::Absent => env!("CARGO_PKG_VERSION").to_owned(),
-            };
-            Ok(Origin::Feed(release::feed_for(&ours).to_owned()))
+            Ok(Origin::Feed(release::DEFAULT_FEED.to_owned()))
         }
         Err(source) => Err(RememberedFeedError::Read { path, source }),
     }
