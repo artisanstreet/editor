@@ -54,13 +54,27 @@ impl MarkdownPresenter {
             return Err(PresenterError::Unavailable("stale stored leaf"));
         }
         let key = (id.to_owned(), ordinal);
-        if self.stored_leaves.borrow().get(&key).is_some_and(|cached| {
-            Rc::ptr_eq(&cached.leaf, &leaf)
-                && cached.document == document
-                && cached.prefix == prefix
-        }) {
+        let cached = self
+            .stored_leaves
+            .get_mut()
+            .get(&key)
+            .filter(|entry| entry.selection_batch.document() == document);
+        if cached.is_some_and(|entry| Rc::ptr_eq(&entry.leaf, &leaf) && entry.prefix == prefix) {
             return Ok(());
         }
+        let (selection_owner, revision) =
+            match cached.filter(|entry| entry.leaf.source() == leaf.source()) {
+                Some(entry) => {
+                    let batch = &entry.selection_batch;
+                    let revision = batch.revision().checked_add(1).unwrap_or_else(|| {
+                        unreachable!(
+                            "invariant: selection revisions fit in u64 for {id} leaf {ordinal}"
+                        )
+                    });
+                    (batch.owner(), revision)
+                }
+                None => (SelectionBatchOwner::new(), 1),
+            };
         let mut rich = None;
         let mut fallback_note = None;
         let mut rich_without_source = false;
@@ -107,22 +121,18 @@ impl MarkdownPresenter {
                 "Markdown leaf exceeds its normalized-memory budget; open the full source",
             ));
         }
-        let selection_owner = SelectionBatchOwner::new();
         let selection_batch = Arc::new(SelectionSourceBatch::new(
             document,
             selection_owner,
-            1,
-            Arc::clone(&sources),
+            revision,
+            sources,
         ));
-        let previous = self.stored_leaves.borrow_mut().insert(
+        let previous = self.stored_leaves.get_mut().insert(
             key,
             StoredProjectedLeaf {
                 leaf,
-                document,
                 prefix: prefix.to_vec(),
-                selection_owner,
                 selection_batch,
-                sources,
                 fence,
                 rich,
                 fallback_note,
@@ -179,7 +189,7 @@ impl MarkdownPresenter {
                 fence,
                 &format!("{id}-code-{row}"),
                 body,
-                entry.document,
+                entry.selection_batch.document(),
                 sources,
                 services.code,
                 note,
@@ -195,7 +205,7 @@ impl MarkdownPresenter {
             &entry.leaf,
             ordinal,
             LeafSlots {
-                sources: &entry.sources,
+                sources: entry.selection_batch.sources(),
                 start: slot.start,
                 last: slot.last,
             },
@@ -204,11 +214,11 @@ impl MarkdownPresenter {
             LeafRender {
                 body,
                 place: SelectionPlace {
-                    document: entry.document,
+                    document: entry.selection_batch.document(),
                     order: &entry.prefix,
                 },
                 reveal: reveal.as_deref(),
-                batch_owner: entry.selection_owner,
+                batch_owner: entry.selection_batch.owner(),
                 rich: Some(&rich),
                 ordinary: Some(&ordinary),
             },
