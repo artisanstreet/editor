@@ -2729,6 +2729,7 @@ dependencies = [
  "serde_json",
  "skrifa 0.46.2",
  "stl_io",
+ "symphonia",
  "tempfile",
  "test-support",
  "thiserror 2.0.20",

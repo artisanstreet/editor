@@ -5,6 +5,22 @@ use aqua_text::{SharedFonts, SharedRuns};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+fn media_services(fetcher: MediaFetcher) -> MediaServices {
+    MediaServices {
+        width: 600.0,
+        fetcher,
+        images: crate::ui::media::image::Images::new(),
+        player: editor_audio::Player::new(),
+        audio_assets: crate::ui::media::audio::AudioAssets::new(),
+        model_assets: crate::ui::media::model::load::ModelAssets::new(),
+        image_assets: aqua::ImageAssets::default(),
+        model_capability: Rc::new(|| None),
+        scale: 1.0,
+        effect: Rc::new(|_| {}),
+        wake: Arc::new(|| {}),
+    }
+}
+
 fn said(app: &aqua::UiApp) -> Vec<String> {
     app.tree()
         .traverse()
@@ -38,23 +54,18 @@ fn an_unreachable_track_offers_retry_that_fetches_it_again() {
     })
     .owned_by(&[3], 1);
     let block: AudioBlock = serde_json::from_str(r#"{"src":"tracks/intro.ogg"}"#).unwrap();
-    let assets = AudioAssets::new();
-    let player = Player::new();
+    let media = media_services(fetcher);
     let state = AudioState::default();
     let invalidated = Rc::new(Cell::new(0));
     let render = || {
         let count = Rc::clone(&invalidated);
-        let glyph: GlyphFactory =
-            Rc::new(|_, size, _| ui::Container::new().width(size).height(size).build());
+
         let invalidate: Rc<dyn Fn()> = Rc::new(move || count.set(count.get() + 1));
         block.view(
             "audio",
             &ArtisanTheme::resolved(),
-            Some(&fetcher),
-            &assets,
-            &player,
+            &media,
             &state,
-            &glyph,
             &invalidate,
         )
     };
@@ -68,7 +79,7 @@ fn an_unreachable_track_offers_retry_that_fetches_it_again() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let failed = "Couldn't load intro.ogg.";
     let mut app = loop {
-        assets.drain();
+        media.audio_assets.drain();
         let app = mount(render());
         if said(&app).iter().any(|text| text == failed) {
             break app;
@@ -98,7 +109,7 @@ fn an_unreachable_track_offers_retry_that_fetches_it_again() {
     app.handle_input(&InputEvent::KeyUp(enter));
     assert_eq!(invalidated.get(), 1);
     loop {
-        assets.drain();
+        media.audio_assets.drain();
         let app = mount(render());
         let missing = app.tree().emit_semantics().iter().any(|node| {
             node.description
@@ -166,8 +177,7 @@ fn fire_request(
 fn the_play_button_is_named_and_toggles_from_keyboard_and_assistive_tech() {
     let toggles = Rc::new(Cell::new(0));
     let count = Rc::clone(&toggles);
-    let glyphs: GlyphFactory =
-        Rc::new(|_, size, _| ui::Container::new().width(size).height(size).build());
+
     let button = |shown: &Shown| {
         let count = Rc::clone(&count);
         play_button(
@@ -175,15 +185,12 @@ fn the_play_button_is_named_and_toggles_from_keyboard_and_assistive_tech() {
             &ArtisanTheme::resolved(),
             shown,
             "intro.ogg",
-            false,
-            &glyphs,
-            Rc::new(|_| {}),
-            Rc::new(move || count.set(count.get() + 1)),
+            move || count.set(count.get() + 1),
         )
     };
     let playing = mounted(button(&Shown::Playing {
         position: Duration::ZERO,
-        duration: Duration::from_secs(1),
+        duration: Some(Duration::from_secs(1)),
     }));
     node(&playing, Role::Button, "Pause intro.ogg");
     let mut app = mounted(button(&Shown::Idle));
@@ -207,13 +214,10 @@ fn the_progress_line_is_a_slider_that_keyboard_and_assistive_tech_seek() {
         &ArtisanTheme::resolved(),
         &Shown::Paused {
             position: Duration::from_secs(20),
-            duration: Duration::from_secs(60),
+            duration: Some(Duration::from_secs(60)),
         },
         "intro.ogg",
         Rc::new(move |to| sink.borrow_mut().push(to)),
-        AudioState::default(),
-        Rc::new(Cell::new(None)),
-        Rc::new(|| {}),
     ));
     let slider = node(&app, Role::Slider, "Seek intro.ogg");
     assert!(slider.focusable);
@@ -261,6 +265,59 @@ fn the_progress_line_is_a_slider_that_keyboard_and_assistive_tech_seek() {
 }
 
 #[test]
+fn scrubbing_survives_a_progress_refresh_and_stops_on_release() {
+    let seeks = Rc::new(RefCell::new(Vec::new()));
+    let render = || {
+        let sink = Rc::clone(&seeks);
+        ui::Container::row()
+            .width(480.0)
+            .padding(20.0)
+            .child(progress_line(
+                "clip",
+                &ArtisanTheme::resolved(),
+                &Shown::Playing {
+                    position: Duration::from_secs(5),
+                    duration: Some(Duration::from_secs(28)),
+                },
+                "clip.wav",
+                Rc::new(move |at| sink.borrow_mut().push(at)),
+            ))
+            .build()
+    };
+    let mut app = mounted(render());
+    let bar = node(&app, Role::Slider, "Seek clip.wav").bounds.unwrap();
+    let pointer = |share: f32, buttons| aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: aqua_core::Point::new(bar.w.mul_add(share, bar.x), bar.center().y),
+        buttons,
+    };
+    app.handle_input(&InputEvent::PointerMove(pointer(0.75, 0)));
+    app.handle_input(&InputEvent::PointerDown(
+        pointer(0.75, 1),
+        PointerButton::Primary,
+    ));
+    app.refresh(vec![render()]).unwrap();
+    app.build_frame().unwrap();
+    app.handle_input(&InputEvent::PointerMove(pointer(0.25, 1)));
+    app.handle_input(&InputEvent::PointerMove(pointer(-0.025, 1)));
+    app.handle_input(&InputEvent::PointerUp(
+        pointer(-0.025, 0),
+        PointerButton::Primary,
+    ));
+    app.handle_input(&InputEvent::PointerMove(pointer(0.5, 1)));
+    assert_eq!(
+        *seeks.borrow(),
+        [
+            Duration::from_secs(21),
+            Duration::from_secs(7),
+            Duration::ZERO
+        ],
+        "the drag must follow the seek bar at {bar:?}"
+    );
+}
+
+#[test]
 fn a_track_transcript_is_parsed_and_disclosed_to_the_accessibility_tree() {
     let single: AudioBlock =
         serde_json::from_str(r#"{"src":"a.ogg","transcript":"  Hello there  "}"#).unwrap();
@@ -273,13 +330,11 @@ fn a_track_transcript_is_parsed_and_disclosed_to_the_accessibility_tree() {
     assert_eq!(tracks.tracks[1].transcript, None);
     let state = AudioState::default();
     let render = || {
-        let (_, _, _, disclosure) = state.row("row");
         mounted(transcript_view(
             "row",
             &ArtisanTheme::resolved(),
             "Hello there",
-            disclosure,
-            state.clone(),
+            state.row("row", 0, None),
             Rc::new(|| {}),
         ))
     };
@@ -316,7 +371,7 @@ fn snapshot(state: PlaybackState) -> Snapshot {
 
 fn shown(snapshot: &Snapshot, track: &str) -> (Shown, f32, Option<String>) {
     let shown = Shown::of(snapshot, Path::new(track));
-    let (progress, time) = (shown.progress(), shown.time());
+    let (progress, time) = (shown.progress(), shown.time(false));
     (shown, progress, time)
 }
 
@@ -329,7 +384,7 @@ fn shared_player_renders_only_its_track_and_clamps_position() {
         (
             Shown::Playing {
                 position: Duration::from_secs(75),
-                duration: Duration::from_secs(100),
+                duration: Some(Duration::from_secs(100)),
             },
             0.75,
             Some("1:15 / 1:40".into())
@@ -341,7 +396,7 @@ fn shared_player_renders_only_its_track_and_clamps_position() {
         (
             Shown::Playing {
                 position: Duration::from_secs(100),
-                duration: Duration::from_secs(100),
+                duration: Some(Duration::from_secs(100)),
             },
             1.0,
             Some("1:40 / 1:40".into())
@@ -374,12 +429,79 @@ fn loading_ended_and_missing_duration_keep_source_time_semantics() {
         shown(&value, "track.wav"),
         (
             Shown::Paused {
-                position: Duration::ZERO,
-                duration: Duration::ZERO,
+                position: Duration::from_secs(75),
+                duration: None,
             },
             0.0,
-            Some("0:00 / 0:00".into())
+            Some("1:15".into())
         )
+    );
+}
+
+#[test]
+fn cueing_a_fetched_track_moves_its_slider_without_starting_or_cueing_its_replacement() {
+    use test_support::wait::{LIVENESS, wait_for};
+    let media = media_services(
+        MediaFetcher::new("forge", |request| {
+            let seconds = if request.path == "first.wav" { 3 } else { 2 };
+            Box::pin(async move {
+                Ok(test_support::audio::wav(1, 8_000, &vec![0; 8_000 * seconds]).into())
+            })
+        })
+        .owned_by(&[3], 1),
+    );
+    let state = AudioState::default();
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    let render = |path: &str| {
+        let block = AudioBlock::linked(std::iter::once((path.to_owned().into(), "Clip".into())));
+        wait_for(
+            "the loaded track to expose a seekable duration",
+            LIVENESS,
+            || {
+                media.audio_assets.drain();
+                let app = mounted(block.view(
+                    "clip",
+                    &ArtisanTheme::resolved(),
+                    &media,
+                    &state,
+                    &invalidate,
+                ));
+                let slider = app
+                    .tree()
+                    .emit_semantics()
+                    .into_iter()
+                    .find(|node| node.role == Role::Slider && node.label == "Seek Clip")?;
+                Some((app, slider.node, slider.numeric_range?))
+            },
+        )
+    };
+    let (app, slider, range) = render("first.wav");
+    assert_eq!(range.max, 3.0);
+    fire_request(
+        &app,
+        slider,
+        aqua_ui::tree::ActionKind::AccessibilityRequest,
+        Some(AccessibilityRequest::SetValue(1.25)),
+    );
+    assert_eq!(render("first.wav").2.value, 1.25);
+    assert_eq!(media.player.snapshot().state, PlaybackState::Idle);
+    let (_, _, replacement) = render("second.wav");
+    assert_eq!(replacement.max, 2.0);
+    assert_eq!(replacement.value, 0.0);
+}
+
+#[test]
+fn unnamed_sources_keep_data_and_url_parameters_out_of_titles() {
+    let block: AudioBlock = serde_json::from_str(
+        r#"{"tracks":[{"src":"data:audio/wav;base64,SGVsbG8="},{"src":"https://example.org/scene.wav?key=private#time"},{"src":"intro.wav","name":"  Overture  "}]}"#,
+    ).unwrap();
+    assert_eq!(
+        block
+            .tracks
+            .iter()
+            .map(Track::shown_name)
+            .collect::<Vec<_>>(),
+        ["Audio", "scene.wav", "Overture"]
     );
 }
 

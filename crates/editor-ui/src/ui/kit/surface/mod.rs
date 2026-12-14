@@ -4,7 +4,9 @@ pub mod drawer;
 mod depth;
 pub use depth::Depth;
 
-use crate::ui::chrome::card::{Surfaces, outlined};
+use crate::ui::carved::face::Outline;
+use crate::ui::chrome::card::{Glow, Surfaces, outlined};
+use crate::ui::kit::Spaced;
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua::style::BackgroundPaint;
@@ -223,7 +225,7 @@ impl Surface {
                     Depth::Raised.paint(theme, underlay.floating_fill(&surfaces)),
                 ))
                 .children(children)
-                .child(crate::ui::carved::face::Outline::of(theme).layer(radius))
+                .child(Outline::of(theme).layer(radius))
                 .build()
                 .style(sized),
             Material::Outlined(depth, base) => {
@@ -277,4 +279,17 @@ pub fn backdrop(theme: &ArtisanTheme) -> Style {
 #[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
     Style::new().background_paint(Depth::Frame.paint(theme, theme.colors.frame))
+}
+
+#[must_use]
+pub fn rimmed(theme: &ArtisanTheme, color: Oklch, padding: Space, content: Element) -> Element {
+    let radius = Surface::Card.radius_px();
+    Container::column()
+        .radius(radius)
+        .padded(padding)
+        .style(frame(theme))
+        .child(content)
+        .child(Outline::of(theme).layer(radius))
+        .child(Glow::Top.build(color))
+        .build()
 }
