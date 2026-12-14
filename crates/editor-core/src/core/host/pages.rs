@@ -253,6 +253,7 @@ impl HostData {
     }
     pub(super) fn store_thread(&mut self, thread: Thread) -> Option<Thread> {
         let id = thread.id.clone();
+        self.thread_pages.unavailable.remove(&id);
         let mut placed = [false; 2];
         for (index, page) in self.thread_pages.pages.iter_mut().enumerate() {
             if page.members.contains(&id) {
@@ -544,15 +545,14 @@ impl HostData {
                 );
                 if missing {
                     self.forget_thread(&id);
+                    self.thread_pages
+                        .unavailable
+                        .insert(id.clone(), ThreadUnavailable::Missing);
+                } else if !self.threads.contains_key(&id) {
+                    self.thread_pages
+                        .unavailable
+                        .insert(id.clone(), ThreadUnavailable::Failed(Arc::new(error)));
                 }
-                let unavailable = if missing {
-                    ThreadUnavailable::Missing
-                } else {
-                    ThreadUnavailable::Failed(Arc::new(error))
-                };
-                self.thread_pages
-                    .unavailable
-                    .insert(id.clone(), unavailable);
             }
         }
         self.thread_pages.retire_removed();
