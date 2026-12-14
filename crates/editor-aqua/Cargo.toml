@@ -6,7 +6,7 @@ publish = false
 version.workspace = true
 description = "The native Windows Artisan Editor, built with Aqua"
 build = "build.rs"
-autotests = true
+autotests = false
 
 [lib]
 doctest = false
@@ -105,6 +105,14 @@ harness = false
 [build-dependencies]
 artisan-payload.workspace = true
 embed-resource = "=3.0.11"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[[test]]
+name = "budgets"
+path = "tests/budgets.rs"
 
 [lints]
 workspace = true

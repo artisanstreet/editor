@@ -178,7 +178,8 @@ fn a_process_start_time_survives_a_name_with_spaces_and_parentheses() {
 }
 
 const MEMBER: &str = "FORGE_ISOLATION_STAND_IN_FOR_A_BACKEND";
-const MEMBER_TEST: &str = "a_backend_started_after_another_died_ends_the_run_cgroups_it_left";
+const MEMBER_TEST: &str =
+    "linux::a_backend_started_after_another_died_ends_the_run_cgroups_it_left";
 
 fn founding_forge() -> bool {
     let in_forge_subgroup = std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|membership| {

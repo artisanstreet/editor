@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const STAND_IN: &str = "FORGE_ISOLATION_STAND_IN_FOR_FORGE";
-const TEST: &str = "finished_launches_leave_no_watcher_behind_while_forge_runs";
+const TEST: &str = "unix::finished_launches_leave_no_watcher_behind_while_forge_runs";
 const LAUNCHES: usize = 8;
 const WATCHERS: &str = "watchers:";
 

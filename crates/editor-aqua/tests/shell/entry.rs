@@ -15,7 +15,7 @@ fn type_into_composer(opened: &mut ThreadShell, text: &str) {
         .unwrap()
         .controller
         .borrow_mut();
-    crate::recovered(composer.session.as_ref().unwrap());
+    crate::shell::recovered(composer.session.as_ref().unwrap());
     composer.editor.borrow_mut().set_text(text);
     composer.edited();
 }
@@ -89,7 +89,7 @@ fn sign_out_and_back_in_on_the_thread(opened: &mut ThreadShell) -> String {
         .unwrap()
         .controller
         .borrow_mut();
-    crate::recovered(composer.session.as_ref().unwrap());
+    crate::shell::recovered(composer.session.as_ref().unwrap());
     composer.sync(&shell.core);
     composer.editor.borrow().text().to_owned()
 }

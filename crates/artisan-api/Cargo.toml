@@ -5,6 +5,7 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "Types shared by Forge and the Editor: threads, items, runs, events and requests."
+autotests = false
 
 [lib]
 doctest = false
@@ -36,6 +37,10 @@ test-support = { workspace = true, features = ["logs"] }
 
 [features]
 tls = ["dep:rcgen", "dep:rustls", "rustls/aws_lc_rs"]
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

@@ -5,6 +5,7 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "The Artisan MCP: what an agent can do with Artisan, served to every engine through Forge's gateway."
+autotests = false
 
 [lib]
 doctest = false
@@ -33,6 +34,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 [[bench]]
 name = "transcript"
 harness = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 workspace-hack = { version = "0.0.0", path = "../workspace-hack" }

@@ -5,6 +5,7 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "AST account grants, enrollment, Noise XX E2E, and Relay transports for Forge/Editor."
+autotests = false
 
 [lib]
 doctest = false
@@ -54,6 +55,10 @@ web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Event", "M
 axum.workspace = true
 test-support = { workspace = true, features = ["http"] }
 tokio = { workspace = true, features = ["test-util", "rt", "macros"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

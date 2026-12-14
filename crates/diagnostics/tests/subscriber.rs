@@ -8,7 +8,7 @@ use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
 const CHILD: &str = "DIAGNOSTICS_SUBSCRIBER_CHILD";
-const TEST: &str = "an_extra_layer_hears_only_its_own_target_and_only_while_listening";
+const TEST: &str = "subscriber::an_extra_layer_hears_only_its_own_target_and_only_while_listening";
 const HEARD_ALL: &str = "the isolation checks ran";
 const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
