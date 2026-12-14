@@ -14,6 +14,8 @@ mod browser_history;
 mod browser_input;
 #[cfg(target_arch = "wasm32")]
 mod browser_paste;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod browser_startup;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
@@ -192,7 +194,7 @@ pub struct ShellApplication<V> {
     #[cfg(feature = "capture")]
     pub render_tap: Option<std::rc::Rc<std::cell::RefCell<Vec<aqua_protocol::RenderCommand>>>>,
     #[cfg(target_arch = "wasm32")]
-    pub startup_canvas: Option<web_sys::HtmlCanvasElement>,
+    pub browser_startup: browser_startup::Startup<web_sys::HtmlCanvasElement>,
     #[cfg(target_arch = "wasm32")]
     pub browser_history: Option<browser_history::BrowserHistory>,
     #[cfg(target_arch = "wasm32")]
@@ -422,7 +424,7 @@ impl<V: SectionViews> ShellApplication<V> {
             Ok(paste) => app.browser_paste = Some(paste),
             Err(error) => web_sys::console::warn_1(&error),
         }
-        app.startup_canvas = Some(canvas);
+        app.browser_startup = browser_startup::Startup::FirstFrame(canvas);
         app
     }
 
@@ -462,7 +464,7 @@ impl<V: SectionViews> ShellApplication<V> {
             #[cfg(feature = "capture")]
             render_tap: None,
             #[cfg(target_arch = "wasm32")]
-            startup_canvas: None,
+            browser_startup: browser_startup::Startup::Finished,
             #[cfg(target_arch = "wasm32")]
             browser_history: None,
             #[cfg(target_arch = "wasm32")]
@@ -1127,6 +1129,20 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(input) = &self.browser_input {
             input.sync(self.ui.ui());
         }
+        #[cfg(target_arch = "wasm32")]
+        self.update_browser_startup(browser_startup::Event::Drained);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn update_browser_startup(&mut self, event: browser_startup::Event) {
+        self.browser_startup.update(event, |canvas| {
+            let core = &self.shell.core;
+            let ready = crate::web::finish_startup(canvas, core, self.ui.ui());
+            if !ready {
+                update_browser_startup_stage(canvas, core);
+            }
+            ready
+        });
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1307,13 +1323,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         crate::core::diagnostics::open_timing::presented();
         self.ui.on_frame_completed(ctx, id, sequence);
         #[cfg(target_arch = "wasm32")]
-        if let Some(canvas) = self.startup_canvas.as_ref() {
-            if crate::web::finish_startup(canvas, &self.shell.core, self.ui.ui()) {
-                self.startup_canvas = None;
-            } else {
-                update_browser_startup_stage(canvas, &self.shell.core);
-            }
-        }
+        self.update_browser_startup(browser_startup::Event::Presented);
         self.shell.bind(ctx, id);
         let views_changed =
             self.views
