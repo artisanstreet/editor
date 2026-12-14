@@ -124,3 +124,149 @@ fn disposal_during_entrance_releases_motion_and_restores_focus() {
         1
     );
 }
+
+fn open_menu(
+    app: &mut UiApp,
+    owner: aqua_core::NodeId,
+    entries: Vec<CopyEntry>,
+) -> (ColorCopyMenuHost, Rc<RefCell<Vec<ColorCopyEffect>>>) {
+    let effects = Rc::new(RefCell::new(Vec::new()));
+    let capture = Rc::clone(&effects);
+    let host = ColorCopyMenuHost::open(
+        app,
+        owner,
+        ShowCopyMenu {
+            position: Point::new(30.0, 30.0),
+            entries,
+        },
+        None,
+        ArtisanTheme::resolved(),
+        true,
+        0.0,
+        move |effect| capture.borrow_mut().push(effect),
+    )
+    .unwrap()
+    .unwrap();
+    app.build_frame().unwrap();
+    (host, effects)
+}
+
+fn mouse(at: Point, buttons: u8) -> aqua_core::PointerEvent {
+    aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: at,
+        buttons,
+    }
+}
+
+#[test]
+fn a_selection_stays_selected_while_its_menu_is_open() {
+    use aqua_core::PointerButton;
+    use aqua_text::document::{SelectionSource, SelectionSourceId, SourceSlice};
+    use aqua_ui::element::Text;
+
+    let fonts = SharedFonts::new();
+    editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
+    let mut app = UiApp::new(fonts, SharedRuns::new());
+    app.register_selection_source(SelectionSource {
+        id: SelectionSourceId(1),
+        order: vec![0],
+        text: std::sync::Arc::from("hello world"),
+        separator: std::sync::Arc::from(""),
+        copies: Vec::new(),
+    })
+    .unwrap();
+    app.mount(|_| {
+        Container::new()
+            .width(400.0)
+            .height(300.0)
+            .child(
+                Text::builder()
+                    .arg("hello world")
+                    .selection_source(SourceSlice {
+                        source: SelectionSourceId(1),
+                        range: 0..11,
+                    })
+                    .build(),
+            )
+            .build()
+            .with_key("owner")
+    })
+    .unwrap();
+    app.set_viewport(400.0, 300.0, 1.0);
+    app.build_frame().unwrap();
+    let text = app
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| app.text_position_rect(*node, 0).is_some())
+        .unwrap();
+    let start = app.text_position_rect(text, 0).unwrap();
+    let end = app.text_position_rect(text, 11).unwrap();
+    let from = Point::new(start.x + 0.5, start.y + start.h / 2.0);
+    let to = Point::new(end.x + 0.5, end.y + end.h / 2.0);
+    app.handle_input(&InputEvent::PointerDown(
+        mouse(from, 1),
+        PointerButton::Primary,
+    ));
+    app.handle_input(&InputEvent::PointerMove(mouse(to, 1)));
+    app.handle_input(&InputEvent::PointerUp(mouse(to, 0), PointerButton::Primary));
+    app.build_frame().unwrap();
+    assert_eq!(app.selected_text().as_deref(), Some("hello world"));
+    let owner = app.tree().root().unwrap();
+    let (host, _) = open_menu(
+        &mut app,
+        owner,
+        vec![CopyEntry::primary("Copy", "hello world")],
+    );
+    assert!(host.is_open(&app));
+    assert_eq!(app.selected_text().as_deref(), Some("hello world"));
+    assert!(!app.selection_rects().is_empty());
+}
+
+#[test]
+fn presses_scrolls_and_blur_outside_the_menu_close_it() {
+    use aqua_core::{PointerButton, ScrollDelta};
+
+    let outside = Point::new(380.0, 280.0);
+    let cases = [
+        (
+            InputEvent::PointerDown(mouse(outside, 2), PointerButton::Secondary),
+            true,
+        ),
+        (
+            InputEvent::PointerDown(mouse(outside, 4), PointerButton::Middle),
+            true,
+        ),
+        (
+            InputEvent::Scroll {
+                at: outside,
+                delta: ScrollDelta { x: 0.0, y: -40.0 },
+            },
+            false,
+        ),
+        (InputEvent::Focused(false), false),
+    ];
+    for (event, consumed) in cases {
+        let (mut app, owner) = focused_owner();
+        let (mut host, effects) =
+            open_menu(&mut app, owner, vec![CopyEntry::primary("Copy", "value")]);
+        assert_eq!(
+            host.intercept(&mut app, &event, 1.0).unwrap(),
+            consumed,
+            "{event:?}"
+        );
+        host.advance(&mut app, 2.0).unwrap();
+        assert!(!host.is_open(&app), "{event:?} left the menu open");
+        assert_eq!(
+            effects
+                .borrow()
+                .iter()
+                .filter(|effect| **effect == ColorCopyEffect::Dismissed)
+                .count(),
+            1,
+            "{event:?}"
+        );
+    }
+}
