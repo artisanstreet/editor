@@ -263,6 +263,19 @@ async fn wait_until(origin: Instant, offset: Duration) -> Result<(), Error> {
     Ok(())
 }
 
+async fn read_pixels(
+    output: &mut (impl AsyncRead + Unpin),
+    size: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut data = vec![0; size];
+    let received = output.read(&mut data).await?;
+    if received == 0 {
+        return Ok(None);
+    }
+    output.read_exact(&mut data[received..]).await?;
+    Ok(Some(data))
+}
+
 async fn present(
     clip: &Arc<Clip>,
     start: Duration,
@@ -272,22 +285,20 @@ async fn present(
     mut show: impl FnMut(DecodedFrame),
 ) -> Result<Option<Instant>, Error> {
     let mut timestamps = timestamps.lines();
+    let size = usize::from(clip.width) * usize::from(clip.height) * 4;
     let mut clock = None;
     let mut offset = Duration::ZERO;
     loop {
-        let mut data = vec![0; usize::from(clip.width) * usize::from(clip.height) * 4];
-        let (count, timestamp) =
-            tokio::try_join!(output.read(&mut data[..1]), timestamps.next_line())
+        let (pixels, timestamp) =
+            tokio::try_join!(read_pixels(&mut output, size), timestamps.next_line())
                 .map_err(Error::Read)?;
-        let timestamp = match (count, timestamp) {
-            (0, None) => return Ok(clock),
-            (0, Some(_)) | (_, None) => return Err(Error::Unpaired),
-            (_, Some(timestamp)) => timestamp.parse::<i64>().map_err(Error::Timestamp)?,
+        let (data, timestamp) = match (pixels, timestamp) {
+            (None, None) => return Ok(clock),
+            (None, Some(_)) | (Some(_), None) => return Err(Error::Unpaired),
+            (Some(data), Some(timestamp)) => {
+                (data, timestamp.parse::<i64>().map_err(Error::Timestamp)?)
+            }
         };
-        output
-            .read_exact(&mut data[1..])
-            .await
-            .map_err(Error::Read)?;
         let origin = *clock.get_or_insert_with(Instant::now);
         if mode == Mode::Play {
             offset = offset.max(Duration::from_micros(timestamp.max(0).unsigned_abs()));

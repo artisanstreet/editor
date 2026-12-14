@@ -82,6 +82,36 @@ async fn seeking_a_paused_video_shows_the_preview_immediately_without_moving_the
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_full_pixel_pipe_can_drain_before_the_timestamp_arrives() {
+    use tokio::io::AsyncWriteExt;
+    let clip = pixel_clip();
+    let (pixels, mut image) = tokio::io::duplex(1);
+    let (times, mut pts) = tokio::io::duplex(1);
+    let write = async move {
+        image.write_all(&[1, 2, 3, 4]).await.unwrap();
+        pts.write_all(b"12345\n").await.unwrap();
+    };
+    let mut picture = None;
+    let read = present(
+        &clip,
+        Duration::ZERO,
+        Mode::Play,
+        pixels,
+        BufReader::new(times),
+        |frame| picture = Some((frame.data, frame.position)),
+    );
+    let ((), result) =
+        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(write, read) })
+            .await
+            .expect("the decoder stalled while the frame pipe was full");
+    result.unwrap();
+    assert_eq!(
+        picture,
+        Some((vec![1, 2, 3, 4], Duration::from_micros(12345)))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_video_cannot_display_pixels_without_their_timestamp() {
     let clip = pixel_clip();
     for (data, times) in [
