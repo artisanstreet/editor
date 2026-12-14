@@ -44,5 +44,4 @@ Group "Artisan Editor"
   ScrollView
     TextInput "Message" [focused]
   Group "Composer actions"
-    Button "Voice input" [disabled]
     Button "Continue where it stopped"
