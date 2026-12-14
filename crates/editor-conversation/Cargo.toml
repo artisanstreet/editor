@@ -57,5 +57,8 @@ harness = false
 name = "controller"
 harness = false
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
+
 [lints]
 workspace = true

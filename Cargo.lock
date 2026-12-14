@@ -144,6 +144,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -856,6 +857,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "webpki-roots 1.0.12",
+ "workspace-hack",
  "x25519-dalek",
  "zeroize",
  "zstd",
@@ -879,6 +881,7 @@ dependencies = [
  "tracing",
  "uuid",
  "web-time",
+ "workspace-hack",
  "zeroize",
 ]
 
@@ -891,6 +894,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -898,6 +902,7 @@ name = "artisan-mentions"
 version = "0.0.0"
 dependencies = [
  "divan",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -911,6 +916,7 @@ dependencies = [
  "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.20",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -932,6 +938,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2166,6 +2173,7 @@ dependencies = [
  "tracing-subscriber",
  "wasm-bindgen",
  "windows 0.62.2",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2394,11 +2402,15 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows-registry",
+ "workspace-hack",
 ]
 
 [[package]]
 name = "editor-assets"
 version = "0.0.0"
+dependencies = [
+ "workspace-hack",
+]
 
 [[package]]
 name = "editor-audio"
@@ -2417,6 +2429,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2453,6 +2466,7 @@ dependencies = [
  "tracing",
  "web-time",
  "webp",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2484,6 +2498,7 @@ dependencies = [
  "tokio",
  "tracing",
  "web-time",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2520,6 +2535,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows 0.62.2",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2538,6 +2554,7 @@ dependencies = [
  "editor-ui",
  "palette",
  "thiserror 2.0.20",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2554,6 +2571,7 @@ dependencies = [
  "editor-ui",
  "thiserror 2.0.20",
  "web-time",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2578,6 +2596,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "web-time",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2602,6 +2621,7 @@ dependencies = [
  "tokio",
  "tracing",
  "web-time",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2618,6 +2638,7 @@ dependencies = [
  "serde",
  "tokio",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2629,6 +2650,7 @@ dependencies = [
  "tracing",
  "whatlang",
  "windows-registry",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2721,6 +2743,7 @@ dependencies = [
  "web-time",
  "whatlang",
  "windows-registry",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2745,6 +2768,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3079,6 +3103,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3105,6 +3130,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3126,6 +3152,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "windows 0.62.2",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3137,6 +3164,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3184,6 +3212,7 @@ dependencies = [
  "vte",
  "walkdir",
  "windows 0.62.2",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3233,6 +3262,7 @@ dependencies = [
  "tracing",
  "url",
  "webp",
+ "workspace-hack",
  "zstd",
 ]
 
@@ -3248,6 +3278,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "windows 0.62.2",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3270,6 +3301,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3306,6 +3338,7 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.62.2",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -3338,6 +3371,7 @@ dependencies = [
  "tokio",
  "tracing",
  "webp",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -7397,6 +7431,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "windows 0.62.2",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -9205,6 +9240,117 @@ dependencies = [
  "group",
  "hybrid-array",
  "primefield",
+]
+
+[[package]]
+name = "workspace-hack"
+version = "0.0.0"
+dependencies = [
+ "aho-corasick",
+ "aqua-ime-tsf",
+ "arrayvec",
+ "axum",
+ "base64 0.22.1",
+ "bitflags 2.13.1",
+ "block2 0.6.2",
+ "bytemuck",
+ "cc",
+ "chrono",
+ "clap",
+ "clap_builder",
+ "console",
+ "crc32fast",
+ "crossbeam-utils",
+ "digest 0.10.7",
+ "digest 0.11.3",
+ "dispatch2",
+ "either",
+ "errno",
+ "fastrand",
+ "futures",
+ "futures-channel",
+ "futures-core",
+ "futures-io",
+ "futures-sink",
+ "futures-util",
+ "getrandom 0.4.3",
+ "half",
+ "hashbrown 0.17.1",
+ "hyper",
+ "hyper-util",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_provider",
+ "image",
+ "indexmap",
+ "libc",
+ "linux-raw-sys",
+ "litemap",
+ "log",
+ "memchr",
+ "miniz_oxide 0.8.9",
+ "mio",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "object 0.37.3",
+ "once_cell",
+ "peg-runtime",
+ "percent-encoding",
+ "phf_shared 0.14.0",
+ "potential_utf",
+ "pulldown-cmark",
+ "quote",
+ "regex-automata",
+ "regex-syntax",
+ "reqwest",
+ "ring",
+ "rusqlite",
+ "rustc-hash 1.1.0",
+ "rustix",
+ "rustls",
+ "rustls-webpki",
+ "serde",
+ "serde_core",
+ "serde_json",
+ "sha2 0.10.9",
+ "simd-adler32",
+ "similar",
+ "slab",
+ "smallvec",
+ "stable_deref_trait",
+ "subtle",
+ "syn 2.0.119",
+ "syn 3.0.4",
+ "sync_wrapper",
+ "tinystr",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml_datetime",
+ "toml_parser",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-core",
+ "typenum",
+ "usvg",
+ "uuid",
+ "winapi",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
+ "winnow",
+ "writeable",
+ "yoke",
+ "zerocopy 0.8.56",
+ "zerofrom",
+ "zeroize",
+ "zerotrie",
+ "zerovec",
 ]
 
 [[package]]

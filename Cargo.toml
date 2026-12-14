@@ -35,6 +35,7 @@ members = [
     "crates/forge-runs",
     "crates/forge-store",
     "crates/test-support",
+    "crates/workspace-hack",
 ]
 exclude = [
     "vendor/mermaid-rs-renderer",
