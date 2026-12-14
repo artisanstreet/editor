@@ -1123,6 +1123,23 @@ async fn image_folder(hub: &Hub, thread: &ThreadId) -> Result<Option<PathBuf>, P
     }
 }
 
+async fn working_folder(
+    hub: &Hub,
+    thread: &artisan_api::Thread,
+    text: &str,
+) -> Result<PathBuf, PrepareError> {
+    let mut folder_thread = std::borrow::Cow::Borrowed(thread);
+    if thread.project_id.is_scratch() && thread.title.is_none() {
+        folder_thread.to_mut().title = text.lines().next().map(str::to_owned);
+    }
+    hub.thread_folder(&folder_thread)
+        .await
+        .map_err(|source| PrepareError::Folder {
+            thread: thread.id.clone(),
+            source: Box::new(source),
+        })
+}
+
 pub(crate) async fn prepare(
     hub: &Hub,
     thread: &artisan_api::Thread,
@@ -1140,17 +1157,7 @@ pub(crate) async fn prepare(
             thread: thread.id.clone(),
             source,
         })?;
-    let mut folder_thread = std::borrow::Cow::Borrowed(thread);
-    if thread.project_id.is_scratch() && thread.title.is_none() {
-        folder_thread.to_mut().title = input.text.lines().next().map(str::to_owned);
-    }
-    let cwd = hub
-        .thread_folder(&folder_thread)
-        .await
-        .map_err(|source| PrepareError::Folder {
-            thread: thread.id.clone(),
-            source: Box::new(source),
-        })?;
+    let cwd = working_folder(hub, thread, &input.text).await?;
     let customisation =
         hub.customisation()
             .await

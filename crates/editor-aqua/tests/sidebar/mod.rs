@@ -36,7 +36,7 @@ fn check_thread_visuals(selected: bool) {
     let row = RowData {
         host: editor_core::HostId("test".into()),
         repository: None,
-        engine: artisan_api::EngineId::Claude,
+        engine: EngineId::Claude,
         activity: (0, 0),
         face: editor_sidebar::faces::Face::Working,
         id: ThreadId::new(),

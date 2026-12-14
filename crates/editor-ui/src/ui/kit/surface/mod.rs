@@ -282,6 +282,13 @@ pub fn frame(theme: &ArtisanTheme) -> Style {
 }
 
 #[must_use]
+pub fn floating_field(theme: &ArtisanTheme) -> Style {
+    Style::new()
+        .background_paint(Depth::Raised.paint(theme, Surfaces::of(theme).inner))
+        .shadows(Elevation::Rest.shadows(theme))
+}
+
+#[must_use]
 pub fn rimmed(theme: &ArtisanTheme, color: Oklch, padding: Space, content: Element) -> Element {
     let radius = Surface::Card.radius_px();
     Container::column()

@@ -1,9 +1,9 @@
 use crate::frame::sidebar::{Command, Event};
 use crate::sidebar::rail::{Glyph, destination};
 use crate::ui::carved::face::Outline;
-use crate::ui::chrome::card::{Surfaces, rest_shadows};
+use crate::ui::chrome::card::Surfaces;
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
-use crate::ui::kit::surface::Depth;
+use crate::ui::kit::surface::floating_field;
 use crate::ui::kit::{HitArea, Hover, IconSize, KeySize, Radius, Space, Spaced, TextRole, live};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{
@@ -416,11 +416,9 @@ fn floating_bar(theme: &ArtisanTheme, bar: Option<Element>) -> Element {
         .height(RAIL_EDGE)
         .radius(radius)
         .style(
-            Style::new()
+            floating_field(theme)
                 .absolute_at(Some(BAR_INSET), Some(BAR_INSET), Some(BAR_INSET), None)
-                .justify(JustifyContent::CENTER)
-                .background_paint(Depth::Raised.paint(theme, Surfaces::of(theme).inner))
-                .shadows(rest_shadows(theme)),
+                .justify(JustifyContent::CENTER),
         )
         .children(bar)
         .child(Outline::of(theme).layer(radius))

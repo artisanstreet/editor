@@ -29,6 +29,7 @@ impl Prepared {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Kind {
     Chart,
     Heatmap,
@@ -37,8 +38,9 @@ pub(super) enum Kind {
 }
 
 pub(super) fn prepare(kind: Kind, value: &serde_json::Value) -> Result<Prepared, String> {
-    preparation_budget(value)?;
     use serde::Deserialize;
+
+    preparation_budget(value)?;
     Ok(match kind {
         Kind::Chart => {
             let (style, model) = chart::prepare(value)?;
