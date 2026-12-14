@@ -1215,7 +1215,7 @@ pub fn thread_entries_view(
                         theme,
                         0.0,
                         layout.height(theme) / 2.0,
-                        0.0,
+                        &row.id,
                     ))
                 }
                 Entry::Thread(..)
@@ -1291,7 +1291,7 @@ fn history_toggle(theme: &ArtisanTheme, fraction: f32, emit: &Rc<dyn Fn(ViewActi
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the sidebar frame takes the viewport, visibility, motion preference and clock from the workspace each frame"
+    reason = "the sidebar frame takes the viewport, visibility and clock from the workspace each frame"
 )]
 pub fn build(
     sidebar: &Sidebar,
@@ -1299,7 +1299,6 @@ pub fn build(
     theme: &ArtisanTheme,
     viewport: Size,
     visible: bool,
-    reduced_motion: bool,
     now: web_time::Instant,
     visuals: ThreadVisualFactory,
     emit: &Rc<dyn Fn(ViewAction)>,
@@ -1308,15 +1307,7 @@ pub fn build(
         let navigate = Rc::clone(emit);
         let navigate_to: Rc<dyn Fn(editor_core::SettingsPage)> =
             Rc::new(move |page| navigate(ViewAction::Navigate(Screen::Settings(page))));
-        return super::settings_nav::build(
-            sidebar.host_data(core),
-            *page,
-            theme,
-            &sidebar.settings_motion,
-            now,
-            reduced_motion,
-            &navigate_to,
-        );
+        return super::settings_nav::build(sidebar.host_data(core), *page, theme, &navigate_to);
     }
     let rail = super::rail::build(sidebar, core, theme, now, emit);
     let mut column = Container::column()
