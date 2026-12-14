@@ -208,7 +208,7 @@ impl Drop for Served {
 fn serve(directory: std::path::PathBuf) -> (String, Served) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let feed = format!("http://{address}/nightly/release.json");
+    let feed = format!("http://{address}/feed/release.json");
     let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop = std::sync::Arc::clone(&stopping);
     let server = std::thread::spawn(move || {
@@ -229,7 +229,7 @@ fn serve(directory: std::path::PathBuf) -> (String, Served) {
             }
             let mut parts = request.split_whitespace();
             let method = parts.next().unwrap();
-            let path = parts.next().unwrap().strip_prefix("/nightly/").unwrap();
+            let path = parts.next().unwrap().strip_prefix("/feed/").unwrap();
             assert!(!path.contains('/'), "only release files are served");
             let body = std::fs::read(directory.join(path)).unwrap();
             write!(

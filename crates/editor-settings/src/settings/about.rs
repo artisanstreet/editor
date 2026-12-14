@@ -20,7 +20,7 @@ pub struct BuildInfo {
 
 impl BuildInfo {
     pub(crate) fn identifier(&self) -> String {
-        if self.version.is_empty() || self.version == "0.0.0" || self.version.contains("nightly") {
+        if self.version.is_empty() || self.version == "0.0.0" {
             format!(
                 "N-{}",
                 if self.commit.is_empty() {

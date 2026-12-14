@@ -88,6 +88,6 @@ Release builds keep split debug symbols (`.dwp`, `.dSYM`, `.pdb`). They are uplo
 ## CI artifacts and caches
 
 - Release workflow artifacts: the per-platform `release-*` builds and `release-complete-unsigned` are kept for 7 days, since the published release holds the final assets; `symbols-*` are kept for 90 days.
-- CI build caches (`cargo-<job>-<os>-<arch>-<lockfile hash>-<commit>`) are saved only on pushes to master. After saving, the job deletes its older caches, so each job keeps one.
+- CI build caches (`cargo-<job>-<os>-<arch>-<lockfile hash>-<commit>`) are saved by every successful CI run. After saving, the job deletes its older caches, so each job keeps one.
 - Release build caches (`release-<os>-<arch>-<target>-<lockfile hash>`) change only with the lockfile; GitHub evicts them after 7 days without use.
 - The sccache bucket (`artisan-sccache`, prefix `rust`) is outside GitHub; bound it with a lifecycle rule on the bucket.
