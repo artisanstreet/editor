@@ -20,5 +20,8 @@ hex.workspace = true
 rustix = { workspace = true, features = ["process"] }
 sha2.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
+
 [lints]
 workspace = true

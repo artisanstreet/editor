@@ -76,5 +76,8 @@ tempfile.workspace = true
 test-support = { path = ".", features = ["sse", "net", "tokio", "transcript", "replay"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
+
 [lints]
 workspace = true
