@@ -558,14 +558,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        if: env.AWS_ACCESS_KEY_ID != '' && runner.environment != 'self-hosted'
-        with:
-          version: v0.19.0
-      - name: Compile through sccache
-        if: env.AWS_ACCESS_KEY_ID != '' && runner.environment != 'self-hosted'
-        shell: bash
-        run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
       - *restore-actions-cache
       - *backdate-sources
       - run: rustup show
