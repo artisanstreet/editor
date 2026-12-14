@@ -1191,6 +1191,11 @@ pub(crate) async fn prepare(
     for (name, url) in gateway.servers() {
         forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
     }
+    for &behaviour in engine.behaviours() {
+        let setting = behaviour.declaration();
+        let stored = hub.store().setting(setting.key).await?;
+        launch.apply_behaviour(behaviour, setting.switch(stored.as_ref()).on());
+    }
     launch.subagent_limit = hub.store().subagent_limit().await?;
     launch.readable.extend(image_folder(hub, &thread.id).await?);
     let mut config = thread.config.clone();

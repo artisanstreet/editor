@@ -1,5 +1,5 @@
 use crate::Launch;
-use artisan_api::EngineId;
+use artisan_api::{EngineBehaviour, EngineId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -681,15 +681,7 @@ fn launch(engine: EngineId, home: &Path, servers: &[McpServer]) -> Result<Launch
                 .write(text.as_bytes(), PRIVATE_FILE)
                 .map_err(configuring)?;
         }
-        EngineId::Antigravity => {}
-        EngineId::OpenCode => {
-            if !servers.is_empty() {
-                let config = json!({ "mcp": opencode_servers(servers) });
-                launch
-                    .env
-                    .push(("OPENCODE_CONFIG_CONTENT".to_owned(), config.to_string()));
-            }
-        }
+        EngineId::Antigravity | EngineId::OpenCode => {}
     }
     Ok(launch)
 }
@@ -710,11 +702,7 @@ pub fn with_gateway_mcp(engine: EngineId, launch: &mut Launch, name: &str, url: 
         EngineId::Claude | EngineId::Codex => {
             launch.gateway_mcp.push((name.to_owned(), url.to_owned()));
         }
-        EngineId::Antigravity => {}
-        EngineId::OpenCode => merge_opencode_config(
-            launch,
-            &json!({ "mcp": { name: { "type": "remote", "url": url, "enabled": true } } }),
-        ),
+        EngineId::Antigravity | EngineId::OpenCode => {}
     }
 }
 
@@ -737,7 +725,7 @@ fn claude_servers(servers: &[McpServer]) -> Map<String, Value> {
         .collect()
 }
 
-fn opencode_servers(servers: &[McpServer]) -> Map<String, Value> {
+fn opencode_servers(servers: &[McpServer], enabled: bool) -> Map<String, Value> {
     servers
         .iter()
         .map(|server| {
@@ -746,10 +734,10 @@ fn opencode_servers(servers: &[McpServer]) -> Map<String, Value> {
                     let command: Vec<&str> = std::iter::once(server.command.as_str())
                         .chain(server.args.iter().map(String::as_str))
                         .collect();
-                    json!({ "type": "local", "command": command, "environment": server.env, "enabled": true })
+                    json!({ "type": "local", "command": command, "environment": server.env, "codemode": enabled })
                 },
                 |url| {
-                    let mut value = json!({ "type": "remote", "url": url, "enabled": true });
+                    let mut value = json!({ "type": "remote", "url": url, "codemode": enabled });
                     if !server.headers.is_empty() {
                         value["headers"] = json!(server.headers);
                     }
@@ -761,35 +749,29 @@ fn opencode_servers(servers: &[McpServer]) -> Map<String, Value> {
         .collect()
 }
 
-fn merge_opencode_config(launch: &mut Launch, extra: &Value) {
-    let index = launch
-        .env
-        .iter()
-        .position(|(key, _)| key == "OPENCODE_CONFIG_CONTENT");
-    let mut config = index.map_or_else(
-        || json!({}),
-        |index| {
-            serde_json::from_str::<Value>(&launch.env[index].1).unwrap_or_else(|error| {
-                unreachable!("invariant: Forge writes OPENCODE_CONFIG_CONTENT as JSON: {error}")
-            })
-        },
-    );
-    if let (Some(config), Some(extra)) = (config.as_object_mut(), extra.as_object()) {
-        for (key, value) in extra {
-            match (config.get_mut(key), value) {
-                (Some(Value::Object(existing)), Value::Object(more)) => {
-                    existing.extend(more.clone());
-                }
-                _ => {
-                    config.insert(key.clone(), value.clone());
+impl Launch {
+    pub fn apply_behaviour(&mut self, behaviour: EngineBehaviour, enabled: bool) {
+        match behaviour {
+            EngineBehaviour::ClaudeCodeMode => self.env.push((
+                "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE".to_owned(),
+                u8::from(enabled).to_string(),
+            )),
+            EngineBehaviour::CodexCodeMode => self
+                .args
+                .extend(["-c".to_owned(), format!("features.code_mode={enabled}")]),
+            EngineBehaviour::CodexBackgroundCompaction => self.args.extend([
+                "-c".to_owned(),
+                format!("features.async_compaction={enabled}"),
+            ]),
+            EngineBehaviour::OpenCodeCodeMode => {
+                if !self.mcp_servers.is_empty() {
+                    let servers = opencode_servers(&self.mcp_servers, enabled);
+                    let config = json!({ "mcp": { "servers": servers } });
+                    self.env
+                        .push(("OPENCODE_CONFIG_CONTENT".to_owned(), config.to_string()));
                 }
             }
         }
-    }
-    let entry = ("OPENCODE_CONFIG_CONTENT".to_owned(), config.to_string());
-    match index {
-        Some(index) => launch.env[index] = entry,
-        None => launch.env.push(entry),
     }
 }
 

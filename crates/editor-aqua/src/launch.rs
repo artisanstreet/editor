@@ -297,6 +297,7 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
     }
     let fit_launch = !qualifying && !source_encoded;
     let prefetch = if fit_launch {
+        crate::core::runtime::runtime().spawn(artisan_updates::watch(artisan_paths::App::Editor));
         crate::core::StartupPrefetch::start(EditorFiles {
             dir: directory.clone(),
         })

@@ -1,18 +1,21 @@
-use std::cell::RefCell;
+use super::{controller::SettingsController, view::ViewAction};
+use aqua_text::StyledSpan;
+use std::{cell::RefCell, rc::Rc};
 
 use aqua_ui::element::Element;
 use artisan_account::network::CountryCode;
-use editor_assets::AssetId;
 use editor_core::Core;
-use editor_speech::{Country, Coverage, Evidence, Lab, Language, MODELS, Model, Prediction};
+use editor_speech::{Country, Evidence, Language, Model, Prediction, ranked};
 use editor_ui::{
     carved::{
         Carve,
-        glyph::{Icon, glyph},
+        button::{Content, Tone},
+        glyph::Icon,
     },
-    kit::IconSize,
+    select::{Select, SelectEntry, SelectMenu},
     theme::ArtisanTheme,
 };
+mod flags;
 
 use super::ui::{self, Ink};
 
@@ -24,18 +27,29 @@ struct Signals {
     prompt: Option<u64>,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct SpeechCache(RefCell<Option<(Signals, Option<Prediction>)>>);
+#[derive(Default)]
+pub(crate) struct SpeechCache {
+    prediction: RefCell<Option<(Signals, Option<Language>)>>,
+    banner: Option<flags::Banner>,
+}
 
 impl SpeechCache {
-    fn prediction(&self, core: &Core) -> Option<Prediction> {
+    fn language(&self, core: &Core) -> Option<Language> {
+        core.settings()
+            .get("speech_language")
+            .and_then(serde_json::Value::as_str)
+            .and_then(Language::from_code)
+            .or_else(|| self.predicted(core))
+    }
+
+    pub(super) fn predicted(&self, core: &Core) -> Option<Language> {
         let signals = signals(core);
-        let mut cached = self.0.borrow_mut();
+        let mut cached = self.prediction.borrow_mut();
         match cached.as_ref() {
-            Some((seen, prediction)) if *seen == signals => prediction.clone(),
+            Some((seen, prediction)) if *seen == signals => *prediction,
             Some(_) | None => {
-                let prediction = predict(core, signals.country.as_ref());
-                *cached = Some((signals, prediction.clone()));
+                let prediction = predict(core, signals.country.as_ref()).map(|p| p.tongue);
+                *cached = Some((signals, prediction));
                 prediction
             }
         }
@@ -99,108 +113,215 @@ fn predict(core: &Core, country: Option<&CountryCode>) -> Option<Prediction> {
     editor_speech::predict(&evidence)
 }
 
-fn megabytes(bytes: u64) -> u64 {
-    (bytes + 500_000) / 1_000_000
+fn entries(predicted: Option<Language>) -> Vec<SelectEntry<Language>> {
+    let mut languages = Language::ALL.to_vec();
+    languages.sort_unstable_by_key(|language| (Some(*language) != predicted, language.name()));
+    languages
+        .into_iter()
+        .map(|language| SelectEntry::item(language, language.name()))
+        .collect()
 }
 
-fn coverage(model: &Model) -> String {
-    match model.coverage {
-        Coverage::Only(&[language]) => format!("{} only", language.name()),
-        coverage @ (Coverage::Only(_) | Coverage::AllExcept(_)) => {
-            format!("{} languages", coverage.count())
-        }
-    }
+pub fn speech_menu(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> (Element, aqua_ui::popup::PopupOptions) {
+    let change = Rc::clone(&emit);
+    let (menu, mut options) = SelectMenu::new(
+        *theme,
+        controller.speech.language(core),
+        entries(controller.speech.predicted(core)),
+        Rc::clone(&controller.speech_select),
+        235.0,
+    )
+    .on_change(move |language| change(ViewAction::Speak(language)))
+    .on_open_change(move |open| emit(ViewAction::SpeechMenu(open)))
+    .into_parts();
+    options.placement.align = aqua_ui::overlay::Align::Start;
+    (menu, options)
 }
 
-const fn lab_icon(lab: Lab) -> (AssetId, IconSize) {
-    match lab {
-        Lab::Nvidia => (AssetId::LOBE_NVIDIA, IconSize::Lg),
-        Lab::OpenAi => (AssetId::SVGL_OPENAI, IconSize::Md),
-    }
+fn tongue(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    language: Option<Language>,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let predicted = controller.speech.predicted(core);
+    let change = Rc::clone(emit);
+    let open = Rc::clone(emit);
+    let select = Select::new(
+        "settings-speech-language",
+        *theme,
+        language,
+        entries(predicted),
+        Rc::clone(&controller.speech_select),
+    )
+    .label("Speech language")
+    .on_change(move |language| change(ViewAction::Speak(language)))
+    .on_open_change(move |visible| open(ViewAction::SpeechMenu(visible)))
+    .build_with_trigger(ui::language_button(
+        theme,
+        language.map_or("Choose a language", Language::name),
+    ));
+    let body = match language {
+        None => "Which language do you speak?",
+        Some(chosen) if Some(chosen) == predicted => "Is that correct?",
+        Some(_) => "Because you said so.",
+    };
+    ui::language_card(
+        theme,
+        select,
+        body,
+        controller
+            .speech
+            .banner
+            .as_ref()
+            .map(|banner| (&banner.field, banner.aspect)),
+    )
 }
 
-fn sources(prediction: &Prediction) -> String {
-    let phrases: Vec<&str> = prediction
-        .sources
-        .iter()
-        .map(|source| source.phrase())
-        .collect();
-    match phrases.as_slice() {
-        [] => "Guessed from what we know about this computer.".to_owned(),
-        [only] => format!("Guessed from your {only}."),
-        [head @ .., last] => format!("Guessed from your {} and {last}.", head.join(", ")),
-    }
-}
-
-fn tongue(theme: &ArtisanTheme, prediction: Option<&Prediction>) -> Element {
-    let row = prediction.map_or_else(
-        || {
-            ui::row(
-                theme,
-                "Not sure yet",
-                "Every model below handles English; Whisper covers almost every language.",
-                None,
-            )
-        },
-        |prediction| ui::row(theme, prediction.tongue.name(), sources(prediction), None),
-    );
-    ui::section(theme, "Your language", None, ui::card(theme, vec![row]))
-}
-
-fn supports(theme: &ArtisanTheme, language: Language) -> Element {
+fn detail(theme: &ArtisanTheme, model: Model, tongue: Option<Language>) -> Element {
     let carve = Carve::of(theme);
-    ui::inline(6.0)
-        .child(glyph(Icon::Check, 14.0, carve.ok.fade(0.8)))
-        .child(ui::typed(
-            theme,
-            ui::DESC,
-            Ink::Success,
-            format!("Supports your tongue, {}", language.name()),
-        ))
+    let style = ui::DESC.style(theme);
+    let span = |value: String, color: editor_ui::theme::Oklch| {
+        let color = color.to_reference_text_color();
+        StyledSpan::new(value, style.clone()).hsl_color([
+            color.hue_degrees,
+            color.saturation,
+            color.lightness,
+            color.alpha,
+        ])
+    };
+    let mut spans = vec![span(
+        format!(
+            "{} languages in {} MB. From {}.",
+            model.coverage.count(),
+            (model.bytes + 500_000) / 1_000_000,
+            model.lab.name()
+        ),
+        carve.ink_dim,
+    )];
+    if let Some(language) = tongue.filter(|language| model.coverage.supports(*language)) {
+        spans.push(span(
+            format!(" Supports your tongue, {}.", language.name()),
+            carve.ink,
+        ));
+    }
+    let text = spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    ui::DESC
+        .text(theme, carve.ink_dim, text)
+        .spans(spans)
+        .wrap(true)
         .build()
 }
 
-fn model_row(theme: &ArtisanTheme, model: &Model, prediction: Option<&Prediction>) -> Element {
-    let carve = Carve::of(theme);
-    let (icon, size) = lab_icon(model.lab);
-    let mark = size.glyph(icon, carve.ink.to_reference_paint());
-    let recommended = prediction
-        .is_some_and(|prediction| editor_speech::recommended(prediction.tongue) == model.id);
+fn model_row(
+    controller: &SettingsController,
+    theme: &ArtisanTheme,
+    model: Model,
+    tongue: Option<Language>,
+    recommended: bool,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
     let name = ui::inline(8.0)
         .child(ui::label(theme, model.name))
         .children(recommended.then(|| ui::inset_tag(theme, "Recommended")))
         .build();
-    let detail = format!(
-        "{} · {} MB · {}",
-        model.lab.name(),
-        megabytes(model.bytes),
-        coverage(model)
-    );
-    let text = ui::stack_gap(3.0)
+    let mut text = ui::stack_gap(3.0)
         .child(name)
-        .children(
-            prediction
-                .map(|prediction| prediction.tongue)
-                .filter(|tongue| model.coverage.supports(*tongue))
-                .map(|tongue| supports(theme, tongue)),
-        )
-        .child(ui::desc(theme, detail))
-        .build();
-    ui::machine_row(Some(ui::tile(mark)), text, None, true)
+        .child(detail(theme, model, tongue));
+    let emit = Rc::clone(emit);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (content, disabled) = {
+        use super::downloads::Status;
+        match controller.downloads.status(model.id) {
+            Status::Available => (
+                Content::Icon(Icon::Download, format!("Download {}", model.name)),
+                false,
+            ),
+            Status::Downloading(percent) => (Content::Label(format!("{percent}%")), true),
+            Status::Downloaded => (Content::Label("Downloaded".into()), true),
+            Status::Failed(message) => {
+                text = text.child(ui::typed(theme, ui::DESC, Ink::Danger, message));
+                (Content::IconLabel(Icon::Download, "Retry".into()), false)
+            }
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (content, disabled) = (
+        Content::Icon(Icon::Download, format!("Download {}", model.name)),
+        false,
+    );
+    let button = ui::carved(
+        theme,
+        format!("speech-download-{}", model.file),
+        if disabled {
+            Tone::Secondary
+        } else {
+            Tone::Horizon
+        },
+        content,
+        disabled,
+        move || {
+            #[cfg(not(target_arch = "wasm32"))]
+            emit(ViewAction::DownloadSpeech(model.id));
+            #[cfg(target_arch = "wasm32")]
+            emit(ViewAction::OpenUrl(model.browser_url()));
+        },
+    );
+    ui::machine_row(None, text.build(), Some(button), true)
 }
 
 pub(super) fn page(
-    controller: &super::controller::SettingsController,
+    controller: &SettingsController,
     core: &Core,
     theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    let prediction = controller.speech.prediction(core);
-    let rows = MODELS
-        .iter()
-        .map(|model| model_row(theme, model, prediction.as_ref()))
-        .collect();
+    let language = controller.speech.language(core);
+    #[cfg(not(target_arch = "wasm32"))]
+    let models = ranked(language, |model| controller.downloads.eligible(model));
+    #[cfg(target_arch = "wasm32")]
+    let models = ranked(language, |_| true);
+    let mut rows = Vec::new();
+    if models.is_empty() {
+        rows.push(ui::row(
+            theme,
+            "No models fit",
+            "Check this computer’s memory and free disk space, then reopen Speech.",
+            None,
+        ));
+    } else if language
+        .is_some_and(|tongue| !models.iter().any(|model| model.coverage.supports(tongue)))
+    {
+        rows.push(ui::row(
+            theme,
+            "No compatible model for your language",
+            "Check available memory and storage. The models below support other languages.",
+            None,
+        ));
+    }
+    for (index, model) in models.into_iter().enumerate() {
+        let recommended =
+            index == 0 && language.is_some_and(|tongue| model.coverage.supports(tongue));
+        rows.push(model_row(
+            controller,
+            theme,
+            model,
+            language,
+            recommended,
+            emit,
+        ));
+    }
     ui::column()
-        .child(tongue(theme, prediction.as_ref()))
+        .child(tongue(controller, core, theme, language, emit))
         .child(ui::section(theme, "Models", None, ui::card(theme, rows)))
         .build()
 }

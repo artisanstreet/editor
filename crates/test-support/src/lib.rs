@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod executable;
 pub mod float;
 pub mod poll;

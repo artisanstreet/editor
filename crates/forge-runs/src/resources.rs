@@ -14,7 +14,6 @@ const SNAPSHOTS_PER_ITEM: usize = 32;
 const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
 const WSL_CONFIG: &str = "/etc/wsl.conf";
 const WSL_DRIVES: &str = "/mnt";
-const BLOCK_PREFIX: &str = "artisan-";
 const WSL_DISTRIBUTION: &str = "WSL_DISTRO_NAME";
 
 static HOST: LazyLock<Host> = LazyLock::new(Host::detect);
@@ -145,15 +144,6 @@ fn block_sources(value: &serde_json::Value, found: &mut Vec<String>) {
             for (key, value) in fields {
                 match (key.as_str(), value) {
                     ("src", serde_json::Value::String(source)) => found.push(source.clone()),
-                    ("images" | "paths", serde_json::Value::Array(entries)) => {
-                        for entry in entries {
-                            if let serde_json::Value::String(source) = entry {
-                                found.push(source.clone());
-                            } else {
-                                block_sources(entry, found);
-                            }
-                        }
-                    }
                     (_, nested) => block_sources(nested, found),
                 }
             }
@@ -191,7 +181,10 @@ pub(crate) fn written_sources(markdown: &str) -> Vec<Written> {
                 }
             }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
-                if info.trim_start().starts_with(BLOCK_PREFIX) =>
+                if matches!(
+                    info.split_whitespace().next(),
+                    Some("artisan-image-compare" | "artisan-model" | "artisan-audio")
+                ) =>
             {
                 block = Some(String::new());
             }

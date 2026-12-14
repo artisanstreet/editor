@@ -78,7 +78,7 @@ pub(crate) fn bundle() -> Result<PathBuf, EnvPathError> {
         .join(crate::release::MAC_APP))
 }
 
-fn program(bundle: &Path) -> PathBuf {
+pub(super) fn program(bundle: &Path) -> PathBuf {
     bundle
         .join("Contents/MacOS")
         .join(App::Editor.binary_name_on("macos"))
@@ -143,7 +143,7 @@ pub(crate) fn remove_bundle() -> Result<(), RemoveBundleError> {
     Ok(sys::remove(&bundle)?)
 }
 
-fn info_plist(version: &str) -> String {
+pub(super) fn info_plist(version: &str) -> String {
     let escaped = |text: &str| {
         text.replace('&', "&amp;")
             .replace('<', "&lt;")

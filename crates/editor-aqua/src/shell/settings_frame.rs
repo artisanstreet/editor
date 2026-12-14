@@ -141,13 +141,26 @@ const STRIP_HEIGHT: f32 = 38.0;
 const FILLET: f32 = 10.0;
 const TITLE: &str = "settings-title-lip";
 
-fn page_outline(carve: &Carve) -> Element {
+fn page_layers(carve: &Carve) -> (Element, Element) {
     let title = std::rc::Rc::new(std::cell::Cell::new(None));
     let measured = std::rc::Rc::clone(&title);
+    let trace = move |bounds: Rect, inset| {
+        let lip = title
+            .get()
+            .map(|rect: Rect| (rect.right() - bounds.x, rect.y - bounds.y));
+        trace_page(bounds.w, bounds.h, lip, inset)
+    };
+    let canvas = || {
+        aqua_ui::element::Canvas::new().style(Style::new().absolute_at(
+            Some(0.0),
+            Some(0.0),
+            Some(0.0),
+            Some(0.0),
+        ))
+    };
+    let surface = trace.clone();
     let fill = BackgroundPaint::Solid(carve.bg.to_reference_paint());
-    let outline = carve.outline();
-    aqua_ui::element::Canvas::new()
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+    let background = canvas()
         .on_prepaint(move |tree, canvas| {
             measured.set(None);
             let Some(parent) = tree.get(canvas).and_then(|node| node.parent) else {
@@ -166,11 +179,7 @@ fn page_outline(carve: &Carve) -> Element {
             }
         })
         .on_paint(move |bounds| {
-            let lip = title
-                .get()
-                .map(|rect: Rect| (rect.right() - bounds.x, rect.y - bounds.y));
-            let trace = |inset| trace_page(bounds.w, bounds.h, lip, inset);
-            let Some(commands_local) = trace(0.0) else {
+            let Some(commands_local) = surface(bounds, 0.0) else {
                 return Vec::new();
             };
             let path = std::sync::Arc::new(VectorPath {
@@ -182,8 +191,18 @@ fn page_outline(carve: &Carve) -> Element {
                 },
                 background: fill,
             });
-            std::iter::once(path)
-                .chain(outline.paths(bounds, trace))
+            vec![aqua_core::DisplayItem::VectorPath {
+                transformed_window_logical_bounds: bounds,
+                path,
+            }]
+        })
+        .build()
+        .exclude_from_hit_testing();
+    let outline = carve.outline();
+    let rim = canvas()
+        .on_paint(move |bounds| {
+            outline
+                .paths(bounds, |inset| trace(bounds, inset))
                 .map(|path| aqua_core::DisplayItem::VectorPath {
                     transformed_window_logical_bounds: bounds,
                     path,
@@ -191,7 +210,8 @@ fn page_outline(carve: &Carve) -> Element {
                 .collect()
         })
         .build()
-        .exclude_from_hit_testing()
+        .exclude_from_hit_testing();
+    (background, rim)
 }
 
 fn trace_page(
@@ -368,6 +388,7 @@ pub(crate) fn settings_panel_with_title(
 ) -> Element {
     let carve = Carve::of(theme);
     let dimensions = layout::settings_layout(viewport);
+    let (background, rim) = page_layers(&carve);
     let card = Container::new()
         .style(
             Style::new()
@@ -417,8 +438,9 @@ pub(crate) fn settings_panel_with_title(
                         .min_width(Length::Pct(0.0))
                         .min_height(Length::Pct(0.0)),
                 )
-                .child(page_outline(&carve))
+                .child(background)
                 .child(card)
+                .child(rim)
                 .child(strip)
                 .build(),
         )

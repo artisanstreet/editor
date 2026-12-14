@@ -10,13 +10,13 @@ autotests = false
 [[bin]]
 name = "ae"
 path = "src/main.rs"
-# Integration tests also exercise the real CLI binary.
 test = true
 
 [dependencies]
 artisan-account.workspace = true
 artisan-api.workspace = true
 artisan-paths.workspace = true
+artisan-updates.workspace = true
 artisan-payload.workspace = true
 base64.workspace = true
 clap.workspace = true

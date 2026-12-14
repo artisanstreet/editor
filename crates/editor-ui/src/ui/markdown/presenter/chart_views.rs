@@ -6,7 +6,7 @@ use crate::ui::kit::{
 use crate::ui::rich::charts::{self, heatmap::TextRole as HeatmapTextRole};
 use crate::ui::rich::{self, Prepared, RichFence};
 use crate::ui::theme::ArtisanTheme;
-use aqua_core::{Hsla, Insets};
+use aqua_core::Insets;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
 use editor_assets::AssetId;
@@ -477,107 +477,6 @@ impl MarkdownPresenter {
             self.hierarchies.clone(),
             &services,
             invalidate,
-        );
-        Ok(enveloped(theme, envelope, content))
-    }
-
-    pub(super) fn render_sankey_chart(
-        &self,
-        graph: &Arc<charts::sankey::Graph>,
-        call: RichCall<'_>,
-    ) -> Result<Element, PresenterError> {
-        let RichCall {
-            entry,
-            envelope,
-            id,
-            theme,
-            invalidate,
-            heatmap,
-            ..
-        } = call;
-        let shared = heatmap.ok_or(PresenterError::Unavailable("chart services"))?;
-        let block_id = format!("{id}-rich-{}-sankey", entry.id);
-        self.sankey_ids
-            .borrow_mut()
-            .entry(id.to_owned())
-            .or_default()
-            .insert(block_id.clone());
-        let current_theme = *theme;
-        let label: charts::sankey::LabelFactory =
-            Rc::new(move |label: charts::sankey::NodeLabel| {
-                let style = Face::Sans.style(
-                    &current_theme,
-                    current_theme.typography.control_text,
-                    label.line_height,
-                    aqua_text::FontWeight::NORMAL,
-                );
-                let name = ui::Text::new(label.name)
-                    .text_style(style.clone())
-                    .hsl_color(current_theme.colors.text.to_reference_text_color())
-                    .wrap(false)
-                    .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-                    .build();
-                let value = ui::Text::new(label.value)
-                    .text_style(style)
-                    .hsl_color(current_theme.colors.text_muted.to_reference_text_color())
-                    .wrap(false)
-                    .build();
-                let (left, right) = if label.last {
-                    (None, Some(label.x))
-                } else {
-                    (Some(label.x), None)
-                };
-                ui::Container::row()
-                    .gap(4.0)
-                    .height(label.line_height)
-                    .style(
-                        Style::new()
-                            .absolute_at(left, Some(label.y), right, None)
-                            .max_width(Length::Px(label.max_width))
-                            .min_width(Length::Px(0.0))
-                            .clip(true)
-                            .opacity(label.alpha),
-                    )
-                    .child(
-                        ui::Container::new()
-                            .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-                            .child(name)
-                            .build(),
-                    )
-                    .child(
-                        ui::Container::new()
-                            .style(Style::new().flex_shrink(0.0))
-                            .child(value)
-                            .build(),
-                    )
-                    .build()
-            });
-        let readout: charts::sankey::ReadoutFactory = Rc::new(
-            move |x, heading: &str, rows: Vec<(Option<Hsla>, String, String)>| {
-                charts::frame::readout_rows(
-                    &current_theme,
-                    x,
-                    heading,
-                    rows.into_iter()
-                        .map(|(color, label, value)| charts::frame::ReadoutRow {
-                            color,
-                            label,
-                            value,
-                        })
-                        .collect(),
-                )
-            },
-        );
-        let content = charts::sankey::view(
-            &block_id,
-            theme,
-            graph,
-            self.sankeys.clone(),
-            &label,
-            &readout,
-            &shared.empty,
-            &shared.navigation_frame,
-            Rc::clone(invalidate),
         );
         Ok(enveloped(theme, envelope, content))
     }

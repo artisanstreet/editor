@@ -77,7 +77,10 @@ fn materialize_writes_prompt_links_skills_and_passes_mcp() {
                 fs::write(shadow, "override").unwrap();
             }
         }
-        let launch = materialize(engine, &home, &c, <[_]>::to_vec).unwrap();
+        let mut launch = materialize(engine, &home, &c, <[_]>::to_vec).unwrap();
+        for &behaviour in engine.behaviours() {
+            launch.apply_behaviour(behaviour, behaviour.declaration().switch(None).on());
+        }
         let files = paths.map(|paths| {
             (
                 paths

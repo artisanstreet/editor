@@ -1,7 +1,57 @@
 # Bundled native fonts
 
-Spline Sans serves UI, headings and body. Spline Sans Mono serves code.
-Spline faces are licensed under SIL OFL 1.1.
+Settings → General → Fonts selects a pair of typefaces for the interface and code. Spline is the default. Artisan Neo uses the two variable fonts below. System uses the platform fonts. The Editor registers the bundled families before opening its first window.
+
+## Artisan Neo and Artisan Neo Mono
+
+Both upright typefaces were drawn for Artisan Street and are distributed under the [repository license](../../../LICENSE.md). The Glyphs 3 sources and build tools live in the private [artisanstreet/font repository](https://github.com/artisanstreet/font/tree/0d598eee45d62ff1c86d8f79331b357aaf74d8fb). Each includes six masters, spacing, anchors and OpenType features. Only the TrueType files are embedded. The WOFF2 files carry the same outlines for the web.
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `src/artisan-neo.glyphs` | 9308718 | `c5259e1de0879229ed4966b895655254468cf0174d2731675b7ea2415ddcb219` |
+| `artisan-neo-variable.ttf` | 887964 | `1ccfcb7107da6faa780570add56c8c2725d5a674de7c0a64fae45a7111ad2050` |
+| `artisan-neo-variable.woff2` | 282884 | `be3a40d246ea0af986bcbc64c2bc3af019412dd1de7af6a6f733ed4a60cf25ff` |
+| `src/artisan-neo-mono.glyphs` | 8892005 | `ac6536052b4611195bab28881a740f05c1782e3420912512a52a3c69b9dec33f` |
+| `artisan-neo-mono-variable.ttf` | 754800 | `6426ec3ba97ba91a9a82f7bcc7abfe71b435b27fcf0a6327e89bee1cdf516024` |
+| `artisan-neo-mono-variable.woff2` | 262748 | `4ca1c5a5e81fdff574bd12b247668d3c7dd58d7e68a7c888518a9b5dba065707` |
+
+| Axis | Range | Default |
+| --- | --- | --- |
+| Weight (`wght`) | 250–800 | 400 |
+| Optical size (`opsz`) | 14–48 pt | 14 pt |
+
+The text masters have a taller x-height and more open counters. Display masters have thinner horizontal strokes. Aqua selects the weight and optical size during shaping. Use normal tracking in both families. Mono keeps a 600-unit cell at every weight and optical size. Combining marks and invisible formatting characters have zero advance.
+
+Each family maps 3,072 code points. These include extended Latin, Greek, Cyrillic, mathematical notation, arrows, technical symbols, box drawing, block elements, Braille and twelve private-use Powerline symbols. Other characters can still require fallback.
+
+| Feature | Artisan Neo | Artisan Neo Mono |
+| --- | --- | --- |
+| Standard text ligatures | `liga` by default | `dlig` |
+| 80 code sequences | `dlig` | `calt` by default |
+| Single-storey a and accented forms | `ss03` | `ss03` |
+| Straight I and l | `ss01` | `ss01` |
+| Numerals | Proportional, `tnum` for counters | Fixed width |
+| Zero | Plain, `zero` for slashed | Dotted, `ss02` for plain or `zero` for slashed |
+
+Both faces support `frac`, `numr`, `dnom`, `sups` and `subs`. Operator substitutions preserve each input position for selection and caret movement.
+
+### Reproducing the files
+
+Version 1.001 keeps overhanging accents in separate kerning groups. Neo and Mono use square dots and level stroke endings. At 10–26 pixels per em, the TrueType instructions align horizontal edges with pixel rows and keep at least one pixel between the dot and stem of i and j. Horizontal advances are unchanged.
+
+Use Python 3.11 in an isolated environment at [the source revision](https://github.com/artisanstreet/font/tree/0d598eee45d62ff1c86d8f79331b357aaf74d8fb). From the root of that repository, run
+
+```sh
+python -m pip install -r requirements.txt
+python -m src.build build
+python -m unittest discover -s tests
+```
+
+The build writes both pairs of files to `build/`. It compacts the Neo kerning tables, sets Mono’s fixed-width metadata and applies the same grid fitting to both formats. Both named optical presets read `Display`. Mono uses `48` in combined `STAT` labels to keep the longest style names within 31 characters.
+
+## Spline Sans
+
+Spline Sans and Spline Sans Mono are licensed under SIL OFL 1.1.
 
 | File | Family | Bytes | SHA-256 |
 | --- | --- | --- | --- |
@@ -13,11 +63,10 @@ Sources:
 [Spline Sans Mono](https://github.com/google/fonts/tree/main/ofl/splinesansmono).
 Retrieved 2026-09-05.
 Corresponding OFL files are in `../licenses/`. Internal family names and fvar axes verified with fontTools 4.63.0.
-Static TrueType instances are embedded and registered before the first native window; no runtime font download or system installation is needed.
 
-## Static weight instances
+### Static weight instances
 
-The Editor embeds only static instances (`editor_assets::fonts::FACES`) and registers them with Aqua's shared font manager (`aqua_text::font::SharedFonts`) in `editor_ui::fonts::register_bundled_fonts`. The variable source files stay in this folder as provenance inputs; they are not embedded or registered.
+The Editor embeds static Spline instances through `editor_assets::fonts::FACES`. The two variable Spline sources stay in this folder as provenance inputs.
 
 The static instances are 300, 400, 500, 600 and 700 for each Spline family, plus the conversation-prose instances at 410 (body) and 630 (headings) for Spline Sans. Generated with fontTools 4.63.0 `instantiateVariableFont(font, {"wght": weight}, inplace=True)`, with typographic family/style names and OS/2/head style-linking metadata set for each weight. The 410 face mirrors the 400 naming (`Spline Sans` / `Regular`, OS/2 410, REGULAR and USE_TYPO_METRICS bits); the 630 face mirrors the 600 naming (`Spline Sans SemiBold` / `SemiBold`, OS/2 630, REGULAR bit cleared with USE_TYPO_METRICS kept). Outlines come directly from the original variation; no synthetic emboldening is used, and no 400/600 binary was relabeled: the 410/630 outlines hash differently from both neighbors.
 

@@ -13,8 +13,7 @@ use aqua_ui::element::Element;
 use super::visual::LeafError;
 use super::{CodeFence, MarkdownDocument, MarkdownError};
 use crate::ui::rich::charts::{
-    self, chart::ChartState, heatmap::HeatmapState, hierarchy::HierarchyState, sankey::SankeyState,
-    spans::SpansState,
+    self, chart::ChartState, heatmap::HeatmapState, hierarchy::HierarchyState, spans::SpansState,
 };
 use crate::ui::rich::data::stats::StatsState;
 use crate::ui::rich::narrative::callout::CalloutState;
@@ -174,7 +173,6 @@ struct StoredProjectedLeaf {
 
 type CopyButton = dyn Fn(&str, &str) -> Element;
 type HeatmapReadout = dyn Fn(f32, &str, &str) -> Element;
-type FileTreeFocus = (String, String, usize);
 type ImageEntry = (
     Arc<rich::media::image::ImageBlock>,
     String,
@@ -188,23 +186,11 @@ type ImageComparisonEntry = (
 pub struct CodeServices {
     pub copy: Rc<CopyButton>,
     pub copy_enabled: bool,
-    pub reference: Option<ReferenceServices>,
 }
 
 impl std::fmt::Debug for CodeServices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CodeServices").finish_non_exhaustive()
-    }
-}
-
-pub struct ReferenceServices {
-    pub instance: Option<editor_core::HostInstance>,
-    pub open: Rc<dyn Fn(rich::actions::OpenReference, Option<editor_core::HostInstance>)>,
-}
-
-impl std::fmt::Debug for ReferenceServices {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReferenceServices").finish_non_exhaustive()
     }
 }
 
@@ -298,7 +284,6 @@ pub struct MarkdownPresenter {
     reveals: RefCell<HashMap<String, HashMap<usize, Rc<super::reveal::PreparedReveal>>>>,
     models: rich::media::model::ModelState,
     model_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    model_hover: RefCell<HashMap<String, Rc<Cell<bool>>>>,
     #[cfg(not(target_arch = "wasm32"))]
     videos: crate::ui::media::video::Videos,
     audio: rich::media::audio::AudioState,
@@ -309,11 +294,6 @@ pub struct MarkdownPresenter {
     image_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     image_comparisons: RefCell<BTreeMap<String, ImageComparisonEntry>>,
     image_comparison_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    annotated: RefCell<HashMap<String, Rc<RefCell<rich::code::annotated::view::AnnotatedState>>>>,
-    annotated_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    file_trees: RefCell<HashMap<String, Rc<RefCell<rich::code::file_tree::FileTreeState>>>>,
-    file_tree_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    file_tree_focus: Rc<RefCell<HashMap<String, FileTreeFocus>>>,
     stats: StatsState,
     stats_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     callouts: CalloutState,
@@ -324,8 +304,6 @@ pub struct MarkdownPresenter {
     spans_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     hierarchies: HierarchyState,
     hierarchy_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
-    sankeys: SankeyState,
-    sankey_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     charts: ChartState,
     chart_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     copies: Rc<RefCell<HashMap<String, HashMap<String, crate::ui::code_copy::CodeCopyController>>>>,
@@ -382,8 +360,6 @@ struct RichCall<'a> {
     glyph: &'a rich::narrative::callout::GlyphFactory,
     invalidate: &'a Rc<dyn Fn()>,
     heatmap: Option<&'a HeatmapServices>,
-    code: Option<&'a CodeServices>,
-    reference_scope: Option<&'a rich::actions::ResourceScope>,
 }
 
 impl Default for MarkdownPresenter {
@@ -405,7 +381,6 @@ impl Default for MarkdownPresenter {
             reveals: RefCell::new(HashMap::new()),
             models: rich::media::model::ModelState::default(),
             model_ids: RefCell::new(BTreeMap::new()),
-            model_hover: RefCell::new(HashMap::new()),
             #[cfg(not(target_arch = "wasm32"))]
             videos: crate::ui::media::video::Videos::default(),
             audio: rich::media::audio::AudioState::default(),
@@ -416,11 +391,6 @@ impl Default for MarkdownPresenter {
             image_ids: RefCell::new(BTreeMap::new()),
             image_comparisons: RefCell::new(BTreeMap::new()),
             image_comparison_ids: RefCell::new(BTreeMap::new()),
-            annotated: RefCell::new(HashMap::new()),
-            annotated_ids: RefCell::new(BTreeMap::new()),
-            file_trees: RefCell::new(HashMap::new()),
-            file_tree_ids: RefCell::new(BTreeMap::new()),
-            file_tree_focus: Rc::new(RefCell::new(HashMap::new())),
             stats: StatsState::default(),
             stats_ids: RefCell::new(BTreeMap::new()),
             callouts: CalloutState::default(),
@@ -431,8 +401,6 @@ impl Default for MarkdownPresenter {
             spans_ids: RefCell::new(BTreeMap::new()),
             hierarchies: HierarchyState::default(),
             hierarchy_ids: RefCell::new(BTreeMap::new()),
-            sankeys: SankeyState::default(),
-            sankey_ids: RefCell::new(BTreeMap::new()),
             charts: ChartState::default(),
             chart_ids: RefCell::new(BTreeMap::new()),
             copies: Rc::new(RefCell::new(HashMap::new())),
@@ -473,7 +441,6 @@ impl MarkdownPresenter {
         if let Some(keys) = self.model_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.models.release(&key);
-                self.model_hover.borrow_mut().remove(&key);
             }
         }
         if let Some(keys) = self.image_ids.borrow_mut().remove(id) {
@@ -492,16 +459,6 @@ impl MarkdownPresenter {
             }
         }
         self.copies.borrow_mut().remove(id);
-        if let Some(keys) = self.annotated_ids.borrow_mut().remove(id) {
-            for key in keys {
-                self.annotated.borrow_mut().remove(&key);
-            }
-        }
-        if let Some(keys) = self.file_tree_ids.borrow_mut().remove(id) {
-            for key in keys {
-                self.remove_file_tree(&key);
-            }
-        }
         if let Some(keys) = self.stats_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.stats.remove(&key);
@@ -525,11 +482,6 @@ impl MarkdownPresenter {
         if let Some(keys) = self.hierarchy_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.hierarchies.remove(&key);
-            }
-        }
-        if let Some(keys) = self.sankey_ids.borrow_mut().remove(id) {
-            for key in keys {
-                self.sankeys.remove(&key);
             }
         }
         if let Some(keys) = self.chart_ids.borrow_mut().remove(id) {

@@ -575,7 +575,6 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
             &super::ModelMenuFrame {
                 scroll: 0.0,
                 spied: Some(EngineId::Codex),
-                engine_pill_x: Some(0.0),
                 axis_thumbs: Vec::new(),
             },
             (host.instance(), 0),
@@ -710,7 +709,7 @@ fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
     };
     picker.menu = Some(crate::composer::picker::Menu::Model);
     picker.refresh(host, Some(&argon));
-    assert_tuning_controls_and_engine_pill(host, &picker, &argon);
+    assert_tuning_controls_and_engine_lamp(host, &picker, &argon);
 }
 
 #[test]
@@ -820,7 +819,7 @@ fn model_picker_grows_to_keep_the_last_option_reachable_without_scrolling() {
 #[test]
 fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
     use crate::composer::picker::{Axis, Menu, PickerState};
-    use aqua_core::{PointerEvent, PointerKind};
+    use aqua_core::{DisplayItem, PointerEvent, PointerKind};
     use artisan_api::EngineConfig;
     use editor_ui::scroll_edge::keyed;
 
@@ -858,14 +857,15 @@ fn hovering_next_to_a_chosen_model_option_keeps_both_highlights_distinct() {
         }));
         editor_ui::kit::live::advance(app, web_time::Instant::now(), true);
         app.build_frame().unwrap();
+        let items = app.tree_mut().emit_scene();
         let tree = app.tree();
-        let hovered = tree
-            .get(button)
-            .unwrap()
-            .children
-            .iter()
-            .copied()
-            .find(|child| tree.paint(*child).unwrap().opacity == Some(1.0))
+        let children = &tree.get(button).unwrap().children;
+        let hovered = items
+            .into_iter()
+            .find_map(|(node, item)| {
+                (children.contains(&node) && matches!(item, DisplayItem::Vector { .. }))
+                    .then_some(node)
+            })
             .unwrap_or_else(|| panic!("no hover on {axis:?} option {index}"));
         let hover = tree.visual_rect(hovered).unwrap();
         let chosen = tree.visual_rect(thumb).unwrap();
@@ -906,7 +906,6 @@ fn mount_model_picker(
             &super::ModelMenuFrame {
                 scroll: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
-                engine_pill_x: Some(0.0),
                 axis_thumbs: Vec::new(),
             },
             (host.instance(), 0),
@@ -915,7 +914,7 @@ fn mount_model_picker(
     })
 }
 
-fn assert_tuning_controls_and_engine_pill(
+fn assert_tuning_controls_and_engine_lamp(
     host: &editor_core::HostData,
     picker: &crate::composer::picker::PickerState,
     current: &artisan_api::EngineConfig,
@@ -936,7 +935,11 @@ fn assert_tuning_controls_and_engine_pill(
         (tuning_rect.w - 170.0).abs() < 1.0,
         "right pane is 170px: {tuning_rect:?}"
     );
-    find("composer-engine-pill");
+    let engine = tree
+        .visual_rect(find("composer-engine-antigravity"))
+        .unwrap();
+    let lamp = tree.visual_rect(find("lamp-antigravity-glow")).unwrap();
+    assert!((lamp.center().x - engine.center().x).abs() < 1.0);
     let context_track = tree.rect(find("composer-tuning-Context")).unwrap();
     let context_opt = tree.rect(find("composer-tuning-Context-0")).unwrap();
     let inset = context_opt.y - context_track.y;

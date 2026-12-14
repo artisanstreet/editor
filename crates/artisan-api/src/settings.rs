@@ -180,6 +180,68 @@ const ZOOM_PERCENTS: &[Option<u32>] = &[
     Some(200),
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineBehaviour {
+    ClaudeCodeMode,
+    CodexCodeMode,
+    CodexBackgroundCompaction,
+    OpenCodeCodeMode,
+}
+
+impl crate::EngineId {
+    #[must_use]
+    pub const fn behaviours(self) -> &'static [EngineBehaviour] {
+        use EngineBehaviour as B;
+        match self {
+            Self::Claude => &[B::ClaudeCodeMode],
+            Self::Codex => &[B::CodexCodeMode, B::CodexBackgroundCompaction],
+            Self::OpenCode => &[B::OpenCodeCodeMode],
+            Self::Antigravity => &[],
+        }
+    }
+}
+
+impl EngineBehaviour {
+    #[must_use]
+    pub const fn declaration(self) -> SettingDecl {
+        let (key, label, default, description) = match self {
+            Self::ClaudeCodeMode => (
+                "claude_code_mode",
+                "Code mode",
+                "false",
+                "Request experimental Code Mode in Claude Code.",
+            ),
+            Self::CodexCodeMode => (
+                "codex_code_mode",
+                "Code mode",
+                "false",
+                "Let Codex call tools from JavaScript.",
+            ),
+            Self::CodexBackgroundCompaction => (
+                "codex_background_compaction",
+                "Background compaction",
+                "false",
+                "Let Codex summarise context while it works.",
+            ),
+            Self::OpenCodeCodeMode => (
+                "opencode_code_mode",
+                "Code mode",
+                "true",
+                "Use Code Mode for MCP servers provided by Forge.",
+            ),
+        };
+        SettingDecl {
+            key,
+            owner: SettingOwner::Forge,
+            kind: SettingKind::Bool,
+            default,
+            label,
+            description,
+            needs_approval: false,
+        }
+    }
+}
+
 const fn engine_setting(engine: crate::EngineId) -> SettingDecl {
     SettingDecl {
         key: engine.enabled_setting(),
@@ -197,6 +259,10 @@ pub const SETTINGS: &[SettingDecl] = &[
     engine_setting(crate::EngineId::Codex),
     engine_setting(crate::EngineId::OpenCode),
     engine_setting(crate::EngineId::Antigravity),
+    EngineBehaviour::ClaudeCodeMode.declaration(),
+    EngineBehaviour::CodexCodeMode.declaration(),
+    EngineBehaviour::CodexBackgroundCompaction.declaration(),
+    EngineBehaviour::OpenCodeCodeMode.declaration(),
     SettingDecl {
         key: crate::HIDE_BAD_MODEL_OPTIONS_KEY,
         owner: SettingOwner::Editor,
@@ -346,6 +412,17 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "speech_language",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Text {
+            hint: "Language code or auto",
+        },
+        default: "\"auto\"",
+        label: "Speech language",
+        description: "Use this language for speech model recommendations.",
+        needs_approval: false,
+    },
+    SettingDecl {
         key: "artisan_system_prompt",
         owner: SettingOwner::Forge,
         kind: SettingKind::Bool,
@@ -378,11 +455,11 @@ pub const SETTINGS: &[SettingDecl] = &[
         key: "font_set",
         owner: SettingOwner::Editor,
         kind: SettingKind::Options {
-            values: &["spline", "system"],
+            values: &["spline", "system", "artisan"],
         },
         default: "\"spline\"",
         label: "Fonts",
-        description: "The families the Editor draws text in: \"spline\" (the bundled Spline Sans and Spline Sans Mono) or \"system\" (the platform's UI and monospace fonts).",
+        description: "Choose \"artisan\" for Artisan Neo and Artisan Neo Mono, \"spline\" for Spline Sans and Spline Sans Mono, or \"system\" for the platform's UI and monospace fonts.",
         needs_approval: false,
     },
     SettingDecl {
