@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from zoneinfo import ZoneInfo
+import tomllib
 
 ANCHOR = "400a4b35cffdfa088227b9824176affb37b807fb26eb3c59b48ae56fbf5e4d8b"
 SPKI = "302a300506032b6570032100"
@@ -21,9 +21,8 @@ CHIPS = {("macos", "aarch64"): "Apple Silicon"}
 SBOMS = {"ae": "ae CLI", "forge": "Forge", "editor-aqua": "Artisan Editor"}
 SUPPORT = {"install.sh": "Install script for Linux and macOS", "release.json.sig": "Release manifest signature", "release.json.sshsig": "Release manifest signature for ssh-keygen", "release.json": "Signed release manifest"}
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-NIGHTLY_VERSION = re.compile(r"0\.0\.0-nightly\.([0-9]{14})\+[0-9a-f]{12}")
 LATEST = "releases/latest/download/release.json"
-NIGHTLY = "releases/download/nightly/release.json"
+NOTES_LIMIT = 125000
 BUNDLE = "Artisan Editor.app"
 EXECUTABLE = "artisan-editor"
 IDENTIFIER = "com.artisanstreet.editor"
@@ -77,17 +76,14 @@ def sshsig_armor(anchor, signature):
 
 
 def tag_for(version):
-    if STABLE.fullmatch(version) or NIGHTLY_VERSION.fullmatch(version):
-        return "v" + version.split("+", 1)[0]
+    if STABLE.fullmatch(version):
+        return "v" + version
     raise ValueError(f"no release tag for version {version!r}")
 
 
 def precedence(version):
     if STABLE.fullmatch(version):
-        return tuple(int(part) for part in version.split(".")), 1, ""
-    nightly = NIGHTLY_VERSION.fullmatch(version)
-    if nightly:
-        return (0, 0, 0), 0, nightly[1]
+        return tuple(int(part) for part in version.split("."))
     raise ValueError(f"unordered release version {version!r}")
 
 
@@ -104,31 +100,55 @@ def public_key(value):
     return value
 
 
-def version_for(reference, sha, date):
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise ValueError("release requires a full commit SHA")
-    if reference == "master":
-        if not re.fullmatch(r"[0-9]{14}", date):
-            raise ValueError("nightly date must be YYYYMMDDhhmmss")
-        return f"0.0.0-nightly.{date}+{sha[:12]}", "nightly"
-    if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", reference):
-        raise ValueError("release ref must be master or a stable vMAJOR.MINOR.PATCH tag")
-    return reference[1:], reference
+def workspace_version(root):
+    version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    if not STABLE.fullmatch(version):
+        raise ValueError(f"workspace version {version!r} is not MAJOR.MINOR.PATCH")
+    return version
 
 
-def nightly_cutoff(moment):
-    return moment.astimezone(ZoneInfo("Europe/Oslo")).replace(hour=0, minute=0, second=0, microsecond=0)
+def due(version, published):
+    if version == "0.0.0":
+        return None
+    tag = tag_for(version)
+    if tag in published:
+        return None
+    released = [name[1:] for name in published if re.fullmatch(r"v" + STABLE.pattern, name)]
+    greatest = max(released, key=precedence, default=None)
+    if not advances(version, greatest):
+        raise ValueError(f"version {version} must be greater than the latest release {greatest}")
+    return tag
 
 
-def ci_green(runs, sha):
-    eligible = [entry for entry in runs if entry["head_sha"] == sha and entry["event"] == "push" and entry["head_branch"] == "master"]
-    return bool(eligible) and max(eligible, key=lambda entry: entry["id"])["conclusion"] == "success"
+def plan(root, repository):
+    version = workspace_version(root)
+    listed = run("gh", "release", "list", "--repo", repository, "--limit", "1000", "--json", "tagName,isDraft", "--jq", ".[] | select(.isDraft | not) | .tagName")
+    tag = due(version, set(listed.split()))
+    return f"version={version}\ntag={tag or ''}\nskip={str(tag is None).lower()}"
 
 
-def gate(repository, sha):
-    result = json.loads(run("gh", "api", f"repos/{repository}/actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=100"))
-    if not ci_green(result["workflow_runs"], sha):
-        raise ValueError("the exact release SHA lacks a successful latest master push CI run")
+def previous_release(listed, tag):
+    return next((name for name in listed if name.startswith("v") and name != tag), None)
+
+
+def changelog(commits):
+    lines = []
+    used = 0
+    for index, (sha, subject) in enumerate(commits):
+        line = f"- {subject} {sha}"
+        if used + len(line) + 1 > NOTES_LIMIT - 100:
+            lines.append(f"- and {len(commits) - index} earlier commits")
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
+def release_notes(repository, tag, sha):
+    listed = run("gh", "release", "list", "--repo", repository, "--limit", "1000", "--json", "tagName,isDraft", "--jq", ".[] | select(.isDraft | not) | .tagName")
+    previous = previous_release(listed.split(), tag)
+    log = run("git", "log", "--no-merges", "--format=%H%x1f%s", f"{previous}..{sha}" if previous else sha)
+    return changelog([tuple(line.split("\x1f", 1)) for line in log.splitlines()])
 
 
 def stamp(root, version):
@@ -264,8 +284,6 @@ def assemble(root, source, output, version, sha, anchor):
         raise ValueError("install.sh does not name the release feed")
     if f"signer='{allowed_signer(anchor)}'" not in installer or f"public_key='{pem_public(anchor)}'" not in installer:
         raise ValueError("install.sh does not pin the release trust anchor")
-    if "-nightly." in version:
-        installer = installer.replace(LATEST, NIGHTLY)
     (output / "install.sh").write_text(installer, encoding="utf-8")
 
 
@@ -360,9 +378,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     key = commands.add_parser("key")
     key.add_argument("--value", default=os.environ.get("ARTISAN_RELEASE_PUBLIC_KEY_HEX", ""))
-    check = commands.add_parser("gate")
-    check.add_argument("--repository", required=True)
-    check.add_argument("--sha", required=True)
+    planning = commands.add_parser("plan")
+    planning.add_argument("--repository", required=True)
     bundling = commands.add_parser("bundle")
     for name in ("binaries", "output", "version"):
         bundling.add_argument(f"--{name}", required=True)
@@ -386,6 +403,9 @@ def main():
     browser = commands.add_parser("web")
     for name in ("bundle", "output", "version"):
         browser.add_argument(f"--{name}", required=True)
+    noting = commands.add_parser("notes")
+    for name in ("repository", "tag", "sha"):
+        noting.add_argument(f"--{name}", required=True)
     promotion = commands.add_parser("advances")
     promotion.add_argument("--candidate", required=True)
     promotion.add_argument("--current")
@@ -393,8 +413,8 @@ def main():
     root = Path(__file__).resolve().parent.parent
     if args.command == "key":
         print(public_key(args.value))
-    elif args.command == "gate":
-        gate(args.repository, args.sha)
+    elif args.command == "plan":
+        print(plan(root, args.repository))
     elif args.command == "bundle":
         bundle(root, Path(args.binaries), Path(args.output), args.version)
     elif args.command == "package":
@@ -411,6 +431,8 @@ def main():
         print(tag_for(args.version))
     elif args.command == "web":
         web(root, Path(args.bundle), Path(args.output), args.version)
+    elif args.command == "notes":
+        print(release_notes(args.repository, args.tag, args.sha))
     elif args.command == "advances":
         print(str(advances(args.candidate, args.current or None)).lower())
     elif args.command == "sign":
