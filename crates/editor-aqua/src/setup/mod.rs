@@ -93,8 +93,12 @@ pub(crate) fn begin() -> Result<Outcome, BeginError> {
                         .iter()
                         .all(|app| !app.binary().is_ok_and(|binary| binary.is_file()));
                     let root = artisan_paths::root().map_err(BeginError::InstallFolder)?;
-                    window::run(Setup::fresh(version, root, nothing_installed))
-                        .map_err(BeginError::Window)?;
+                    let setup = if cfg!(windows) {
+                        Setup::fresh(version, root, nothing_installed)
+                    } else {
+                        Setup::local(version, root, nothing_installed)
+                    };
+                    window::run(setup).map_err(BeginError::Window)?;
                 }
             }
             Ok(Outcome::Finished)

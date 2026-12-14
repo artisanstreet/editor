@@ -169,6 +169,24 @@ fn distros_found_late_keep_the_machine_already_chosen() {
 }
 
 #[test]
+fn local_setup_stays_on_this_computer_after_a_failed_install() {
+    let mut setup = Setup::local("1.2.0", PathBuf::from("/home/user/Artisan Street"), true);
+    assert_eq!(setup.started(), None);
+    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Finished(Err(refused("Forge didn't start"))));
+    assert_eq!(setup.apply(Event::Chose(Choice::Back)), None);
+    setup.apply(Event::DistrosFound(words(&["Debian"])));
+    setup.apply(Event::Chose(Choice::Selected(1)));
+    assert_eq!(choices(&setup).discovery(), &Discovery::LocalOnly);
+    assert_eq!(
+        setup.apply(Event::Chose(Choice::Started)),
+        Some(Effect::Install(words(&[
+            "install", "--apply", "--editor", "here", "--forge", "here"
+        ])))
+    );
+}
+
+#[test]
 fn the_default_install_keeps_the_default_folder_and_this_pc() {
     let mut setup = fresh();
     setup.apply(Event::Chose(Choice::Located(PathBuf::from(
