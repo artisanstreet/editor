@@ -515,6 +515,7 @@ impl MediaFrame {
         if let Some(visible) = self.visible {
             children.push(visibility_probe(visible));
         }
+        let clipped = !matches!(self.size, FrameSize::Attachment);
         let mut element = if let Some((label, action)) = self.activation {
             let focus = Style::new().hsla_border(
                 Insets::uniform(if matches!(self.size, FrameSize::SentAttachment { .. }) {
@@ -527,7 +528,7 @@ impl MediaFrame {
             );
             Button::builder()
                 .style(style)
-                .clip(true)
+                .clip(clipped)
                 .children(children)
                 .on_activate_event(action)
                 .build()
@@ -539,7 +540,7 @@ impl MediaFrame {
         } else {
             Container::new()
                 .style(style)
-                .clip(true)
+                .clip(clipped)
                 .children(children)
                 .build()
         };

@@ -28,7 +28,7 @@ const SHELL_RADIUS: f32 = FACE_RADIUS + TAB_CARD_PADDING_PX;
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "the action card clips its polar and solar faces to the concentric field radius the kit has no token for"
+    reason = "clip button feedback to the same radius as the action card faces"
 )]
 pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> Element {
     let faces = Faces::at(solar);
@@ -56,19 +56,25 @@ pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> El
             .exclude_from_hit_testing()
             .with_key(key)
     };
-    Container::row()
+    let buttons = Container::row()
         .spaced(Space::S4)
         .style(
             Style::new()
-                .margin(Length::Px(ACTION_CARD_MARGIN))
                 .radius(Length::Px(ACTION_CARD_RADIUS))
-                .flex_shrink(0.0)
                 .clip(true),
+        )
+        .child(voice)
+        .child(send)
+        .build();
+    Container::new()
+        .style(
+            Style::new()
+                .margin(Length::Px(ACTION_CARD_MARGIN))
+                .flex_shrink(0.0),
         )
         .child(background(polar_face, faces.polar, POLAR_FACE))
         .child(background(solar_face, faces.solar, SOLAR_FACE))
-        .child(voice)
-        .child(send)
+        .child(buttons)
         .child(Carve::of(theme).outline().layer(ACTION_CARD_RADIUS))
         .build()
         .role(Role::Group)
