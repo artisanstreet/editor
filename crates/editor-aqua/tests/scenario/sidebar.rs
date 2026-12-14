@@ -46,7 +46,7 @@ fn navigation_and_thread_search_work_without_expanding_the_rail() {
     editor.shows("Global prompt");
     editor.click(Role::Button, "Hide sidebar");
     editor.click(Role::Button, "Usage");
-    editor.shows("The limits and spend of every engine account on your Forges.");
+    editor.shows("No tokens reported yet");
     editor.click(Role::Button, "Search");
     editor.settle("collapsed search to take focus", |view| {
         view.focused()
