@@ -468,6 +468,82 @@ async fn clients_catch_up_on_engine_statuses_after_a_burst_of_changes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
+    for engine in [EngineId::Claude, EngineId::Codex, EngineId::OpenCode] {
+        let launches = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&launches);
+        let harness: Arc<dyn Harness> = Arc::new(Scripted(Arc::new(move |turn, _| {
+            observed.lock().unwrap().push(turn.launch);
+            Box::pin(async { Outcome::done() })
+        })));
+        let fixture =
+            fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&harness))).await;
+        fixture
+            .hub
+            .set_gateway("http://127.0.0.1:9/mcp/".to_owned(), false);
+        let store = fixture.hub.store();
+        store
+            .set_setting(
+                "mcp_servers".to_owned(),
+                serde_json::json!([{
+                    "name": "docs", "url": "https://example.org/mcp", "headers": {"X-Test": "kept"}
+                }]),
+            )
+            .await
+            .unwrap();
+        for enabled in [true, false] {
+            for (key, value) in [
+                ("claude_code_mode", enabled),
+                ("codex_code_mode", enabled),
+                ("codex_background_compaction", !enabled),
+                ("opencode_code_mode", enabled),
+            ] {
+                store
+                    .set_setting(key.to_owned(), serde_json::json!(value))
+                    .await
+                    .unwrap();
+            }
+            fixture
+                .hub
+                .send_message(&fixture.thread_id, message("check tools"))
+                .await
+                .unwrap();
+            fixture.settled().await;
+            let launch = launches.lock().unwrap().pop().expect("the turn launched");
+            let env: HashMap<_, _> = launch.env.into_iter().collect();
+            match engine {
+                EngineId::Claude => assert_eq!(
+                    env["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"],
+                    if enabled { "1" } else { "0" }
+                ),
+                EngineId::Codex => {
+                    assert!(
+                        launch
+                            .args
+                            .contains(&format!("features.code_mode={enabled}"))
+                    );
+                    assert!(
+                        launch
+                            .args
+                            .contains(&format!("features.async_compaction={}", !enabled))
+                    );
+                }
+                EngineId::OpenCode => {
+                    let config: serde_json::Value =
+                        serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+                    let servers = &config["mcp"]["servers"];
+                    assert_eq!(servers["docs"]["headers"]["X-Test"], "kept");
+                    assert_eq!(servers["docs"]["codemode"], enabled);
+                    assert_eq!(servers["artisan"]["codemode"], enabled);
+                }
+                EngineId::Antigravity => unreachable!("Antigravity has no behaviour switches"),
+            }
+        }
+        fixture.hub.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_runs_and_the_reply_is_stored() {
     let fixture = fixture(Arc::new(|turn, io| {
         Box::pin(async move {

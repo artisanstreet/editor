@@ -25,6 +25,10 @@ expression: report
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
                 "1",
             ),
+            (
+                "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
+                "0",
+            ),
         ],
         Some(
             "{\n  \"mcpServers\": {\n    \"files\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",\n      \"args\": [\n        \"-y\",\n        \"@mcp/files\"\n      ],\n      \"env\": {\n        \"ROOT\": \"/srv \\\"x\\\"\"\n      }\n    },\n    \"docs.web\": {\n      \"type\": \"http\",\n      \"url\": \"https://mcp.example/docs\"\n    }\n  }\n}",
@@ -43,7 +47,12 @@ expression: report
                 ],
             ),
         ),
-        [],
+        [
+            "-c",
+            "features.code_mode=false",
+            "-c",
+            "features.async_compaction=false",
+        ],
         [],
         None,
     ),
@@ -64,7 +73,7 @@ expression: report
         [
             (
                 "OPENCODE_CONFIG_CONTENT",
-                "{\"mcp\":{\"files\":{\"type\":\"local\",\"command\":[\"npx\",\"-y\",\"@mcp/files\"],\"environment\":{\"ROOT\":\"/srv \\\"x\\\"\"},\"enabled\":true},\"docs.web\":{\"type\":\"remote\",\"url\":\"https://mcp.example/docs\",\"enabled\":true}}}",
+                "{\"mcp\":{\"servers\":{\"files\":{\"type\":\"local\",\"command\":[\"npx\",\"-y\",\"@mcp/files\"],\"environment\":{\"ROOT\":\"/srv \\\"x\\\"\"},\"codemode\":true},\"docs.web\":{\"type\":\"remote\",\"url\":\"https://mcp.example/docs\",\"codemode\":true}}}}",
             ),
         ],
         None,
