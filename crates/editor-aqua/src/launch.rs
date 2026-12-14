@@ -346,7 +346,7 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
     #[cfg(windows)]
     aqua::native::startup_mark("resources_ready");
     #[cfg(feature = "qualification")]
-    let app = match &bootstrap {
+    let mut app = match &bootstrap {
         Some(bootstrap) => ShellApplication::for_qualification(
             bootstrap.core().map_err(LaunchError::QualificationCore)?,
             resources,
@@ -361,18 +361,14 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         ),
     };
     #[cfg(not(feature = "qualification"))]
-    let app = ShellApplication::opening(
+    let mut app = ShellApplication::opening(
         EditorFiles { dir: directory },
         prefetch,
         resources,
         RootViews::default(),
         link,
     );
-    let app = if fit_launch {
-        app.fitting_launch_to_display()
-    } else {
-        app
-    };
+    app.fit_launch = fit_launch;
     #[cfg(windows)]
     aqua::native::startup_mark("app_ready");
     let result = runtime

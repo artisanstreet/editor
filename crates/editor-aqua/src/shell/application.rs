@@ -484,11 +484,6 @@ impl<V: SectionViews> ShellApplication<V> {
         std::rc::Rc::clone(self.render_tap.get_or_insert_with(Default::default))
     }
 
-    pub(crate) fn fitting_launch_to_display(mut self) -> Self {
-        self.fit_launch = true;
-        self
-    }
-
     fn start_notifications(&mut self, ctx: &AppCtx<'_>, id: AquaWindowId) -> bool {
         if self.notifications_start != NotificationStart::Pending {
             return false;
