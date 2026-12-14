@@ -198,48 +198,110 @@ fn a_sent_messages_attachment_sits_above_its_tailed_text_bubble() {
     );
 }
 
+fn asked(questions: Vec<Question>, answers: Option<Vec<Option<QuestionAnswer>>>) -> Item {
+    let mut asked = item(
+        "questionnaire",
+        "bounded-thread",
+        2,
+        ItemKind::Question {
+            blocking: true,
+            questions: Collection::Inline(questions),
+            answers: answers.map(Collection::Inline),
+            answer_text: None,
+        },
+    );
+    asked.run_id = Some(RunId("bounded-run".into()));
+    asked
+}
+
+fn open_question(id: &str, text: &str) -> Question {
+    Question {
+        id: id.into(),
+        header: None,
+        text: TextContent::Inline(text.into()),
+        multi_select: false,
+        options: Collection::Inline(Vec::new()),
+    }
+}
+
 #[test]
-fn questionnaires_stay_out_of_the_transcript_before_and_after_an_answer() {
+fn questions_stay_in_the_composer_until_they_are_answered() {
     let prompt = "Which version should I use?";
-    let reply = "Use the wider version.";
     for (status, answers) in [
         (Status::AwaitingUser, None),
-        (
-            Status::Done,
-            Some(Collection::Inline(vec![Some(QuestionAnswer::Text {
-                text: reply.into(),
-            })])),
-        ),
         (Status::Declined, None),
+        (Status::Done, Some(vec![None])),
     ] {
-        let mut asked = item(
-            "questionnaire",
-            "bounded-thread",
-            2,
-            ItemKind::Question {
-                blocking: true,
-                questions: Collection::Inline(vec![Question {
-                    id: "version".into(),
-                    header: None,
-                    text: TextContent::Inline(prompt.into()),
-                    multi_select: false,
-                    options: Collection::Inline(Vec::new()),
-                }]),
-                answers,
-                answer_text: None,
-            },
-        );
-        asked.status = status;
-        asked.run_id = Some(RunId("bounded-run".into()));
-        let shown = show(asked);
-        let texts = shown.transcript.texts();
+        let mut pending = asked(vec![open_question("version", prompt)], answers);
+        pending.status = status;
+        let shown = show(pending);
         assert!(
-            texts
+            shown
+                .transcript
+                .texts()
                 .iter()
-                .all(|text| !text.contains(prompt) && !text.contains(reply)),
-            "questionnaire content appeared in the transcript for {status:?}",
+                .all(|text| !text.contains(prompt)),
+            "an unanswered question appeared in the transcript for {status:?}",
         );
     }
+}
+
+#[test]
+fn an_answered_question_shows_each_question_above_its_answer() {
+    let version = "Which version should I use?";
+    let colour = "Which colours should the chart use?";
+    let naming = "What should the file be called?";
+    let mut chart = open_question("colour", colour);
+    chart.multi_select = true;
+    chart.options = Collection::Inline(
+        [("clay", "Clay"), ("ink", "Ink"), ("sand", "Sand")]
+            .into_iter()
+            .map(|(id, label)| artisan_api::QuestionOption {
+                id: id.into(),
+                label: label.into(),
+                description: None,
+            })
+            .collect(),
+    );
+    let mut answered = asked(
+        vec![
+            open_question("version", version),
+            chart,
+            open_question("naming", naming),
+        ],
+        Some(vec![
+            Some(QuestionAnswer::Text {
+                text: "Use the wider version.".into(),
+            }),
+            Some(QuestionAnswer::Choices {
+                ids: Collection::Inline(vec!["clay".into(), "sand".into()]),
+            }),
+            None,
+        ]),
+    );
+    answered.status = Status::Done;
+    let shown = show(answered);
+    let top = |text: &str| {
+        shown
+            .transcript
+            .text_bounds(text)
+            .first()
+            .unwrap_or_else(|| panic!("{text:?} is shown"))
+            .y
+    };
+    let order = [
+        version,
+        "Use the wider version.",
+        colour,
+        "Clay, Sand",
+        naming,
+        "Skipped",
+    ]
+    .map(top);
+    assert!(
+        order.is_sorted(),
+        "each question sits above its answer: {order:?}"
+    );
 }
 
 #[test]

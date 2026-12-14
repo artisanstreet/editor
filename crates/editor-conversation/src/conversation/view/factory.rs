@@ -17,8 +17,8 @@ mod blobs;
 mod bubbles;
 mod builder;
 mod failure;
+pub(super) use failure::approval_card;
 pub use failure::compact_notice;
-pub(super) use failure::{approval_card, decision_card};
 mod fingerprint;
 mod lifecycle;
 mod prose;
@@ -26,8 +26,8 @@ mod realize;
 mod requests;
 mod source_fields;
 mod stored_rows;
+pub(crate) use self::bubbles::message_author;
 use self::bubbles::{authored, media_width, truncate, user_bubble};
-pub(crate) use self::bubbles::{message_author, message_lip};
 use self::stored_rows::plain_block;
 
 type HeldByRow = (

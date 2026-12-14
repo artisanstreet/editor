@@ -56,7 +56,6 @@ impl RowFactory {
             item,
             &self.theme,
             |field| self.source_field(owner, item, field, &collected, &used),
-            |source| self.question_collection(owner, item, source, &collected, &used),
             |item, questions| {
                 super::super::request::answered(
                     questions,
@@ -86,7 +85,7 @@ impl RowFactory {
     ) -> Result<aqua_ui::element::Element, RealizeRowError> {
         use crate::conversation::view::resources::ResourceKey;
         use crate::conversation::view::row_sources::{RowSourceAction, RowSourceActionKind};
-        let theme = super::super::request::question_theme(item, self.theme);
+        let theme = super::super::request::question_theme(self.theme);
         let services = &self.source_resources;
         if !services.provider.is_available() {
             return Err(RealizeRowError::Stale(Staleness::Scope));

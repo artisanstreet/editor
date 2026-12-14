@@ -1,11 +1,12 @@
 use crate::conversation::adapter::Action;
+use crate::conversation::answered::{Answered, Reply};
 use crate::conversation::content::SourceField;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{
     Answer, ApprovalRequest, Collection, Decision, Item, ItemKind, Status, TextContent, ToolKind,
 };
-use editor_ui::kit::{Button, ButtonTone, IconSize, Space, Spaced, TextRole};
+use editor_ui::kit::{Button, ButtonTone, Space, Spaced, TextRole};
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
@@ -17,36 +18,6 @@ pub(crate) const fn field_role(mono: bool) -> TextRole {
     } else {
         TextRole::Label
     }
-}
-
-fn body(text: impl Into<String>, theme: &ArtisanTheme, muted: bool, mono: bool) -> Element {
-    let ink = if muted {
-        theme.colors.text_muted
-    } else {
-        theme.colors.text
-    };
-    super::wrapped(
-        field_role(mono)
-            .text(theme, text.into())
-            .hsl_color(ink.to_reference_text_color()),
-    )
-}
-
-fn card(theme: &ArtisanTheme, title: &str, details: Element) -> Element {
-    let block = Container::column()
-        .width(Length::Pct(100.0))
-        .spaced(Space::S8)
-        .style(TextRole::Label.inherit(theme))
-        .child(super::wrapped(
-            TextRole::LabelStrong.text(theme, title.to_owned()),
-        ))
-        .child(details)
-        .build();
-    super::factory::decision_card(theme, block).style(
-        Style::new()
-            .width(Length::Pct(100.0))
-            .min_width(Length::Pct(0.0)),
-    )
 }
 
 pub(super) fn approval_text(text: aqua_ui::element::Text) -> Element {
@@ -253,121 +224,59 @@ pub(crate) fn approval<E>(
     Ok(Some(super::factory::approval_card(theme, details.build())))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one question card covers answered, waiting and unanswered states"
-)]
 pub(crate) fn question<E>(
     item: &Item,
     theme: &ArtisanTheme,
     mut source: impl FnMut(SourceField) -> Result<Element, E>,
-    stored_questions: impl FnOnce(&artisan_api::CollectionRef) -> Result<Element, E>,
     answered: impl FnOnce(&Item, &Collection<artisan_api::Question>) -> Result<Element, E>,
 ) -> Result<Option<Element>, E> {
-    let ItemKind::Question {
-        questions,
-        answers,
-        answer_text,
-        ..
-    } = &item.kind
-    else {
+    let ItemKind::Question { questions, .. } = &item.kind else {
         return Ok(None);
     };
-    if let (Collection::Inline(questions), Some(Collection::Inline(answers))) = (questions, answers)
-        && questions.len() == answers.len()
-        && let Some(labels) = questions
-            .iter()
-            .zip(answers)
-            .map(|(question, answer)| match answer {
-                None => Some(Vec::new()),
-                Some(artisan_api::QuestionAnswer::Text { text }) => Some(vec![text.clone()]),
-                Some(artisan_api::QuestionAnswer::Choices {
-                    ids: Collection::Inline(ids),
-                }) => {
-                    let options = question.options.inline()?;
-                    ids.iter()
-                        .map(|id| {
-                            options
-                                .iter()
-                                .find(|option| &option.id == id)
-                                .map(|option| option.label.clone())
-                        })
-                        .collect()
-                }
-                Some(artisan_api::QuestionAnswer::Choices {
-                    ids: Collection::Stored(_),
-                }) => None,
-            })
-            .collect::<Option<Vec<_>>>()
-    {
-        let mut details = Container::column()
-            .width(Length::Pct(100.0))
-            .spaced(Space::S4);
-        for (index, labels) in labels.into_iter().enumerate() {
-            if index != 0 {
-                details = details.child(answer_rule(theme));
+    match crate::conversation::answered::answered(item) {
+        None => Ok(None),
+        Some(Answered::Text) => answered(item, questions).map(Some),
+        Some(Answered::Replies(replies)) => {
+            let mut content = Container::column()
+                .width(Length::Pct(100.0))
+                .style(Style::new().min_width(Length::Pct(0.0)))
+                .spaced(Space::S12);
+            for (index, reply) in replies.into_iter().enumerate() {
+                content = content.child(exchange(
+                    theme,
+                    source(SourceField::Question(index))?,
+                    reply_text(theme, reply),
+                ));
             }
-            details = details.child(source(SourceField::Question(index))?);
-            if labels.is_empty() {
-                details = details.child(body("—", theme, true, false));
-            }
-            for label in labels {
-                details = details.child(
-                    Container::row()
-                        .spaced(Space::S6)
-                        .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                        .child(IconSize::Sm.glyph(
-                            editor_assets::AssetId::TABLER_CHECK,
-                            theme.colors.banner_success.text.to_reference_paint(),
-                        ))
-                        .child(body(label, theme, false, false))
-                        .build(),
-                );
-            }
+            Ok(Some(question_slip(theme, content.build())))
         }
-        return Ok(Some(question_slip(theme, details.build())));
     }
-    if answer_text.is_some() {
-        return answered(item, questions).map(Some);
-    }
-    let mut details = Container::column()
-        .width(Length::Pct(100.0))
-        .spaced(Space::S8);
-    match questions {
-        Collection::Inline(questions) => {
-            for index in 0..questions.len() {
-                details = details.child(source(SourceField::Question(index))?);
-            }
-        }
-        Collection::Stored(source) => details = details.child(stored_questions(source)?),
-    }
-    if item.status == Status::AwaitingUser {
-        let waiting = editor_ui::motion::WorkingPulse::default().wrap(
-            IconSize::Sm.glyph(
-                editor_assets::AssetId::TABLER_LOADER_2,
-                theme.colors.text_muted.to_reference_paint(),
-            ),
-            theme.interaction.motion == editor_ui::theme::Motion::Reduced,
-        );
-        details = details.child(
-            Container::row()
-                .spaced(Space::S6)
-                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                .child(waiting)
-                .child(body("Answer it above the message box.", theme, true, false))
-                .build(),
-        );
-        return Ok(Some(question_slip(theme, details.build())));
-    }
-    details = details.child(body("Not answered.", theme, true, false));
-    let title = match answers {
-        None => "Question",
-        Some(Collection::Inline(answers)) if answers.iter().all(Option::is_none) => {
-            "Skipped question"
-        }
-        Some(_) => "Answered question",
+}
+
+fn reply_text(theme: &ArtisanTheme, reply: Reply) -> Element {
+    let (text, ink) = match reply {
+        Reply::Given(text) => (text, theme.colors.text),
+        Reply::Skipped => ("Skipped".to_owned(), theme.colors.text_muted),
     };
-    Ok(Some(card(theme, title, details.build())))
+    super::wrapped(
+        TextRole::Prose
+            .text(theme, text)
+            .hsl_color(ink.to_reference_text_color()),
+    )
+}
+
+fn exchange(theme: &ArtisanTheme, asked: Element, reply: Element) -> Element {
+    Container::column()
+        .width(Length::Pct(100.0))
+        .spaced(Space::S4)
+        .style(
+            Style::new()
+                .min_width(Length::Pct(0.0))
+                .hsl_text_color(theme.colors.text_muted.to_reference_text_color()),
+        )
+        .child(asked)
+        .child(reply)
+        .build()
 }
 
 pub(crate) fn answered<E>(
@@ -396,7 +305,7 @@ pub(crate) fn answered<E>(
     let content = Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Pct(0.0)))
-        .spaced(Space::S8)
+        .spaced(Space::S4)
         .child(asked.build())
         .child(answer()?)
         .build();
@@ -410,11 +319,6 @@ fn question_slip(theme: &ArtisanTheme, content: Element) -> Element {
         content,
     )
     .answer()
-    .lip(Some(super::factory::message_lip(
-        theme,
-        editor_assets::AssetId::TABLER_QUESTION_MARK,
-        "Questions",
-    )))
     .build();
     Container::column()
         .width(Length::Pct(100.0))
@@ -423,63 +327,7 @@ fn question_slip(theme: &ArtisanTheme, content: Element) -> Element {
         .build()
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the dashed groove between answers is a dark and a light hairline that no kit divider draws"
-)]
-fn answer_rule(theme: &ArtisanTheme) -> Element {
-    use aqua_core::{
-        BackgroundPaint, DisplayItem, Point, Transform2D,
-        vector::{LineCap, LineJoin, PathCommand, PathPaint, VectorPath},
-    };
-    let colors = [
-        theme.colors.black.with_alpha(0.26),
-        theme.colors.white.with_alpha(0.09),
-    ];
-    aqua_ui::element::Canvas::new()
-        .style(
-            Style::new()
-                .height(Length::Px(2.0))
-                .width(Length::Pct(100.0)),
-        )
-        .on_paint(move |bounds| {
-            [0.5, 1.5]
-                .into_iter()
-                .zip(colors)
-                .map(|(y, color)| DisplayItem::VectorPath {
-                    transformed_window_logical_bounds: bounds,
-                    path: std::sync::Arc::new(VectorPath {
-                        commands_local: vec![
-                            PathCommand::Move(Point::new(0.0, y)),
-                            PathCommand::Line(Point::new(bounds.w, y)),
-                        ],
-                        origin_window_logical: bounds.origin(),
-                        element_transform: Transform2D::IDENTITY,
-                        style: PathPaint::Stroke {
-                            width: 1.0,
-                            cap: LineCap::Butt,
-                            join: LineJoin::Bevel,
-                            dash: vec![4.0, 4.0],
-                            dash_offset: 0.0,
-                        },
-                        background: BackgroundPaint::Solid(color.to_reference_paint()),
-                    }),
-                })
-                .collect()
-        })
-        .build()
-        .exclude_from_hit_testing()
-}
-
-pub(crate) fn question_theme(item: &Item, mut theme: ArtisanTheme) -> ArtisanTheme {
-    if matches!(
-        &item.kind,
-        ItemKind::Question {
-            answer_text: Some(_),
-            ..
-        }
-    ) {
-        theme.colors.text = theme.colors.text_muted;
-    }
+pub(crate) const fn question_theme(mut theme: ArtisanTheme) -> ArtisanTheme {
+    theme.colors.text = theme.colors.text_muted;
     theme
 }
