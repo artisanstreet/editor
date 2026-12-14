@@ -1,6 +1,6 @@
 use aqua_text::document::{SelectionDocumentId, SelectionSourceId};
 use artisan_api::ThreadId;
-use artisan_api::{Collection, CollectionRef, ContentId, ContentRef, Item, ItemKind, Status};
+use artisan_api::{Collection, CollectionRef, ContentId, ContentRef, Item, ItemKind};
 use axum::http::StatusCode;
 use editor_aqua::conversation::controller::Conversation;
 use editor_aqua::conversation::fold::{Row, RowKey};
@@ -24,7 +24,6 @@ use test_support::items::item;
 fn question(id: &str, digit: char) -> Arc<Item> {
     Arc::new(Item {
         position: if id == "one" { 1 } else { 2 },
-        status: Status::AwaitingUser,
         ..item(
             id,
             "thread",
@@ -40,7 +39,7 @@ fn question(id: &str, digit: char) -> Arc<Item> {
                     count: 1,
                 }),
                 answers: None,
-                answer_text: None,
+                answer_text: Some(format!("Answer {id}").into()),
             },
         )
     })
@@ -117,7 +116,7 @@ fn simultaneous_stored_question_rows_keep_independent_leases_across_cache_evicti
             .count(),
         2
     );
-    assert_eq!(ids.get(), 2);
+    assert_eq!(ids.get(), 4);
     let realize = |row: usize| {
         mounted(
             800.0,
@@ -212,6 +211,9 @@ fn simultaneous_stored_question_rows_keep_independent_leases_across_cache_evicti
         .respond(page("ready", "Ready question", 0));
     settle(0, "the retried read lands", &ready);
     assert!(
+        test_support::editor::ui::painted_texts(&realize(0)).contains(&"Answer one".to_owned())
+    );
+    assert!(
         test_support::editor::ui::painted_texts(&realize(0))
             .contains(&"1. Ready question".to_owned())
     );
@@ -227,6 +229,9 @@ fn simultaneous_stored_question_rows_keep_independent_leases_across_cache_evicti
     );
     other_read.respond(page("other", "Other question", 1));
     settle(1, "the other row's read lands", &ready);
+    assert!(
+        test_support::editor::ui::painted_texts(&realize(1)).contains(&"Answer two".to_owned())
+    );
     assert!(
         test_support::editor::ui::painted_texts(&realize(1))
             .contains(&"1. Other question".to_owned())
