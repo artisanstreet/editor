@@ -807,3 +807,42 @@ fn leaf_proofs_survive_appends_but_not_edits_to_their_own_leaf() {
     assert!(presenter.projected_leaf_is_current(0, &first));
     assert!(!presenter.projected_leaf_is_current(1, &second));
 }
+
+#[test]
+fn block_quotes_set_each_level_further_in_than_the_prose_around_them() {
+    let engine = MarkdownEngine::new();
+    let mut presenter = MarkdownPresenter::default();
+    presenter
+        .prepare(&engine, "Plain\n\n> Quoted\n>\n> > Deeper")
+        .unwrap();
+    assert_eq!(presenter.projected_count(), Some(3));
+    let text_left = |row: usize| {
+        let drawn = presenter
+            .render_projected(
+                row,
+                BodyContext {
+                    theme: ArtisanTheme::for_mode(ThemeMode::Dark),
+                    tone: BodyTone::Foreground,
+                    on_link: None,
+                    on_color: None,
+                    scope: None,
+                },
+                SelectionPlace {
+                    document: SelectionDocumentId(1),
+                    order: &[7],
+                },
+                |index| SelectionSourceId(index as u64 + 10),
+            )
+            .unwrap();
+        let mut app = test_support::editor::ui::mounted(600.0, 200.0, drawn.element);
+        let nodes = app.tree().traverse();
+        nodes
+            .into_iter()
+            .find_map(|node| app.text_position_rect(node, 0))
+            .expect("a quoted row draws its text")
+            .x
+    };
+    let (plain, quoted, deeper) = (text_left(0), text_left(1), text_left(2));
+    assert!(quoted > plain, "quoted {quoted} after plain {plain}");
+    assert!(deeper > quoted, "deeper {deeper} after quoted {quoted}");
+}
