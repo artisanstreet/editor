@@ -93,6 +93,7 @@ def benches(cargo):
         check=True,
         stdout=subprocess.PIPE,
         text=True,
+        env={**os.environ, "CARGO_PROFILE_DEV_CODEGEN_BACKEND": "llvm"},
     ).stdout
     for line in built.splitlines():
         message = json.loads(line)
