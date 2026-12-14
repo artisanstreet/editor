@@ -211,15 +211,13 @@ impl ComposerOwner {
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
         *self.model_layout.borrow_mut() = Some((layout, list_height));
-        let engine_index =
-            spied.and_then(|engine| engines.iter().position(|status| status.engine == engine));
-        let (engine_pill_x, axis_thumbs) = {
-            let mut motion = self.picker_motion.borrow_mut();
-            let pill = motion.step_engine(engine_index, opening, self.reduced_motion, now);
-            let thumbs =
-                motion.step_axes(model_key, &axis_targets, opening, self.reduced_motion, now);
-            (pill, thumbs)
-        };
+        let axis_thumbs = self.picker_motion.borrow_mut().step_axes(
+            model_key,
+            &axis_targets,
+            opening,
+            self.reduced_motion,
+            now,
+        );
         Ok(model_menu(
             theme,
             host,
@@ -229,7 +227,6 @@ impl ComposerOwner {
             &ModelMenuFrame {
                 scroll,
                 spied,
-                engine_pill_x,
                 axis_thumbs,
             },
             (host.instance(), controller.generation()),

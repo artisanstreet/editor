@@ -574,7 +574,6 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
             &super::ModelMenuFrame {
                 scroll: 0.0,
                 spied: Some(EngineId::Codex),
-                engine_pill_x: Some(0.0),
                 axis_thumbs: Vec::new(),
             },
             (host.instance(), 0),
@@ -709,7 +708,7 @@ fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
     };
     picker.menu = Some(crate::composer::picker::Menu::Model);
     picker.refresh(host, Some(&argon));
-    assert_tuning_controls_and_engine_pill(host, &picker, &argon);
+    assert_tuning_controls_and_engine_lamp(host, &picker, &argon);
 }
 
 #[test]
@@ -905,7 +904,6 @@ fn mount_model_picker(
             &super::ModelMenuFrame {
                 scroll: 0.0,
                 spied: Some(artisan_api::EngineId::Antigravity),
-                engine_pill_x: Some(0.0),
                 axis_thumbs: Vec::new(),
             },
             (host.instance(), 0),
@@ -914,7 +912,7 @@ fn mount_model_picker(
     })
 }
 
-fn assert_tuning_controls_and_engine_pill(
+fn assert_tuning_controls_and_engine_lamp(
     host: &editor_core::HostData,
     picker: &crate::composer::picker::PickerState,
     current: &artisan_api::EngineConfig,
@@ -935,7 +933,11 @@ fn assert_tuning_controls_and_engine_pill(
         (tuning_rect.w - 170.0).abs() < 1.0,
         "right pane is 170px: {tuning_rect:?}"
     );
-    find("composer-engine-pill");
+    let engine = tree
+        .visual_rect(find("composer-engine-antigravity"))
+        .unwrap();
+    let lamp = tree.visual_rect(find("lamp-antigravity-glow")).unwrap();
+    assert!((lamp.center().x - engine.center().x).abs() < 1.0);
     let context_track = tree.rect(find("composer-tuning-Context")).unwrap();
     let context_opt = tree.rect(find("composer-tuning-Context-0")).unwrap();
     let inset = context_opt.y - context_track.y;

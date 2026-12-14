@@ -87,7 +87,6 @@ pub struct Sidebar {
     history_motion: Option<(web_time::Instant, f32)>,
     motion_live: bool,
     pub(crate) rail_motion: super::rail::RailMotion,
-    pub(crate) settings_motion: super::settings_nav::NavMotion,
     pub threads_edges: editor_ui::scroll_edge::ScrollEdges,
     working_pulses: std::rc::Rc<
         std::cell::RefCell<
@@ -222,7 +221,6 @@ impl Sidebar {
             history_motion: None,
             motion_live: false,
             rail_motion: super::rail::RailMotion::default(),
-            settings_motion: super::settings_nav::NavMotion::default(),
             threads_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             working_pulses: std::rc::Rc::default(),
             thread_viewports: PaneViewports::default(),
@@ -316,11 +314,6 @@ impl Sidebar {
             | Screen::RemoteDesktop { .. }
             | Screen::Usage => None,
         };
-        if let Screen::Settings(page) = screen {
-            let motion_now = core.clock().now();
-            self.settings_motion.sync(*page, motion_now);
-            self.motion_live |= self.settings_motion.animating(motion_now);
-        }
         let host_changed = self.host != host || self.host_instance != instance;
         if host_changed {
             if self.drag.take().is_some() {
@@ -758,10 +751,7 @@ impl Sidebar {
         self.advance_history(now, reduced_motion);
         self.thread_turn = self.thread_turn.advance(now, reduced_motion);
         let turning = matches!(self.thread_turn, super::faces::Turn::Settle { .. });
-        let live = history
-            || turning
-            || self.rail_motion.animating(now)
-            || self.settings_motion.animating(now);
+        let live = history || turning || self.rail_motion.animating(now);
         std::mem::replace(&mut self.motion_live, live) || live
     }
 

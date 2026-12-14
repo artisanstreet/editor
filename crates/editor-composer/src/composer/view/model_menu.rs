@@ -65,11 +65,6 @@ const CTRL_GAP: f32 = 5.0;
 pub(super) const MODEL_EDGE_TOP: &str = "composer-model-edge-top";
 pub(super) const MODEL_EDGE_BOTTOM: &str = "composer-model-edge-bottom";
 
-const PILL_TRANSITION: Transition = Transition {
-    duration: Duration::from_millis(240),
-    easing: CubicBezier::new(0.22, 1.0, 0.36, 1.0),
-};
-
 const THUMB_TRANSITION: Transition = Transition {
     duration: Duration::from_millis(220),
     easing: CubicBezier::new(0.22, 1.0, 0.36, 1.0),
@@ -162,33 +157,24 @@ struct Thumb {
 
 #[derive(Debug, Default)]
 pub(crate) struct PickerMotion {
-    engine_pill: Option<Glide>,
     axis_thumbs: Vec<Thumb>,
     last_model: Option<(artisan_api::EngineId, Option<String>)>,
 }
 
 impl PickerMotion {
     pub(crate) fn reset(&mut self) {
-        self.engine_pill = None;
         self.axis_thumbs.clear();
         self.last_model = None;
     }
 
     pub(crate) fn animating(&self) -> bool {
-        self.engine_pill.as_ref().is_some_and(Glide::running)
-            || self
-                .axis_thumbs
-                .iter()
-                .any(|thumb| thumb.position.running())
+        self.axis_thumbs
+            .iter()
+            .any(|thumb| thumb.position.running())
     }
 
     pub(super) fn advance(&mut self, app: &mut aqua::UiApp, now: Instant) -> bool {
         let mut changed = false;
-        if let Some(glide) = self.engine_pill.filter(Glide::running) {
-            let x = glide.value(now, PILL_TRANSITION);
-            changed |= move_layer(app, "composer-engine-pill", Transform2D::translate(x, 0.0));
-            self.engine_pill = Some(glide.settle(now));
-        }
         for thumb in &mut self.axis_thumbs {
             if thumb.position.running() {
                 let index = thumb.position.value(now, THUMB_TRANSITION);
@@ -198,33 +184,6 @@ impl PickerMotion {
             }
         }
         changed
-    }
-
-    pub(crate) fn step_engine(
-        &mut self,
-        index: Option<usize>,
-        opening: bool,
-        reduced: bool,
-        now: Instant,
-    ) -> Option<f32> {
-        let Some(index) = index else {
-            self.engine_pill = None;
-            return None;
-        };
-        let target = super::rows(index) * ENG_BTN_WIDTH;
-        let next = match self.engine_pill {
-            Some(current) if !opening && !reduced => {
-                if current.target().to_bits() == target.to_bits() {
-                    current
-                } else {
-                    current.retarget(target, now, PILL_TRANSITION, false)
-                }
-            }
-            _ => Glide::Resting(target),
-        };
-        let value = next.value(now, PILL_TRANSITION);
-        self.engine_pill = Some(next.settle(now));
-        Some(value)
     }
 
     pub(super) fn step_axes(
@@ -425,7 +384,6 @@ fn model_engine_bar(
     palette: PickerPalette,
     engines: &[&artisan_api::EngineStatus],
     spied: Option<artisan_api::EngineId>,
-    pill_x: Option<f32>,
     tooltip_target: (editor_core::HostInstance, u64),
     dispatch: &Dispatch,
 ) -> Element {
@@ -444,16 +402,12 @@ fn model_engine_bar(
             .shadows(editor_ui::chrome::card::rest_shadows(theme))
             .align(AlignItems::CENTER),
     );
-    if let Some(x) = pill_x {
-        bar = bar.child(
-            Lamp::Top
-                .layer(theme, 0.0, ENG_BAR_PADDING + ENG_BTN_WIDTH / 2.0, 0.0)
-                .style(Style::new().transform(Transform2D::translate(x, 0.0)))
-                .with_key("composer-engine-pill"),
-        );
-    }
-    for status in engines {
+    for (index, status) in engines.iter().enumerate() {
         let engine = status.engine;
+        if spied == Some(engine) {
+            let center = ENG_BTN_WIDTH.mul_add(super::rows(index) + 0.5, ENG_BAR_PADDING);
+            bar = bar.child(Lamp::Top.layer(theme, 0.0, center, engine));
+        }
         let tooltip_action = Rc::clone(dispatch);
         let tooltip_anchor = format!("composer-engine-{engine}");
         let reason = engine_reason(status);
@@ -774,7 +728,7 @@ fn model_list_pane(
                         theme,
                         -row_inset,
                         model_row_height(theme) / 2.0,
-                        0.0,
+                        id,
                     ));
                 }
                 let row = live::track(
@@ -1276,7 +1230,6 @@ pub(crate) fn model_menu(
             palette,
             &engines,
             frame.spied,
-            frame.engine_pill_x,
             tooltip_target,
             dispatch,
         ))

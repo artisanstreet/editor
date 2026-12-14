@@ -1662,7 +1662,6 @@ impl Workspace {
             theme,
             viewport,
             true,
-            reduced_motion,
             now,
             self.settings_sidebar
                 .thread_visual_factory(theme, reduced_motion),
