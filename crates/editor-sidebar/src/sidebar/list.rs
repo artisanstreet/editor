@@ -28,6 +28,7 @@ pub enum RowState {
 pub struct RowData {
     pub host: HostId,
     pub repository: Option<String>,
+    pub engine: artisan_api::EngineId,
     pub face: super::faces::Face,
     pub activity: (Timestamp, artisan_api::Seq),
     pub id: ThreadId,
@@ -386,6 +387,7 @@ pub fn lists(host: &impl HostSnapshot, open: Option<&ThreadId>, now: Timestamp) 
                     .trim_end_matches(".git")
                     .to_owned()
             }),
+            engine: thread.config.engine,
             face: if settled(thread) && !live {
                 super::faces::Face::Settled
             } else {
