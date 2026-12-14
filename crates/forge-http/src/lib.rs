@@ -594,6 +594,23 @@ impl Server {
         &self.hub
     }
 
+    pub fn maintain_engines(&self) {
+        let engines = self.hub.engines().clone();
+        let generation = self.hub.generation().cloned();
+        let stop = self.shutdown.clone();
+        self.tasks.spawn(async move {
+            tokio::select! {
+                () = stop.cancelled() => {}
+                () = async {
+                    match &generation {
+                        Some(generation) => generation::while_active(generation, || engines.keep_updated()).await,
+                        None => engines.keep_updated().await,
+                    }
+                } => {}
+            }
+        });
+    }
+
     pub async fn run(self) {
         self.run_until(std::future::pending()).await;
     }

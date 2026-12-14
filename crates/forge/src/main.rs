@@ -301,6 +301,7 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
                     path: ready.to_owned(),
                     source,
                 })?;
+                server.maintain_engines();
                 server.run_until(stop).await;
                 Ok(())
             } else {
@@ -337,6 +338,7 @@ async fn serve_recorded(
         path: pid_file.clone(),
         source,
     })?;
+    forge.maintain_engines();
     forge
         .run_until(async {
             tokio::select! {
