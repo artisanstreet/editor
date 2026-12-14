@@ -239,6 +239,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ needs.select.outputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -268,14 +269,15 @@ jobs:
             echo "$RELEASE_TAG already points at $existing, not $RELEASE_SHA" >&2
             exit 1
           fi
+          python3 src/release.py notes --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --sha "$RELEASE_SHA" > notes.md
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft > existing-draft; then
             if [[ "$(cat existing-draft)" == true ]]; then
               gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             fi
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" --draft --title "Artisan $RELEASE_VERSION" --generate-notes
+            gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" --draft --title "Artisan Editor $RELEASE_VERSION" --notes-file notes.md
           fi
-          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest=false
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "Artisan Editor $RELEASE_VERSION" --notes-file notes.md --draft=false --prerelease=false --latest=false
           actual="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
           [[ "$actual" == "$RELEASE_SHA" ]]
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir immutable-release
