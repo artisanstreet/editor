@@ -72,6 +72,75 @@ fn press_and_release(app: &mut aqua::UiApp, at: Point) {
 }
 
 #[test]
+fn opening_the_drawer_keeps_the_transcript_fade_and_extra_rims_out_of_the_header() {
+    use aqua_core::{BackgroundPaint, Size};
+    use aqua_ui::style::Style;
+    use editor_aqua::conversation::view::thread_frame;
+    use editor_aqua::ui::{kit::surface::drawer, theme::ThemeMode};
+    use test_support::editor::shell::render_region;
+
+    let size = Size::new(320.0, 216.0);
+    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let paint = |open: bool| {
+        let header = Container::new()
+            .width(size.w)
+            .height(24.0)
+            .style(
+                Style::new().background_paint(BackgroundPaint::Solid(drawer::header_color(theme))),
+            )
+            .build();
+        let fade = editor_aqua::ui::scroll_edge::gradient_band(
+            editor_aqua::ui::scroll_edge::Edge::Top,
+            theme.colors.text,
+            32.0,
+        )
+        .style(Style::new().absolute_at(Some(0.0), Some(-8.0), Some(0.0), None));
+        let body = thread_frame(
+            Container::new().build(),
+            vec![fade],
+            None,
+            open.then(|| drawer::build(theme, size.w, 1.0, Vec::new())),
+            size.w,
+            1.0,
+        );
+        let view = Container::column()
+            .width(size.w)
+            .height(size.h)
+            .child(header)
+            .child(
+                Container::new()
+                    .width(size.w)
+                    .height(size.h - 24.0)
+                    .child(body)
+                    .build(),
+            )
+            .build()
+            .with_key("thread");
+        render_region(size, view, "thread")
+    };
+    let closed = paint(false);
+    let open = paint(true);
+    let x = open.width() / 2;
+    let header = open[(x, 8)];
+    assert_ne!(
+        closed[(x, 23)],
+        header,
+        "the closed thread fades into the tab"
+    );
+    for y in 16..27 {
+        let pixel = open[(x, y)];
+        assert!(
+            pixel
+                .0
+                .iter()
+                .zip(header.0)
+                .all(|(a, b)| a.abs_diff(b) <= 2),
+            "a band crosses the open drawer at row {y}: {pixel:?} against {header:?}"
+        );
+    }
+}
+
+#[test]
 fn clicking_a_panel_row_jumps_to_its_turn() {
     let jumps = Rc::new(RefCell::new(Vec::new()));
     let mut app = mounted_panel(8, Rc::clone(&jumps));

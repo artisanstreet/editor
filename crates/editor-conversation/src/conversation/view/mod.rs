@@ -279,7 +279,8 @@ fn thread_layout(
 ) -> Element {
     let mut body = Container::new()
         .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0));
+        .height(Length::Pct(100.0))
+        .clip(drawer.is_some());
     let (lift, open, close) = match contour {
         Some(contour) => (contour.lift, Some(contour.open), Some(contour.close)),
         None => (0.0, None, None),

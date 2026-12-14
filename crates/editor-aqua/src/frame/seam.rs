@@ -230,9 +230,7 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
     let width = parameters[DRAWER_WIDTH];
     if let Some(tab) = tab.and_then(outline::header).filter(|_| width > 0.0) {
         let radius = Radius::Field.px().min(tab.w * 0.5).min(tab.h * 0.5);
-        let mut color = crate::ui::chrome::card::Surfaces::of(theme)
-            .inner
-            .to_reference_paint();
+        let mut color = crate::ui::kit::surface::drawer::header_color(theme);
         color.a *= (width / tab.right()).min(1.0);
         items.push(DisplayItem::BackgroundPaint {
             bounds: tab.translate(bounds.x, bounds.y),
