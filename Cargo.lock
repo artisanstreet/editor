@@ -2604,7 +2604,6 @@ dependencies = [
  "artisan-payload",
  "base64 0.22.1",
  "diagnostics",
- "editor-assets",
  "editor-core",
  "editor-speech",
  "editor-ui",
