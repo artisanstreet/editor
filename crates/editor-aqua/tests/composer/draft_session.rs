@@ -169,7 +169,7 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
     };
     test_support::editor::core::connect_client(&mut core, &config, client.clone());
     let first = core.host(&id).unwrap().instance();
-    let (_spool, mut sessions) = crate::draft_sessions();
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
     let target = ComposerTarget::NewThread {
         host: id.clone(),
         project: None,
@@ -180,7 +180,7 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
         target.clone(),
         std::rc::Rc::new(|_| {}),
     );
-    crate::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
     owner.drain_async(&mut core, &aqua::images::ImageAssets::default());
     assert!(
         !owner
@@ -428,7 +428,7 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
     old.sync(&core);
     assert!(old.session.is_none());
     let mut current = Composer::new(&core, &mut sessions, target);
-    crate::recovered(current.session.as_ref().unwrap());
+    crate::composer::recovered(current.session.as_ref().unwrap());
     current.sync(&core);
     assert_eq!(
         current
@@ -449,7 +449,7 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
             thread: artisan_api::ThreadId::new(),
         },
     );
-    crate::recovered(current.session.as_ref().unwrap());
+    crate::composer::recovered(current.session.as_ref().unwrap());
     current.sync(&core);
     assert!(std::rc::Rc::ptr_eq(&editor, &current.editor));
     assert_eq!(current.editor.borrow().text(), "");

@@ -14,7 +14,7 @@ fn open_timing_lands_in_the_editor_log() {
     let log = directory.path().join("editor.log");
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
-            "open_timing::open_timing_lands_in_the_editor_log",
+            "core::open_timing::open_timing_lands_in_the_editor_log",
             "--exact",
             "--test-threads=1",
         ])
