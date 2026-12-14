@@ -135,7 +135,7 @@ impl Catalog {
         Ok(listing)
     }
 
-    fn find(&mut self, components: &[String]) -> Result<Folder, LookupError> {
+    pub(crate) fn find(&mut self, components: &[String]) -> Result<Folder, LookupError> {
         let mut current = self.root.clone();
         for name in components {
             let canonical = normalize(name);
