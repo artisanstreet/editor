@@ -1,3 +1,5 @@
+DROP INDEX runs_started_at;
+ALTER TABLE runs DROP COLUMN usage_account;
 DROP TABLE memories;
 DROP TABLE resource_capture;
 ALTER TABLE pair_codes DROP COLUMN redeemed_by;
