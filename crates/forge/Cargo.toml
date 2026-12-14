@@ -5,6 +5,7 @@ license.workspace = true
 publish = false
 version.workspace = true
 description = "Artisan Forge: runs the engines and serves threads to paired Editors."
+autotests = false
 
 [[bin]]
 name = "forge"
@@ -46,6 +47,10 @@ artisan-api = { workspace = true, features = ["tls"] }
 reqwest = { workspace = true, features = ["json"] }
 serde_json.workspace = true
 test-support = { workspace = true, features = ["tokio"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

@@ -214,7 +214,7 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
     ] {
         engines.insert(engine.engine, engine);
     }
-    let (_spool, mut sessions) = crate::draft_sessions();
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
     let owner = ComposerOwner::new(
         &core,
         &mut sessions,
@@ -224,7 +224,7 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
         },
         std::rc::Rc::new(|_| {}),
     );
-    crate::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
     owner
         .controller
         .borrow_mut()
@@ -347,7 +347,7 @@ fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
         .unwrap()
         .engines
         .insert(EngineId::Claude, every_setting_engine());
-    let (_spool, mut sessions) = crate::draft_sessions();
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
     let owner = ComposerOwner::new(
         &core,
         &mut sessions,
