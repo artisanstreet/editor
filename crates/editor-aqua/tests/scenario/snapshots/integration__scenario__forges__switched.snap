@@ -8,7 +8,9 @@ List
       Label "Project"
   ListItem
     Button "Studio work"
+      Group "Claude Code"
       Label "Studio work"
   ListItem
     Button "Greeting"
+      Group "Claude Code"
       Label "Greeting"

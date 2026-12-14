@@ -20,9 +20,11 @@ Group "Artisan Editor"
           Label "Project"
       ListItem
         Button "Port the parser"
+          Group "Claude Code"
           Label "Port the parser"
       ListItem
         Button "Greeting" [selected]
+          Group "Claude Code"
           Label "Greeting"
   Button "Test" [collapsed]
     Label "Test"
