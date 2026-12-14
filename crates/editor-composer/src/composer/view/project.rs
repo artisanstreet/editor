@@ -21,6 +21,7 @@ pub fn project_menu(
     picker: &super::super::picker::PickerState,
     selected: Option<&artisan_api::ProjectId>,
     viewport: aqua_core::Size,
+    offset: aqua_core::Point,
     dispatch: &Dispatch,
 ) -> Element {
     let surface = Surface::Picker(Picker::List);
@@ -54,7 +55,7 @@ pub fn project_menu(
         ));
     }
     let mut commands = Vec::with_capacity(3);
-    let mut fixed_height = row.height(theme) + 2.0 * surface.padding_px();
+    let mut fixed_height = surface.padding_px().mul_add(2.0, row.height(theme));
     let scratch = artisan_api::ProjectId::scratch();
     if host
         .projects
@@ -88,7 +89,10 @@ pub fn project_menu(
     let count = picker.projects.len();
     if count > 0 {
         let pad = surface.padding_px();
-        let available = viewport.h - MENU_VIEWPORT_MARGIN - fixed_height - gap.px() - 2.0 * pad;
+        let available = pad.mul_add(
+            -2.0,
+            viewport.h - MENU_VIEWPORT_MARGIN - fixed_height - gap.px(),
+        );
         let height = super::rows(count.min(PROJECT_ROWS_SHOWN)) * row.height(theme);
         let section = editor_ui::scroll_edge::InsetSection {
             edges: &picker.project_edges,
@@ -97,7 +101,8 @@ pub fn project_menu(
             bottom: PROJECT_EDGE_BOTTOM,
             color: editor_ui::scroll_edge::inset_shadow_color(theme),
             viewport_height: height.min(available.max(row.height(theme))),
-            bleed: aqua_core::Insets::uniform(pad),
+            offset,
+            bleed: pad,
             radius: surface.radius_px(),
         }
         .build(rows);

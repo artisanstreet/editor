@@ -1172,7 +1172,7 @@ pub fn attachments(
     )
 }
 
-const PROJECT_SCROLL: &str = "composer-project-scroll";
+pub const PROJECT_SCROLL: &str = "composer-project-scroll";
 const PROMPT_SCROLL: &str = "composer-prompt-scroll";
 const PROMPT_EDGE_TOP: &str = "composer-prompt-edge-top";
 const PROMPT_EDGE_BOTTOM: &str = "composer-prompt-edge-bottom";

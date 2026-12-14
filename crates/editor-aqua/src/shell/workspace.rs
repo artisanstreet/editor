@@ -873,6 +873,11 @@ impl Workspace {
                         &composer.picker,
                         composer.project(host).as_ref(),
                         viewport,
+                        if owner.popup_is_open(kind, ui) {
+                            crate::shell::wheel::kept_offset(ui, view::PROJECT_SCROLL)
+                        } else {
+                            aqua_core::Point::ZERO
+                        },
                         &emit,
                     ))
                 }

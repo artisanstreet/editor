@@ -383,7 +383,8 @@ pub struct InsetSection<'a> {
     pub bottom: &'a str,
     pub color: Oklch,
     pub viewport_height: f32,
-    pub bleed: aqua_core::Insets,
+    pub offset: aqua_core::Point,
+    pub bleed: f32,
     pub radius: f32,
 }
 
@@ -395,19 +396,20 @@ impl InsetSection<'_> {
             .style(
                 Style::new()
                     .radius(Length::Px(self.radius))
-                    .margin_insets(aqua_core::Insets {
-                        left: -self.bleed.left,
-                        right: -self.bleed.right,
-                        top: -self.bleed.top,
-                        bottom: -self.bleed.bottom,
-                    }),
+                    .margin_insets(aqua_core::Insets::uniform(-self.bleed)),
             )
             .child(
                 aqua_ui::element::Scroll::new()
+                    .offset(self.offset)
                     .width(Length::Pct(100.0))
-                    .height(self.viewport_height + self.bleed.top + self.bleed.bottom)
+                    .height(self.bleed.mul_add(2.0, self.viewport_height))
                     .style(Style::new().column())
-                    .child(rows.style(Style::new().padding_insets(self.bleed)).build())
+                    .child(
+                        rows.style(
+                            Style::new().padding_insets(aqua_core::Insets::uniform(self.bleed)),
+                        )
+                        .build(),
+                    )
                     .build()
                     .with_key(self.scroller),
             )

@@ -496,6 +496,7 @@ fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
             &picker,
             None,
             aqua_core::Size::new(420.0, 600.0),
+            aqua_core::Point::ZERO,
             &dispatch,
         )
     });
@@ -1140,6 +1141,7 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
                 &owner.controller.borrow().picker,
                 None,
                 aqua_core::Size::new(420.0, 600.0),
+                aqua_core::Point::ZERO,
                 &dispatch,
             )
         });
@@ -1203,16 +1205,20 @@ fn project_picker_keeps_the_actions_above_the_scrolling_card_and_shades_its_edge
     picker.menu = Some(Menu::Project);
     picker.refresh(host, None);
     let theme = ArtisanTheme::resolved();
-    let mut mounted = Mounted::new(|dispatch| {
-        super::project_menu(
-            &theme,
-            host,
-            &picker,
-            None,
-            aqua_core::Size::new(420.0, 360.0),
-            &dispatch,
-        )
-    });
+    let mount = |offset| {
+        Mounted::new(|dispatch| {
+            super::project_menu(
+                &theme,
+                host,
+                &picker,
+                None,
+                aqua_core::Size::new(420.0, 360.0),
+                offset,
+                &dispatch,
+            )
+        })
+    };
+    let mut mounted = mount(aqua_core::Point::ZERO);
     let app = &mut mounted.app;
     let rect =
         |app: &aqua::UiApp, key: &str| app.tree().visual_rect(keyed(app, key).unwrap()).unwrap();
@@ -1232,8 +1238,16 @@ fn project_picker_keeps_the_actions_above_the_scrolling_card_and_shades_its_edge
         delta: aqua_core::ScrollDelta { x: 0.0, y: 180.0 },
     });
     app.build_frame().unwrap();
-    assert!(rect(app, "composer-project-project-0").y < first.y);
+    let scrolled = rect(app, "composer-project-project-0");
+    assert!(scrolled.y < first.y);
     assert_eq!(actions(app), before);
+    let offset = app
+        .tree()
+        .scroll_offset(keyed(app, super::PROJECT_SCROLL).unwrap())
+        .unwrap();
+    let refreshed = mount(offset);
+    assert_eq!(rect(&refreshed.app, "composer-project-project-0"), scrolled);
+    assert_eq!(actions(&refreshed.app), before);
     for key in [super::PROJECT_EDGE_TOP, super::PROJECT_EDGE_BOTTOM] {
         let edge = rect(app, key);
         test_support::assert_near!(edge.x, list.x);
