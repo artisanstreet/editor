@@ -255,6 +255,7 @@ debug = false
 
 [profile.test.package.diagnostics]
 debug = "line-tables-only"
+strip = "none"
 
 [profile.bench]
 lto = false
