@@ -22,6 +22,7 @@ SBOMS = {"ae": "ae CLI", "forge": "Forge", "editor-aqua": "Artisan Editor"}
 SUPPORT = {"install.sh": "Install script for Linux and macOS", "release.json.sig": "Release manifest signature", "release.json.sshsig": "Release manifest signature for ssh-keygen", "release.json": "Signed release manifest"}
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 LATEST = "releases/latest/download/release.json"
+NOTES_LIMIT = 125000
 BUNDLE = "Artisan Editor.app"
 EXECUTABLE = "artisan-editor"
 IDENTIFIER = "com.artisanstreet.editor"
@@ -124,6 +125,30 @@ def plan(root, repository):
     listed = run("gh", "release", "list", "--repo", repository, "--limit", "1000", "--json", "tagName,isDraft", "--jq", ".[] | select(.isDraft | not) | .tagName")
     tag = due(version, set(listed.split()))
     return f"version={version}\ntag={tag or ''}\nskip={str(tag is None).lower()}"
+
+
+def previous_release(listed, tag):
+    return next((name for name in listed if name.startswith("v") and name != tag), None)
+
+
+def changelog(commits):
+    lines = []
+    used = 0
+    for index, (sha, subject) in enumerate(commits):
+        line = f"- {subject} {sha}"
+        if used + len(line) + 1 > NOTES_LIMIT - 100:
+            lines.append(f"- and {len(commits) - index} earlier commits")
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
+def release_notes(repository, tag, sha):
+    listed = run("gh", "release", "list", "--repo", repository, "--limit", "1000", "--json", "tagName,isDraft", "--jq", ".[] | select(.isDraft | not) | .tagName")
+    previous = previous_release(listed.split(), tag)
+    log = run("git", "log", "--no-merges", "--format=%H%x1f%s", f"{previous}..{sha}" if previous else sha)
+    return changelog([tuple(line.split("\x1f", 1)) for line in log.splitlines()])
 
 
 def stamp(root, version):
@@ -378,6 +403,9 @@ def main():
     browser = commands.add_parser("web")
     for name in ("bundle", "output", "version"):
         browser.add_argument(f"--{name}", required=True)
+    noting = commands.add_parser("notes")
+    for name in ("repository", "tag", "sha"):
+        noting.add_argument(f"--{name}", required=True)
     promotion = commands.add_parser("advances")
     promotion.add_argument("--candidate", required=True)
     promotion.add_argument("--current")
@@ -403,6 +431,8 @@ def main():
         print(tag_for(args.version))
     elif args.command == "web":
         web(root, Path(args.bundle), Path(args.output), args.version)
+    elif args.command == "notes":
+        print(release_notes(args.repository, args.tag, args.sha))
     elif args.command == "advances":
         print(str(advances(args.candidate, args.current or None)).lower())
     elif args.command == "sign":

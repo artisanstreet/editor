@@ -31,6 +31,22 @@ def throwaway_key():
 
 
 class Release(unittest.TestCase):
+    def test_release_notes_start_from_the_newest_published_version_tag(self):
+        listed = ["v0.2.0", "nightly", "v0.1.0", "v0.0.0-nightly.20261211113632"]
+        self.assertEqual(release.previous_release(listed, "v0.2.0"), "v0.1.0")
+        self.assertEqual(release.previous_release(["nightly", "v0.0.0-nightly.20261211113632"], "v0.1.0"), "v0.0.0-nightly.20261211113632")
+        self.assertIsNone(release.previous_release(["nightly"], "v0.1.0"))
+
+    def test_release_notes_list_every_commit_and_name_how_many_did_not_fit(self):
+        commits = [("a" * 40, "Composer shadows"), ("b" * 40, "Sign-in controls")]
+        self.assertEqual(release.changelog(commits), f"- Composer shadows {'a' * 40}\n- Sign-in controls {'b' * 40}")
+        many = [(f"{index:040x}", "x" * 200) for index in range(1000)]
+        notes = release.changelog(many)
+        self.assertLessEqual(len(notes), release.NOTES_LIMIT)
+        kept = notes.count(" " + "x" * 200 + " ")
+        self.assertTrue(notes.startswith(f"- {'x' * 200} {0:040x}"))
+        self.assertTrue(notes.endswith(f"- and {1000 - kept} earlier commits"))
+
     def test_a_version_bump_publishes_once_and_only_forward(self):
         self.assertIsNone(release.due("0.0.0", set()))
         self.assertEqual(release.due("0.1.0", set()), "v0.1.0")
