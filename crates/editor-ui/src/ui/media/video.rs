@@ -11,45 +11,95 @@ use aqua::images::{DecodedImage, ImageAssets, VideoSurface};
 use aqua_ui::element::Element;
 use decoder::{Clip, Mode};
 use editor_audio::PlaybackState;
-use editor_core::delivery::{DeliverySender, OwnedDelivery};
 use editor_core::runtime::{AbortOnDropHandle, runtime};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    num::NonZeroUsize,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
-enum Update {
-    Frame {
-        clip: Arc<Clip>,
-        data: Vec<u8>,
-        position: Duration,
-        mode: Mode,
-    },
-    Ended,
+struct DecodedFrame {
+    clip: Arc<Clip>,
+    data: Vec<u8>,
+    position: Duration,
+    mode: Mode,
+}
+
+#[derive(Default)]
+enum Pending {
+    #[default]
+    Empty,
+    Frame(DecodedFrame),
+    Ended(Option<DecodedFrame>),
     Failed(decoder::Error),
 }
 
+struct Frames {
+    pending: Mutex<Pending>,
+    wake: aqua::mailbox::Wake,
+}
+
+impl Frames {
+    fn publish(&self, update: impl FnOnce(Pending) -> Pending) {
+        let notify = {
+            let mut pending = self
+                .pending
+                .lock()
+                .expect("invariant: video queue is intact");
+            let notify = matches!(*pending, Pending::Empty);
+            *pending = update(std::mem::take(&mut *pending));
+            notify
+        };
+        if notify {
+            (self.wake)();
+        }
+    }
+
+    fn show(&self, frame: DecodedFrame) {
+        self.publish(|_| Pending::Frame(frame));
+    }
+
+    fn finish(&self) {
+        self.publish(|pending| match pending {
+            Pending::Empty => Pending::Ended(None),
+            Pending::Frame(last) => Pending::Ended(Some(last)),
+            Pending::Ended(_) | Pending::Failed(_) => {
+                unreachable!("invariant: a video job can finish only once")
+            }
+        });
+    }
+
+    fn take(&self) -> Pending {
+        std::mem::take(
+            &mut *self
+                .pending
+                .lock()
+                .expect("invariant: video queue is intact"),
+        )
+    }
+}
+
 struct Job {
-    updates: OwnedDelivery<Update>,
+    updates: Arc<Frames>,
     _worker: AbortOnDropHandle<()>,
 }
 
 impl Job {
     fn new<F: Future<Output = Result<(), decoder::Error>> + Send + 'static>(
         wake: &aqua::mailbox::Wake,
-        start: impl FnOnce(DeliverySender<Update>) -> F,
+        start: impl FnOnce(Arc<Frames>) -> F,
     ) -> Self {
-        let updates = OwnedDelivery::new(NonZeroUsize::MIN);
-        updates.mailbox().set_waker(Arc::clone(wake));
-        let sender = updates.sender();
-        let work = start(updates.sender());
+        let updates = Arc::new(Frames {
+            pending: Mutex::default(),
+            wake: Arc::clone(wake),
+        });
+        let sender = Arc::clone(&updates);
+        let work = start(Arc::clone(&updates));
         let worker = runtime().spawn(async move {
             if let Err(error) = work.await {
-                sender.offer(Update::Failed(error)).await;
+                sender.publish(|_| Pending::Failed(error));
             }
         });
         Self {
@@ -170,7 +220,15 @@ impl Session {
         }
     }
 
-    fn display(&mut self, clip: Arc<Clip>, data: Vec<u8>, position: Duration, mode: Mode) {
+    fn display(
+        &mut self,
+        DecodedFrame {
+            clip,
+            data,
+            position,
+            mode,
+        }: DecodedFrame,
+    ) {
         let decoded = DecodedImage::from_rgba(u32::from(clip.width), u32::from(clip.height), data)
             .expect("invariant: decoder delivered a full RGBA frame");
         match mode {
@@ -214,45 +272,41 @@ impl Session {
             }) => job,
             Playback::Ready(_) | Playback::Consent | Playback::Failed(_) => return false,
         };
-        let updates = job.updates.drain();
-        let changed = !updates.is_empty();
-        for update in updates {
-            match update {
-                Update::Frame {
-                    clip,
-                    data,
-                    position,
-                    mode,
-                } => self.display(clip, data, position, mode),
-                Update::Ended => {
-                    self.volume_anchor = None;
-                    let Playback::Ready(frame) = &mut self.playback else {
-                        unreachable!("only an active video can finish")
-                    };
+        match job.updates.take() {
+            Pending::Empty => return false,
+            Pending::Frame(frame) => self.display(frame),
+            Pending::Ended(last) => {
+                if let Some(last) = last {
+                    self.display(last);
+                }
+                self.volume_anchor = None;
+                if let Playback::Ready(frame) = &mut self.playback {
                     frame.transport = Transport::Ended;
                 }
-                Update::Failed(error) => {
-                    tracing::warn!(error=%diagnostics::chain(&error),"play video");
-                    self.playback = Playback::Failed(match error {
-                        decoder::Error::Start(_) | decoder::Error::Probe(_) => {
-                            "Video requires FFmpeg and FFprobe"
-                        }
-                        decoder::Error::Load(_) => "Couldn’t load this video",
-                        decoder::Error::Input(_)
-                        | decoder::Error::Task(_)
-                        | decoder::Error::Seconds(_)
-                        | decoder::Error::Duration(_)
-                        | decoder::Error::Invalid
-                        | decoder::Error::Read(_)
-                        | decoder::Error::Wait(_)
-                        | decoder::Error::Metadata(_)
-                        | decoder::Error::Decode(_) => "Couldn’t decode this video",
-                    });
-                }
             }
-            self.sync_audio();
+            Pending::Failed(error) => {
+                tracing::warn!(error=%diagnostics::chain(&error),"play video");
+                self.playback = Playback::Failed(match error {
+                    decoder::Error::Start(_) | decoder::Error::Probe(_) => {
+                        "Video requires FFmpeg and FFprobe"
+                    }
+                    decoder::Error::Load(_) => "Couldn’t load this video",
+                    decoder::Error::Input(_)
+                    | decoder::Error::Task(_)
+                    | decoder::Error::Seconds(_)
+                    | decoder::Error::Duration(_)
+                    | decoder::Error::Invalid
+                    | decoder::Error::Timestamp(_)
+                    | decoder::Error::Unpaired
+                    | decoder::Error::Read(_)
+                    | decoder::Error::Wait(_)
+                    | decoder::Error::Metadata(_)
+                    | decoder::Error::Decode(_) => "Couldn’t decode this video",
+                });
+            }
         }
-        changed
+        self.sync_audio();
+        true
     }
 }
 

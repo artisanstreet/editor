@@ -22,14 +22,12 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
     let frame_job = |mode, position| {
         let clip = Arc::clone(&clip);
         Job::new(&wake, move |sender| async move {
-            sender
-                .offer(Update::Frame {
-                    clip,
-                    data: vec![255; 1280 * 720 * 4],
-                    position,
-                    mode,
-                })
-                .await;
+            sender.show(DecodedFrame {
+                clip,
+                data: vec![255; 1280 * 720 * 4],
+                position,
+                mode,
+            });
             Ok(())
         })
     };
@@ -58,4 +56,49 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
     assert_eq!(frame.position, target);
     assert!(matches!(frame.transport, Transport::Paused));
     assert!(matches!(still.status(), aqua::ImageStatus::Ready { .. }));
+}
+
+#[test]
+fn a_busy_window_catches_up_and_keeps_the_last_frame_when_playback_ends() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let clip = Arc::new(Clip {
+        file: tempfile::NamedTempFile::new().unwrap(),
+        width: 1,
+        height: 1,
+        duration: None,
+    });
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&wakes);
+    let frames = Frames {
+        pending: Mutex::default(),
+        wake: Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        }),
+    };
+    let show = |value| {
+        frames.show(DecodedFrame {
+            clip: Arc::clone(&clip),
+            data: vec![value; 4],
+            position: Duration::from_millis(u64::from(value)),
+            mode: Mode::Play,
+        });
+    };
+    show(1);
+    show(2);
+    show(3);
+    let Pending::Frame(current) = frames.take() else {
+        panic!("the window missed an available frame")
+    };
+    assert_eq!(current.data, [3; 4]);
+    assert_eq!(current.position, Duration::from_millis(3));
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    show(4);
+    show(5);
+    frames.finish();
+    let Pending::Ended(Some(last)) = frames.take() else {
+        panic!("playback ended without showing the final frame")
+    };
+    assert_eq!(last.data, [5; 4]);
+    assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    assert!(matches!(frames.take(), Pending::Empty));
 }
