@@ -33,7 +33,7 @@ fn completed_image_invalidates_retained_loading_row() {
     image::DynamicImage::new_rgba8(2, 1)
         .write_to(&mut encoded, image::ImageFormat::Png)
         .unwrap();
-    let source: MediaSource = "retained.png".into();
+    let source: MediaSource = "retained.png".to_owned().into();
     let bytes: Arc<[u8]> = encoded.into_inner().into();
     let fetcher = MediaFetcher::new("retained-image", move |_| {
         let bytes = Arc::clone(&bytes);
@@ -84,13 +84,18 @@ fn completed_image_invalidates_retained_loading_row() {
                 let glyph: editor_aqua::ui::markdown::GlyphFactory =
                     Rc::new(|_, _, _| aqua_ui::element::Container::new().build());
                 let invalidate: Rc<dyn Fn()> = Rc::new(move || invalidated.set(false));
+                let link: Rc<dyn Fn(editor_aqua::ui::markdown::visual::LinkAction)> =
+                    Rc::new(|_| {});
                 let element = presenter
                     .render(
                         "item",
-                        BodyContext::plain(
-                            ArtisanTheme::for_mode(ThemeMode::Dark),
-                            BodyTone::Foreground,
-                        ),
+                        BodyContext {
+                            on_link: Some(&link),
+                            ..BodyContext::plain(
+                                ArtisanTheme::for_mode(ThemeMode::Dark),
+                                BodyTone::Foreground,
+                            )
+                        },
                         SelectionPlace {
                             document: SelectionDocumentId(1),
                             order: &[1],
