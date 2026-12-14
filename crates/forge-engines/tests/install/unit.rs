@@ -22,11 +22,17 @@ async fn serve(files: HashMap<String, Vec<u8>>) -> String {
             let request = String::from_utf8_lossy(&request);
             let path = request.split_whitespace().nth(1).unwrap_or_default();
             let response = files.get(path).map_or_else(
-                || b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n".to_vec(),
+                || {
+                    b"HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"
+                        .to_vec()
+                },
                 |body| {
                     [
-                        format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len())
-                            .into_bytes(),
+                        format!(
+                            "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes(),
                         body.clone(),
                     ]
                     .concat()
