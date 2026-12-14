@@ -858,6 +858,9 @@ impl ProseTypography {
     pub(crate) const FENCE_MARGIN_PX: f32 = 24.0;
     pub(crate) const LIST_MARGIN_PX: f32 = 20.0;
     pub(crate) const LIST_INDENT_PX: f32 = 26.0;
+    pub(crate) const QUOTE_INDENT_PX: f32 = 12.0;
+    pub(crate) const QUOTE_BAR_PX: f32 = 1.0;
+    pub(crate) const QUOTE_BAR_INSET_PX: f32 = 5.0;
     pub(crate) const ITEM_GAP_PX: f32 = 8.0;
     pub(crate) const ITEM_PARAGRAPH_MARGIN_PX: f32 = 12.0;
     pub(crate) const NESTED_LIST_MARGIN_PX: f32 = 12.0;
