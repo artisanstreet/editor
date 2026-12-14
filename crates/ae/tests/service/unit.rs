@@ -29,7 +29,7 @@ fn the_service_keeps_lasting_tools_and_drops_a_shells_temporary_ones() {
         path.kept.as_deref(),
         Some("/home/a/.nix-profile/bin:/usr/bin:/bin")
     );
-    assert!(path.unrepresentable.is_empty());
+    assert_eq!(path.unrepresentable, <[PathBuf; 0]>::default());
 }
 
 #[cfg(unix)]

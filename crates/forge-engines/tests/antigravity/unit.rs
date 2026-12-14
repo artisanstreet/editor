@@ -1840,13 +1840,17 @@ fn background_notifications_never_stream_as_the_assistants_words() {
         let live: String = turn
             .events
             .iter()
-            .filter_map(|event| match event {
-                EngineEvent::Live {
+            .filter_map(|event| {
+                if let EngineEvent::Live {
                     target: crate::LiveKind::Text { .. },
                     text,
                     ..
-                } => Some(text.as_str()),
-                _ => None,
+                } = event
+                {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
             })
             .collect();
         assert_eq!(live, expected, "split at {split}");

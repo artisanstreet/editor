@@ -230,7 +230,7 @@ impl Oklch {
         Self::new(
             (to.l - self.l).mul_add(t, self.l),
             (to.c - self.c).mul_add(t, self.c),
-            (from + delta * t).rem_euclid(360.0),
+            f32::mul_add(delta, t, from).rem_euclid(360.0),
         )
         .with_alpha((to.a - self.a).mul_add(t, self.a))
     }
@@ -792,6 +792,7 @@ pub enum FontSet {
     #[default]
     Spline,
     System,
+    Artisan,
 }
 
 impl FontSet {
@@ -800,12 +801,14 @@ impl FontSet {
         match fonts {
             editor_core::Fonts::Spline => Self::Spline,
             editor_core::Fonts::System => Self::System,
+            editor_core::Fonts::Artisan => Self::Artisan,
         }
     }
 
     const fn sans(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans",
+            Self::Artisan => "Artisan Neo",
             Self::System if cfg!(target_arch = "wasm32") => "Spline Sans",
             Self::System if cfg!(target_os = "windows") => "Segoe UI Variable",
             Self::System => ".SystemUIFont",
@@ -815,6 +818,7 @@ impl FontSet {
     const fn mono(self) -> &'static str {
         match self {
             Self::Spline => "Spline Sans Mono",
+            Self::Artisan => "Artisan Neo Mono",
             Self::System if cfg!(target_arch = "wasm32") => "Spline Sans Mono",
             Self::System if cfg!(target_os = "windows") => "Cascadia Mono",
             Self::System if cfg!(target_os = "macos") => "Menlo",
@@ -854,6 +858,9 @@ impl ProseTypography {
     pub(crate) const FENCE_MARGIN_PX: f32 = 24.0;
     pub(crate) const LIST_MARGIN_PX: f32 = 20.0;
     pub(crate) const LIST_INDENT_PX: f32 = 26.0;
+    pub(crate) const QUOTE_INDENT_PX: f32 = 12.0;
+    pub(crate) const QUOTE_BAR_PX: f32 = 1.0;
+    pub(crate) const QUOTE_BAR_INSET_PX: f32 = 5.0;
     pub(crate) const ITEM_GAP_PX: f32 = 8.0;
     pub(crate) const ITEM_PARAGRAPH_MARGIN_PX: f32 = 12.0;
     pub(crate) const NESTED_LIST_MARGIN_PX: f32 = 12.0;
@@ -1139,7 +1146,7 @@ impl TypographyTokens {
             },
             tracking_em: match fonts {
                 FontSet::Spline => ProseTypography::TRACKING_EM,
-                FontSet::System => 0.0,
+                FontSet::System | FontSet::Artisan => 0.0,
             },
             control_text: px(14.0),
             editor_text_desktop: px(14.0),

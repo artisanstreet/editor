@@ -30,6 +30,7 @@ pub enum Fonts {
     #[default]
     Spline,
     System,
+    Artisan,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -262,6 +263,7 @@ impl EditorPreferences {
             fonts: match text("font_set").as_str() {
                 "spline" => Fonts::Spline,
                 "system" => Fonts::System,
+                "artisan" => Fonts::Artisan,
                 _ => accepted("font_set"),
             },
             streaming: match text("streaming_mode").as_str() {

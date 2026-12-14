@@ -52,10 +52,6 @@ mod settings_frame;
 mod settings_scroll;
 #[path = "shell/stopwatch.rs"]
 mod stopwatch;
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test fixture driving the raw aqua text and element APIs, not view code"
-)]
 #[path = "shell/wheel.rs"]
 mod wheel;
 #[path = "shell/workspace.rs"]

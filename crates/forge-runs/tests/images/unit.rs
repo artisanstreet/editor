@@ -20,7 +20,7 @@ fn a_live_folder_that_cannot_be_checked_is_logged_not_skipped_silently() {
     let found = partials(&folder);
     mode(&root, 0o700);
 
-    assert!(found.is_empty());
+    assert_eq!(found, <[PathBuf; 0]>::default());
     let logs = logs.text();
     assert!(
         logs.contains("check a live thread's image folder")

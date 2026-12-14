@@ -272,8 +272,7 @@ pub(crate) fn legacy_approval(item: &mut serde_json::Value) {
     }
     let approval = kind
         .get_mut("approval")
-        .map(serde_json::Value::take)
-        .unwrap_or_default();
+        .map_or_default(serde_json::Value::take);
     *kind = serde_json::json!({
         "type": "tool",
         "tool": {"kind": "other", "name": "approval", "input": null},

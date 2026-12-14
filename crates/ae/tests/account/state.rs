@@ -94,7 +94,7 @@ fn a_key_that_does_not_match_its_secret_is_rejected() {
 #[test]
 fn labels_fall_back_to_a_bounded_hostname() {
     assert_eq!(label_default(Some("  srv-1  ")), "srv-1");
-    assert!(label_default(Some("")).is_empty());
+    assert_eq!(label_default(Some("")), "");
     assert!(label_default(None).len() <= 64);
 }
 

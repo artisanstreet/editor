@@ -539,7 +539,7 @@ impl SectionViews for GalleryViews {
                 Ok(true) => ctx.request_frame(window, FrameReason::ANIMATION),
                 Ok(false) => {}
                 Err(error) => {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not refresh shimmer previews")
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not refresh shimmer previews");
                 }
             }
         }

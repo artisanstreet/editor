@@ -1,15 +1,13 @@
 use super::RowFactory;
 use crate::conversation::adapter::Action;
 use crate::conversation::fold::{Diagnostic, GoalEvent, Recovery, SystemNotice, diagnostic};
-use aqua_core::{DisplayItem, LiveRegion};
+use aqua_core::LiveRegion;
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Canvas, Container, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind};
 use editor_assets::AssetId;
-use editor_ui::carved::face::Outline;
-use editor_ui::chrome::card::hex;
-use editor_ui::kit::surface::frame;
+use editor_ui::kit::surface::rimmed;
 use editor_ui::kit::{
     Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, Surface, TextRole,
 };
@@ -142,44 +140,6 @@ fn summary<'a>(
     )
 }
 
-fn glow(color: Oklch) -> Element {
-    let color = hex(color);
-    Canvas::new()
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .scroll_stable()
-        .on_paint(move |bounds| {
-            let (w, h) = (bounds.w, bounds.h);
-            if w <= 2.0 || h <= 2.0 {
-                return Vec::new();
-            }
-            let source = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">
-<defs>
-<radialGradient id="highlight" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({middle} 0) scale({focus} 2.4)">
-<stop stop-color="{color}" stop-opacity=".68"/><stop offset=".45" stop-color="{color}" stop-opacity=".24"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
-</radialGradient>
-<radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({middle} 0) scale({spread} 30)">
-<stop stop-color="{color}" stop-opacity=".26"/><stop offset=".28" stop-color="{color}" stop-opacity=".11"/><stop offset=".65" stop-color="{color}" stop-opacity=".03"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
-</radialGradient>
-</defs>
-<rect width="{w}" height="{h}" fill="url(#halo)"/>
-<rect width="{w}" height="{h}" fill="url(#highlight)"/>
-</svg>"#,
-                middle = w * 0.5,
-                focus = (w * 0.26).min(156.0),
-                spread = (w * 0.43).min(260.0),
-            );
-            vec![DisplayItem::SvgMask {
-                bounds,
-                source: source.into(),
-                tint: None,
-                opacity: 1.0,
-            }]
-        })
-        .build()
-        .exclude_from_hit_testing()
-}
-
 pub(in crate::conversation::view) fn decision_card(
     theme: &ArtisanTheme,
     content: Element,
@@ -203,6 +163,10 @@ pub(in crate::conversation::view) fn approval_card(
     )
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the compact notice lifts its rimmed frame with the card surface's own shadow token"
+)]
 pub fn compact_notice(theme: &ArtisanTheme, content: Element) -> Element {
     rimmed(theme, theme.colors.amber.text, Space::S8, content).style(
         Style::new()
@@ -213,18 +177,6 @@ pub fn compact_notice(theme: &ArtisanTheme, content: Element) -> Element {
 
 fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
     rimmed(theme, color, Space::S16, content)
-}
-
-fn rimmed(theme: &ArtisanTheme, color: Oklch, padding: Space, content: Element) -> Element {
-    let radius = Surface::Card.radius_px();
-    Container::column()
-        .radius(radius)
-        .padded(padding)
-        .style(frame(theme))
-        .child(content)
-        .child(Outline::of(theme).layer(radius))
-        .child(glow(color))
-        .build()
 }
 
 impl RowFactory {

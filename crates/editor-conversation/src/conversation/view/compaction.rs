@@ -50,9 +50,9 @@ fn rule(frame: CompactionFrame, left: bool, theme: &ArtisanTheme) -> Element {
                 let alpha = 0.55 * (std::f32::consts::PI * pulse).sin();
                 let span = (bounds.w - PULSE_LENGTH).max(0.0);
                 let x = if left {
-                    bounds.x + span * (1.0 - travel)
+                    span.mul_add(1.0 - travel, bounds.x)
                 } else {
-                    bounds.x + span * travel
+                    span.mul_add(travel, bounds.x)
                 };
                 result.push(line(
                     x,

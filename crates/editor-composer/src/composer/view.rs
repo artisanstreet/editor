@@ -239,9 +239,7 @@ pub(crate) fn model_trigger(
             )
         },
     );
-    let details = config
-        .map(|config| model_details(config, model))
-        .unwrap_or_default();
+    let details = config.map_or_default(|config| model_details(config, model));
     let mut trigger = Trigger::new("composer-model", *theme, TriggerSize::Sm, name);
     if !details.is_empty() {
         trigger = trigger.detail(details.join(" "));
@@ -1199,7 +1197,6 @@ impl PopupKind {
 pub(crate) struct ModelMenuFrame {
     scroll: f32,
     spied: Option<artisan_api::EngineId>,
-    engine_pill_x: Option<f32>,
     axis_thumbs: Vec<(super::picker::Axis, f32)>,
 }
 

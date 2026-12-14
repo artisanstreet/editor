@@ -27,7 +27,7 @@ const WORDMARK_ASCENT: f32 = 0.74;
 const WORDMARK_CONTENT: f32 = 0.972;
 const WORDMARK_APEX: f32 = 0.729;
 pub(crate) const WORDMARK_INK_LEFT: f32 = 0.7;
-const WORDMARK_INK_RISE: f32 =
+pub(crate) const WORDMARK_INK_RISE: f32 =
     WORDMARK_SIZE * (WORDMARK_APEX - (LINE_HEIGHTS[0] - WORDMARK_CONTENT) / 2.0 - WORDMARK_ASCENT);
 
 pub(crate) struct Sidebar {

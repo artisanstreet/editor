@@ -43,7 +43,19 @@ pub(crate) enum StartStreamError {
 
 const QUEUE_CHUNKS: usize = 8;
 
-pub(crate) fn play(shared: &Arc<Shared>, generation: u64, mut decoder: StreamDecoder) {
+pub(crate) fn play(
+    shared: &Arc<Shared>,
+    generation: u64,
+    mut decoder: StreamDecoder,
+    position: Duration,
+) {
+    let position = crate::play_offset(position, decoder.duration);
+    if !position.is_zero()
+        && let Err(error) = decoder.seek(position)
+    {
+        shared.lock().fail(generation, &error);
+        return;
+    }
     let first = match decoder.chunk() {
         Ok(samples) if !samples.is_empty() => decoder.audio(samples),
         Ok(_) => {
@@ -57,7 +69,8 @@ pub(crate) fn play(shared: &Arc<Shared>, generation: u64, mut decoder: StreamDec
     };
     let (pcm, received) = bounded(QUEUE_CHUNKS);
     let (signal, commands) = bounded(1);
-    let state = StreamState::new(received, signal, decoder.duration);
+    let mut state = StreamState::new(received, signal, decoder.duration);
+    state.start = first.absolute_frame_at(position);
     {
         let mut inner = shared.lock();
         let Some(format) = inner.stream_ready(generation, first, state) else {

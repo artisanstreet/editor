@@ -15,7 +15,10 @@ fn invalid_native_metadata_is_never_adoptable() {
         ..Default::default()
     };
     let homes = [(EngineId::Claude, Some(home))];
-    assert!(skill_catalog(&homes, &customisation).unwrap().is_empty());
+    assert_eq!(
+        skill_catalog(&homes, &customisation).unwrap(),
+        <[CatalogSkill; 0]>::default()
+    );
     let digest = measure_inner(&native, false).unwrap().0;
     adopt_skill(&homes, &customisation, &discovered_id("broken", &digest))
         .expect_err("a broken discovered skill is not adopted");

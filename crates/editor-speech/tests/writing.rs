@@ -43,7 +43,7 @@ fn norwegian_titles_are_recognised_with_a_norwegian_hint() {
 #[test]
 fn short_titles_carry_no_evidence() {
     let evidence = writing::evidence(["Fix it", "ok", "Hei"], &[Language::Norwegian]);
-    assert!(evidence.is_empty());
+    assert_eq!(evidence, Vec::<Evidence>::new());
 }
 
 #[test]

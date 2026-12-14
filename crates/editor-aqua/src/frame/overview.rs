@@ -26,7 +26,7 @@ pub const AGENTS_KEY: &str = "artisan-overview-agents";
 pub const AGENTS_EDGE_TOP: &str = "artisan-overview-agents-edge-top";
 pub const AGENTS_EDGE_BOTTOM: &str = "artisan-overview-agents-edge-bottom";
 pub const GOAL_KEY: &str = "artisan-overview-goal";
-const OUTER_WIDTH: f32 = WIDTH + 2.0 * Inset::Frame.px();
+const OUTER_WIDTH: f32 = 2.0f32.mul_add(Inset::Frame.px(), WIDTH);
 
 #[must_use]
 pub(crate) fn fits(content_width: f32) -> bool {
@@ -541,10 +541,6 @@ fn body() -> Style {
         .min_width(Length::Pct(0.0))
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the agent status dot is a painted status mark, not chrome"
-)]
 fn dot(color: Oklch, pulsing: bool) -> Element {
     let mut style =
         Style::new()

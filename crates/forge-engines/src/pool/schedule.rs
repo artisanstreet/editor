@@ -81,7 +81,7 @@ impl Decision {
     pub fn seat(&self, binding: Option<&Binding>) -> Seat {
         match self {
             Self::Stay(seat) | Self::Move { to: seat, .. } => seat.clone(),
-            Self::Exhausted => binding.map(|bound| bound.seat.clone()).unwrap_or_default(),
+            Self::Exhausted => binding.map_or_default(|bound| bound.seat.clone()),
         }
     }
 }

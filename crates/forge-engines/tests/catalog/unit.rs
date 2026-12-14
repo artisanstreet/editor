@@ -20,10 +20,9 @@ fn context_choices_follow_reported_limits_and_default_without_override() {
             },
         ]
     );
-    assert!(
-        codex_listing(&[json!({"id":"unknown"})], &[]).models[0]
-            .context_windows
-            .is_empty()
+    assert_eq!(
+        codex_listing(&[json!({"id":"unknown"})], &[]).models[0].context_windows,
+        <[ContextWindow; 0]>::default()
     );
     let claude =
         claude_model(&json!({"id":"claude-test", "runtime":{"max_input_tokens":1_000_000}}))
@@ -221,7 +220,7 @@ fn codex_offers_its_fast_tier_and_says_what_each_effort_does() {
         Some("Maximum reasoning with automatic task delegation")
     );
     assert_eq!(sol.effort_notes.len(), sol.efforts.len());
-    assert!(model(&listing, "gpt-6-sol").speeds.is_empty());
+    assert_eq!(model(&listing, "gpt-6-sol").speeds, <[Speed; 0]>::default());
     assert!(
         !listing
             .models

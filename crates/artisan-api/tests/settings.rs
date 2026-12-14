@@ -5,6 +5,7 @@ use serde_json::json;
 fn the_font_set_takes_only_the_fonts_the_editor_can_draw() {
     let decl = setting_decl("font_set").expect("font_set is a setting");
     decl.check(&json!("spline")).expect("spline");
+    decl.check(&json!("artisan")).expect("artisan");
     decl.check(&json!("system")).expect("system");
     assert!(matches!(
         decl.check(&json!("serif")),

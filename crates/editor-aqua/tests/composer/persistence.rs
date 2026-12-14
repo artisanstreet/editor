@@ -139,7 +139,7 @@ fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(
                 config.id.clone(),
@@ -250,7 +250,7 @@ fn fixture() -> (tempfile::TempDir, Core, HostConfig, ForgeClient) {
 #[test]
 fn replacing_host_invalidates_old_draft_writer_but_preserves_current_writer() {
     let (_directory, mut core, config, client) = fixture();
-    let (_spool, mut sessions) = crate::draft_sessions();
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
     let old_instance = core.host(&config.id).unwrap().instance();
     let old = sessions
         .open(
@@ -293,7 +293,7 @@ fn dropping_lease_and_manager_flushes_a_loaded_dirty_draft() {
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(
                 config.id.clone(),
@@ -341,7 +341,7 @@ fn graceful_teardown_finishes_an_inflight_write_and_queued_post() {
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(
                 config.id.clone(),
@@ -414,7 +414,7 @@ fn explicit_host_removal_cancels_an_inflight_write_and_queued_post() {
     let (_directory, mut core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(
                 config.id.clone(),
@@ -495,13 +495,13 @@ fn child_process(test: &str) -> bool {
 fn process_exit_waits_for_draft_write_acceptance() {
     use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
 
-    if !child_process("persistence::process_exit_waits_for_draft_write_acceptance") {
+    if !child_process("composer::persistence::process_exit_waits_for_draft_write_acceptance") {
         return;
     }
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(
                 config.id.clone(),
@@ -538,13 +538,14 @@ fn process_exit_waits_for_draft_write_acceptance() {
 fn process_exit_reports_a_pending_draft_at_the_deadline() {
     use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
 
-    if !child_process("persistence::process_exit_reports_a_pending_draft_at_the_deadline") {
+    if !child_process("composer::persistence::process_exit_reports_a_pending_draft_at_the_deadline")
+    {
         return;
     }
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(
                 config.id.clone(),
@@ -588,14 +589,14 @@ fn process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost() {
     use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
 
     if !child_process(
-        "persistence::process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost",
+        "composer::persistence::process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost",
     ) {
         return;
     }
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (spool, mut sessions) = crate::draft_sessions();
+        let (spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(
                 config.id.clone(),
@@ -640,13 +641,13 @@ fn process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost() {
 fn process_exit_reports_a_rejected_draft_write() {
     use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
 
-    if !child_process("persistence::process_exit_reports_a_rejected_draft_write") {
+    if !child_process("composer::persistence::process_exit_reports_a_rejected_draft_write") {
         return;
     }
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(
                 config.id.clone(),
@@ -691,7 +692,7 @@ fn closing_offline_keeps_the_draft_on_this_device_until_forge_takes_it() {
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::closing_offline_keeps_the_draft_on_this_device_until_forge_takes_it",
+        "composer::persistence::closing_offline_keeps_the_draft_on_this_device_until_forge_takes_it",
     ) {
         return;
     }
@@ -827,7 +828,7 @@ fn a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable() {
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable",
+        "composer::persistence::a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable",
     ) {
         return;
     }
@@ -957,7 +958,7 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text",
+        "composer::persistence::a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text",
     ) {
         return;
     }
@@ -1060,7 +1061,7 @@ fn a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft() {
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft",
+        "composer::persistence::a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft",
     ) {
         return;
     }
@@ -1168,7 +1169,7 @@ fn an_image_forge_refuses_comes_back_as_a_failed_image_and_the_draft_keeps_savin
             host,
             project: Some(artisan_api::ProjectId::from("project")),
         };
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut composer = Composer::new(&core, &mut sessions, target);
         recovered(composer.session.as_ref().unwrap()).await;
         let (mut socket, route, _) = composer_request(&listener, &acceptor).await;
@@ -1260,7 +1261,7 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_draft",
+        "composer::persistence::a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_draft",
     ) {
         return;
     }
@@ -1364,7 +1365,7 @@ fn typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep() {
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep",
+        "composer::persistence::typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep",
     ) {
         return;
     }
@@ -1456,7 +1457,7 @@ fn an_image_whose_upload_failed_after_leaving_the_draft_uploads_on_retry() {
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(config.id.clone(), instance, "new".into(), client.clone())
             .unwrap();
@@ -1516,7 +1517,7 @@ fn closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_tak
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_takes_it",
+        "composer::persistence::closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_takes_it",
     ) {
         return;
     }
@@ -1611,7 +1612,7 @@ fn an_image_still_uploading_when_leaving_the_draft_is_kept() {
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut lease = sessions
             .open(config.id.clone(), instance, "new".into(), client.clone())
             .unwrap();
@@ -1675,7 +1676,7 @@ fn a_failed_send_keeps_both_a_long_prompt_and_the_follow_up_typed_meanwhile() {
             },
             ForgeClient::new(&address, &pin, &identity).unwrap(),
         );
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut composer = Composer::new(
             &core,
             &mut sessions,
@@ -1762,7 +1763,7 @@ fn a_failed_image_upload_during_a_conflict_still_asks_which_draft_to_keep() {
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
         let (listener, acceptor, client) = server().await;
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let lease = sessions
             .open(config.id.clone(), instance, "new".into(), client.clone())
             .unwrap();
@@ -1836,7 +1837,7 @@ fn a_full_set_of_open_drafts_refuses_a_new_one_until_one_settles_and_closes() {
                 respond(&mut socket, json!({"revision": 0, "body": null})).await;
             }
         });
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut leases: Vec<DraftLease> = (0..MAX_OPEN_DRAFTS)
             .map(|draft| {
                 sessions
@@ -1911,7 +1912,7 @@ fn a_paragraph_shows_on_return_although_the_image_handed_over_with_it_was_refuse
             host: host.clone(),
             project: Some(artisan_api::ProjectId::from("elsewhere")),
         };
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut composer = Composer::new(&core, &mut sessions, here.clone());
         recovered(composer.session.as_ref().unwrap()).await;
         answer_empty_draft(&listener, &acceptor, 0).await;
@@ -2036,7 +2037,7 @@ fn text_typed_after_an_unanswered_send_shows_on_reopening_and_survives_the_resen
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::text_typed_after_an_unanswered_send_shows_on_reopening_and_survives_the_resend_failing",
+        "composer::persistence::text_typed_after_an_unanswered_send_shows_on_reopening_and_survives_the_resend_failing",
     ) {
         return;
     }
@@ -2231,7 +2232,7 @@ fn a_send_that_fails_while_another_thread_is_open_comes_back_and_resends_as_the_
             host: host.clone(),
             project: Some(artisan_api::ProjectId::from("project")),
         };
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut composer = Composer::new(&core, &mut sessions, target.clone());
         recovered(composer.session.as_ref().unwrap()).await;
         let (posting, thread) =
@@ -2377,7 +2378,7 @@ fn trying_again_after_the_thread_left_the_forge_says_the_thread_is_gone() {
             .unwrap()
             .threads
             .insert(thread.clone(), known_thread(&thread));
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let target = ComposerTarget::Thread {
             host: host.clone(),
             thread: thread.clone(),
@@ -2431,7 +2432,7 @@ fn refused_image_says_to_remove_it(action: editor_aqua::composer::view::Composer
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "image-refused");
         let client = core.host(&host).unwrap().client.clone();
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let (owner, sending) =
             composer_whose_send_failed(&core, &host, &mut sessions, &listener, &acceptor).await;
         owner.controller.borrow_mut().sync(&core);
@@ -2490,7 +2491,7 @@ fn an_image_pasted_after_a_send_fails_but_before_the_composer_catches_up_stays()
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "pasting-after-failure");
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let (owner, _) =
             composer_whose_send_failed(&core, &host, &mut sessions, &listener, &acceptor).await;
 
@@ -2528,7 +2529,7 @@ fn trying_again_before_the_composer_catches_up_with_the_failure_sends_again() {
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "retrying-before-sync");
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let (owner, sending) =
             composer_whose_send_failed(&core, &host, &mut sessions, &listener, &acceptor).await;
 
@@ -2548,7 +2549,7 @@ fn a_send_that_fails_before_the_reopened_composer_first_shows_comes_back_with_it
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::a_send_that_fails_before_the_reopened_composer_first_shows_comes_back_with_its_identity",
+        "composer::persistence::a_send_that_fails_before_the_reopened_composer_first_shows_comes_back_with_its_identity",
     ) {
         return;
     }
@@ -2608,7 +2609,7 @@ fn a_send_that_failed_unseen_before_closing_comes_back_on_reopening_with_its_ide
     use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
-        "persistence::a_send_that_failed_unseen_before_closing_comes_back_on_reopening_with_its_identity",
+        "composer::persistence::a_send_that_failed_unseen_before_closing_comes_back_on_reopening_with_its_identity",
     ) {
         return;
     }
@@ -2678,7 +2679,7 @@ fn an_image_pasted_while_another_clients_draft_loads_stays_and_asks_which_to_kee
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "pasting");
-        let (_spool, mut sessions) = crate::draft_sessions();
+        let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut composer = Composer::new(
             &core,
             &mut sessions,
@@ -2866,18 +2867,16 @@ fn kept_record(root: &std::path::Path) -> Value {
 }
 
 fn kept_units(root: &std::path::Path, prefix: &str) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(root)
-        .map(|entries| {
-            entries
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with(prefix))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    std::fs::read_dir(root).map_or_default(|entries| {
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(prefix))
+            })
+            .collect()
+    })
 }
 
 #[test]

@@ -8,6 +8,10 @@ use editor_aqua::ui::kit::Radius;
 use std::sync::Arc;
 
 #[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the test reads the raw clip corners the display list carries"
+)]
 fn artwork_is_clipped_to_the_sheet_when_painting_in_encoded_srgb() {
     let assets = ImageAssets::default();
     let pixels = DecodedImage::from_rgba(1, 1, vec![255; 4]).unwrap();
@@ -51,14 +55,18 @@ fn sidebar_motion_reveals_the_same_engraving_at_the_same_window_coordinates() {
     let scene = app.tree_mut().emit_scene();
     let (fit, position, source) = scene
         .iter()
-        .find_map(|(_, item)| match item {
-            DisplayItem::Image {
+        .find_map(|(_, item)| {
+            if let DisplayItem::Image {
                 fit,
                 position,
                 source,
                 ..
-            } => Some((*fit, *position, *source)),
-            _ => None,
+            } = item
+            {
+                Some((*fit, *position, *source))
+            } else {
+                None
+            }
         })
         .unwrap();
     let placement = |left| {

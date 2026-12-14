@@ -364,6 +364,14 @@ impl Core {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_services(files: EditorFiles, services: Services) -> Result<Self, OpenCoreError> {
+        Self::with_services_and_prefetch(files, services, StartupPrefetch::empty())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_services_and_prefetch(
+        files: EditorFiles,
+        services: Services,
+        prefetched: StartupPrefetch,
+    ) -> Result<Self, OpenCoreError> {
         let identity = files.identity().map_err(OpenCoreError::Identity)?;
         let hosts_file = files.hosts().map_err(OpenCoreError::Hosts)?;
         Ok(Self::assemble(
@@ -371,7 +379,7 @@ impl Core {
             services,
             Some(identity),
             hosts_file,
-            StartupPrefetch::empty(),
+            prefetched,
         ))
     }
     #[cfg(not(target_arch = "wasm32"))]

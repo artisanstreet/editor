@@ -247,11 +247,7 @@ fn scratch_folder(root: &Path, thread: &Thread) -> Result<PathBuf, ScratchFolder
     if let Some(folder) = found {
         return Ok(folder);
     }
-    let words = thread
-        .title
-        .as_deref()
-        .map(folder_words)
-        .unwrap_or_default();
+    let words = thread.title.as_deref().map_or_default(folder_words);
     let name = [date(thread.created_at), words, key.current().to_owned()]
         .into_iter()
         .filter(|part| !part.is_empty())

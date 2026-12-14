@@ -13,13 +13,13 @@ fn empty_native_directories_do_not_consume_metadata_admission() {
     for i in 0..=MAX_CATALOG_RECORDS {
         fs::create_dir_all(native.join(format!("empty-{i}"))).unwrap();
     }
-    assert!(
+    assert_eq!(
         skill_catalog(
             &[(EngineId::Claude, Some(home))],
             &settings(&folder.path().join("managed"))
         )
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+        <[CatalogSkill; 0]>::default()
     );
 }
 #[test]

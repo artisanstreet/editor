@@ -34,11 +34,10 @@ Only the newest builds receive security fixes:
 
 | Channel | Supported |
 | --- | --- |
-| Latest stable release (`vMAJOR.MINOR.PATCH`) | Yes |
-| Latest nightly | Yes |
-| Older releases and nightlies | No; update with `ae update` |
+| Latest release (`vMAJOR.MINOR.PATCH`) | Yes |
+| Older releases | No; update with `ae update` |
 
-Fixes ship in the next nightly and, for stable users, in a new patch release.
+Fixes ship in a new patch release.
 
 ## Response targets
 

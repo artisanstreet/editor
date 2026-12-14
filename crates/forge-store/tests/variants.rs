@@ -107,7 +107,7 @@ async fn small_animated_and_unknown_files_are_served_unchanged_and_never_copied(
             "{name}"
         );
     }
-    assert!(copies(dir.path()).is_empty());
+    assert_eq!(copies(dir.path()), <[PathBuf; 0]>::default());
 }
 
 #[tokio::test]

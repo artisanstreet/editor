@@ -7,23 +7,7 @@ fn write_wav(name: &str, channels: u16, rate: u32, frames: &[i16]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("artisan-audio-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join(name);
-    let data = u32::try_from(frames.len() * 2).expect("small wav");
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&channels.to_le_bytes());
-    bytes.extend_from_slice(&rate.to_le_bytes());
-    bytes.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
-    bytes.extend_from_slice(&(channels * 2).to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data.to_le_bytes());
-    for sample in frames {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
+    let bytes = test_support::audio::wav(channels, rate, frames);
     std::fs::write(&path, bytes).expect("write wav");
     path
 }
@@ -57,6 +41,23 @@ fn decodes_the_same_audio_from_memory() {
         "{}",
         diagnostics::chain(&error)
     );
+}
+
+#[test]
+fn a_fetched_track_seeks_backwards_and_replays_after_the_last_sample() {
+    let frames: Vec<i16> = (0..16_000).collect();
+    let bytes = test_support::audio::wav(1, 8000, &frames);
+    let mut track = StreamDecoder::bytes(bytes.into()).unwrap();
+    let start = track.chunk().unwrap();
+    track.seek(Duration::from_millis(1750)).unwrap();
+    let last = track.chunk().unwrap();
+    assert_eq!(last.len(), 2000);
+    assert_eq!(last[0], 14_000.0 / 32768.0);
+    assert!(track.chunk().unwrap().is_empty());
+    track.seek(Duration::from_millis(500)).unwrap();
+    assert_eq!(track.chunk().unwrap()[0], 4000.0 / 32768.0);
+    track.seek(Duration::ZERO).unwrap();
+    assert_eq!(track.chunk().unwrap(), start);
 }
 
 #[test]

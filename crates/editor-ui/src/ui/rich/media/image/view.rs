@@ -179,11 +179,7 @@ impl ImageState {
         if !width.is_finite() || width <= 0.0 {
             return Err("Image gallery needs its measured content width.");
         }
-        let aspects: Vec<_> = self
-            .loaded
-            .iter()
-            .map(|image| image_aspect(image, block.hint))
-            .collect();
+        let aspects: Vec<_> = self.loaded.iter().map(image_aspect).collect();
         let mut root = Container::column()
             .width(Length::Pct(100.0))
             .spaced(Space::S8);
@@ -194,9 +190,7 @@ impl ImageState {
                 let height = line.height;
                 let picture = &block.images[index];
                 let loaded = &self.loaded[index];
-                let alt = picture
-                    .alt
-                    .as_deref()
+                let alt = Some(picture.alt.as_str())
                     .filter(|alt| !alt.trim().is_empty())
                     .unwrap_or_else(|| match loaded {
                         Loaded::Failed(error) => error.summary(),
@@ -389,24 +383,7 @@ impl ImageState {
                         MediaLoadError::Invalid | MediaLoadError::TooLarge,
                     )) => {}
                 }
-                let mut column = Container::column()
-                    .width(shown_width)
-                    .spaced(Space::S8)
-                    .child(frame);
-                if let Some(caption) = picture
-                    .caption
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|caption| !caption.is_empty())
-                {
-                    column = column.child(
-                        TextRole::Caption
-                            .text(theme, caption.to_owned())
-                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                            .build(),
-                    );
-                }
-                row = row.child(column.build());
+                row = row.child(Container::column().width(shown_width).child(frame).build());
                 index += 1;
             }
             root = root.child(row.build());
@@ -419,7 +396,7 @@ impl ImageState {
     clippy::cast_precision_loss,
     reason = "image dimensions are bounded by the decoder"
 )]
-fn image_aspect(image: &Loaded, hint: super::super::SizeHint) -> f32 {
+fn image_aspect(image: &Loaded) -> f32 {
     if let Loaded::Ready(image, _) = image
         && let ImageStatus::Ready { width, height } = image.handle.status()
         && width > 0
@@ -427,7 +404,7 @@ fn image_aspect(image: &Loaded, hint: super::super::SizeHint) -> f32 {
     {
         return width as f32 / height as f32;
     }
-    hint.aspect().unwrap_or(16.0 / 9.0)
+    16.0 / 9.0
 }
 
 fn content(

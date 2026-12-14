@@ -1,4 +1,4 @@
-use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE, voice_glyph};
+use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE};
 use super::{
     CardParts, ComposerAction, ComposerFailure, ComposerOwner, ModelMenuFrame, PROMPT_NAME,
     TUNING_AXES, composer_card, draft_error, goal_label, host_tab, model_menu, model_trigger,
@@ -10,11 +10,10 @@ use aqua_ui::{
     element::{Canvas, Container, Element},
     style::{Length, Style},
 };
-use editor_assets::AssetId;
 use editor_ui::{
     carved::Carve,
     chrome::card::{Surfaces, polar_face, solar_face},
-    kit::{Finish, IconButton, IconButtonSize, Radius, Space, Spaced, TextRole, surface::Depth},
+    kit::{Radius, Space, Spaced, TextRole, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
     theme::{ArtisanTheme, Oklch},
 };
@@ -32,16 +31,6 @@ const SHELL_RADIUS: f32 = FACE_RADIUS + TAB_CARD_PADDING_PX;
 )]
 pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> Element {
     let faces = Faces::at(solar);
-    let voice = IconButton::new(
-        "composer-voice",
-        *theme,
-        AssetId::TABLER_MICROPHONE,
-        "Voice input",
-        IconButtonSize::Md,
-        Finish::Plain,
-    )
-    .disabled(true)
-    .build_with_glyph(voice_glyph(faces));
     let background = |paint: fn(aqua_core::Rect, f32, f32) -> aqua_core::DisplayItem,
                       opacity: f32,
                       key: &'static str| {
@@ -57,13 +46,11 @@ pub(super) fn action_card(theme: &ArtisanTheme, send: Element, solar: f32) -> El
             .with_key(key)
     };
     let buttons = Container::row()
-        .spaced(Space::S4)
         .style(
             Style::new()
                 .radius(Length::Px(ACTION_CARD_RADIUS))
                 .clip(true),
         )
-        .child(voice)
         .child(send)
         .build();
     Container::new()
@@ -136,10 +123,6 @@ fn tabbed_card(
 
 impl ComposerOwner {
     #[expect(
-        clippy::too_many_lines,
-        reason = "the owner measures tabs, scroll position and the engine light before building the menu"
-    )]
-    #[expect(
         clippy::unnecessary_wraps,
         reason = "the shell's menu hosts match on image asset failures from every menu builder, and this one bakes none now"
     )]
@@ -164,33 +147,30 @@ impl ComposerOwner {
             .as_ref()
             .map(|config| (config.engine, config.model.clone()));
         let mut tuning = model_menu::TuningHeight::default();
-        let axis_targets: Vec<_> = pane_config
-            .as_ref()
-            .map(|config| {
-                let model = host.engines.get(&config.engine).and_then(|status| {
-                    status
-                        .models
-                        .iter()
-                        .find(|model| Some(&model.id) == config.model.as_ref())
-                });
-                TUNING_AXES
-                    .into_iter()
-                    .filter_map(|axis| {
-                        let options = picker.axis_options(axis, config, model);
-                        if options.is_empty() {
-                            return None;
-                        }
-                        tuning.push(theme, axis, &options);
-                        let selected = options.iter().position(|option| option.selected)?;
-                        Some((
-                            axis,
-                            selected,
-                            model_menu::Track::new(theme, axis, &options),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let axis_targets: Vec<_> = pane_config.as_ref().map_or_default(|config| {
+            let model = host.engines.get(&config.engine).and_then(|status| {
+                status
+                    .models
+                    .iter()
+                    .find(|model| Some(&model.id) == config.model.as_ref())
+            });
+            TUNING_AXES
+                .into_iter()
+                .filter_map(|axis| {
+                    let options = picker.axis_options(axis, config, model);
+                    if options.is_empty() {
+                        return None;
+                    }
+                    tuning.push(theme, axis, &options);
+                    let selected = options.iter().position(|option| option.selected)?;
+                    Some((
+                        axis,
+                        selected,
+                        model_menu::Track::new(theme, axis, &options),
+                    ))
+                })
+                .collect()
+        });
         let list_height = tuning.list_height();
         let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();
@@ -224,15 +204,13 @@ impl ComposerOwner {
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
         *self.model_layout.borrow_mut() = Some((layout, list_height));
-        let engine_index =
-            spied.and_then(|engine| engines.iter().position(|status| status.engine == engine));
-        let (engine_pill_x, axis_thumbs) = {
-            let mut motion = self.picker_motion.borrow_mut();
-            let pill = motion.step_engine(engine_index, opening, self.reduced_motion, now);
-            let thumbs =
-                motion.step_axes(model_key, &axis_targets, opening, self.reduced_motion, now);
-            (pill, thumbs)
-        };
+        let axis_thumbs = self.picker_motion.borrow_mut().step_axes(
+            model_key,
+            &axis_targets,
+            opening,
+            self.reduced_motion,
+            now,
+        );
         Ok(model_menu(
             theme,
             host,
@@ -242,7 +220,6 @@ impl ComposerOwner {
             &ModelMenuFrame {
                 scroll,
                 spied,
-                engine_pill_x,
                 axis_thumbs,
             },
             (host.instance(), controller.generation()),

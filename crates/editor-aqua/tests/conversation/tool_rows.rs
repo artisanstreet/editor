@@ -37,7 +37,7 @@ fn tool_thread() -> ThreadView {
         };
         if item.folds_into_work() {
             work.push(WorkSpan {
-                run_id: item.run_id.clone(),
+                run_id: item.run_id,
                 first: position,
                 last: position,
                 count: 1,

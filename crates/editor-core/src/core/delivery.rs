@@ -78,7 +78,7 @@ impl<T, U> Clone for MappedSender<T, U> {
         }
     }
 }
-impl<T, U> MappedSender<T, U> {
+impl<T: Send, U: Send> MappedSender<T, U> {
     pub(crate) fn is_closed(&self) -> bool {
         self.sender.is_closed()
     }

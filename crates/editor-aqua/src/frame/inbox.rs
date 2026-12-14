@@ -58,8 +58,7 @@ pub(crate) fn view(
     let panel = |side: Face, transform: aqua_core::Transform2D, opacity: f32| {
         let lists = sidebar
             .host_data(core)
-            .map(|host| sidebar.lists.for_face(host, side))
-            .unwrap_or_default();
+            .map_or_default(|host| sidebar.lists.for_face(host, side));
         let mut entries = crate::sidebar::geometry::face_entries(&lists);
         for entry in &mut entries {
             if let crate::sidebar::geometry::Entry::Thread(row, _) = entry
@@ -94,7 +93,12 @@ pub(crate) fn view(
             .children(list)
             .children(no_results.then(|| {
                 Container::column()
-                    .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), None)])
+                    .styles([Style::new().absolute_at(
+                        Some(0.0),
+                        Some(viewport.top),
+                        Some(0.0),
+                        None,
+                    )])
                     .child(guidance(&theme, "No search results found.".to_owned()))
                     .build()
             }))

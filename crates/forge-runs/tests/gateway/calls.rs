@@ -45,7 +45,7 @@ async fn an_editor_that_reconnects_still_gets_the_call_waiting_for_it() {
     );
 
     assert_eq!(calling.await.unwrap().unwrap(), serde_json::json!([]));
-    assert!(pending_calls(&fixture.hub).is_empty());
+    assert_eq!(pending_calls(&fixture.hub), <[String; 0]>::default());
     fixture.hub.shutdown();
 }
 
@@ -61,7 +61,7 @@ async fn a_call_whose_caller_went_away_is_no_longer_offered() {
     calling.abort();
     assert!(calling.await.unwrap_err().is_cancelled());
 
-    assert!(pending_calls(&fixture.hub).is_empty());
+    assert_eq!(pending_calls(&fixture.hub), <[String; 0]>::default());
     assert!(
         !fixture
             .hub

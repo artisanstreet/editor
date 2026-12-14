@@ -369,7 +369,7 @@ fn transcripts() {
         })
         .collect();
     files.sort();
-    assert!(!files.is_empty());
+    assert_ne!(files, <[std::path::PathBuf; 0]>::default());
     for path in files {
         let name = path
             .file_stem()

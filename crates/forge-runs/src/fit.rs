@@ -110,17 +110,21 @@ pub(crate) fn item(kind: &mut ItemKind) {
                 named_model(to);
             }
         }
-        ItemKind::Notice { kind, text: _ } => match kind {
-            NoticeKind::Goal { state } => shorten(state, MAX_FIELD_BYTES),
-            NoticeKind::Reroute { model } => shorten(model, MAX_FIELD_BYTES),
-            NoticeKind::Safety
-            | NoticeKind::DiskLow { .. }
-            | NoticeKind::ImageUnavailable
-            | NoticeKind::UnsupportedInput
-            | NoticeKind::ProviderWarning
-            | NoticeKind::Info
-            | NoticeKind::YouShouldKnow { heads_up: _ } => {}
-        },
+        ItemKind::Notice { kind, text: _ } => notice(kind),
+    }
+}
+
+fn notice(kind: &mut NoticeKind) {
+    match kind {
+        NoticeKind::Goal { state } => shorten(state, MAX_FIELD_BYTES),
+        NoticeKind::Reroute { model } => shorten(model, MAX_FIELD_BYTES),
+        NoticeKind::Safety
+        | NoticeKind::DiskLow { .. }
+        | NoticeKind::ImageUnavailable
+        | NoticeKind::UnsupportedInput
+        | NoticeKind::ProviderWarning
+        | NoticeKind::Info
+        | NoticeKind::YouShouldKnow { heads_up: _ } => {}
     }
 }
 

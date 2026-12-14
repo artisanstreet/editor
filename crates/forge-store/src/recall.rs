@@ -85,8 +85,7 @@ fn text_of(conn: &Connection, text: &TextContent) -> Result<String> {
                 limit: Some(FIELD_RANGE),
             },
         )?
-        .map(|range| range.text)
-        .unwrap_or_default()),
+        .map_or_default(|range| range.text)),
     }
 }
 

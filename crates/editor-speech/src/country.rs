@@ -16,6 +16,107 @@ impl Country {
     }
 
     #[must_use]
+    pub fn for_language(language: Language, location: Option<Self>) -> Self {
+        if let Some(local) = location.filter(|country| {
+            country
+                .spoken()
+                .iter()
+                .any(|(spoken, _)| *spoken == language)
+        }) {
+            return local;
+        }
+        let code = match language {
+            Language::Pashto => "AF",
+            Language::Albanian => "AL",
+            Language::Armenian => "AM",
+            Language::Azerbaijani => "AZ",
+            Language::Bosnian => "BA",
+            Language::Bengali => "BD",
+            Language::Bulgarian => "BG",
+            Language::Belarusian => "BY",
+            Language::Lingala => "CD",
+            Language::Chinese => "CN",
+            Language::Czech => "CZ",
+            Language::German => "DE",
+            Language::Danish => "DK",
+            Language::Estonian => "EE",
+            Language::Arabic => "EG",
+            Language::Catalan | Language::Spanish | Language::Basque | Language::Galician => "ES",
+            Language::Amharic => "ET",
+            Language::Finnish => "FI",
+            Language::Faroese => "FO",
+            Language::Breton | Language::French | Language::Occitan => "FR",
+            Language::Welsh | Language::English => "GB",
+            Language::Georgian => "GE",
+            Language::Greek => "GR",
+            Language::Cantonese => "HK",
+            Language::Croatian => "HR",
+            Language::HaitianCreole => "HT",
+            Language::Hungarian => "HU",
+            Language::Indonesian | Language::Javanese | Language::Sundanese => "ID",
+            Language::Hebrew => "IL",
+            Language::Assamese
+            | Language::Tibetan
+            | Language::Gujarati
+            | Language::Hindi
+            | Language::Kannada
+            | Language::Malayalam
+            | Language::Marathi
+            | Language::Punjabi
+            | Language::Sanskrit
+            | Language::Tamil
+            | Language::Telugu => "IN",
+            Language::Persian => "IR",
+            Language::Icelandic => "IS",
+            Language::Italian => "IT",
+            Language::Japanese => "JP",
+            Language::Swahili => "KE",
+            Language::Khmer => "KH",
+            Language::Korean => "KR",
+            Language::Kazakh => "KZ",
+            Language::Lao => "LA",
+            Language::Sinhala => "LK",
+            Language::Lithuanian => "LT",
+            Language::Luxembourgish => "LU",
+            Language::Latvian => "LV",
+            Language::Malagasy => "MG",
+            Language::Macedonian => "MK",
+            Language::Burmese => "MM",
+            Language::Mongolian => "MN",
+            Language::Maltese => "MT",
+            Language::Malay => "MY",
+            Language::Hausa | Language::Yoruba => "NG",
+            Language::Dutch => "NL",
+            Language::Nynorsk | Language::Norwegian => "NO",
+            Language::Nepali => "NP",
+            Language::Maori => "NZ",
+            Language::Tagalog => "PH",
+            Language::Sindhi | Language::Urdu => "PK",
+            Language::Polish => "PL",
+            Language::Portuguese => "PT",
+            Language::Romanian => "RO",
+            Language::Serbian => "RS",
+            Language::Bashkir | Language::Russian | Language::Tatar => "RU",
+            Language::Swedish => "SE",
+            Language::Slovenian => "SI",
+            Language::Slovak => "SK",
+            Language::Somali => "SO",
+            Language::Thai => "TH",
+            Language::Tajik => "TJ",
+            Language::Turkmen => "TM",
+            Language::Turkish => "TR",
+            Language::Ukrainian => "UA",
+            Language::Hawaiian | Language::Yiddish => "US",
+            Language::Uzbek => "UZ",
+            Language::Latin => "VA",
+            Language::Vietnamese => "VN",
+            Language::Afrikaans => "ZA",
+            Language::Shona => "ZW",
+        };
+        Self::from_alpha2(code).expect("invariant: a speech language has a two-letter home country")
+    }
+
+    #[must_use]
     pub fn code(self) -> String {
         self.0.iter().map(|byte| char::from(*byte)).collect()
     }

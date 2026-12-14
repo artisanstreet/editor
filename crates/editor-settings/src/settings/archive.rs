@@ -39,16 +39,14 @@ impl ArchiveForm {
             return;
         }
         self.dirty = false;
-        self.ids = host
-            .map(|host| {
-                host.thread_page(true)
-                    .ids()
-                    .iter()
-                    .filter(|id| host.threads.get(*id).is_some_and(|thread| thread.archived))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        self.ids = host.map_or_default(|host| {
+            host.thread_page(true)
+                .ids()
+                .iter()
+                .filter(|id| host.threads.get(*id).is_some_and(|thread| thread.archived))
+                .cloned()
+                .collect()
+        });
     }
 
     pub(crate) fn begin(&mut self, thread: ThreadId) -> Option<ArchiveRequest> {

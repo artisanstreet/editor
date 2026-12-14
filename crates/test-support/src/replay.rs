@@ -15,14 +15,8 @@ const fn version(engine: EngineId) -> &'static str {
 }
 
 fn replayer(example: &str) -> PathBuf {
-    let test = std::env::current_exe().expect("the test binary has a path");
-    let profile = test
-        .parent()
-        .and_then(Path::parent)
-        .expect("test binaries live in <target>/<profile>/deps");
-    let replayer = profile
-        .join("examples")
-        .join(format!("{example}{}", std::env::consts::EXE_SUFFIX));
+    let replayer =
+        crate::executable::examples().join(format!("{example}{}", std::env::consts::EXE_SUFFIX));
     assert!(
         replayer.is_file(),
         "the replaying engine {} is missing: build the `{example}` example, which `cargo test` without --lib does",

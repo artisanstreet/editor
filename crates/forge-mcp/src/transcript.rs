@@ -510,13 +510,9 @@ fn agent_line(
             || description.inline().unwrap_or_default().to_owned(),
             str::to_owned
         ),
-        engine
-            .map(|engine| format!(" on {}", engine.display_name()))
-            .unwrap_or_default(),
-        model.map(|model| format!(" ({model})")).unwrap_or_default(),
-        thread
-            .map(|thread| format!(", thread {thread}"))
-            .unwrap_or_default(),
+        engine.map_or_default(|engine| format!(" on {}", engine.display_name())),
+        model.map_or_default(|model| format!(" ({model})")),
+        thread.map_or_default(|thread| format!(", thread {thread}")),
     )
 }
 
@@ -628,9 +624,7 @@ async fn tool_summary(doc: &mut Doc<'_>, tool: &ToolKind) -> Result<()> {
         }
         ToolKind::Search { pattern, path, .. } => doc.push_str(&format!(
             "searched {pattern}{}\n",
-            path.as_deref()
-                .map(|path| format!(" in {path}"))
-                .unwrap_or_default()
+            path.as_deref().map_or_default(|path| format!(" in {path}"))
         )),
         ToolKind::WebFetch { url } => doc.push_str(&format!("fetched {url}\n")),
         ToolKind::WebSearch { query } => {

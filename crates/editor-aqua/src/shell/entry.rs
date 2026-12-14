@@ -119,20 +119,7 @@ impl Entry {
                 }
                 Event::Edited => {
                     self.sign_in.problem = None;
-                    match core.account().phase() {
-                        AccountPhase::Error { .. } => core.account_mut().dismiss_error(),
-                        AccountPhase::EmailApproved {
-                            rejected: Some(_), ..
-                        } => core.account_mut().clear_rejection(),
-                        AccountPhase::SignedOut
-                        | AccountPhase::Restoring
-                        | AccountPhase::Requesting
-                        | AccountPhase::Browser { .. }
-                        | AccountPhase::Pending { .. }
-                        | AccountPhase::EmailApproved { .. }
-                        | AccountPhase::Finalizing { .. }
-                        | AccountPhase::Authenticated { .. } => {}
-                    }
+                    clear_account_problem(core);
                 }
                 Event::Open(link) => effects.push(
                     crate::shell::workspace::SettingsPlatformEffect::OpenUrl(link.url()),
@@ -394,5 +381,22 @@ impl Entry {
             }
             (mounted, effects) => mounted.or(effects),
         }
+    }
+}
+
+fn clear_account_problem(core: &mut Core) {
+    match core.account().phase() {
+        AccountPhase::Error { .. } => core.account_mut().dismiss_error(),
+        AccountPhase::EmailApproved {
+            rejected: Some(_), ..
+        } => core.account_mut().clear_rejection(),
+        AccountPhase::SignedOut
+        | AccountPhase::Restoring
+        | AccountPhase::Requesting
+        | AccountPhase::Browser { .. }
+        | AccountPhase::Pending { .. }
+        | AccountPhase::EmailApproved { .. }
+        | AccountPhase::Finalizing { .. }
+        | AccountPhase::Authenticated { .. } => {}
     }
 }

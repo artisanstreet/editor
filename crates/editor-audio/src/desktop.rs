@@ -51,11 +51,17 @@ impl Player {
 
     pub fn play(&self, path: &Path) {
         let path = path.to_path_buf();
-        self.start(path.clone(), move || decode::StreamDecoder::open(&path));
+        self.start(path.clone(), Duration::ZERO, move || {
+            decode::StreamDecoder::open(&path)
+        });
     }
 
     pub fn play_bytes(&self, track: &Path, bytes: Arc<[u8]>) {
-        self.start(track.to_path_buf(), move || {
+        self.play_bytes_at(track, bytes, Duration::ZERO);
+    }
+
+    pub fn play_bytes_at(&self, track: &Path, bytes: Arc<[u8]>, position: Duration) {
+        self.start(track.to_path_buf(), position, move || {
             decode::StreamDecoder::bytes(bytes)
         });
     }
@@ -63,6 +69,7 @@ impl Player {
     fn start(
         &self,
         track: PathBuf,
+        position: Duration,
         decode: impl FnOnce() -> Result<decode::StreamDecoder, decode::OpenAudioError> + Send + 'static,
     ) {
         let shared = Arc::clone(&self.owner.shared);
@@ -71,7 +78,7 @@ impl Player {
         let spawned = thread::Builder::new()
             .name("artisan-audio-decode".to_owned())
             .spawn(move || match decode() {
-                Ok(decoder) => stream::play(&decoder_shared, generation, decoder),
+                Ok(decoder) => stream::play(&decoder_shared, generation, decoder, position),
                 Err(error) => decoder_shared.lock().fail(generation, &error),
             });
         if let Err(source) = spawned {

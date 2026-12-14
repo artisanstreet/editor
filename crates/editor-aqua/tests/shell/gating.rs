@@ -38,7 +38,7 @@ fn update_reasons_are_collected_without_profiling_and_drained_once() {
     rebuild_stats::note("anim_clock", true);
     let causes = rebuild_stats::take_notes();
     assert_eq!(causes, ["anim_clock"]);
-    assert!(rebuild_stats::take_notes().is_empty());
+    assert_eq!(rebuild_stats::take_notes(), <[&str; 0]>::default());
 }
 
 #[derive(Default)]
@@ -484,6 +484,7 @@ fn editor_word_left_consumes_alt_left_before_workspace_back() {
 #[derive(Default)]
 struct HoverFixture {
     visible: bool,
+    refresh: bool,
 }
 
 fn hover_row(theme: &editor_aqua::ui::theme::ArtisanTheme, key: &str) -> Element {
@@ -537,26 +538,18 @@ impl SectionViews for HoverFixture {
     }
 
     fn wake(&mut self, _: &mut Shell, ui: &mut UiApp, _: &mut AppCtx<'_>, _: AquaWindowId) -> bool {
-        let tree = ui.tree();
-        let row = tree
+        ui.build_frame().unwrap();
+        let row = ui
+            .tree()
             .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
                 "hover-first",
             )))
             .unwrap();
-        let layer_key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("kit-hover-layer"));
-        let layer = tree
-            .get(row)
-            .unwrap()
-            .children
-            .iter()
-            .copied()
-            .find(|child| {
-                tree.get(*child)
-                    .is_some_and(|record| record.key == Some(layer_key))
-            })
-            .unwrap();
-        self.visible = tree.paint(layer).unwrap().opacity == Some(1.0);
-        false
+        let target = ui.tree().rect(row).unwrap();
+        self.visible = ui.scene().ordered().any(|(_, item)| {
+            matches!(item, aqua_core::DisplayItem::Vector { bounds, .. } if *bounds == target)
+        });
+        std::mem::take(&mut self.refresh)
     }
 }
 
@@ -607,6 +600,13 @@ fn hover_input_updates_without_any_render_completion() {
     assert!(
         app.views.visible,
         "first hover must paint without a completion callback"
+    );
+    app.views.refresh = true;
+    aqua.dispatch_wake(&mut app, id);
+    aqua.dispatch_wake(&mut app, id);
+    assert!(
+        app.views.visible,
+        "a refresh under a stationary pointer must preserve the highlight"
     );
     aqua.dispatch_input(&mut app, id, &pointer(60.0));
     aqua.dispatch_wake(&mut app, id);

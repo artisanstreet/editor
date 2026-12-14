@@ -111,17 +111,24 @@ pub fn spinning(
     edge: f32,
     reduced_motion: bool,
 ) -> aqua_ui::element::Element {
+    rotating(child, edge, SPIN_PERIOD, !reduced_motion)
+}
+
+pub(crate) fn rotating(
+    child: aqua_ui::element::Element,
+    edge: f32,
+    period: Duration,
+    playing: bool,
+) -> aqua_ui::element::Element {
     use aqua_core::DisplayItem;
     use aqua_core::scene::Spin;
     use aqua_ui::{
         element::{Canvas, Container, Element},
         style::Style,
     };
-    let turning = if reduced_motion {
-        child
-    } else {
+    let turning = if playing {
         let edge = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-        let period_ms = u32::try_from(SPIN_PERIOD.as_millis())
+        let period_ms = u32::try_from(period.as_millis())
             .expect("invariant: the spin period fits in u32 milliseconds");
         let before = Canvas::new()
             .style(edge())
@@ -139,6 +146,8 @@ pub fn spinning(
             .build()
             .exclude_from_hit_testing();
         Element::fragment(vec![before, child, after])
+    } else {
+        child
     };
     Container::new()
         .width(edge)

@@ -42,7 +42,7 @@ fn half_cursors_and_two_directions_are_refused_at_the_boundary() {
             "after_id": "t2",
         }),
     ] {
-        serde_json::from_value::<ThreadsQuery>(malformed.clone())
+        serde_json::from_value::<ThreadsQuery>(malformed)
             .expect_err("a malformed cursor is refused");
     }
 }

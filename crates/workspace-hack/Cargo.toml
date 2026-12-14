@@ -1,0 +1,220 @@
+[package]
+name = "workspace-hack"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+description = "Unifies the workspace's dependency features so every cargo command reuses the same builds"
+
+### BEGIN HAKARI SECTION
+[dependencies]
+aho-corasick = { version = "1" }
+arrayvec = { version = "0.7" }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "original-uri", "query", "ws"] }
+base64 = { version = "0.22" }
+bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+clap_builder = { version = "4", default-features = false, features = ["color", "env", "std", "suggestions", "usage", "wrap_help"] }
+console = { version = "0.16" }
+crc32fast = { version = "1" }
+either = { version = "1", default-features = false, features = ["use_std"] }
+futures = { version = "0.3" }
+futures-channel = { version = "0.3", features = ["sink"] }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+half = { version = "2" }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+icu_collections = { version = "2", default-features = false, features = ["alloc"] }
+icu_locale_core = { version = "2", default-features = false, features = ["alloc", "zerovec"] }
+icu_provider = { version = "2", default-features = false, features = ["alloc", "baked"] }
+image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "tiff", "webp"] }
+indexmap = { version = "2" }
+litemap = { version = "0.8", default-features = false, features = ["alloc"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+memchr = { version = "2" }
+num-traits = { version = "0.2", features = ["i128"] }
+once_cell = { version = "1" }
+peg-runtime = { version = "0.8", default-features = false, features = ["std"] }
+percent-encoding = { version = "2" }
+potential_utf = { version = "0.1", default-features = false, features = ["alloc", "zerovec"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["serde"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
+regex-syntax = { version = "0.8" }
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "rustls-tls", "stream", "zstd"] }
+ring = { version = "0.17" }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint", "hooks"] }
+rustc-hash = { version = "1" }
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_core = { version = "1", features = ["alloc", "rc"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+simd-adler32 = { version = "0.3" }
+similar = { version = "2", features = ["inline"] }
+slab = { version = "0.4" }
+smallvec = { version = "1", default-features = false, features = ["const_new"] }
+stable_deref_trait = { version = "1", default-features = false, features = ["alloc"] }
+subtle = { version = "2", default-features = false, features = ["const-generics"] }
+sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
+tinystr = { version = "0.8", default-features = false, features = ["alloc", "zerovec"] }
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "test-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
+tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
+tracing = { version = "0.1" }
+tracing-core = { version = "0.1" }
+typenum = { version = "1", default-features = false, features = ["const-generics"] }
+usvg = { version = "0.48", default-features = false, features = ["svgz", "text"] }
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+writeable = { version = "0.6", default-features = false, features = ["alloc", "either"] }
+yoke = { version = "0.8", default-features = false, features = ["alloc", "derive"] }
+zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
+zerofrom = { version = "0.1", default-features = false, features = ["alloc", "derive"] }
+zeroize = { version = "1", features = ["derive"] }
+zerotrie = { version = "0.2", default-features = false, features = ["alloc", "yoke", "zerofrom"] }
+zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "yoke"] }
+
+[build-dependencies]
+bytemuck = { version = "1", default-features = false, features = ["must_cast"] }
+cc = { version = "1", default-features = false, features = ["parallel"] }
+crc32fast = { version = "1", default-features = false, features = ["std"] }
+half = { version = "2", default-features = false, features = ["num-traits"] }
+memchr = { version = "2" }
+num-traits = { version = "0.2", features = ["libm"] }
+once_cell = { version = "1", default-features = false, features = ["alloc"] }
+quote = { version = "1" }
+serde_core = { version = "1", default-features = false, features = ["alloc", "std"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit"] }
+syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
+
+[target.x86_64-unknown-linux-gnu.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+crossbeam-utils = { version = "0.8" }
+digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "std"] }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
+fastrand = { version = "2" }
+futures-core = { version = "0.3" }
+futures-io = { version = "0.3" }
+futures-sink = { version = "0.3" }
+futures-task = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
+libc = { version = "0.2", features = ["extra_traits"] }
+linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
+miniz_oxide = { version = "0.8", features = ["simd"] }
+mio = { version = "1", features = ["net", "os-ext"] }
+num-bigint = { version = "0.4" }
+num-rational = { version = "0.4", features = ["num-bigint-std"] }
+object = { version = "0.37", default-features = false, features = ["read", "std"] }
+phf_shared = { version = "0.14", default-features = false, features = ["std"] }
+quote = { version = "1" }
+rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "shm", "system", "termios", "thread", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs"] }
+sha2 = { version = "0.10" }
+smallvec = { version = "1", default-features = false, features = ["union"] }
+subtle = { version = "2", default-features = false, features = ["std"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "full"] }
+sysinfo = { version = "0.31" }
+toml_datetime = { version = "1", default-features = false, features = ["serde", "std"] }
+toml_parser = { version = "1", default-features = false, features = ["std"] }
+tower = { version = "0.5", default-features = false, features = ["make", "retry", "timeout"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-zstd", "decompression-zstd", "follow-redirect"] }
+uuid = { version = "1", features = ["serde"] }
+winnow = { version = "1" }
+
+[target.x86_64-unknown-linux-gnu.build-dependencies]
+indexmap = { version = "2" }
+libc = { version = "0.2" }
+serde = { version = "1", features = ["derive"] }
+serde_core = { version = "1", default-features = false, features = ["result"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["visit-mut"] }
+toml_datetime = { version = "1", features = ["serde"] }
+toml_parser = { version = "1" }
+winnow = { version = "1" }
+
+[target.x86_64-pc-windows-gnu.dependencies]
+aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168", default-features = false, features = ["double"] }
+crossbeam-utils = { version = "0.8" }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
+futures-task = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
+libc = { version = "0.2" }
+miniz_oxide = { version = "0.8", features = ["simd"] }
+num-bigint = { version = "0.4" }
+object = { version = "0.37", default-features = false, features = ["read", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs"] }
+subtle = { version = "2", default-features = false, features = ["std"] }
+sysinfo = { version = "0.31" }
+tower = { version = "0.5", default-features = false, features = ["make", "retry", "timeout"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-zstd", "decompression-zstd", "follow-redirect"] }
+winapi = { version = "0.3", default-features = false, features = ["cfg", "evntrace", "fileapi", "handleapi", "in6addr", "inaddr", "minwinbase", "ntsecapi", "processthreadsapi", "std", "winbase", "windef", "winerror", "winioctl"] }
+windows-7625e418397b3a5d = { package = "windows", version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Devices_Properties", "Win32_Globalization", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
+windows-84dc6a87bc4c56c1 = { package = "windows", version = "0.57", features = ["Wdk_System_SystemInformation", "Wdk_System_SystemServices", "Wdk_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_NetManagement", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_System_Wmi", "Win32_UI_Shell"] }
+windows-core = { version = "0.62" }
+windows-sys-4db8c43aad08e7ae = { package = "windows-sys", version = "0.60", features = ["Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+
+[target.x86_64-pc-windows-gnu.build-dependencies]
+getrandom = { version = "0.4", default-features = false, features = ["std"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.x86_64-pc-windows-msvc.dependencies]
+aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168", default-features = false, features = ["double"] }
+crossbeam-utils = { version = "0.8" }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
+futures-task = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
+num-bigint = { version = "0.4" }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs"] }
+subtle = { version = "2", default-features = false, features = ["std"] }
+sysinfo = { version = "0.31" }
+tower = { version = "0.5", default-features = false, features = ["make", "retry", "timeout"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-zstd", "decompression-zstd", "follow-redirect"] }
+winapi = { version = "0.3", default-features = false, features = ["cfg", "evntrace", "fileapi", "handleapi", "in6addr", "inaddr", "minwinbase", "ntsecapi", "processthreadsapi", "std", "winbase", "windef", "winerror", "winioctl"] }
+windows-7625e418397b3a5d = { package = "windows", version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Devices_Properties", "Win32_Globalization", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
+windows-84dc6a87bc4c56c1 = { package = "windows", version = "0.57", features = ["Wdk_System_SystemInformation", "Wdk_System_SystemServices", "Wdk_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_NetManagement", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_System_Wmi", "Win32_UI_Shell"] }
+windows-core = { version = "0.62" }
+windows-sys-4db8c43aad08e7ae = { package = "windows-sys", version = "0.60", features = ["Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+
+[target.x86_64-pc-windows-msvc.build-dependencies]
+getrandom = { version = "0.4", default-features = false, features = ["std"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.aarch64-apple-darwin.dependencies]
+bitflags = { version = "2", default-features = false, features = ["std"] }
+block2 = { version = "0.6" }
+crossbeam-utils = { version = "0.8" }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
+dispatch2 = { version = "0.3" }
+errno = { version = "0.3" }
+futures-task = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
+libc = { version = "0.2", features = ["extra_traits"] }
+miniz_oxide = { version = "0.8", features = ["simd"] }
+num-bigint = { version = "0.4" }
+objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSAppleEventDescriptor", "NSArray", "NSAttributedString", "NSBundle", "NSCalendar", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSDistributedNotificationCenter", "NSEnumerator", "NSError", "NSException", "NSFileManager", "NSFileWrapper", "NSFormatter", "NSGeometry", "NSItemProvider", "NSKeyValueObserving", "NSLocale", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSOperation", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSTextCheckingResult", "NSThread", "NSURL", "NSUUID", "NSUndoManager", "NSUserActivity", "NSUserDefaults", "NSValue", "NSZone", "block2", "objc2-core-foundation", "std"] }
+object = { version = "0.37", default-features = false, features = ["read", "std"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "pipe", "process", "system", "termios", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs"] }
+subtle = { version = "2", default-features = false, features = ["std"] }
+sysinfo = { version = "0.31" }
+tower = { version = "0.5", default-features = false, features = ["make", "retry", "timeout"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-zstd", "decompression-zstd", "follow-redirect"] }
+
+[target.aarch64-apple-darwin.build-dependencies]
+libc = { version = "0.2" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+### END HAKARI SECTION

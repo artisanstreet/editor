@@ -635,7 +635,7 @@ async fn removing_a_browser_disconnects_it_and_its_key_stops_working() {
         .await
         .unwrap();
     assert_eq!(hear(&mut socket).await["type"], "closed");
-    assert!(forge.broker.browsers().paired().is_empty());
+    assert_eq!(forge.broker.browsers().paired(), []);
     let again = hello(&forge, &browser, &device, "Helium 138").await;
     assert_eq!(again.reply["reason"], "unpaired");
 }
@@ -1190,7 +1190,7 @@ async fn an_identity_that_is_not_a_p256_point_is_refused_and_never_paired() {
     .await;
     let refused = hear(&mut socket).await;
     assert_eq!(refused["reason"], "malformed", "{refused}");
-    assert!(forge.broker.browsers().paired().is_empty());
+    assert_eq!(forge.broker.browsers().paired(), []);
     let honest = pair(&forge, &code, None).await;
     assert_eq!(honest.reply["type"], "paired", "{}", honest.reply);
 }
@@ -1217,7 +1217,7 @@ async fn an_introduction_without_a_protocol_is_refused() {
     .await;
     let refused = hear(&mut socket).await;
     assert_eq!(refused["reason"], "malformed", "{refused}");
-    assert!(forge.broker.browsers().paired().is_empty());
+    assert_eq!(forge.broker.browsers().paired(), []);
 }
 
 #[tokio::test]

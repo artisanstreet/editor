@@ -361,6 +361,29 @@ fn thumbnail(theme: &ArtisanTheme, picture: aqua_core::ImageRef, index: usize) -
         .style(Style::new().transform(MediaFrame::column_tilt(index, edge)))
 }
 
+fn scroll_reader<V: 'static>(shown: Rc<RefCell<SelectState<V>>>) -> Element {
+    aqua_ui::element::Canvas::new()
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .on_prepaint(move |tree, node| {
+            let offset = tree
+                .get(node)
+                .and_then(|probe| probe.parent)
+                .and_then(|surface| tree.get(surface))
+                .and_then(|surface| {
+                    surface
+                        .children
+                        .iter()
+                        .find_map(|child| tree.scroll_offset(*child))
+                });
+            let mut state = shown.borrow_mut();
+            if let (Some(offset), MenuScroll::Shown(_)) = (offset, state.scroll) {
+                state.scroll = MenuScroll::Shown(offset.y);
+            }
+        })
+        .build()
+        .exclude_from_hit_testing()
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "option counts are far below 2^23"
@@ -457,26 +480,19 @@ impl<V: Clone + Eq + 'static> Select<V> {
         self
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one select build: trigger, menu and keyboard handling"
-    )]
     pub fn build(self) -> Element {
-        let disabled = self.disabled || self.entries.iter().all(|entry| entry.disabled);
-        self.state
-            .borrow_mut()
-            .reconcile(&self.entries, self.selected.as_ref(), disabled);
-        let open = self.state.borrow().open;
-        let selected = self
-            .entries
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| self.selected.as_ref() == Some(&entry.value));
-        let display = selected.map_or_else(|| self.label.clone(), |(_, entry)| entry.label.clone());
+        self.build_trigger(None)
+    }
+
+    pub fn build_with_trigger(self, button: Button) -> Element {
+        self.build_trigger(Some(button))
+    }
+
+    fn default_button(&self, display: &str, selected: Option<(usize, &SelectEntry<V>)>) -> Button {
         let theme = self.theme;
         let carve = super::carved::Carve::of(&theme);
         let label = super::carved::Type::sans(14.0, 21.0, 500)
-            .text(&theme, carve.ink, display.clone())
+            .text(&theme, carve.ink, display.to_owned())
             .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
             .style(
                 Style::new()
@@ -487,8 +503,6 @@ impl<V: Clone + Eq + 'static> Select<V> {
             .build();
         let icon =
             super::carved::glyph::glyph(super::carved::glyph::Icon::Selector, 13.0, carve.ink_dim);
-        let state = Rc::clone(&self.state);
-        let open_change = self.open_change.clone();
         let mut button = Button::builder()
             .width(Length::Pct(100.0))
             .height(super::carved::button::HEIGHT)
@@ -513,13 +527,35 @@ impl<V: Clone + Eq + 'static> Select<V> {
         {
             button = button.child(thumbnail(&theme, picture.clone(), index).aria_hidden());
         }
-        button = button
+        button
             .child(label)
             .child(icon)
             .child(super::carved::face::outline_layer(
                 &carve,
                 super::carved::RADIUS_MD,
-            ));
+            ))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one select build: trigger, menu and keyboard handling"
+    )]
+    fn build_trigger(self, button: Option<Button>) -> Element {
+        let disabled = self.disabled || self.entries.iter().all(|entry| entry.disabled);
+        self.state
+            .borrow_mut()
+            .reconcile(&self.entries, self.selected.as_ref(), disabled);
+        let open = self.state.borrow().open;
+        let selected = self
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| self.selected.as_ref() == Some(&entry.value));
+        let display = selected.map_or_else(|| self.label.clone(), |(_, entry)| entry.label.clone());
+        let theme = self.theme;
+        let state = Rc::clone(&self.state);
+        let open_change = self.open_change.clone();
+        let mut button = button.unwrap_or_else(|| self.default_button(&display, selected));
         if disabled {
             button = button.opacity(Opacity::Disabled.alpha());
         } else {
@@ -729,7 +765,7 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
                 let state = Rc::clone(&self.state);
                 let change = self.change.clone();
                 let open_change = self.open_change.clone();
-                let value = entry.value.clone();
+                let value = entry.value;
                 let hover_state = Rc::clone(&self.state);
                 row = row
                     .on_activate(move || {
@@ -763,27 +799,7 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
             .child(rows.build())
             .build()
             .with_key(SCROLLER);
-        let shown = Rc::clone(&self.state);
-        let reader = aqua_ui::element::Canvas::new()
-            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-            .on_prepaint(move |tree, node| {
-                let offset = tree
-                    .get(node)
-                    .and_then(|probe| probe.parent)
-                    .and_then(|surface| tree.get(surface))
-                    .and_then(|surface| {
-                        surface
-                            .children
-                            .iter()
-                            .find_map(|child| tree.scroll_offset(*child))
-                    });
-                let mut state = shown.borrow_mut();
-                if let (Some(offset), MenuScroll::Shown(_)) = (offset, state.scroll) {
-                    state.scroll = MenuScroll::Shown(offset.y);
-                }
-            })
-            .build()
-            .exclude_from_hit_testing();
+        let reader = scroll_reader(Rc::clone(&self.state));
         let state = self.state.borrow();
         let color = inset_shadow_color(&theme);
         let top = state

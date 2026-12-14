@@ -93,7 +93,7 @@ async fn a_search_finds_the_message_the_line_and_the_exact_match() {
         hit.snippet,
         "Raising the Scene Bound to 2048 items fixed the freeze for good."
     );
-    assert!(
+    assert_eq!(
         store
             .text_search(TextSearchQuery {
                 query: "no such words".into(),
@@ -101,8 +101,8 @@ async fn a_search_finds_the_message_the_line_and_the_exact_match() {
             })
             .await
             .unwrap()
-            .hits
-            .is_empty()
+            .hits,
+        <[artisan_api::TextHit; 0]>::default()
     );
 }
 
@@ -334,5 +334,8 @@ async fn a_query_with_a_nul_character_searches_instead_of_failing() {
     let found = search("abc\0def").await.unwrap().hits;
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].thread_id, home);
-    assert!(search("zzz\0zzz").await.unwrap().hits.is_empty());
+    assert_eq!(
+        search("zzz\0zzz").await.unwrap().hits,
+        <[artisan_api::TextHit; 0]>::default()
+    );
 }

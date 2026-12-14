@@ -21,7 +21,10 @@ fn streaming_links_become_media_only_when_closed_and_keep_the_url_query() {
     let engine = MarkdownEngine::new();
     let partial = "Watch [the clip](https://example.org/motion.MP4?raw=1";
     presenter.prepare(&engine, partial).unwrap();
-    assert!(destinations(&presenter).is_empty());
+    assert_eq!(
+        destinations(&presenter),
+        <[(MediaKind, &str); 0]>::default()
+    );
     let complete = format!(
         "{partial}) and **[listen](out/mix.flac)**.\n\n![Artwork](https://example.org/render?id=2)\n\n"
     );
@@ -59,6 +62,24 @@ fn prose_examples_ordinary_files_and_unsafe_schemes_do_not_become_previews() {
             (MediaKind::Image, "detail.webp")
         ]
     );
+}
+
+#[test]
+fn an_audio_link_uses_its_label_as_the_track_title_and_preserves_surrounding_prose() {
+    let mut presenter = MarkdownPresenter::default();
+    presenter
+        .prepare(
+            &MarkdownEngine::new(),
+            "[First mix](mix.wav)\n\nTry [the edit](edit.mp3) too.",
+        )
+        .unwrap();
+    let document = presenter.projected.as_ref().unwrap();
+    let standalone = document.paragraph(0).unwrap();
+    let mut links = Vec::new();
+    collect(standalone, &mut links);
+    assert_eq!(links[0].labeled().1, "First mix");
+    assert!(!has_prose(standalone));
+    assert!(has_prose(document.paragraph(1).unwrap()));
 }
 
 #[test]

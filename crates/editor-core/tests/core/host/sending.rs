@@ -178,7 +178,7 @@ fn a_failed_new_thread_stays_until_the_user_leaves_it() {
         !forge.host().threads.contains_key(&thread),
         "leaving a thread Forge never created removes it"
     );
-    assert!(listed(&forge).is_empty());
+    assert_eq!(listed(&forge), <[String; 0]>::default());
 }
 
 #[test]

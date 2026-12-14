@@ -16,31 +16,36 @@ fn model() -> ImageCompare {
 }
 
 #[test]
-fn click_slop_drag_and_keyboard_keep_the_split_and_grip_independent() {
+fn dragging_near_the_divider_preserves_the_pointer_offset_at_any_height() {
     let mut state = CompareState::new(&model(), fetcher(), Images::new(), SHOWN);
     let bounds = Size::new(600.0, 400.0);
     let motion = |x, y| Action::Move {
         at: Point::new(x, y),
         bounds,
     };
-    assert!(!state.dispatch(Action::Press(Point::new(303.0, 197.0))));
-    assert!(!state.dispatch(motion(305.0, 198.0)));
-    assert_eq!(state.position.get(), Point::new(0.5, 0.5));
-    assert!(state.dispatch(motion(303.0, 297.0)));
-    assert_eq!(state.position.get(), Point::new(0.5, 0.75));
+    assert!(state.dispatch(Action::Hover(true)));
+    assert!(!state.dispatch(Action::Press(Point::new(303.0, 17.0))));
+    assert!(!state.dispatch(motion(305.0, 18.0)));
+    assert!((state.position.get() - 0.5).abs() < f32::EPSILON);
+    assert!(!state.dispatch(motion(303.0, 297.0)));
+    assert!(state.dispatch(motion(453.0, 297.0)));
+    assert!((state.position.get() - 0.75).abs() < f32::EPSILON);
+    assert!(!state.dispatch(Action::Hover(false)));
+    assert!(state.highlighted());
     assert!(state.dispatch(motion(-10.0, 500.0)));
-    assert_eq!(state.position.get(), Point::new(0.0, 1.0));
+    assert!((state.position.get() - 0.0).abs() < f32::EPSILON);
     assert!(state.dispatch(Action::Release));
+    assert!(!state.highlighted());
     assert!(!state.dispatch(motion(300.0, 200.0)));
     assert!(state.dispatch(Action::Key {
         key: Key::Named(NamedKey::Right),
         shift: false
     }));
-    assert!(state.dispatch(Action::Key {
+    assert!(!state.dispatch(Action::Key {
         key: Key::Named(NamedKey::Up),
         shift: true
     }));
-    assert_eq!(state.position.get(), Point::new(0.05, 0.99));
+    assert!((state.position.get() - 0.05).abs() < f32::EPSILON);
 }
 
 #[test]
@@ -98,7 +103,7 @@ fn data_images_use_asset_decoder_and_release_leases_on_scope_change() {
     assert!(!full.opens(Action::Release));
     full.dispatch(Action::Release);
     drop(full);
-    assert_eq!(state.position.get(), Point::new(0.75, 0.25));
+    assert!((state.position.get() - 0.75).abs() < f32::EPSILON);
     assert!(!state.reconcile(&model, fetcher.clone(), false));
     assert!(state.reconcile(&model, fetcher.clone(), true));
     drop(state);

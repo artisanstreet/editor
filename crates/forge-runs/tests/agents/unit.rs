@@ -202,7 +202,7 @@ fn model_options_inherit_merge_and_reset_context() {
     .unwrap();
     let (inherited, warnings) = resolve(&parent, &SpawnAgent::default(), &status).unwrap();
     assert_eq!(inherited, parent);
-    assert!(warnings.is_empty());
+    assert_eq!(warnings, <[String; 0]>::default());
     let request = SpawnAgent {
         options: Some(
             serde_json::from_value(serde_json::json!({

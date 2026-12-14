@@ -113,6 +113,7 @@ fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
         "account" => SettingsPage::Account,
         "claude" => SettingsPage::Engine(artisan_api::EngineId::Claude),
         "codex" => SettingsPage::Engine(artisan_api::EngineId::Codex),
+        "opencode" => SettingsPage::Engine(artisan_api::EngineId::OpenCode),
         _ => {
             return Err(RouteError::SettingsPage {
                 page: name.to_owned(),

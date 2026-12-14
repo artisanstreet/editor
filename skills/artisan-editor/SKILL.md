@@ -1,16 +1,15 @@
 ---
 name: artisan-editor
-description: How to use Artisan Editor. Covers the artisan MCP tools for threads, agents, settings, skills and MCP servers, plus Markdown media and rich blocks for comparisons, code references, stats and callouts.
+description: How to use Artisan Editor. Covers the artisan MCP tools for threads, agents, settings, skills and MCP servers, plus Markdown media and rich blocks for comparisons, stats and callouts.
 ---
 
 # Artisan Editor
 
 ## Rich blocks
 
-Use Markdown links for media. Write `[Screenshot](shots/after.png)`, `[Audio](out/mix.wav)` or `[Video](out/demo.mp4)`. For related images, put ordinary links together, for example `[Front](front.png) [Side](side.png)`. Artisan groups them automatically, including across blank lines and simple bullets. Put explanations before or after the group. Use a Markdown table to compare options. Use only these six rich blocks when they make the reply easier to understand.
+Use Markdown links for media. Write `[Screenshot](shots/after.png)`, `[Audio](out/mix.wav)` or `[Video](out/demo.mp4)`. For related images, put ordinary links together, for example `[Front](front.png) [Side](side.png)`. Artisan groups them automatically, including across blank lines and simple bullets. Put explanations before or after the group. Use a Markdown table to compare options. Use only these five rich blocks when they make the reply easier to understand.
 
 - `artisan-image-compare` for matched before and after images
-- `artisan-code-ref` for a passage the reader can open in the project
 - `artisan-stats` for a few headline figures
 - `artisan-heatmap` for patterns across two dimensions
 - `artisan-hierarchy` for a treemap of nested totals

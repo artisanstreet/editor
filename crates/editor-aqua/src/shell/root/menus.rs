@@ -104,7 +104,12 @@ impl RootViews {
             .browser
             .as_ref()
             .and_then(|resolved| resolved.browser.as_ref());
+        let composing = shell
+            .entry
+            .workspace()
+            .is_some_and(|workspace| workspace.composer.is_some());
         let entries = std::iter::once(CopyEntry::primary("Copy", text.clone()))
+            .chain(composing.then(|| CopyEntry::quote("Citate", text.clone())))
             .chain(browser.map(|browser| {
                 CopyEntry::search(format!("Search with {}", browser.name), text.clone())
             }))

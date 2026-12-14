@@ -10,26 +10,24 @@ fn skill(dir: &Path, name: &str) {
 }
 
 fn listing(dir: &Path, root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| {
-                    let path = entry.path();
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    fs::read_link(&path).map_or_else(
-                        |_| format!("{name}/"),
-                        |target| {
-                            format!(
-                                "{name} -> {}",
-                                target.strip_prefix(root).unwrap_or(&target).display()
-                            )
-                        },
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut out: Vec<String> = fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                fs::read_link(&path).map_or_else(
+                    |_| format!("{name}/"),
+                    |target| {
+                        format!(
+                            "{name} -> {}",
+                            target.strip_prefix(root).unwrap_or(&target).display()
+                        )
+                    },
+                )
+            })
+            .collect()
+    });
     out.sort();
     out
 }
@@ -79,7 +77,10 @@ fn materialize_writes_prompt_links_skills_and_passes_mcp() {
                 fs::write(shadow, "override").unwrap();
             }
         }
-        let launch = materialize(engine, &home, &c, <[_]>::to_vec).unwrap();
+        let mut launch = materialize(engine, &home, &c, <[_]>::to_vec).unwrap();
+        for &behaviour in engine.behaviours() {
+            launch.apply_behaviour(behaviour, behaviour.declaration().switch(None).on());
+        }
         let files = paths.map(|paths| {
             (
                 paths

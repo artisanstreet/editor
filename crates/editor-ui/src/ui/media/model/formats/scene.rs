@@ -88,7 +88,7 @@ pub(super) fn parse(
             let begin = face.index_begin as usize;
             let end = begin
                 .checked_add(face.num_indices as usize)
-                .ok_or_else(&fail)?;
+                .ok_or_else(fail)?;
             for corner in begin..end {
                 if attribute3(&mesh.vertex_position, corner).is_none() {
                     return Err(fail());
@@ -106,7 +106,7 @@ pub(super) fn parse(
                 let mut corners = [Corner::default(); 3];
                 for (corner, index) in corners.iter_mut().zip(tri) {
                     let index = *index as usize;
-                    let position = attribute3(&mesh.vertex_position, index).ok_or_else(&fail)?;
+                    let position = attribute3(&mesh.vertex_position, index).ok_or_else(fail)?;
                     let position = ufbx::transform_position(&node.geometry_to_world, position);
                     *corner = Corner {
                         position: vec3(position),

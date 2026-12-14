@@ -30,8 +30,12 @@ fn prepare_body(
 ) -> Result<PreparationProof, editor_ui::markdown::presenter::PresenterError> {
     match slot {
         Slot::Text(super::fold::TextSection::ToolImage) => {
-            let image = serde_json::json!({"src": source});
-            presenter.prepare(engine, &format!("```artisan-image\n{image}\n```"))
+            let path = source
+                .replace('\\', "\\\\")
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            presenter.prepare(engine, &format!("![](<{path}>)"))
         }
         Slot::Text(super::fold::TextSection::User) => {
             presenter.prepare_message(engine, source, vocabulary)
@@ -293,85 +297,6 @@ pub struct MarkdownRender<'a> {
 impl std::fmt::Debug for MarkdownRender<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MarkdownRender").finish_non_exhaustive()
-    }
-}
-
-#[derive(Debug)]
-pub enum CodeAction {
-    Copy(editor_ui::code_copy::CopyEffect),
-    Reference(editor_ui::rich::actions::OpenReference),
-}
-
-#[derive(Debug)]
-pub struct ScopedCodeAction {
-    scope: PresentationScope,
-    key: BodyKey,
-    id: String,
-    revision: u64,
-    stored: Option<(
-        std::rc::Weak<std::cell::RefCell<super::stored::StoredConversation>>,
-        super::stored::StoredProof,
-    )>,
-    action: CodeAction,
-}
-
-impl ScopedCodeAction {
-    pub(crate) fn stored(
-        scope: PresentationScope,
-        key: BodyKey,
-        owner: std::rc::Weak<std::cell::RefCell<super::stored::StoredConversation>>,
-        proof: super::stored::StoredProof,
-        action: CodeAction,
-    ) -> Self {
-        Self {
-            scope,
-            key,
-            id: String::new(),
-            revision: 0,
-            stored: Some((owner, proof)),
-            action,
-        }
-    }
-    pub fn accept(
-        self,
-        conversation: &Conversation,
-        core: &Core,
-        owners: &MarkdownOwners,
-    ) -> Option<CodeAction> {
-        match self.action {
-            CodeAction::Copy(_) => Some(self.action),
-            CodeAction::Reference(_) => self
-                .renders_current_body(conversation, core, owners)
-                .then_some(self.action),
-        }
-    }
-
-    fn renders_current_body(
-        &self,
-        conversation: &Conversation,
-        core: &Core,
-        owners: &MarkdownOwners,
-    ) -> bool {
-        if !self.scope.current(conversation, core) {
-            return false;
-        }
-        if let Some((owner, proof)) = &self.stored {
-            let item = conversation
-                .view
-                .as_ref()
-                .and_then(|view| view.item(&self.key.item));
-            return owner.upgrade().zip(item).is_some_and(|(owner, item)| {
-                conversation
-                    .rows
-                    .iter()
-                    .any(|(row, _)| proof.accepts_row(&owner.borrow(), &self.scope, row, item))
-            });
-        }
-        owners.scope.as_ref() == Some(&self.scope)
-            && owners
-                .bodies
-                .get(&self.key)
-                .is_some_and(|body| body.id == self.id && body.revision == self.revision)
     }
 }
 
@@ -793,7 +718,7 @@ impl MarkdownOwners {
         theme: &ArtisanTheme,
         reduced_motion: bool,
         copy_enabled: bool,
-        emit: Rc<dyn Fn(ScopedCodeAction)>,
+        emit: Rc<dyn Fn(editor_ui::code_copy::CopyEffect)>,
     ) -> Result<CodeServices, BodyError> {
         if self.scope.as_ref() != Some(scope) {
             return Err(BodyError::StaleScope);
@@ -802,40 +727,9 @@ impl MarkdownOwners {
             .bodies
             .get(key)
             .ok_or_else(|| BodyError::Unprepared { key: key.clone() })?;
-        let bind = {
-            let scope = scope.clone();
-            let key = key.clone();
-            let id = body.id.clone();
-            let revision = body.revision;
-            Rc::new(move |action| {
-                emit(ScopedCodeAction {
-                    scope: scope.clone(),
-                    key: key.clone(),
-                    id: id.clone(),
-                    revision,
-                    stored: None,
-                    action,
-                });
-            })
-        };
-        let copy = Rc::clone(&bind);
-        let reference = Rc::clone(&bind);
-        let scope_instance = scope.instance;
-        Ok(body.presenter.code_services(
-            &body.id,
-            theme,
-            reduced_motion,
-            Rc::new(move |effect| copy(CodeAction::Copy(effect))),
-            copy_enabled,
-            Some(editor_ui::markdown::presenter::ReferenceServices {
-                instance: Some(scope.instance),
-                open: Rc::new(move |action, instance| {
-                    if instance == Some(scope_instance) {
-                        reference(CodeAction::Reference(action));
-                    }
-                }),
-            }),
-        ))
+        Ok(body
+            .presenter
+            .code_services(&body.id, theme, reduced_motion, emit, copy_enabled))
     }
 
     pub fn projected_range(&self, key: &BodyKey, row: usize) -> Option<std::ops::Range<usize>> {
@@ -1008,15 +902,6 @@ impl MarkdownOwners {
             for (block, key, row) in body.presenter.spans_reveals(&body.id) {
                 if app.reveal_collection_item(key.as_str(), row) {
                     body.presenter.spans_revealed(&block, &key, row);
-                    changed = true;
-                }
-            }
-            for (block, collection, row, index) in body.presenter.file_tree_focus_requests(&body.id)
-            {
-                changed |= app.reveal_collection_item(collection.as_str(), index);
-                if app.focus_key(row.as_str()) {
-                    body.presenter
-                        .file_tree_focused(&block, &collection, &row, index);
                     changed = true;
                 }
             }

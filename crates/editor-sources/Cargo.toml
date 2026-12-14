@@ -25,6 +25,7 @@ editor-core.workspace = true
 editor-ui.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
 tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 
 [lints]

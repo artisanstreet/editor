@@ -28,7 +28,7 @@ pub type Dispatch = Rc<dyn Fn(Action)>;
 
 pub(crate) const COLUMN_MAX: f32 = 768.0;
 pub(crate) const GUTTER: Space = Space::S24;
-pub const FULL_CHAT_WIDTH: f32 = COLUMN_MAX + 2.0 * GUTTER.px();
+pub const FULL_CHAT_WIDTH: f32 = 2.0f32.mul_add(GUTTER.px(), COLUMN_MAX);
 const CHAIN_INDENT: Space = Space::S24;
 const CHAIN_RULE: f32 = 2.0;
 const STATUS_TAIL: Space = Space::S8;

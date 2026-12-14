@@ -45,5 +45,8 @@ fn layouts_are_read_from_every_linux_config_format() {
     let xorg = "Section \"InputClass\"\n        Identifier \"system-keyboard\"\n        MatchIsKeyboard \"on\"\n        Option \"XkbLayout\" \"se\"\nEndSection\n";
     assert_eq!(keyboard::layouts_from_xorg(xorg), ["se"]);
 
-    assert!(keyboard::layouts_from_kxkbrc("[Layout]\nUse=false\n").is_empty());
+    assert_eq!(
+        keyboard::layouts_from_kxkbrc("[Layout]\nUse=false\n"),
+        Vec::<&str>::new()
+    );
 }

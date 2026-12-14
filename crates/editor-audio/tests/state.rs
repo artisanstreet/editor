@@ -1,5 +1,3 @@
-#![expect(clippy::float_cmp, reason = "copied samples are bit-exact")]
-
 use super::*;
 use crossbeam_channel::{Receiver, Sender, bounded};
 
@@ -163,7 +161,6 @@ fn streaming() -> (Inner, u64, Sender<PcmEvent>, Receiver<()>) {
     (inner, generation, sender, commands)
 }
 #[test]
-#[expect(clippy::float_cmp, reason = "samples are copied, never computed")]
 fn a_temporary_underrun_does_not_end_the_track() {
     let (mut inner, generation, sender, _commands) = streaming();
     let mut first = [0.0; 4];
@@ -185,7 +182,6 @@ fn a_temporary_underrun_does_not_end_the_track() {
     assert_eq!(inner.snapshot().duration, Some(Duration::from_millis(400)));
 }
 #[test]
-#[expect(clippy::float_cmp, reason = "samples are copied, never computed")]
 fn seeks_coalesce_and_old_pcm_cannot_replace_the_new_position() {
     let (mut inner, generation, sender, commands) = streaming();
     inner.seek(Duration::from_secs(2));
@@ -212,6 +208,29 @@ fn seeks_coalesce_and_old_pcm_cannot_replace_the_new_position() {
     assert_eq!(out, [0.5, 0.6]);
     assert_eq!(inner.snapshot().position, Duration::from_millis(5200));
 }
+#[test]
+fn seeking_to_the_end_stops_and_replays_from_the_first_sample() {
+    let (mut inner, generation, sender, commands) = streaming();
+    inner.pause();
+    inner.seek(Duration::from_secs(100));
+    assert_eq!(inner.snapshot().state, PlaybackState::Ended);
+    assert_eq!(inner.snapshot().position, Duration::from_secs(100));
+    assert!(commands.is_empty());
+    inner.resume();
+    assert_eq!(inner.snapshot().position, Duration::ZERO);
+    let (epoch, position) = inner.take_seek(generation).unwrap();
+    assert_eq!(position, Duration::ZERO);
+    sender
+        .send(PcmEvent::Data {
+            epoch,
+            samples: vec![0.25, 0.5],
+        })
+        .unwrap();
+    let mut out = [0.0; 2];
+    inner.fill(generation, &mut out, 1, 1.0, &mut 0.0);
+    assert_eq!(out, [0.25, 0.5]);
+}
+
 #[test]
 fn stopping_releases_both_bounded_channels() {
     let (mut inner, _, sender, commands) = streaming();

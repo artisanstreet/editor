@@ -20,7 +20,6 @@ fn completed_image_invalidates_retained_loading_row() {
         style::{Length, Style},
         tree::NodeKind,
     };
-    use base64::Engine as _;
     use editor_aqua::ui::{
         markdown::presenter::MediaServices,
         media::{
@@ -34,17 +33,11 @@ fn completed_image_invalidates_retained_loading_row() {
     image::DynamicImage::new_rgba8(2, 1)
         .write_to(&mut encoded, image::ImageFormat::Png)
         .unwrap();
-    let source: MediaSource = format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(encoded.into_inner())
-    )
-    .into();
-    let fetcher = MediaFetcher::new("retained-image", |_| {
-        Box::pin(async {
-            Err(editor_aqua::ui::media::source::MediaLoadError::Fetch(
-                editor_aqua::ui::media::source::MediaFailure::Missing,
-            ))
-        })
+    let source: MediaSource = "retained.png".to_owned().into();
+    let bytes: Arc<[u8]> = encoded.into_inner().into();
+    let fetcher = MediaFetcher::new("retained-image", move |_| {
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
     })
     .owned_by(&[1], 1);
     let images = Images::new();
@@ -52,13 +45,7 @@ fn completed_image_invalidates_retained_loading_row() {
     let mut presenter = MarkdownPresenter::default();
     let engine = MarkdownEngine::new();
     presenter
-        .prepare(
-            &engine,
-            &format!(
-                "```artisan-image\n{}\n```",
-                serde_json::json!({"src": source.raw(), "width": 2, "height": 1})
-            ),
-        )
+        .prepare(&engine, "[Preview](retained.png)")
         .unwrap();
     presenter.prepare_document(&engine).unwrap();
     presenter
@@ -97,13 +84,18 @@ fn completed_image_invalidates_retained_loading_row() {
                 let glyph: editor_aqua::ui::markdown::GlyphFactory =
                     Rc::new(|_, _, _| aqua_ui::element::Container::new().build());
                 let invalidate: Rc<dyn Fn()> = Rc::new(move || invalidated.set(false));
+                let link: Rc<dyn Fn(editor_aqua::ui::markdown::visual::LinkAction)> =
+                    Rc::new(|_| {});
                 let element = presenter
                     .render(
                         "item",
-                        BodyContext::plain(
-                            ArtisanTheme::for_mode(ThemeMode::Dark),
-                            BodyTone::Foreground,
-                        ),
+                        BodyContext {
+                            on_link: Some(&link),
+                            ..BodyContext::plain(
+                                ArtisanTheme::for_mode(ThemeMode::Dark),
+                                BodyTone::Foreground,
+                            )
+                        },
                         SelectionPlace {
                             document: SelectionDocumentId(1),
                             order: &[1],
@@ -163,7 +155,7 @@ fn completed_image_invalidates_retained_loading_row() {
                 &fetcher,
                 &source,
                 "image-0",
-                artisan_api::ImageSize::Original,
+                artisan_api::ImageSize::Fit(artisan_api::Edge::covering(480.0, 1.0)),
                 99,
                 Arc::new(|| {}),
             )
@@ -511,7 +503,6 @@ fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
     let capture = Rc::clone(&captured);
     let code = editor_aqua::ui::markdown::presenter::CodeServices {
         copy_enabled: true,
-        reference: None,
         copy: Rc::new(move |_, text| {
             *capture.borrow_mut() = text.to_owned();
             aqua_ui::element::ui::Container::new().build()
@@ -552,6 +543,56 @@ fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
         .collect();
     assert_eq!(values, ["Before", "let x = 1;", "let y = 2;", "After"]);
     assert_eq!(captured.borrow().as_str(), "let x = 1;\nlet y = 2;");
+}
+
+#[test]
+fn retired_blocks_keep_their_source_selectable_without_requesting_media() {
+    let engine = MarkdownEngine::new();
+    let mut presenter = MarkdownPresenter::default();
+    let code = editor_aqua::ui::markdown::presenter::CodeServices {
+        copy_enabled: false,
+        copy: Rc::new(|_, _| unreachable!()),
+    };
+    let glyph = editor_aqua::ui::markdown::glyph_painter();
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    for (kind, source) in [
+        ("image", r#"{"src":"shot.png"}"#),
+        ("file-tree", r#"{"entries":[{"path":"src/main.rs"}]}"#),
+        ("annotated-code", r#"{"code":"let a = 1;"}"#),
+        ("code-ref", r#"{"ref":"src/main.rs:1"}"#),
+        ("sankey", r#"{"links":[{"from":"a","to":"b","value":1}]}"#),
+    ] {
+        presenter
+            .prepare(&engine, &test_support::editor::rich::fence(kind, source))
+            .unwrap();
+        let row = presenter
+            .render_projected_with_code(
+                0,
+                "item",
+                BodyContext::plain(
+                    ArtisanTheme::for_mode(ThemeMode::Dark),
+                    BodyTone::Foreground,
+                ),
+                SelectionPlace {
+                    document: SelectionDocumentId(1),
+                    order: &[1],
+                },
+                |index| SelectionSourceId(index as u64 + 1),
+                BodyServices {
+                    glyph: &glyph,
+                    invalidate: &invalidate,
+                    charts: None,
+                    code: Some(&code),
+                },
+            )
+            .unwrap();
+        assert!(
+            row.selection_sources
+                .iter()
+                .any(|selected| selected.text.as_ref() == source),
+            "{kind}"
+        );
+    }
 }
 
 #[test]
@@ -636,7 +677,6 @@ fn mermaid_fence_renders_as_a_diagram_with_source_copy_and_no_text_selection() {
     let capture = Rc::clone(&copied);
     let code = editor_aqua::ui::markdown::presenter::CodeServices {
         copy_enabled: true,
-        reference: None,
         copy: Rc::new(move |_, text| {
             capture.borrow_mut().push(text.to_owned());
             aqua_ui::element::ui::Container::new().build()
@@ -695,7 +735,6 @@ fn streaming_rich_fence_renders_its_placeholder_and_invalid_one_keeps_its_code()
     presenter.prepare(&engine, source).unwrap();
     let code = editor_aqua::ui::markdown::presenter::CodeServices {
         copy_enabled: false,
-        reference: None,
         copy: Rc::new(|_, _| aqua_ui::element::ui::Container::new().build()),
     };
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
@@ -738,7 +777,6 @@ fn callout_draws_the_documented_subtitle_and_caption() {
     presenter.prepare(&engine, source).unwrap();
     let code = editor_aqua::ui::markdown::presenter::CodeServices {
         copy_enabled: false,
-        reference: None,
         copy: Rc::new(|_, _| aqua_ui::element::ui::Container::new().build()),
     };
     let glyph: editor_aqua::ui::markdown::GlyphFactory =
@@ -806,4 +844,43 @@ fn leaf_proofs_survive_appends_but_not_edits_to_their_own_leaf() {
         .unwrap();
     assert!(presenter.projected_leaf_is_current(0, &first));
     assert!(!presenter.projected_leaf_is_current(1, &second));
+}
+
+#[test]
+fn block_quotes_set_each_level_further_in_than_the_prose_around_them() {
+    let engine = MarkdownEngine::new();
+    let mut presenter = MarkdownPresenter::default();
+    presenter
+        .prepare(&engine, "Plain\n\n> Quoted\n>\n> > Deeper")
+        .unwrap();
+    assert_eq!(presenter.projected_count(), Some(3));
+    let text_left = |row: usize| {
+        let drawn = presenter
+            .render_projected(
+                row,
+                BodyContext {
+                    theme: ArtisanTheme::for_mode(ThemeMode::Dark),
+                    tone: BodyTone::Foreground,
+                    on_link: None,
+                    on_color: None,
+                    scope: None,
+                },
+                SelectionPlace {
+                    document: SelectionDocumentId(1),
+                    order: &[7],
+                },
+                |index| SelectionSourceId(index as u64 + 10),
+            )
+            .unwrap();
+        let mut app = test_support::editor::ui::mounted(600.0, 200.0, drawn.element);
+        let nodes = app.tree().traverse();
+        nodes
+            .into_iter()
+            .find_map(|node| app.text_position_rect(node, 0))
+            .expect("a quoted row draws its text")
+            .x
+    };
+    let (plain, quoted, deeper) = (text_left(0), text_left(1), text_left(2));
+    assert!(quoted > plain, "quoted {quoted} after plain {plain}");
+    assert!(deeper > quoted, "deeper {deeper} after quoted {quoted}");
 }

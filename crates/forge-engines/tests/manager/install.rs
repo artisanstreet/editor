@@ -12,7 +12,7 @@ impl Engines {
             .await
             .map_err(|source| InstallError::Lock { engine, source })?;
         let result = self
-            .fetch(engine, artifact, &resolved)
+            .fetch(engine, artifact, &resolved, install::Selection::Latest)
             .await
             .map(|()| resolved.version.clone())
             .map_err(InstallError::Fetch);

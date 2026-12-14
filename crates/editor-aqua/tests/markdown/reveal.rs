@@ -35,7 +35,10 @@ fn swift_presents_received_text_and_blocks_without_decorative_delay() {
     reveal.begin_frame(Instant::now(), true, true, false, true);
     reveal.set_tail(Some(1));
     let text: Arc<str> = Arc::from("ready now");
-    assert!(reveal.fades(1, &text).is_empty());
+    assert_eq!(
+        reveal.fades(1, &text),
+        <[editor_aqua::ui::markdown::reveal::Fade; 0]>::default()
+    );
     assert_eq!(reveal.visible_end(1, &text), text.len());
     assert_eq!(reveal.block_entrance(1), None);
     test_support::assert_near!(reveal.block_panel_height(1), 0.0);
@@ -56,7 +59,10 @@ fn a_large_arrival_uses_one_fade_and_never_serializes_following_text() {
     assert!(fades[0].opacity > 0.0);
     assert!(!reveal.is_settling());
     reveal.begin_frame(now + Duration::from_millis(320), true, true, false, false);
-    assert!(reveal.fades(1, &text).is_empty());
+    assert_eq!(
+        reveal.fades(1, &text),
+        <[editor_aqua::ui::markdown::reveal::Fade; 0]>::default()
+    );
     assert!(!reveal.is_animating());
 }
 
@@ -92,7 +98,10 @@ fn pause_rush_and_reduced_motion_follow_source_ownership() {
     assert_eq!(reveal.visible_end(1, &text), text.len());
     assert!(!reveal.is_animating());
     reveal.begin_frame(now + Duration::from_secs(1), false, true, true, false);
-    assert!(reveal.fades(1, &text).is_empty());
+    assert_eq!(
+        reveal.fades(1, &text),
+        <[editor_aqua::ui::markdown::reveal::Fade; 0]>::default()
+    );
     assert_eq!(reveal.visible_end(1, &text), text.len());
 }
 
@@ -139,7 +148,10 @@ fn swift_and_smooth_fades_are_ordered_utf8_opacity_ranges() {
         assert!(fades.iter().all(|fade| fade.opacity > 0.0));
         reveal.begin_frame(now + Duration::from_millis(320), true, true, false, swift);
         let later = reveal.fades(1, &text);
-        assert!(later.is_empty());
+        assert_eq!(
+            later,
+            <[editor_aqua::ui::markdown::reveal::Fade; 0]>::default()
+        );
     }
 }
 
@@ -163,7 +175,10 @@ fn a_burst_fades_in_reading_order_and_a_correction_keeps_the_unchanged_prefix() 
     assert!(advanced.iter().any(|fade| fade.range.start == replacement));
     assert_eq!(advanced.last().unwrap().range.end, corrected.len());
     reveal.begin_frame(now + Duration::from_millis(350), false, true, false, false);
-    assert!(reveal.fades(0, &corrected).is_empty());
+    assert_eq!(
+        reveal.fades(0, &corrected),
+        <[editor_aqua::ui::markdown::reveal::Fade; 0]>::default()
+    );
     assert!(!reveal.is_animating());
 }
 
@@ -172,7 +187,10 @@ fn content_arriving_after_a_pending_row_animates_without_replaying_history() {
     let now = Instant::now();
     let existing = PreparedReveal::default();
     existing.begin_frame(now, true, false, false, false);
-    assert!(existing.fades(0, &Arc::from("History.")).is_empty());
+    assert_eq!(
+        existing.fades(0, &Arc::from("History.")),
+        <[editor_aqua::ui::markdown::reveal::Fade; 0]>::default()
+    );
     assert!(existing.block_entrance(1).is_none());
 
     let pending = PreparedReveal::default();
@@ -225,6 +243,9 @@ fn repeated_deltas_share_a_bounded_fade_and_never_hold_back_final_text() {
         assert_eq!(reveal.visible_end(0, &stream), stream.len());
     }
     reveal.begin_frame(now + Duration::from_millis(320), false, true, false, false);
-    assert!(reveal.fades(0, &Arc::from(stream)).is_empty());
+    assert_eq!(
+        reveal.fades(0, &Arc::from(stream)),
+        <[editor_aqua::ui::markdown::reveal::Fade; 0]>::default()
+    );
     assert!(!reveal.is_animating());
 }

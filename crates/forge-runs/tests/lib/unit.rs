@@ -27,6 +27,8 @@ mod image_copies;
 mod image_unkeepable;
 #[path = "../live/snapshot.rs"]
 mod live_snapshot;
+#[path = "../maintenance/unit.rs"]
+mod maintenance_tests;
 #[path = "../run/mcp_auth.rs"]
 mod mcp_auth_tests;
 #[path = "../run/mcp_reach.rs"]
@@ -463,6 +465,82 @@ async fn clients_catch_up_on_engine_statuses_after_a_burst_of_changes() {
     .await
     .expect("Codex's status reaches clients despite the burst after it");
     fixture.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
+    for engine in [EngineId::Claude, EngineId::Codex, EngineId::OpenCode] {
+        let launches = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&launches);
+        let harness: Arc<dyn Harness> = Arc::new(Scripted(Arc::new(move |turn, _| {
+            observed.lock().unwrap().push(turn.launch);
+            Box::pin(async { Outcome::done() })
+        })));
+        let fixture =
+            fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&harness))).await;
+        fixture
+            .hub
+            .set_gateway("http://127.0.0.1:9/mcp/".to_owned(), false);
+        let store = fixture.hub.store();
+        store
+            .set_setting(
+                "mcp_servers".to_owned(),
+                serde_json::json!([{
+                    "name": "docs", "url": "https://example.org/mcp", "headers": {"X-Test": "kept"}
+                }]),
+            )
+            .await
+            .unwrap();
+        for enabled in [true, false] {
+            for (key, value) in [
+                ("claude_code_mode", enabled),
+                ("codex_code_mode", enabled),
+                ("codex_background_compaction", !enabled),
+                ("opencode_code_mode", enabled),
+            ] {
+                store
+                    .set_setting(key.to_owned(), serde_json::json!(value))
+                    .await
+                    .unwrap();
+            }
+            fixture
+                .hub
+                .send_message(&fixture.thread_id, message("check tools"))
+                .await
+                .unwrap();
+            fixture.settled().await;
+            let launch = launches.lock().unwrap().pop().expect("the turn launched");
+            let env: HashMap<_, _> = launch.env.into_iter().collect();
+            match engine {
+                EngineId::Claude => assert_eq!(
+                    env["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"],
+                    if enabled { "1" } else { "0" }
+                ),
+                EngineId::Codex => {
+                    assert!(
+                        launch
+                            .args
+                            .contains(&format!("features.code_mode={enabled}"))
+                    );
+                    assert!(
+                        launch
+                            .args
+                            .contains(&format!("features.async_compaction={}", !enabled))
+                    );
+                }
+                EngineId::OpenCode => {
+                    let config: serde_json::Value =
+                        serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+                    let servers = &config["mcp"]["servers"];
+                    assert_eq!(servers["docs"]["headers"]["X-Test"], "kept");
+                    assert_eq!(servers["docs"]["codemode"], enabled);
+                    assert_eq!(servers["artisan"]["codemode"], enabled);
+                }
+                EngineId::Antigravity => unreachable!("Antigravity has no behaviour switches"),
+            }
+        }
+        fixture.hub.shutdown();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2279,7 +2357,10 @@ async fn cancelling_an_input_on_standby_prevents_a_run_after_activation() {
         .unwrap();
     assert!(!fixture.hub.is_live(thread));
     fixture.hub.cancel(thread).await.unwrap();
-    assert!(undelivered(fixture.hub.store(), thread).await.is_empty());
+    assert_eq!(
+        undelivered(fixture.hub.store(), thread).await,
+        <[Item; 0]>::default()
+    );
     fixture.activate();
     fixture.settled().await;
     assert!(
@@ -2444,10 +2525,9 @@ async fn a_failed_bounded_batch_leaves_the_inputs_it_never_attempted_to_the_next
         (latest.status(), latest.input_cutoff),
         (RunStatus::Failed, sent[39])
     );
-    assert!(
-        undelivered(fixture.hub.store(), &fixture.thread_id)
-            .await
-            .is_empty()
+    assert_eq!(
+        undelivered(fixture.hub.store(), &fixture.thread_id).await,
+        <[Item; 0]>::default()
     );
     assert_eq!(
         texts(&fixture.items().await)
@@ -3669,8 +3749,8 @@ async fn invalid_slash_commands_never_persist_or_start_the_engine() {
             .await
             .unwrap_err();
     }
-    assert!(fixture.items().await.is_empty());
-    assert!(fixture.settled().await.is_empty());
+    assert_eq!(fixture.items().await, <[Item; 0]>::default());
+    assert_eq!(fixture.settled().await, <[artisan_api::Run; 0]>::default());
 }
 
 struct Asking {
@@ -4690,15 +4770,15 @@ async fn stopping_a_thread_with_background_agents_does_not_restart_it() {
             .status(),
         RunStatus::Cancelled
     );
-    assert!(
+    assert_eq!(
         fixture
             .hub
             .store()
             .pending_inputs(&fixture.thread_id)
             .await
             .unwrap()
-            .items
-            .is_empty()
+            .items,
+        <[Item; 0]>::default()
     );
 
     fixture
@@ -4762,15 +4842,15 @@ async fn a_successful_agent_result_arriving_after_stop_does_not_restart_its_pare
     fixture.hub.reconcile_agents().await;
     assert_eq!(user_messages(&fixture.items().await), 1);
     assert!(!fixture.hub.is_live(&fixture.thread_id));
-    assert!(
+    assert_eq!(
         fixture
             .hub
             .store()
             .pending_inputs(&fixture.thread_id)
             .await
             .unwrap()
-            .items
-            .is_empty()
+            .items,
+        <[Item; 0]>::default()
     );
     fixture.hub.shutdown();
 }

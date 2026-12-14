@@ -64,6 +64,9 @@ impl RootViews {
             workspace
                 .settings
                 .prepare_account_image(&shell.core, &app_media.image_assets);
+            workspace
+                .settings
+                .prepare_speech_flag(&shell.core, &app_media.image_assets);
             workspace.load_artwork_thumbnails(&app_media.image_assets, shell.preferences.artwork);
         }
         if self.workspace_key != Some(workspace.selections.key) {
@@ -356,8 +359,7 @@ impl RootViews {
                                 .open
                                 .as_ref()
                                 .filter(|(shown, thread)| shown == &host.id && thread == id)
-                                .map(|_| workspace.conversation.agent_trail())
-                                .unwrap_or_default(),
+                                .map_or_default(|_| workspace.conversation.agent_trail()),
                             title,
                             location: (!project.id.is_scratch()).then(|| {
                                 host.repository(&project.id)

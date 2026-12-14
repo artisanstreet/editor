@@ -21,7 +21,7 @@ const THUMB: Surface = Surface::Media(MediaKind::Thumb);
 const EDGE: f32 = 1.0;
 const PHOTO_RADIUS: f32 = 8.0;
 
-fn rounded_clip(width: f32, height: f32, radius: f32) -> ClipPath {
+pub(crate) fn rounded_clip(width: f32, height: f32, radius: f32) -> ClipPath {
     use PathCommand::{Arc, Close, Line, Move};
     let radius = radius.min(width.min(height) * 0.5).max(0.0);
     let corner = |x, y| Arc {

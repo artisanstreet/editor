@@ -8,7 +8,7 @@ fn loading_gap_recreates_camera_but_consecutive_ready_retarget_keeps_it() {
     let state = ModelState::default();
     let initial = Camera::new(30.0, 18.0);
     let owner = Some(("forge".to_owned(), Arc::<[u64]>::from([7])));
-    state.ready("model", initial, Shading::Shaded, owner.clone(), 1);
+    state.ready("model", initial, owner.clone(), 1);
     state
         .0
         .borrow_mut()
@@ -17,19 +17,15 @@ fn loading_gap_recreates_camera_but_consecutive_ready_retarget_keeps_it() {
         .unwrap()
         .orbit(10.0, 0.0);
     let generation = state.0.borrow().entries["model"].generation;
-    state.ready("model", initial, Shading::Wireframe, owner.clone(), 2);
+    state.ready("model", initial, owner.clone(), 2);
     assert_eq!(
         (state.0.borrow().entries["model"].camera.yaw).to_bits(),
         40.0_f32.to_bits()
     );
     assert_ne!(state.0.borrow().entries["model"].generation, generation);
     state.suspend("model");
-    state.ready("model", initial, Shading::Wireframe, owner, 2);
+    state.ready("model", initial, owner, 2);
     assert_eq!(state.0.borrow().entries["model"].camera, initial);
-    assert_eq!(
-        state.0.borrow().entries["model"].shading,
-        Shading::Wireframe
-    );
     state
         .0
         .borrow_mut()
@@ -40,7 +36,6 @@ fn loading_gap_recreates_camera_but_consecutive_ready_retarget_keeps_it() {
     state.ready(
         "model",
         initial,
-        Shading::Shaded,
         Some(("forge".to_owned(), Arc::<[u64]>::from([8]))),
         2,
     );
@@ -51,7 +46,7 @@ fn loading_gap_recreates_camera_but_consecutive_ready_retarget_keeps_it() {
 fn camera_input_clamps_and_reset_restores_the_authored_view() {
     let state = ModelState::default();
     let initial = Camera::new(37.0, -23.0);
-    state.ensure("model", initial, Shading::Wireframe);
+    state.ensure("model", initial);
     let mut inner = state.0.borrow_mut();
     let entry = inner.entries.get_mut("model").unwrap();
     assert!(entry.key(Key::Named(NamedKey::Right), Modifiers::SHIFT));
@@ -98,10 +93,10 @@ fn released_view_rejects_old_software_completion_for_reused_id() {
             Ok(()) | Err(mpsc::SendError(())) => {}
         }));
     let initial = Camera::default();
-    state.ensure("model", initial, Shading::Shaded);
+    state.ensure("model", initial);
     let old_generation = state.0.borrow().entries["model"].generation;
     state.release("model");
-    state.ensure("model", initial, Shading::Shaded);
+    state.ensure("model", initial);
     let key = FrameKey {
         model: 1,
         camera: initial,
@@ -154,13 +149,13 @@ fn releasing_a_view_cancels_its_queued_software_render_and_frees_the_model() {
         .block_on(Arc::clone(&RASTER_WORKERS).acquire_many_owned(2))
         .unwrap();
     let state = ModelState::default();
-    let model = Arc::new(LoadedModel::from_model(
+    let model = Arc::new(LoadedModel::from_mesh(
         crate::ui::media::model::parse(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", None, None)
             .unwrap(),
         RendererCapability::Software,
     ));
     let initial = Camera::default();
-    state.ensure("model", initial, Shading::Shaded);
+    state.ensure("model", initial);
     let key = FrameKey {
         model: 1,
         camera: initial,
@@ -195,7 +190,7 @@ fn releasing_a_view_cancels_its_queued_software_render_and_frees_the_model() {
 }
 
 #[test]
-fn the_model_viewport_shows_a_focus_ring_when_tab_reaches_it() {
+fn keyboard_rotation_reveals_a_reset_that_restores_the_authored_camera() {
     use aqua_core::{InputEvent, KeyEvent};
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::hash_key;
@@ -210,7 +205,6 @@ fn the_model_viewport_shows_a_focus_ring_when_tab_reaches_it() {
         assets.clone(),
         Rc::new(|| Some(RendererCapability::Software)),
         Rc::new(|_| {}),
-        Rc::new(Cell::new(false)),
         Rc::new(|| {}),
     );
     let state = ModelState::default();
@@ -259,4 +253,38 @@ fn the_model_viewport_shows_a_focus_ring_when_tab_reaches_it() {
         painted(&mut app) > resting,
         "keyboard focus paints an indicator around the viewport"
     );
+    let reset = |app: &aqua::UiApp| {
+        app.tree()
+            .emit_semantics()
+            .into_iter()
+            .find(|node| node.label == "Reset view")
+    };
+    let redraw = || {
+        let element = block.view("model", 400.0, 1.0, None, &state, &services);
+        let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+        app.mount(move |_| element).unwrap();
+        app.set_viewport(600.0, 600.0, 1.0);
+        app.build_frame().unwrap();
+        app
+    };
+    let initial = entry_view(&state, "model").camera;
+    assert!(reset(&app).is_none());
+    let right = KeyEvent {
+        key: Key::Named(NamedKey::Right),
+        ..tab
+    };
+    app.handle_input(&InputEvent::KeyDown(right));
+    app.handle_input(&InputEvent::KeyUp(right));
+    assert_ne!(entry_view(&state, "model").camera, initial);
+    let app = redraw();
+    app.tree().fire_action(aqua_ui::tree::ActionEvent {
+        source: None,
+        node: reset(&app).unwrap().node,
+        kind: aqua_ui::tree::ActionKind::Activate,
+        text: None,
+        focused: None,
+        request: None,
+    });
+    assert_eq!(entry_view(&state, "model").camera, initial);
+    assert!(reset(&redraw()).is_none());
 }

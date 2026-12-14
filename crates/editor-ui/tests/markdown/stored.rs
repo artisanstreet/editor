@@ -369,7 +369,10 @@ fn a_failed_page_reports_its_offset_and_cause_until_retried() {
     assert!(!owner.retry_page("row", 0));
     hold_fetch(&mut owner, 0);
     let first = long_page(&source, &metadata, 130, 0..64);
-    assert!(deliver_page(&mut owner, tail.revision() + 1, 0, Ok(first.clone())).is_empty());
+    assert_eq!(
+        deliver_page(&mut owner, tail.revision() + 1, 0, Ok(first.clone())),
+        <[StoredUpdate; 0]>::default()
+    );
     assert_eq!(owner.page(&tail, 10), PagePreparation::Pending);
     assert!(!deliver_page(&mut owner, tail.revision(), 0, Ok(first)).is_empty());
     assert!(matches!(
@@ -448,7 +451,7 @@ fn prepared_publication_charges_retained_bytes_and_ignores_cancelled_generation(
             _capacity: None,
         }))
         .unwrap();
-    assert!(owner.drain().is_empty());
+    assert_eq!(owner.drain(), <[StoredUpdate; 0]>::default());
     assert_eq!(owner.prepared_capacity.available_permits(), PREPARED_BYTES);
     runtime::runtime()
         .block_on(owner.delivery.sender().send(Completion::Prepared {

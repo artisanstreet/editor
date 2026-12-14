@@ -3,7 +3,7 @@ use aqua_text::document::{
 };
 use editor_aqua::ui::markdown::Span;
 use editor_aqua::ui::markdown::visual::{
-    BodyTone, LeafError, LinkAction, prepare_inline, prose_leaf,
+    BodyTone, InlineColor, LeafError, LinkAction, prepare_inline, prose_leaf,
 };
 use editor_aqua::ui::theme::{ArtisanTheme, ThemeMode};
 
@@ -92,7 +92,10 @@ fn mixed_inline_keeps_nested_styles_links_and_copy_substitutions() {
         })
         .unwrap();
     assert_eq!(code.style.weight, Some(aqua_text::FontWeight::NORMAL));
-    assert_eq!(code.style.color, Some(theme.colors.text_muted));
+    assert_eq!(
+        code.style.color,
+        Some(InlineColor::Solid(theme.colors.text_muted))
+    );
     assert!(code.style.monospace);
     assert_eq!(prepared.links[0].destination, "https://example.com");
     assert_eq!(

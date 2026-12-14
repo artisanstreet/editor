@@ -246,6 +246,10 @@ impl Player {
     }
 
     pub fn play_bytes(&self, track: &Path, bytes: Arc<[u8]>) {
+        self.play_bytes_at(track, bytes, Duration::ZERO);
+    }
+
+    pub fn play_bytes_at(&self, track: &Path, bytes: Arc<[u8]>, position: Duration) {
         let mut state = self.inner.borrow_mut();
         state.sequence = state.sequence.wrapping_add(1);
         let sequence = state.sequence;
@@ -278,7 +282,8 @@ impl Player {
                 return;
             }
             match decoded.and_then(|buffer| {
-                start(&context, &buffer, Duration::ZERO).map(|playback| Track {
+                let position = crate::play_offset(position, Some(duration(&buffer)));
+                start(&context, &buffer, position).map(|playback| Track {
                     path,
                     buffer,
                     playback,
@@ -328,10 +333,12 @@ impl Player {
     pub fn seek(&self, position: Duration) {
         let mut state = self.inner.borrow_mut();
         if let Phase::Ready(track) = &mut state.phase {
-            if matches!(track.playback, Playback::Playing(_)) {
+            if position >= duration(&track.buffer) {
+                track.playback = Playback::Ended;
+            } else if matches!(track.playback, Playback::Playing(_)) {
                 restart(state, position);
             } else {
-                track.playback = Playback::Paused(position.min(duration(&track.buffer)));
+                track.playback = Playback::Paused(position);
             }
         }
     }

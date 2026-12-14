@@ -4,6 +4,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 version.workspace = true
+autotests = false
 
 [lib]
 doctest = false
@@ -28,6 +29,7 @@ artisan-markdown-index.workspace = true
 diagnostics.workspace = true
 editor-assets.workspace = true
 editor-audio.workspace = true
+symphonia.workspace = true
 palette.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -63,6 +65,7 @@ editor-core.workspace = true
 tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
 ufbx.workspace = true
 tree-sitter.workspace = true
 tree-sitter-highlight.workspace = true
@@ -115,6 +118,10 @@ harness = false
 [[bench]]
 name = "charts"
 harness = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

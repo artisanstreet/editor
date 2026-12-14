@@ -12,4 +12,6 @@ pub const FACES: &[&[u8]] = &[
     include_bytes!("../fonts/spline-sans-mono-500.ttf"),
     include_bytes!("../fonts/spline-sans-mono-600.ttf"),
     include_bytes!("../fonts/spline-sans-mono-700.ttf"),
+    include_bytes!("../fonts/artisan-neo-variable.ttf"),
+    include_bytes!("../fonts/artisan-neo-mono-variable.ttf"),
 ];

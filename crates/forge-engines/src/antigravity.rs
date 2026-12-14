@@ -1050,14 +1050,13 @@ fn thought_levels(options: &[ConfigOption]) -> Vec<String> {
     options
         .iter()
         .find(|option| option.is(protocol::THOUGHT_LEVEL))
-        .map(|option| {
+        .map_or_default(|option| {
             option
                 .choices()
                 .into_iter()
                 .map(|choice| choice.value)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn current_thinking<'a>(options: &[ConfigOption], levels: &'a [String]) -> Thinking<'a> {

@@ -240,20 +240,9 @@ impl MarkdownPresenter {
         };
         remove(&self.model_ids, "model", &|key| {
             self.models.release(key);
-            self.model_hover.borrow_mut().remove(key);
         });
-        remove(&self.image_ids, "image", &|key| {
-            self.images.borrow_mut().remove(key);
-        });
-        remove(&self.audio_ids, "audio", &|key| self.audio.release(key));
         remove(&self.image_comparison_ids, "image-compare", &|key| {
             self.image_comparisons.borrow_mut().remove(key);
-        });
-        remove(&self.annotated_ids, "annotated", &|key| {
-            self.annotated.borrow_mut().remove(key);
-        });
-        remove(&self.file_tree_ids, "file-tree", &|key| {
-            self.remove_file_tree(key);
         });
         remove(&self.stats_ids, "stats", &|key| self.stats.remove(key));
         remove(&self.callout_ids, "callout", &|key| {
@@ -266,7 +255,6 @@ impl MarkdownPresenter {
         remove(&self.hierarchy_ids, "hierarchy", &|key| {
             self.hierarchies.remove(key);
         });
-        remove(&self.sankey_ids, "sankey", &|key| self.sankeys.remove(key));
         remove(&self.chart_ids, "chart", &|key| self.charts.remove(key));
     }
 }

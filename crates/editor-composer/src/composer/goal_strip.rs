@@ -205,7 +205,7 @@ impl GoalStrip {
                     (from, 1.0 - out, -4.0 * out)
                 } else {
                     moving = true;
-                    let enter = eased(MotionCurve::EaseInOut, swap * 2.0 - 1.0);
+                    let enter = eased(MotionCurve::EaseInOut, swap.mul_add(2.0, -1.0));
                     (goal, enter, 4.0 * (1.0 - enter))
                 }
             }

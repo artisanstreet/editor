@@ -209,7 +209,7 @@ fn background_subagent_stays_running_and_holds_turn_until_followup_finishes() {
         "completed",
         "wrong session",
     );
-    assert!(ignored.is_empty());
+    assert_eq!(ignored, <[EngineEvent; 0]>::default());
     assert!(!decoder.idle());
 
     let report = "<subagent sessionID=\"ses_child_1\" state=\"completed\">\nAll clean\n</subagent>";

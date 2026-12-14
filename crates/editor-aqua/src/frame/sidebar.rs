@@ -12,7 +12,8 @@ pub const OPEN_WIDTH: f32 = 336.0;
 const COLLAPSE_BELOW: f32 = 960.0;
 const RESTORE_AT: f32 = 992.0;
 const THREAD_MIN_WIDTH: f32 = 600.0;
-pub const COLLAPSED_WIDTH: f32 = 2.0 * INK_X + WORDMARK_WIDTH - 2.0 * WORDMARK_INK_LEFT;
+pub const COLLAPSED_WIDTH: f32 =
+    2.0f32.mul_add(-WORDMARK_INK_LEFT, 2.0f32.mul_add(INK_X, WORDMARK_WIDTH));
 pub const RESIZE: Transition = Transition {
     duration: Duration::from_millis(300),
     easing: CubicBezier::new(0.22, 1.0, 0.36, 1.0),
@@ -146,14 +147,12 @@ impl Sidebar {
     }
 
     pub(crate) fn thread_viewport(&self, height: f32) -> crate::sidebar::view::ThreadViewport {
-        crate::sidebar::view::ThreadViewport {
-            height,
-            left: if self.searching() {
-                0.0
-            } else {
-                crate::frame::view::TREE_LEFT
-            },
-        }
+        let (left, top) = if self.searching() {
+            (0.0, crate::frame::search::RESULTS_INSET)
+        } else {
+            (crate::frame::view::TREE_LEFT, 0.0)
+        };
+        crate::sidebar::view::ThreadViewport { height, left, top }
     }
 
     pub(crate) fn take_search_focus(&mut self) -> bool {
