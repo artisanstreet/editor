@@ -246,3 +246,7 @@ fn select(
         })
         .transpose()
 }
+
+#[cfg(test)]
+#[path = "../tests/desktop.rs"]
+mod tests;
