@@ -1,15 +1,17 @@
-use super::{MediaFetcher, MediaProvider, MediaSource, Update, load_image_bytes};
+use super::{DecodedFrame, Frames, MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::media::source::MediaLoadError;
-use editor_core::delivery::DeliverySender;
 use serde::Deserialize;
 use std::{io::Write, process::Stdio, sync::Arc, time::Duration};
 use tempfile::NamedTempFile;
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
+    process::Command,
+    time::{Instant, sleep_until},
+};
 
-const FPS: u32 = 24;
 const INPUT: [&str; 8] = [
     "-loglevel",
-    "error",
+    "quiet",
     "-protocol_whitelist",
     "fd,pipe",
     "-format_whitelist",
@@ -40,6 +42,10 @@ pub(super) enum Error {
     Invalid,
     #[error("read video frames")]
     Read(#[source] std::io::Error),
+    #[error("parse video frame timestamp")]
+    Timestamp(#[source] std::num::ParseIntError),
+    #[error("video frames and timestamps do not match")]
+    Unpaired,
     #[error("wait for FFmpeg")]
     Wait(#[source] std::io::Error),
     #[error("video decoder returned {0}")]
@@ -131,7 +137,7 @@ fn metadata(data: &[u8], file: NamedTempFile) -> Result<Clip, Error> {
 pub(super) async fn prepare(
     source: MediaSource,
     provider: MediaProvider,
-    frames: DeliverySender<Update>,
+    frames: Arc<Frames>,
 ) -> Result<(), Error> {
     let fetcher = MediaFetcher::new(provider.scope().to_owned(), move |request| {
         provider.fetch(request)
@@ -182,73 +188,118 @@ pub(super) async fn decode(
     clip: Arc<Clip>,
     start: Duration,
     mode: Mode,
-    frames: DeliverySender<Update>,
+    frames: Arc<Frames>,
 ) -> Result<(), Error> {
     let mut cmd = command("ffmpeg", &clip.file)?;
     if !start.is_zero() {
         cmd.arg("-ss").arg(start.as_secs_f64().to_string());
     }
     let scale = format!("scale={}:{}", clip.width, clip.height);
-    cmd.args(["-nostdin", "-i", "fd:", "-map", "0:v:0", "-an"]);
-    if mode == Mode::Play {
-        cmd.arg("-vf").arg(format!("fps={FPS}:round=up,{scale}"));
-    } else {
-        cmd.args(["-frames:v", "1", "-vf", &scale]);
+    cmd.args([
+        "-nostdin", "-i", "fd:", "-map", "0:v:0", "-an", "-vf", &scale,
+    ]);
+    if mode != Mode::Play {
+        cmd.args(["-frames:v", "1"]);
     }
     let mut child = cmd
         .args([
-            "-threads", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1",
+            "-fps_mode",
+            "passthrough",
+            "-enc_time_base",
+            "1:1000000",
+            "-stats_mux_pre",
+            "pipe:2",
+            "-stats_mux_pre_fmt",
+            "{pts}",
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "pipe:1",
         ])
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(Error::Start)?;
-    let mut output = child
+    let output = child
         .stdout
         .take()
         .expect("invariant: video decoder has piped output");
-    let mut count = 0u32;
-    let mut clock = None;
-    let period = Duration::from_secs(1) / FPS;
-    loop {
-        let mut data = vec![0; usize::from(clip.width) * usize::from(clip.height) * 4];
-        if output.read(&mut data[..1]).await.map_err(Error::Read)? == 0 {
-            break;
-        }
-        output
-            .read_exact(&mut data[1..])
-            .await
-            .map_err(Error::Read)?;
-        let origin = *clock.get_or_insert_with(tokio::time::Instant::now);
-        let offset = Duration::from_secs(u64::from(count)) / FPS;
-        let position = start + offset;
-        count += 1;
-        if origin.elapsed() > offset + period && !count.is_multiple_of(6) {
-            continue;
-        }
-        tokio::time::sleep_until(origin + offset).await;
-        if frames
-            .send(Update::Frame {
-                clip: Arc::clone(&clip),
-                data,
-                position,
-                mode,
-            })
-            .await
-            .is_err()
-        {
-            return Ok(());
-        }
-    }
+    let timestamps = child
+        .stderr
+        .take()
+        .expect("invariant: video decoder has piped timestamps");
+    let origin = present(
+        &clip,
+        start,
+        mode,
+        output,
+        BufReader::new(timestamps),
+        |frame| {
+            frames.show(frame);
+        },
+    )
+    .await?;
     let status = child.wait().await.map_err(Error::Wait)?;
     if !status.success() {
         return Err(Error::Decode(status));
     }
-    if count == 0 {
-        return Err(Error::Invalid);
-    }
+    let origin = origin.ok_or(Error::Invalid)?;
     if mode == Mode::Play {
-        frames.offer(Update::Ended).await;
+        if let Some(duration) = clip.duration {
+            wait_until(origin, duration.saturating_sub(start)).await?;
+        }
+        frames.finish();
     }
     Ok(())
+}
+
+async fn wait_until(origin: Instant, offset: Duration) -> Result<(), Error> {
+    let due = origin.checked_add(offset).ok_or(Error::Invalid)?;
+    if due > Instant::now() {
+        sleep_until(due).await;
+    }
+    Ok(())
+}
+
+async fn present(
+    clip: &Arc<Clip>,
+    start: Duration,
+    mode: Mode,
+    mut output: impl AsyncRead + Unpin,
+    timestamps: impl AsyncBufRead + Unpin,
+    mut show: impl FnMut(DecodedFrame),
+) -> Result<Option<Instant>, Error> {
+    let mut timestamps = timestamps.lines();
+    let mut clock = None;
+    let mut offset = Duration::ZERO;
+    loop {
+        let mut data = vec![0; usize::from(clip.width) * usize::from(clip.height) * 4];
+        let (count, timestamp) =
+            tokio::try_join!(output.read(&mut data[..1]), timestamps.next_line())
+                .map_err(Error::Read)?;
+        let timestamp = match (count, timestamp) {
+            (0, None) => return Ok(clock),
+            (0, Some(_)) | (_, None) => return Err(Error::Unpaired),
+            (_, Some(timestamp)) => timestamp.parse::<i64>().map_err(Error::Timestamp)?,
+        };
+        output
+            .read_exact(&mut data[1..])
+            .await
+            .map_err(Error::Read)?;
+        let origin = *clock.get_or_insert_with(Instant::now);
+        if mode == Mode::Play {
+            offset = offset.max(Duration::from_micros(timestamp.max(0).unsigned_abs()));
+            wait_until(origin, offset).await?;
+        }
+        show(DecodedFrame {
+            clip: Arc::clone(clip),
+            data,
+            position: start.checked_add(offset).ok_or(Error::Invalid)?,
+            mode,
+        });
+    }
 }
 
 #[cfg(test)]
