@@ -58,6 +58,9 @@ struct Cli {
     #[arg(long, hide = true)]
     schema_version: bool,
     #[cfg(unix)]
+    #[arg(long, hide = true, value_name = "ROOT")]
+    serve_folders: Option<PathBuf>,
+    #[cfg(unix)]
     #[arg(long, hide = true)]
     backend: bool,
     #[cfg(unix)]
@@ -76,6 +79,16 @@ fn main() -> std::process::ExitCode {
     #[cfg(target_os = "macos")]
     if cli.install_screen {
         return match screen::install() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                report(format_args!("{}", diagnostics::chain(&error)));
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(unix)]
+    if let Some(root) = cli.serve_folders {
+        return match artisan_folders::forge::serve(&root) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 report(format_args!("{}", diagnostics::chain(&error)));
