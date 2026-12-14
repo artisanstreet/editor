@@ -1,14 +1,8 @@
-<img src="assets/repo-banner/lwq50comgxqmien3t3345tdp.png" alt="Artisan" width="100%">
+<img src="assets/repo-banner/lwq50comgxqmien3t3345tdp.png" alt="Artisan Editor" width="100%">
 
-**Artisan Editor by Artisan Street.** A native Windows app that brings Codex, Claude Code and OpenCode together in one interface, using the subscriptions you already have. Forge, which runs the engines, installs on Linux, WSL and macOS through the `ae` command line. The Editor for macOS and Linux is not available yet.
+**Artisan Editor** *by Artisan Street* is a native program for Windows, macOS, and Linux that brings your coding harnesses together, so you can switch between Claude and GPT in the same thread, run swarms of cooperating agents, and connect any computer for them to work on.
 
-**Every engine, first class.** Switch engines mid-thread, or let agents direct each other. Claude can ask Codex for a review and hand the implementation to OpenCode.
-
-**One account, every machine.** Sign in with your Artisan account and every machine you enroll shares the same skills, MCP servers and global prompt. Each machine keeps its own engine sign-ins and MCP server credentials. Adding a machine takes one click.
-
-**Anywhere you are.** Your machines stay reachable from anywhere in the world. Open any thread from your phone's browser, check on it, and steer it.
-
-**Very fast, and very small.** Artisan Editor is built on [Aqua](https://github.com/artisanstreet/aqua), a GUI framework by Artisan Street.
+<p><sub>Artisan Editor is distributed under either Artisan Editor EULA or the BSD-3 license. Artisan Datagram Relay and Remote Desktops are subject to usage limits and offer in-app purchases.</sub></p>
 
 <p align="center">
   <br>
@@ -21,8 +15,7 @@
 ---
 
 #### About contributing
-We welcome you to open issues for bugs and feature requests. Pull requests are closed and we do not
-accept them from anyone but Artisan Street staff. AI written or assisted issues are welcome.
+We welcome you to open issues for bugs and feature requests. Pull requests are closed and we do not accept them from anyone but Artisan Street staff. AI written or assisted issues are welcome.
 
 #### About licensing
-Artisan Editor is licensed under [BSD-3-Clause](LICENSE.md). Forks may not use the Artisan Street names or logos ([trademark policy](TRADEMARKS.md)) and may not connect to Artisan Street's services unless authorized. ([notice for forks](TERMS.md), [Terms of Service](https://artisan.st/terms), [Privacy Policy](https://artisan.st/privacy)).
+Artisan Editor is licensed under [BSD-3-Clause](LICENSE.md). Forks may not use the Artisan Street names or logos ([trademark policy](TRADEMARKS.md)) and may not connect to Artisan Street's services unless authorized ([notice for forks](TERMS.md), [Terms of Service](https://artisan.st/terms), [Privacy Policy](https://artisan.st/privacy)).
