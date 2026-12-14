@@ -38,6 +38,23 @@ fn rule(theme: &ArtisanTheme) -> Container {
 }
 
 impl Divider {
+    pub(crate) fn vertical(theme: &ArtisanTheme, center: f32) -> Element {
+        let (shade, light) = shades(theme);
+        Container::row()
+            .style(Style::new().absolute_at(Some(center - LINE), Some(0.0), None, Some(0.0)))
+            .children([shade, light].map(|color| {
+                Container::new()
+                    .width(LINE)
+                    .style(
+                        Style::new()
+                            .background_paint(BackgroundPaint::Solid(color.to_reference_paint())),
+                    )
+                    .build()
+            }))
+            .build()
+            .exclude_from_hit_testing()
+    }
+
     #[must_use]
     pub fn guide(theme: &ArtisanTheme) -> Style {
         Style::new().background_paint(BackgroundPaint::Solid(

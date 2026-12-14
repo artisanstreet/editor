@@ -39,8 +39,7 @@ TIFF, ICO, AVIF, HEIC and SVG. Limits are 128 MiB, 65,535 px per side and
 Capture the same content, viewport and theme for both images. Supply both
 `before` and `after` as objects. Each requires a `src` path or URL and accepts
 an optional `label`. Optional `width` and `height` reserve space while the
-images load. Click the comparison to open it fullscreen. Drag the grip
-horizontally to compare the images or vertically to uncover a detail.
+images load. Click the comparison to open it fullscreen. Drag horizontally anywhere on the comparison to move the divider.
 
 ```artisan-image-compare
 {

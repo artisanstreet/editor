@@ -89,12 +89,12 @@ enum Gesture {
     Idle,
     Pressed(Point),
     Dragging {
-        offset: Point,
+        offset: f32,
     },
 }
 
 pub(crate) struct CompareState {
-    position: Rc<std::cell::Cell<Point>>,
+    position: Rc<std::cell::Cell<f32>>,
     gesture: Gesture,
     before: MediaSource,
     after: MediaSource,
@@ -115,7 +115,7 @@ impl CompareState {
         size: ImageSize,
     ) -> Self {
         let mut state = Self {
-            position: Rc::new(std::cell::Cell::new(Point::new(0.5, 0.5))),
+            position: Rc::new(std::cell::Cell::new(0.5)),
             gesture: Gesture::Idle,
             before: model.before.src.clone(),
             after: model.after.src.clone(),
@@ -271,7 +271,7 @@ impl CompareState {
         {
             return false;
         }
-        self.position = Rc::new(std::cell::Cell::new(Point::new(0.5, 0.5)));
+        self.position = Rc::new(std::cell::Cell::new(0.5));
         self.gesture = Gesture::Idle;
         self.before = model.before.src.clone();
         self.after = model.after.src.clone();
@@ -282,12 +282,12 @@ impl CompareState {
         true
     }
 
-    fn set_position(&self, x: f32, y: f32) -> bool {
-        if !x.is_finite() || !y.is_finite() {
+    fn set_position(&self, x: f32) -> bool {
+        if !x.is_finite() {
             return false;
         }
-        let next = Point::new(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
-        self.position.replace(next) != next
+        let next = x.clamp(0.0, 1.0);
+        self.position.replace(next).to_bits() != next.to_bits()
     }
 
     fn drag(&mut self, at: Point, bounds: Size) -> bool {
@@ -301,19 +301,14 @@ impl CompareState {
                 if (at.x - start.x).hypot(at.y - start.y) < 4.0 {
                     return false;
                 }
-                let dx = position.x.mul_add(-bounds.w, start.x);
-                let dy = start.y - grip_y(position.y, bounds.h);
-                let offset = if dx.abs() <= 20.0 && dy.abs() <= 20.0 {
-                    Point::new(dx, dy)
-                } else {
-                    Point::new(0.0, position.y.mul_add(-bounds.h, start.y))
-                };
+                let dx = position.mul_add(-bounds.w, start.x);
+                let offset = if dx.abs() <= 20.0 { dx } else { 0.0 };
                 self.gesture = Gesture::Dragging { offset };
                 offset
             }
             Gesture::Dragging { offset } => offset,
         };
-        self.set_position((at.x - offset.x) / bounds.w, (at.y - offset.y) / bounds.h)
+        self.set_position((at.x - offset) / bounds.w)
     }
 
     pub(crate) fn opens(&self, action: Action) -> bool {
@@ -373,17 +368,15 @@ impl CompareState {
             Action::Release => {
                 matches!(std::mem::take(&mut self.gesture), Gesture::Dragging { .. })
             }
-            Action::Split(split) => self.set_position(split, self.position.get().y),
+            Action::Split(split) => self.set_position(split),
             Action::Key { key, shift } => {
                 let step = if shift { 0.01 } else { 0.05 };
-                let Point { x, y } = self.position.get();
+                let x = self.position.get();
                 match key {
-                    Key::Named(NamedKey::Left) => self.set_position(x - step, y),
-                    Key::Named(NamedKey::Right) => self.set_position(x + step, y),
-                    Key::Named(NamedKey::Up) => self.set_position(x, y - step),
-                    Key::Named(NamedKey::Down) => self.set_position(x, y + step),
-                    Key::Named(NamedKey::Home) => self.set_position(0.0, y),
-                    Key::Named(NamedKey::End) => self.set_position(1.0, y),
+                    Key::Named(NamedKey::Left) => self.set_position(x - step),
+                    Key::Named(NamedKey::Right) => self.set_position(x + step),
+                    Key::Named(NamedKey::Home) => self.set_position(0.0),
+                    Key::Named(NamedKey::End) => self.set_position(1.0),
                     Key::Char(_) | Key::Named(_) => false,
                 }
             }
@@ -428,23 +421,23 @@ impl CompareState {
         let height = width / aspect;
         let position = self.position.get();
         let interaction = Interaction {
-            split: position.x,
+            split: position,
             before: model.before.label_or("Before"),
             after: model.after.label_or("After"),
             emit,
         };
         let mut layers = vec![
             Container::new()
-                .width(width * (1.0 - position.x))
+                .width(width * (1.0 - position))
                 .height(height)
                 .clip(true)
-                .style(Style::new().absolute_at(Some(width * position.x), Some(0.0), None, None))
+                .style(Style::new().absolute_at(Some(width * position), Some(0.0), None, None))
                 .child(
                     Container::new()
                         .width(width)
                         .height(height)
                         .style(Style::new().absolute_at(
-                            Some(-width * position.x),
+                            Some(-width * position),
                             Some(0.0),
                             None,
                             None,
@@ -454,14 +447,14 @@ impl CompareState {
                 )
                 .build(),
             Container::new()
-                .width(width * position.x)
+                .width(width * position)
                 .height(height)
                 .clip(true)
                 .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
                 .child(self.layer(Side::Before, theme, id, width, height, &interaction.emit))
                 .build(),
         ];
-        layers.extend(divider(theme, position, width, height));
+        layers.push(crate::ui::kit::Divider::vertical(theme, position * width));
         frame(theme, width, aspect, layers, interaction).with_key(format!("{id}-frame"))
     }
 }
@@ -613,63 +606,6 @@ fn image_layer(
     panel.build()
 }
 
-fn grip_y(fraction: f32, height: f32) -> f32 {
-    let inset = (height * 0.5).min(12.0);
-    (height * fraction).clamp(inset, height - inset)
-}
-
-fn divider(
-    theme: &crate::ui::theme::ArtisanTheme,
-    position: Point,
-    width: f32,
-    height: f32,
-) -> Vec<aqua_ui::element::Element> {
-    use crate::ui::theme::Opacity;
-    use aqua_ui::{AlignItems, JustifyContent, element::Container, style::Style};
-    let x = position.x * width;
-    let line = Container::new()
-        .width(1.0)
-        .height(height)
-        .style(
-            Style::new()
-                .absolute_at(Some(x - 0.5), Some(0.0), None, None)
-                .background_paint(aqua::style::BackgroundPaint::Solid(
-                    theme.colors.text.at(Opacity::Shade).to_reference_paint(),
-                )),
-        )
-        .build();
-    let edge = 24.0;
-    let handle = Container::row()
-        .width(edge)
-        .height(20.0)
-        .radius(10.0)
-        .opacity(0.78)
-        .style(
-            Style::new()
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::CENTER)
-                .background_paint(aqua::style::BackgroundPaint::Solid(
-                    theme.colors.surface.to_reference_paint(),
-                ))
-                .absolute_at(
-                    Some(x - edge / 2.0),
-                    Some(grip_y(position.y, height) - 10.0),
-                    None,
-                    None,
-                ),
-        )
-        .child(IconSize::Sm.glyph(
-            editor_assets::AssetId::TABLER_CHEVRON_LEFT,
-            theme.colors.text.to_reference_paint(),
-        ))
-        .child(IconSize::Sm.glyph(
-            editor_assets::AssetId::TABLER_CHEVRON_RIGHT,
-            theme.colors.text.to_reference_paint(),
-        ))
-        .build();
-    vec![line, handle]
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "one comparison frame with its slider semantics, drag and keyboard input"
@@ -778,8 +714,6 @@ fn frame(
                     NamedKey::Enter
                         | NamedKey::Left
                         | NamedKey::Right
-                        | NamedKey::Up
-                        | NamedKey::Down
                         | NamedKey::Home
                         | NamedKey::End
                 )
