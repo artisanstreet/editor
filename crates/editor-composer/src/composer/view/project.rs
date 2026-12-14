@@ -8,7 +8,9 @@ use aqua_ui::{
 };
 use editor_assets::AssetId;
 use editor_ui::{
-    kit::{Divider, IconSize, Lead, Picker, Row, RowItem, Surface, Trigger, TriggerSize},
+    kit::{
+        Divider, IconSize, Lead, Picker, Row, RowItem, Space, Spaced, Surface, Trigger, TriggerSize,
+    },
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
@@ -51,48 +53,25 @@ pub fn project_menu(
             ComposerAction::ChooseProject(id.clone()),
         ));
     }
-    let count = picker.projects.len();
-    let mut list = Container::column()
-        .width(Length::Pct(100.0))
-        .style(Style::new().min_width(Length::Pct(0.0)));
-    if count > 0 {
-        let pad = surface.padding_px();
-        list = list
-            .child(
-                editor_ui::scroll_edge::InsetSection {
-                    edges: &picker.project_edges,
-                    scroller: PROJECT_SCROLL,
-                    top: PROJECT_EDGE_TOP,
-                    bottom: PROJECT_EDGE_BOTTOM,
-                    color: editor_ui::scroll_edge::inset_shadow_color(theme),
-                    viewport_height: super::rows(count.min(PROJECT_ROWS_SHOWN)) * row.height(theme),
-                    bleed: aqua_core::Insets {
-                        left: pad,
-                        right: pad,
-                        top: pad,
-                        bottom: Divider::gap_px(),
-                    },
-                    top_radius: surface.radius_px(),
-                }
-                .build(rows),
-            )
-            .child(Divider::Rule.build(theme, pad));
-    }
+    let mut commands = Vec::with_capacity(3);
+    let mut fixed_height = row.height(theme) + 2.0 * surface.padding_px();
     let scratch = artisan_api::ProjectId::scratch();
     if host
         .projects
         .get(&scratch)
         .is_some_and(|project| !project.removed)
     {
-        list = list.child(item(
+        fixed_height += row.height(theme) + Divider::Rule.height(theme);
+        commands.push(item(
             "composer-project-No project".to_owned(),
             "No project".to_owned(),
             IconSize::Md.glyph(AssetId::TABLER_MESSAGE_CIRCLE, muted),
             selected == Some(&scratch),
             ComposerAction::ChooseProject(scratch),
         ));
+        commands.push(Divider::Rule.build(theme, surface.padding_px()));
     }
-    list = list.child(item(
+    commands.push(item(
         "composer-project-New project".to_owned(),
         "New project".to_owned(),
         IconSize::Md.glyph(AssetId::TABLER_FOLDER_PLUS, muted),
@@ -100,8 +79,36 @@ pub fn project_menu(
         ComposerAction::NewProject,
     ));
     let width = PROJECT_MENU_WIDTH.min((viewport.w - MENU_VIEWPORT_MARGIN).max(0.0));
-    surface
-        .build(theme, vec![list.build()])
+    let gap = Space::S6;
+    let mut menu = Container::column().spaced(gap).child(
+        surface
+            .build(theme, commands)
+            .with_key("composer-project-actions"),
+    );
+    let count = picker.projects.len();
+    if count > 0 {
+        let pad = surface.padding_px();
+        let available = viewport.h - MENU_VIEWPORT_MARGIN - fixed_height - gap.px() - 2.0 * pad;
+        let height = super::rows(count.min(PROJECT_ROWS_SHOWN)) * row.height(theme);
+        let section = editor_ui::scroll_edge::InsetSection {
+            edges: &picker.project_edges,
+            scroller: PROJECT_SCROLL,
+            top: PROJECT_EDGE_TOP,
+            bottom: PROJECT_EDGE_BOTTOM,
+            color: editor_ui::scroll_edge::inset_shadow_color(theme),
+            viewport_height: height.min(available.max(row.height(theme))),
+            bleed: aqua_core::Insets::uniform(pad),
+            radius: surface.radius_px(),
+        }
+        .build(rows);
+        menu = menu.child(
+            surface
+                .build(theme, vec![section])
+                .style(editor_ui::kit::surface::Depth::Raised.style(theme, theme.colors.surface))
+                .with_key("composer-project-list"),
+        );
+    }
+    menu.build()
         .style(
             Style::new()
                 .width(Length::Px(width))

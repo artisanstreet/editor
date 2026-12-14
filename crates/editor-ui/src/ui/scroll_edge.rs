@@ -384,7 +384,7 @@ pub struct InsetSection<'a> {
     pub color: Oklch,
     pub viewport_height: f32,
     pub bleed: aqua_core::Insets,
-    pub top_radius: f32,
+    pub radius: f32,
 }
 
 impl InsetSection<'_> {
@@ -394,12 +394,7 @@ impl InsetSection<'_> {
             .clip(true)
             .style(
                 Style::new()
-                    .corners(aqua_core::CornerRadii {
-                        top_left: self.top_radius,
-                        top_right: self.top_radius,
-                        bottom_right: 0.0,
-                        bottom_left: 0.0,
-                    })
+                    .radius(Length::Px(self.radius))
                     .margin_insets(aqua_core::Insets {
                         left: -self.bleed.left,
                         right: -self.bleed.right,
@@ -418,11 +413,11 @@ impl InsetSection<'_> {
             )
             .child(
                 self.edges
-                    .inset_band(self.top, Edge::Top, self.color, self.top_radius),
+                    .inset_band(self.top, Edge::Top, self.color, self.radius),
             )
             .child(
                 self.edges
-                    .inset_band(self.bottom, Edge::Bottom, self.color, 0.0),
+                    .inset_band(self.bottom, Edge::Bottom, self.color, self.radius),
             )
             .build()
     }
