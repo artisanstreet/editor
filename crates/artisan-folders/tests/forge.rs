@@ -161,7 +161,10 @@ fn opening_at_home_starts_at_the_correct_folder_and_allows_visiting_its_parent()
     assert_eq!(siblings[1].name, "Other");
     #[cfg(windows)]
     {
-        assert!(folders.resolve(FolderId::ROOT).is_err());
+        assert_eq!(
+            folders.resolve(FolderId::ROOT).unwrap_err().failure(),
+            artisan_folders::Failure::Gone
+        );
         assert!(
             folders
                 .list(FolderId::ROOT)
