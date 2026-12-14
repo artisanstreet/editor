@@ -29,6 +29,7 @@ artisan-markdown-index.workspace = true
 diagnostics.workspace = true
 editor-assets.workspace = true
 editor-audio.workspace = true
+symphonia.workspace = true
 palette.workspace = true
 serde.workspace = true
 serde_json.workspace = true

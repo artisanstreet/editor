@@ -173,6 +173,7 @@ serde = { version = "=1.0.230", default-features = false, features = ["derive", 
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 sse-core = { version = "=0.2.3", default-features = false, features = ["std", "stream"] }
 rodio = { version = "=0.21.1", default-features = false, features = ["symphonia-all"] }
+symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "aiff", "flac", "isomp4", "mp3", "ogg", "wav"] }
 crossbeam-channel = "=0.5.15"
 tree-sitter = "=0.27.2"
 tree-sitter-highlight = "=0.27.2"

@@ -184,7 +184,6 @@ impl MarkdownPresenter {
             envelope,
             id,
             theme,
-            glyph,
             invalidate,
             ..
         } = call;
@@ -200,16 +199,7 @@ impl MarkdownPresenter {
             .entry(id.to_owned())
             .or_default()
             .insert(block_id.clone());
-        let content = block.view(
-            &block_id,
-            theme,
-            Some(&services.fetcher),
-            &services.audio_assets,
-            &services.player,
-            &self.audio,
-            glyph,
-            invalidate,
-        );
+        let content = block.view(&block_id, theme, &services, &self.audio, invalidate);
         Ok(enveloped(theme, envelope, content))
     }
 

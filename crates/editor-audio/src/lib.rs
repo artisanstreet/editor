@@ -21,6 +21,14 @@ pub use web::Player;
 use std::path::PathBuf;
 use std::time::Duration;
 
+fn play_offset(position: Duration, duration: Option<Duration>) -> Duration {
+    if duration.is_some_and(|end| position >= end) {
+        Duration::ZERO
+    } else {
+        position
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub track: Option<PathBuf>,

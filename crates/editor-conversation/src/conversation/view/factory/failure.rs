@@ -7,9 +7,7 @@ use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind};
 use editor_assets::AssetId;
-use editor_ui::carved::face::Outline;
-use editor_ui::chrome::card::Glow;
-use editor_ui::kit::surface::frame;
+use editor_ui::kit::surface::rimmed;
 use editor_ui::kit::{
     Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, Surface, TextRole,
 };
@@ -179,18 +177,6 @@ pub fn compact_notice(theme: &ArtisanTheme, content: Element) -> Element {
 
 fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
     rimmed(theme, color, Space::S16, content)
-}
-
-fn rimmed(theme: &ArtisanTheme, color: Oklch, padding: Space, content: Element) -> Element {
-    let radius = Surface::Card.radius_px();
-    Container::column()
-        .radius(radius)
-        .padded(padding)
-        .style(frame(theme))
-        .child(content)
-        .child(Outline::of(theme).layer(radius))
-        .child(Glow::Top.build(color))
-        .build()
 }
 
 impl RowFactory {
