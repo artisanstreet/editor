@@ -19,7 +19,7 @@ items = ["dep:artisan-api"]
 clock = ["dep:artisan-api", "dep:editor-core"]
 editor-core = ["clock", "http", "dep:aqua", "dep:artisan-account", "dep:base64", "dep:futures", "dep:serde", "dep:serde_json", "dep:tokio-rustls", "dep:tempfile", "dep:image", "dep:url", "artisan-api/tls"]
 editor = ["editor-core", "items", "dep:tempfile", "dep:aqua", "dep:aqua-core", "dep:aqua-text", "dep:aqua-ui", "dep:editor-core", "dep:editor-ui", "dep:editor-conversation"]
-shell = ["editor", "dep:editor-aqua"]
+shell = ["editor", "dep:editor-aqua", "dep:aqua-gpu-ref", "dep:aqua-protocol"]
 transcript = ["dep:serde", "dep:serde_json", "dep:thiserror"]
 logs = ["dep:tracing", "dep:tracing-error", "dep:tracing-subscriber"]
 replay = ["transcript", "items", "dep:forge-engines"]
@@ -28,6 +28,7 @@ scenario = ["shell", "replay", "net", "editor-aqua/qualification", "dep:accesski
 [dependencies]
 accesskit_consumer = { workspace = true, optional = true }
 aqua-a11y-uia = { workspace = true, optional = true }
+aqua-gpu-ref = { workspace = true, optional = true }
 aqua-protocol = { workspace = true, optional = true }
 aqua-runtime = { workspace = true, optional = true }
 aqua = { workspace = true, optional = true }
