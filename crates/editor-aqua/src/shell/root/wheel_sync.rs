@@ -1,7 +1,6 @@
 use super::RootViews;
 use crate::shell::host::Shell;
-use aqua::prelude::AquaWindowId;
-use aqua::{AppCtx, UiApp};
+use aqua::UiApp;
 
 impl RootViews {
     pub(super) fn take_scroll_request(
@@ -50,28 +49,6 @@ impl RootViews {
         }
     }
 
-    pub(super) fn sync_wheel(
-        &mut self,
-        shell: &mut Shell,
-        ui: &mut UiApp,
-        ctx: &mut AppCtx<'_>,
-        window: AquaWindowId,
-    ) -> bool {
-        let advance = self.scroll.wheel.advance(ui, ctx.now());
-        if advance.transcript_moved {
-            self.transcript.observations.note_wheel_glide();
-        }
-        if advance.threads_moved
-            && let Some(workspace) = shell.entry.workspace_mut()
-        {
-            workspace.sidebar.page_at_viewport(&mut shell.core, true);
-        }
-        if advance.active {
-            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-        }
-        advance.threads_moved
-    }
-
     pub(super) fn advance_wheel_glides(
         &mut self,
         shell: &mut Shell,
@@ -86,6 +63,15 @@ impl RootViews {
                     .observations
                     .restore_reader(&workspace.conversation, ui);
             }
+            if self.scroll.smooth_scroll.active() {
+                if let Some(node) = crate::shell::wheel::keyed_node(ui, "conversation-transcript") {
+                    self.advance_scroll(&workspace.conversation, ui, node);
+                } else {
+                    self.scroll.smooth_scroll.cancel();
+                }
+            }
+        } else {
+            self.scroll.smooth_scroll.cancel();
         }
         let advance = self.scroll.wheel.advance(ui, now);
         if advance.transcript_moved {
@@ -96,6 +82,6 @@ impl RootViews {
         {
             workspace.sidebar.page_at_viewport(&mut shell.core, true);
         }
-        advance.active
+        advance.active || self.scroll.smooth_scroll.active()
     }
 }

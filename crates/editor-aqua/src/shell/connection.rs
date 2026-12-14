@@ -9,7 +9,7 @@ const MARK_FADE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Default)]
 pub struct WordmarkLoader {
-    mounted: Option<Instant>,
+    mounted: Option<(&'static str, Instant)>,
 }
 
 impl WordmarkLoader {
@@ -24,7 +24,8 @@ impl WordmarkLoader {
         reduced_motion: bool,
         key: &'static str,
     ) -> Element {
-        let mounted = *self.mounted.get_or_insert_with(|| clock.now());
+        let mounted = self.mounted.map_or_else(|| clock.now(), |(_, at)| at);
+        self.mounted = Some((key, mounted));
         let clock = clock.clone();
         let started = mounted + MARK_DELAY;
         let height = 48.0 * 2.2515;
@@ -89,14 +90,13 @@ impl WordmarkLoader {
             return None;
         }
         self.mounted
-            .map(|mounted| mounted + MARK_DELAY)
+            .map(|(_, mounted)| mounted + MARK_DELAY)
             .filter(|deadline| *deadline > now)
     }
 
-    pub(crate) fn animating(&self, now: Instant, reduced_motion: bool) -> bool {
-        !reduced_motion
-            && self
-                .mounted
-                .is_some_and(|mounted| now >= mounted + MARK_DELAY)
+    pub(crate) fn animated_key(&self, now: Instant, reduced_motion: bool) -> Option<&'static str> {
+        self.mounted
+            .filter(|(_, at)| !reduced_motion && now >= *at + MARK_DELAY)
+            .map(|(key, _)| key)
     }
 }

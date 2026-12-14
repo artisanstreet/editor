@@ -1213,54 +1213,216 @@ fn a_reveal_whose_row_disappeared_does_not_hold_back_jumping_to_the_latest_messa
 }
 
 #[test]
-fn a_wheel_notch_on_the_transcript_glides_by_the_frame_clock() {
+fn a_tool_chain_animates_and_refolds_without_waiting_for_identical_frames_to_present() {
+    use editor_aqua::conversation::adapter::{Action, ScopedAction};
+    use editor_aqua::conversation::fold::{self, RowKey};
+    use editor_aqua::conversation::stored::StoredConversation;
+    use editor_aqua::conversation::view::transcript::row_key_hash;
+    use editor_aqua::core::EditorFiles;
+    use editor_aqua::shell::application::{NotificationStart, ShellApplication};
+    use std::time::Duration;
+    use test_support::items::read_tool;
+
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let mut opened = ThreadShell::open_at("tools", "reads", Motion::Full, clock.clock());
+    let window = opened.window("reads");
+    let mut runtime = headless(window.clone());
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.notifications_start = NotificationStart::Disabled;
+    app.shell = opened.shell;
+    let conversation = app.shell.entry.workspace_mut().unwrap().conversation_mut();
+    conversation.landing = None;
+    let view = conversation.view.as_mut().unwrap();
+    for (seq, id) in [(1, "first"), (2, "second")] {
+        assert!(view.apply_item(item(id, opened.thread.clone(), seq, read_tool(id)), None));
+    }
+    let folded = fold::fold(view, None, None);
+    *conversation.rows.make_mut() = fold::expanded(view, folded.rows, &folded.runs);
+    let id = ItemId::from("first");
+    let action = Action::ToggleChain {
+        id: id.clone(),
+        open: true,
+    };
+    assert!(ScopedAction::new(conversation, action).unwrap().dispatch(
+        conversation,
+        &mut StoredConversation::default(),
+        &app.shell.core,
+        false,
+        app.shell.core.clock().now(),
+    ));
+    let ui = app.ui.ui_mut();
+    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+    app.mounted = true;
+    runtime.dispatch_frame_completed(&mut app, window_id(), 1);
+    let first = row_key_hash(&RowKey::Item(id));
+    let height = |ui: &aqua::UiApp| {
+        let node = ui.tree().sole_node_with_key(first).unwrap();
+        ui.tree().rect(node).unwrap().h
+    };
+    let start = runtime.clock();
+    let mut elapsed = Duration::ZERO;
+    let mut tick = |millis| {
+        let step = Duration::from_millis(millis);
+        clock.advance(step);
+        elapsed += step;
+        runtime.draw_ready(&mut app, start + elapsed);
+        app.ui.ui_mut().build_frame().unwrap();
+        height(app.ui.ui())
+    };
+    let closed = tick(0);
+    let opening = tick(75);
+    let open = tick(350);
+    assert!(
+        closed < opening && opening < open,
+        "expected gradual expansion, got {closed}, {opening}, {open}"
+    );
+    test_support::assert_near!(tick(20), open);
+    test_support::assert_near!(tick(20), open);
+    assert!(
+        !app.shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .conversation_mut()
+            .disclosures
+            .active(),
+        "a settled disclosure must release automatic scrolling"
+    );
+}
+
+#[test]
+fn jumping_to_a_reply_keeps_gliding_when_the_first_sample_has_no_damage() {
+    use editor_aqua::shell::wheel::kept_offset;
+    use std::time::Duration;
+
+    let mut opened = ThreadShell::open("jump-host", "jump-thread", Motion::Full);
+    opened.workspace().conversation_mut().landing = None;
+    replies(&mut opened, 60);
+    let window = opened.window("jump");
+    let ThreadShell {
+        mut shell,
+        mut resources,
+        ..
+    } = opened;
+    let ui = &mut resources.ui;
+    let mut root = RootViews::default();
+    let element = root.build(&mut shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+    assert!(ui.scroll_collection_to("conversation-transcript", aqua_core::Point::new(0.0, 400.0)));
+    ui.build_frame().unwrap();
+    let offset = |ui: &aqua::UiApp| kept_offset(ui, "conversation-transcript").y;
+    let start = offset(ui);
+    assert!(start > 0.0);
+    shell
+        .entry
+        .workspace_mut()
+        .unwrap()
+        .conversation_mut()
+        .reveal_row(0);
+    let frame = aqua::Instant::from_nanos(5_000_000_000);
+    root.advance_glides(&mut shell, ui, frame);
+    headless(window).dispatch_frame_completed(
+        &mut RootFrames {
+            root: &mut root,
+            shell: &mut shell,
+            ui,
+        },
+        window_id(),
+        1,
+    );
+    test_support::assert_near!(offset(ui), start);
+    root.advance_glides(&mut shell, ui, frame + Duration::from_millis(30));
+    ui.build_frame().unwrap();
+    let middle = offset(ui);
+    assert!(
+        middle > 0.0 && middle < start,
+        "expected a partial glide from {start}, got {middle}"
+    );
+    assert!(root.glide_active());
+    for elapsed in [500, 1_000, 1_500] {
+        root.advance_glides(&mut shell, ui, frame + Duration::from_millis(elapsed));
+        ui.build_frame().unwrap();
+    }
+    test_support::assert_near!(offset(ui), 0.0);
+    assert!(!root.glide_active());
+}
+
+#[test]
+fn a_wheel_notch_keeps_requesting_frames_even_if_the_first_frame_is_unchanged() {
+    use aqua::Application;
     use aqua::prelude::InputEvent;
     use aqua_core::{Point, ScrollDelta};
+    use editor_aqua::core::EditorFiles;
+    use editor_aqua::shell::application::ShellApplication;
+    use editor_aqua::shell::wheel::kept_offset;
     use std::time::Duration;
 
     let mut opened = ThreadShell::open("wheel-host", "wheel-thread", Motion::Full);
     opened.workspace().conversation_mut().landing = None;
     replies(&mut opened, 80);
     let window = opened.window("wheel");
-    let ThreadShell {
-        mut shell,
-        mut resources,
-        ..
-    } = opened;
-    let mut root = RootViews::default();
-    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
-    let transcript = keyed(&resources.ui, "conversation-transcript").unwrap();
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.shell = opened.shell;
+    let ui = app.ui.ui_mut();
+    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+    app.mounted = true;
+    let transcript = keyed(ui, "conversation-transcript").unwrap();
+    let offset = |ui: &aqua::UiApp| kept_offset(ui, "conversation-transcript").y;
+    let start = offset(ui);
     let notch = InputEvent::Scroll {
         at: Point::new(
             transcript.x + transcript.w / 2.0,
             transcript.y + transcript.h / 2.0,
         ),
-        delta: ScrollDelta { x: 0.0, y: 16.0 },
+        delta: ScrollDelta {
+            x: 0.0,
+            y: if start > 0.0 { -16.0 } else { 16.0 },
+        },
     };
     let frame = aqua::Instant::from_nanos(5_000_000_000);
     assert_eq!(
-        root.pre_input(&mut shell, &mut resources.ui, &notch, frame),
+        app.views.pre_input(&mut app.shell, ui, &notch, frame),
         Some(true)
     );
-    assert!(root.glide_active());
-    root.advance_glides(&mut shell, &mut resources.ui, frame);
+    aqua::run_headless_externals(&mut app, &window, frame);
+    let next = app.build_scene(&window, frame);
+    test_support::assert_near!(offset(app.ui.ui()), start);
     assert!(
-        root.glide_active(),
-        "no frame time has passed, so the glide has not moved"
+        next.is_some_and(|at| at <= frame),
+        "a motionless sample must schedule the next frame"
     );
+    let step = frame + Duration::from_millis(16);
+    aqua::run_headless_externals(&mut app, &window, step);
+    app.build_scene(&window, step);
+    let first = (offset(app.ui.ui()) - start).abs();
     let later = frame + Duration::from_secs(1);
-    root.advance_glides(&mut shell, &mut resources.ui, later);
-    root.advance_glides(
-        &mut shell,
-        &mut resources.ui,
-        later + Duration::from_millis(16),
-    );
+    for at in [later, later + Duration::from_millis(16)] {
+        aqua::run_headless_externals(&mut app, &window, at);
+        app.build_scene(&window, at);
+    }
+    let distance = (offset(app.ui.ui()) - start).abs();
     assert!(
-        !root.glide_active(),
-        "a second of frames after the notch the glide has come to rest"
+        first > 0.0 && first < distance,
+        "the wheel must glide through an intermediate position"
     );
+    assert!(!app.views.glide_active());
 }
 
 #[test]

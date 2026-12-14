@@ -61,7 +61,21 @@ impl RowFactory {
     }
 
     pub fn sync_after_layout(&self, app: &mut aqua::UiApp) -> bool {
-        self.after_layout(app).rebuild
+        self.after_layout(app).rebuild || self.motion_active(app)
+    }
+
+    #[must_use]
+    pub fn motion_active(&self, app: &aqua::UiApp) -> bool {
+        self.live.get()
+            && self.realized_owners.borrow().iter().any(|(key, owner)| {
+                owner
+                    .upgrade()
+                    .is_some_and(|owner| owner.motion.borrow().animating())
+                    && app
+                        .tree()
+                        .find_by_key(super::super::transcript::row_key_hash(key))
+                        .is_some()
+            })
     }
 
     pub fn after_layout(&self, app: &mut aqua::UiApp) -> AfterLayout {
@@ -73,25 +87,8 @@ impl RowFactory {
         }
         let reveal = self.markdown.borrow().reveal_heatmaps(app);
         let stored_reveal = self.stored.owner.borrow().sync_after_layout(app);
-        let mounted: std::collections::HashSet<_> = app
-            .tree()
-            .traverse()
-            .into_iter()
-            .filter_map(|node| app.tree().get(node)?.key)
-            .collect();
         let note = editor_core::diagnostics::rebuild_stats::note;
-        let rebuild = note("al_reveal", reveal)
-            | note("al_stored", stored_reveal)
-            | note(
-                "al_motion",
-                self.realized_owners.borrow().iter().any(|(key, owner)| {
-                    mounted.contains(&aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
-                        format!("{key:?}"),
-                    ))) && owner
-                        .upgrade()
-                        .is_some_and(|owner| owner.motion.borrow().animating())
-                }),
-            );
+        let rebuild = note("al_reveal", reveal) | note("al_stored", stored_reveal);
         AfterLayout { rebuild }
     }
 

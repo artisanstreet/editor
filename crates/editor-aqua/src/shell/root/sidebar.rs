@@ -125,12 +125,8 @@ impl RootViews {
         ) {
             tracing::warn!(error = %diagnostics::chain(&error), "could not synchronize sidebar overlays");
         }
-        match self.sidebar_views.sidebar_overlays.advance(ui, now) {
-            Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(error = %diagnostics::chain(&error), "could not advance sidebar overlays");
-            }
+        if self.sidebar_views.sidebar_overlays.is_animating(ui) {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         if let Some(editor) = self.sidebar_views.sidebar_overlays.active_editor()
             && let Some(key) = editor.text_key()

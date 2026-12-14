@@ -671,12 +671,21 @@ impl InspectorOwner {
             || summary_load != next_summary_load
     }
 
-    pub fn tick(&mut self, now: aqua::Instant) -> bool {
-        if self.copied_until.is_some_and(|deadline| now >= deadline) {
-            self.copied_until = None;
-            true
-        } else {
-            false
+    pub fn tick(
+        &mut self,
+        ctx: &mut aqua::AppCtx<'_>,
+        window: aqua::prelude::AquaWindowId,
+    ) -> bool {
+        match self.copied_until {
+            Some(deadline) if ctx.now() < deadline => {
+                ctx.request_animation_deadline(window, deadline);
+                false
+            }
+            Some(_) => {
+                self.copied_until = None;
+                true
+            }
+            None => false,
         }
     }
 

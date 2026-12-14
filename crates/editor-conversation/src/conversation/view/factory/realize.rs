@@ -3,7 +3,6 @@ use super::{
     HeldByRow, Part, RealizeRowError, RealizedRow, RowFactory, RowSource, Staleness, authored,
     message_author, plain_block, row_settles_statically, truncate, user_bubble,
 };
-use crate::conversation::disclosure::RowDisclosure;
 use crate::conversation::fold::{self, ActivityChain, PlainSection, Row, RowKey, Slot};
 use crate::conversation::presentation::BodyKey;
 use crate::conversation::stored::StoredProof;
@@ -91,9 +90,7 @@ impl RowFactory {
 
         let reveal = self.acquire_reveal(row, &row_owner);
         let queue_held = self.queue_holds(row, key, row_owner.admitted.get());
-        let deferred = row.disclosure.clip.is_none()
-            && row.disclosure.fraction.is_none()
-            && row.disclosure.hidden;
+        let deferred = row.disclosure.deferred();
         if row.held || queue_held || deferred {
             if let Some((reveal, _, ready)) = &reveal {
                 reveal.set_paused(true);
@@ -101,6 +98,9 @@ impl RowFactory {
             }
             if let Some(queue) = &self.admission {
                 queue.borrow_mut().finish(key, row.held || queue_held);
+            }
+            if deferred {
+                self.retain_revision(index, key);
             }
             return Ok(BatchedCollectionRow {
                 element: row_frame(
@@ -897,11 +897,9 @@ impl RowFactory {
         });
         let quiescent = self.content_keyed.get() || row_settles_statically(&row.model, self.now);
         let motionless = !row_owner.motion.borrow().animating();
-        let disclosure_rest = row.disclosure == RowDisclosure::default();
         let settled = self.preparation.get() == super::Preparation::Ready
             && !work_settling
             && !row.held
-            && disclosure_rest
             && quiescent
             && reveal_done
             && motionless;
@@ -925,12 +923,17 @@ impl RowFactory {
             () if self.preparation.get() != super::Preparation::Ready => "rz_why_pending",
             () if work_settling => "rz_why_entrance",
             () if row.held => "rz_why_held",
-            () if !disclosure_rest => "rz_why_disclosure",
             () if !quiescent => "rz_why_live",
             () if !reveal_done => "rz_why_reveal",
             () => "rz_why_motion",
         });
-        if settled && let Some(fingerprint) = self.fingerprint(index, key) {
+        if settled {
+            self.retain_revision(index, key);
+        }
+    }
+
+    fn retain_revision(&self, index: usize, key: &RowKey) {
+        if let Some(fingerprint) = self.fingerprint(index, key) {
             self.settled.borrow_mut().insert(key.clone(), fingerprint);
         }
     }

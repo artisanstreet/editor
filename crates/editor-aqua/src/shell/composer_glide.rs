@@ -165,13 +165,10 @@ impl ComposerGlide {
         Transform2D::translate(0.0, self.shift(now))
     }
 
-    pub(crate) fn sync(&mut self, ui: &mut aqua::UiApp, now: Instant) -> bool {
-        let keyed = |ui: &aqua::UiApp, key: &str| {
-            ui.tree()
-                .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key)))
-        };
+    pub(crate) fn measure(&mut self, ui: &aqua::UiApp) {
+        use super::wheel::keyed_node;
         if let Stage::Centered(_) = self.stage
-            && let (Some(dock), Some(stage)) = (keyed(ui, DOCK_KEY), keyed(ui, STAGE_KEY))
+            && let (Some(dock), Some(stage)) = (keyed_node(ui, DOCK_KEY), keyed_node(ui, STAGE_KEY))
             && let (Some(composer), Some(stage)) = (
                 ui.tree().pre_transform_rect(dock),
                 ui.tree().pre_transform_rect(stage),
@@ -179,9 +176,13 @@ impl ComposerGlide {
         {
             self.observe_centered(composer.y + composer.h, stage.y + stage.h);
         }
+    }
+
+    pub(crate) fn sync(&mut self, ui: &mut aqua::UiApp, now: Instant) -> bool {
+        use super::wheel::keyed_node;
         let moving = self.shift.running();
         if moving
-            && let Some(dock) = keyed(ui, DOCK_KEY)
+            && let Some(dock) = keyed_node(ui, DOCK_KEY)
             && let Some(record) = ui.tree().get(dock)
         {
             let mut paint = record.paint().clone();

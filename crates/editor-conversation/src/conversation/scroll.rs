@@ -30,6 +30,11 @@ pub enum Step {
 }
 
 impl SmoothScroll {
+    #[must_use]
+    pub const fn active(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
     pub fn cancel(&mut self) {
         *self = Self::Idle;
     }

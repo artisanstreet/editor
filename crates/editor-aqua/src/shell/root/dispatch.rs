@@ -127,19 +127,21 @@ impl RootViews {
                             let owner = std::sync::Arc::clone(request.fetcher.owner());
                             self.media_views.preview_generation =
                                 self.media_views.preview_generation.wrapping_add(1);
+                            let now = shell.core.clock().now();
                             if let Some(view) = crate::ui::media::preview::Preview::from_request(
                                 self.media_views.preview_generation,
                                 scope.host.clone(),
                                 scope.instance,
                                 workspace.images.as_ref().clone(),
                                 request,
-                                shell.core.clock().now(),
+                                now,
                             ) {
                                 self.menus.dispose(ui);
                                 self.media_views.image_preview = Some(ImagePreview {
                                     origin: PreviewOrigin::Conversation(scope),
                                     owner: Some(owner),
                                     view,
+                                    sampled_at: now,
                                     focus_pending: true,
                                 });
                                 changed = true;

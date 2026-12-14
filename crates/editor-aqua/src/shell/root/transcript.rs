@@ -31,7 +31,12 @@ impl RootViews {
             );
         }
         Self::request_landing_deadline(shell, ctx, window, now);
-        if self.lost.animating(reduced) || self.thread_loading.animating(now, pause_thread_motion) {
+        if self.lost.animating(reduced)
+            || self
+                .thread_loading
+                .animated_key(now, pause_thread_motion)
+                .is_some()
+        {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
     }
@@ -43,28 +48,19 @@ impl RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) {
-        use crate::conversation::scroll::Step;
         let _tm = crate::shell::application::Tm::new("v.scroll");
         self.take_scroll_request(conversation);
         let Some(node) = crate::shell::wheel::keyed_node(ui, "conversation-transcript") else {
             return;
         };
-        let Some(rect) = ui.tree().rect(node) else {
-            return;
-        };
-        let Some(content) = ui.tree().content_size(node) else {
-            return;
-        };
-        if rect.h <= 0.0 {
-            return;
-        }
-        let maximum = (content.h - rect.h).max(0.0);
-        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let now = self.scroll.frame_time;
         let mut changed = false;
         if let Some(action) = &self.scroll.scroll_request {
             use crate::conversation::adapter::ScrollResolution;
-            match crate::conversation::adapter::resolve_scroll(conversation, action, reduced) {
+            match crate::conversation::adapter::resolve_scroll(
+                conversation,
+                action,
+                Self::reduced(ui),
+            ) {
                 ScrollResolution::Cancelled => self.scroll.scroll_request = None,
                 ScrollResolution::AwaitingRows => {}
                 ScrollResolution::Ready(directive) => {
@@ -73,7 +69,7 @@ impl RootViews {
                         ui,
                         &mut self.scroll.smooth_scroll,
                         &directive,
-                        now,
+                        self.scroll.frame_time,
                         x,
                     ) {
                         changed |= moved;
@@ -82,39 +78,46 @@ impl RootViews {
                 }
             }
         }
-        let current = ui.tree().scroll_offset(node).unwrap_or_default();
+        if !self.scroll.smooth_scroll.active() {
+            changed |= self.advance_scroll(conversation, ui, node);
+        }
+        if self.scroll.smooth_scroll.active() {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        } else if changed {
+            ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
+        }
+    }
+
+    pub(super) fn advance_scroll(
+        &mut self,
+        conversation: &crate::conversation::controller::Conversation,
+        ui: &mut UiApp,
+        node: aqua_core::NodeId,
+    ) -> bool {
+        let (Some(rect), Some(content), Some(current)) = (
+            ui.tree().rect(node).filter(|rect| rect.h > 0.0),
+            ui.tree().content_size(node),
+            ui.tree().scroll_offset(node),
+        ) else {
+            self.scroll.smooth_scroll.cancel();
+            return false;
+        };
+        let maximum = (content.h - rect.h).max(0.0);
         let following = conversation
             .view
             .as_ref()
             .is_some_and(|view| view.viewport.state().is_following());
         let step = self.scroll.smooth_scroll.step(
             following,
-            reduced,
+            Self::reduced(ui),
             conversation.is_landing(),
-            !conversation.disclosures.disclosures.is_empty(),
+            conversation.disclosures.active(),
             crate::conversation::scroll::following_tail(ui),
             -current.y,
             maximum,
-            now,
+            self.scroll.frame_time,
         );
-        let animating = matches!(
-            step,
-            Step::Scroll {
-                continue_animation: true,
-                ..
-            }
-        );
-        changed |= crate::conversation::scroll::apply_step(ui, step, current.x);
-        if changed || animating {
-            ctx.request_frame(
-                window,
-                if animating {
-                    aqua::prelude::FrameReason::ANIMATION
-                } else {
-                    aqua::prelude::FrameReason::EXPLICIT
-                },
-            );
-        }
+        crate::conversation::scroll::apply_step(ui, step, current.x)
     }
 
     pub(super) fn sync_edges(
@@ -221,7 +224,7 @@ impl RootViews {
             paint.opacity = Some(reveal);
             ui.tree_mut().set_paint(node, paint);
         }
-        reveal > 0.0 && reveal < 1.0
+        !workspace.conversation.is_landing() && reveal < 1.0
     }
 
     pub(super) fn transcript_refreshable(&self, shell: &Shell, ui: &UiApp) -> bool {

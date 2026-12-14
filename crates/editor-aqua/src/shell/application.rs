@@ -324,6 +324,125 @@ impl<V: SectionViews> ShellApplication<V> {
         }
     }
 
+    fn sync_composer_motion(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
+        let Some(workspace) = self.shell.entry.workspace_mut() else {
+            return;
+        };
+        let now = self.shell.core.clock().now();
+        if workspace.sync_composer_tooltip(self.ui.ui_mut(), &self.shell.preferences.theme(), now) {
+            ctx.request_frame(id, FrameReason::ANIMATION);
+        }
+        if let Some(owner) = &workspace.composer {
+            for deadline in [
+                owner.tooltip_deadline(),
+                owner.attachment_waiting_deadline(now),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                ctx.request_animation_deadline(
+                    id,
+                    ctx.now() + deadline.saturating_duration_since(now),
+                );
+            }
+        }
+    }
+
+    fn schedule_workspace_clocks(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
+        let Some(workspace) = self.shell.entry.workspace() else {
+            self.usage_deadline = None;
+            return;
+        };
+        if matches!(
+            self.shell.core.workspace_screen(),
+            crate::core::Screen::Usage
+        ) {
+            let deadline = *self.usage_deadline.get_or_insert_with(|| {
+                ctx.now() + crate::sidebar::usage::controller::CLOCK_INTERVAL
+            });
+            ctx.request_animation_deadline(id, deadline);
+        } else {
+            self.usage_deadline = None;
+        }
+        if let Some(at) = workspace.sidebar.next_tick() {
+            let millis = at
+                .saturating_sub(self.shell.core.clock().timestamp())
+                .max(0);
+            let delay = std::time::Duration::from_millis(millis.unsigned_abs());
+            ctx.request_animation_deadline(id, ctx.now() + delay);
+        }
+    }
+
+    fn advance_workspace_motion(
+        &mut self,
+        ctx: &mut AppCtx<'_>,
+        id: AquaWindowId,
+        causes: &mut Invalidation,
+    ) {
+        let theme = self.shell.preferences.theme();
+        if let Some(owner) = self
+            .shell
+            .entry
+            .workspace()
+            .and_then(|workspace| workspace.composer.as_ref())
+        {
+            use crate::composer::view::ModelUpdate;
+            causes.note(Cause::ComposerStrip, owner.needs_card_refresh());
+            match owner.advance_model_menu(self.ui.ui_mut(), self.shell.core.clock().now()) {
+                ModelUpdate::Unchanged => {}
+                ModelUpdate::Repaint => ctx.request_frame(id, FrameReason::ANIMATION),
+                ModelUpdate::EngineChanged => {
+                    self.refresh_model_selection(&theme, ctx.now().as_secs_f64());
+                    ctx.request_frame(id, FrameReason::ANIMATION);
+                }
+            }
+        }
+        if let Some(workspace) = self.shell.entry.workspace_mut() {
+            let reduced = self.ui.ui().host().motion().reduced_motion()
+                == aqua_ui::motion::ReducedMotion::Reduce;
+            let now = self.shell.core.clock().now();
+            if workspace.titles.advance(now, reduced) {
+                ctx.request_frame(id, FrameReason::ANIMATION);
+                causes.note(Cause::TitleReveal, true);
+            }
+            let sidebar_moving = workspace.sidebar.advance_motion(now, reduced)
+                | workspace.settings_sidebar.advance_motion(now, reduced);
+            if sidebar_moving {
+                ctx.request_frame(id, FrameReason::ANIMATION);
+                causes.note(Cause::SidebarMotion, true);
+            }
+            causes.note(Cause::CodeFrame, workspace.take_code_frame(ctx, id));
+            causes.note(Cause::InspectorTick, workspace.inspector.tick(ctx, id));
+            if self
+                .usage_deadline
+                .is_some_and(|deadline| ctx.now() >= deadline)
+            {
+                workspace.usage.poll(&self.shell.core);
+                self.usage_deadline = None;
+                causes.note(Cause::UsageClock, true);
+            }
+            if let Some(at) = workspace.sidebar.next_tick() {
+                let timestamp = self.shell.core.clock().timestamp();
+                if at <= timestamp {
+                    workspace.sidebar.sync(&self.shell.core, timestamp);
+                    causes.note(
+                        Cause::SidebarTick,
+                        !matches!(self.shell.core.screen(), crate::core::Screen::Settings(_)),
+                    );
+                }
+            }
+            if workspace.marketplace.needs_animation() {
+                crate::shell::wheel::repaint(
+                    self.ui.ui_mut(),
+                    crate::marketplace::view::LOADING_KEY,
+                );
+                ctx.request_frame(id, FrameReason::ANIMATION);
+            }
+        }
+        self.schedule_workspace_clocks(ctx, id);
+        self.sync_composer_motion(ctx, id);
+    }
+
     fn advance_hover_animations(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         for popup in [
             &mut self.font_popup,
@@ -714,29 +833,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 }
                 aqua_core::checkpoint::reach();
                 self.sync_settings_popups(ctx.now().as_secs_f64());
-                if matches!(
-                    self.shell.core.workspace_screen(),
-                    crate::core::Screen::Usage
-                ) {
-                    let deadline = *self.usage_deadline.get_or_insert_with(|| {
-                        ctx.now() + crate::sidebar::usage::controller::CLOCK_INTERVAL
-                    });
-                    ctx.request_animation_deadline(id, deadline);
-                } else {
-                    self.usage_deadline = None;
-                }
-                if let Some(at) = self
-                    .shell
-                    .entry
-                    .workspace()
-                    .and_then(|workspace| workspace.sidebar.next_tick())
-                {
-                    let delay = std::time::Duration::from_millis(
-                        u64::try_from(at.saturating_sub(self.shell.core.clock().timestamp()))
-                            .unwrap_or(0),
-                    );
-                    ctx.request_animation_deadline(id, ctx.now() + delay);
-                }
+                self.schedule_workspace_clocks(ctx, id);
                 if let Some(delay) = self
                     .shell
                     .entry
@@ -1098,43 +1195,19 @@ impl<V: SectionViews> ShellApplication<V> {
             let settings_visible =
                 matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
             workspace.sync_editor_ui(self.ui.ui_mut(), settings_visible);
-            if workspace.sync_composer_tooltip(
-                self.ui.ui_mut(),
-                &self.shell.preferences.theme(),
-                self.shell.core.clock().now(),
-            ) {
-                ctx.request_frame(id, FrameReason::ANIMATION);
-            }
-            if let Some(deadline) = workspace
-                .composer
-                .as_ref()
-                .and_then(editor_composer::view::ComposerOwner::tooltip_deadline)
-            {
-                let delay = deadline.saturating_duration_since(self.shell.core.clock().now());
-                ctx.request_animation_deadline(id, ctx.now() + delay);
-            }
-            let now = self.shell.core.clock().now();
-            if let Some(deadline) = workspace
-                .composer
-                .as_ref()
-                .and_then(|composer| composer.attachment_waiting_deadline(now))
-            {
-                ctx.request_animation_deadline(
-                    id,
-                    ctx.now() + deadline.saturating_duration_since(now),
-                );
-            }
         }
+        self.sync_composer_motion(ctx, id);
         self.shell.bind(ctx, id);
         if !self.mounted {
             causes.note(Cause::Unmounted, true);
         }
-        if (domain_changed || !self.mounted)
-            && !traced_refresh(id, RefreshPath::Drain, &causes, || {
+        if domain_changed || !self.mounted {
+            ctx.request_frame(id, FrameReason::ANIMATION);
+            if !traced_refresh(id, RefreshPath::Drain, &causes, || {
                 self.refresh_drained(ctx, id, causes.refresh())
-            })
-        {
-            self.rebuild(ctx, id, FrameReason::INPUT, &causes);
+            }) {
+                self.rebuild(ctx, id, FrameReason::INPUT, &causes);
+            }
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(paste) = &self.browser_paste {
@@ -1267,9 +1340,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let _span = crate::core::diagnostics::rebuild_stats::span("on_wake");
         self.ui.on_wake(ctx, id);
         let changed = self.views.wake(&mut self.shell, self.ui.ui_mut(), ctx, id);
-        if self.views.glide_active() {
-            ctx.request_frame(id, FrameReason::ANIMATION);
-        }
         #[cfg(target_arch = "wasm32")]
         self.drain_browser_input(ctx, id);
         #[cfg(target_arch = "wasm32")]
@@ -1291,6 +1361,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.drain(ctx, id, changed);
     }
     fn on_animation_frame(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, _now: Instant) {
+        if ctx.window_state(id).is_some_and(|window| window.occluded) {
+            return;
+        }
         let _tm = Tm::new("animation");
         let landed = self
             .shell
@@ -1302,7 +1375,8 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             .animate(&mut self.shell, self.ui.ui_mut(), ctx, id);
         let mut causes = self.views.take_invalidation();
         causes.note(Cause::LandingExpiry, landed);
-        if (animated | landed)
+        self.advance_workspace_motion(ctx, id, &mut causes);
+        if (animated || !causes.is_empty())
             && !traced_refresh(id, RefreshPath::Animation, &causes, || {
                 self.refresh_sections(ctx, id, causes.refresh())
             })
@@ -1310,19 +1384,14 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             self.rebuild(ctx, id, FrameReason::ANIMATION, &causes);
         }
         self.advance_hover_animations(ctx, id);
-        if self
-            .shell
-            .live
-            .remaining(self.shell.core.clock().now())
-            .is_some_and(|wait| wait.is_zero())
-        {
-            self.drain(ctx, id, false);
+        if let Some(wait) = self.shell.live.remaining(self.shell.core.clock().now()) {
+            if wait.is_zero() {
+                self.drain(ctx, id, false);
+            } else {
+                ctx.request_animation_deadline(id, ctx.now() + wait);
+            }
         }
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one frame-completion pass: notifications, qualification, refresh and pacing"
-    )]
     fn on_frame_completed(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, sequence: u64) {
         #[cfg(feature = "qualification")]
         if self.notifications_start == NotificationStart::Disabled
@@ -1347,101 +1416,20 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let views_changed =
             self.views
                 .frame_completed(&mut self.shell, self.ui.ui_mut(), ctx, id, sequence);
-        if self.views.glide_active() {
-            ctx.request_frame(id, FrameReason::ANIMATION);
-        }
-        let theme = self.shell.preferences.theme();
-        let mut composer_refresh = false;
-        if let Some(owner) = self
-            .shell
-            .entry
-            .workspace()
-            .and_then(|workspace| workspace.composer.as_ref())
-        {
-            use crate::composer::view::ModelUpdate;
-            composer_refresh = owner.needs_card_refresh();
-            match owner.advance_model_menu(self.ui.ui_mut(), self.shell.core.clock().now()) {
-                ModelUpdate::Unchanged => {}
-                ModelUpdate::Repaint => ctx.request_frame(id, FrameReason::ANIMATION),
-                ModelUpdate::EngineChanged => {
-                    self.refresh_model_selection(&theme, ctx.now().as_secs_f64());
-                    ctx.request_frame(id, FrameReason::ANIMATION);
-                }
-            }
-        }
-        self.advance_hover_animations(ctx, id);
-        let usage_elapsed = self
-            .usage_deadline
-            .is_some_and(|deadline| ctx.now() >= deadline);
         let mut causes = Invalidation::default();
         let noted = self.views.take_invalidation();
         let mut refresh = causes.note(Cause::ViewsFrame, views_changed) | !noted.is_empty();
         causes.extend(noted);
-        refresh |= causes.note(Cause::ComposerStrip, composer_refresh);
-        refresh |= causes.note(Cause::UsageClock, usage_elapsed);
-        if usage_elapsed {
-            if let Some(workspace) = self.shell.entry.workspace_mut() {
-                workspace.usage.poll(&self.shell.core);
-            }
-            self.usage_deadline =
-                Some(ctx.now() + crate::sidebar::usage::controller::CLOCK_INTERVAL);
-        }
         if let Some(workspace) = self.shell.entry.workspace_mut() {
-            if workspace.sync_composer_tooltip(
-                self.ui.ui_mut(),
-                &theme,
-                self.shell.core.clock().now(),
-            ) {
-                ctx.request_frame(id, FrameReason::ANIMATION);
-            }
             refresh |= causes.note(
                 Cause::CodeActions,
                 workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
-            refresh |= causes.note(Cause::CodeFrame, workspace.take_code_frame(ctx.now()));
             if workspace
                 .markdown
                 .borrow()
                 .reveal_heatmaps(self.ui.ui_mut())
             {
-                ctx.request_frame(id, FrameReason::ANIMATION);
-            }
-            refresh |= causes.note(Cause::InspectorTick, workspace.inspector.tick(ctx.now()));
-            let reduced = self.ui.ui().host().motion().reduced_motion()
-                == aqua_ui::motion::ReducedMotion::Reduce;
-            let now = self.shell.core.clock().now();
-            if workspace.titles.advance(now, reduced) {
-                ctx.request_frame(id, FrameReason::ANIMATION);
-                refresh |= causes.note(Cause::TitleReveal, true);
-            }
-            let sidebar_moving = workspace.sidebar.advance_motion(now, reduced)
-                | workspace.settings_sidebar.advance_motion(now, reduced);
-            if sidebar_moving {
-                ctx.request_frame(id, FrameReason::ANIMATION);
-                refresh = causes.note(Cause::SidebarMotion, true);
-            }
-            if workspace
-                .sidebar
-                .next_tick()
-                .is_some_and(|at| at <= self.shell.core.clock().timestamp())
-            {
-                workspace
-                    .sidebar
-                    .sync(&self.shell.core, self.shell.core.clock().timestamp());
-                refresh |= causes.note(
-                    Cause::SidebarTick,
-                    !matches!(self.shell.core.screen(), crate::core::Screen::Settings(_)),
-                );
-            }
-            refresh |= causes.note(
-                Cause::LandingExpiry,
-                workspace.conversation.expire_landing(),
-            );
-            if workspace.marketplace.needs_animation() {
-                crate::shell::wheel::repaint(
-                    self.ui.ui_mut(),
-                    crate::marketplace::view::LOADING_KEY,
-                );
                 ctx.request_frame(id, FrameReason::ANIMATION);
             }
         }
@@ -1523,8 +1511,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                     self.drain(ctx, id, true);
                 }
             }
+            WindowEvent::Occluded(_, false) => ctx.request_frame(id, FrameReason::ANIMATION),
             WindowEvent::CloseRequested(_)
-            | WindowEvent::Occluded(..)
+            | WindowEvent::Occluded(_, true)
             | WindowEvent::RedrawRequested(_)
             | WindowEvent::Destroyed(_) => {}
         }
@@ -1708,7 +1697,12 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn build_scene(&mut self, window: &ObservedWindowState, now: Instant) -> Option<Instant> {
         let _tm = Tm::new("scene");
-        self.ui.build_scene(window, now)
+        let deadline = self.ui.build_scene(window, now);
+        if self.views.glide_active() {
+            Some(now)
+        } else {
+            deadline
+        }
     }
     fn scene_mut(&mut self, id: AquaWindowId) -> Option<&mut Scene> {
         self.ui.scene_mut(id)
