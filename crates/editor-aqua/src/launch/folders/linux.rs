@@ -1,4 +1,4 @@
-use crate::desktop::Dialog;
+use artisan_folders::Dialog;
 use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
 use std::{io, path::PathBuf};
 
@@ -16,7 +16,7 @@ pub enum PanelError {
     NotMounted,
 }
 
-pub(crate) fn choose(dialog: &Dialog) -> Result<Option<PathBuf>, PanelError> {
+pub(super) fn choose(dialog: &Dialog) -> Result<Option<PathBuf>, PanelError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

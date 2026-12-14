@@ -1,17 +1,9 @@
 mod cloud;
-#[expect(
-    trivial_casts,
-    clippy::inline_always,
-    clippy::ref_as_ptr,
-    reason = "windows-core generates the COM vtable and conversion implementations"
-)]
-mod dialog;
 mod directory;
 
 use crate::{
     Folder, FolderId, PickError,
     catalog::{Catalog, LookupError},
-    desktop::Dialog,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -73,14 +65,6 @@ pub enum MountError {
         #[source]
         source: windows::core::Error,
     },
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("open the Windows project dialog")]
-pub struct PanelError(#[from] windows::core::Error);
-
-pub(super) fn choose(dialog: &Dialog) -> Result<Option<PathBuf>, PanelError> {
-    Ok(dialog::pick(dialog)?)
 }
 
 struct Session {

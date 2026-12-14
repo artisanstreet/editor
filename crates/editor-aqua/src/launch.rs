@@ -1,10 +1,12 @@
+mod folders;
+
 use crate::core::{DataDirError, EditorFiles};
 use crate::shell::{application::ShellApplication, host::ShellResources, root::RootViews};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
     #[error("open the native project folder dialog")]
-    ProjectFolder(#[source] artisan_folders::DialogError),
+    ProjectFolder(#[source] folders::DialogError),
     #[error("find the Editor's data folder")]
     DataDir(#[source] DataDirError),
     #[error("start logging")]
@@ -139,7 +141,7 @@ fn prepare_qualification() -> Option<Result<(), LaunchError>> {
 }
 
 pub fn launch() -> Result<(), LaunchError> {
-    if let Some(result) = artisan_folders::dialog_main() {
+    if let Some(result) = folders::open() {
         return result.map_err(LaunchError::ProjectFolder);
     }
     #[cfg(windows)]

@@ -1,12 +1,6 @@
 mod dav;
-#[expect(
-    unsafe_code,
-    reason = "AppKit delegates use Objective-C callbacks retained for the duration of the modal panel"
-)]
-mod panel;
 
 use crate::{FolderId, PickError, catalog::Catalog};
-pub(super) use panel::PanelError;
 use std::{
     fs, io,
     net::Ipv4Addr,
@@ -73,10 +67,6 @@ pub enum MountError {
         #[source]
         source: tokio::time::error::Elapsed,
     },
-}
-
-pub(super) fn choose(dialog: &crate::desktop::Dialog) -> Result<Option<PathBuf>, PanelError> {
-    panel::choose(dialog)
 }
 
 fn command(

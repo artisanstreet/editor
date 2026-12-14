@@ -73,9 +73,7 @@ pub mod forge;
 #[cfg(any(feature = "desktop", feature = "host"))]
 pub mod names;
 #[cfg(feature = "desktop")]
-pub use desktop::{
-    DialogError, PickError, Source, SourceError, dialog_main, pick_local, pick_remote,
-};
+pub use desktop::{Dialog, PickError, Source, SourceError, pick_local, pick_remote};
 #[cfg(all(feature = "desktop", windows))]
 #[expect(
     unsafe_code,

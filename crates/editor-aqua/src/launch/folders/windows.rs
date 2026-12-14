@@ -1,4 +1,4 @@
-use crate::desktop::Dialog;
+use artisan_folders::Dialog;
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -93,7 +93,11 @@ impl IFileDialogEvents_Impl for Boundary_Impl {
     }
 }
 
-pub(super) fn pick(dialog: &Dialog) -> Result<Option<PathBuf>> {
+#[derive(Debug, thiserror::Error)]
+#[error("open the Windows project dialog")]
+pub struct PanelError(#[from] windows_core::Error);
+
+pub(super) fn choose(dialog: &Dialog) -> std::result::Result<Option<PathBuf>, PanelError> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -102,7 +106,7 @@ pub(super) fn pick(dialog: &Dialog) -> Result<Option<PathBuf>> {
     unsafe {
         CoUninitialize();
     }
-    result
+    result.map_err(PanelError)
 }
 
 fn show(dialog: &Dialog) -> Result<Option<PathBuf>> {

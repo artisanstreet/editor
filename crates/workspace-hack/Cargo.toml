@@ -96,10 +96,8 @@ crossbeam-utils = { version = "0.8" }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 fastrand = { version = "2" }
-form_urlencoded = { version = "1" }
 futures-core = { version = "0.3" }
 futures-io = { version = "0.3" }
-futures-lite = { version = "2" }
 futures-sink = { version = "0.3" }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
 libc = { version = "0.2", features = ["extra_traits"] }
@@ -119,14 +117,12 @@ sha2 = { version = "0.10" }
 smallvec = { version = "1", default-features = false, features = ["union"] }
 subtle = { version = "2", default-features = false, features = ["std"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "full"] }
-tokio = { version = "1", default-features = false, features = ["tracing"] }
 toml_datetime = { version = "1", default-features = false, features = ["serde", "std"] }
 toml_parser = { version = "1", default-features = false, features = ["std"] }
 tower = { version = "0.5", default-features = false, features = ["make", "retry", "timeout"] }
 tower-http = { version = "0.6", default-features = false, features = ["compression-zstd", "decompression-zstd", "follow-redirect"] }
 uuid = { version = "1", features = ["serde"] }
 winnow = { version = "1" }
-zbus = { version = "5", default-features = false, features = ["async-io", "tokio"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 indexmap = { version = "2" }
@@ -198,7 +194,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-le
 libc = { version = "0.2", features = ["extra_traits"] }
 miniz_oxide = { version = "0.8", features = ["simd"] }
 num-bigint = { version = "0.4" }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility", "NSAccessibilityProtocols", "NSAlert", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSDockTile", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPopUpButton", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSTextField", "NSTextInputClient", "NSTextInputContext", "NSTrackingArea", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "objc2-uniform-type-identifiers", "std"] }
+objc2 = { version = "0.6" }
 objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSAppleEventDescriptor", "NSArray", "NSAttributedString", "NSBundle", "NSCalendar", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSDistributedNotificationCenter", "NSEnumerator", "NSError", "NSException", "NSFileManager", "NSFileWrapper", "NSFormatter", "NSGeometry", "NSItemProvider", "NSKeyValueObserving", "NSLocale", "NSNotification", "NSNull", "NSObjCRuntime", "NSObject", "NSOperation", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSTextCheckingResult", "NSThread", "NSURL", "NSUUID", "NSUndoManager", "NSUserActivity", "NSUserDefaults", "NSValue", "NSZone", "block2", "objc2-core-foundation", "std"] }
 object = { version = "0.37", default-features = false, features = ["read", "std"] }

@@ -13,12 +13,9 @@ doctest = false
 [features]
 host = ["dep:rustix", "dep:uuid", "dep:windows", "dep:tracing"]
 desktop = [
-    "dep:ashpd",
     "dep:axum",
     "dep:fuser",
     "dep:httpdate",
-    "dep:objc2",
-    "dep:objc2-app-kit",
     "dep:objc2-foundation",
     "dep:percent-encoding",
     "dep:rustix",
@@ -27,10 +24,8 @@ desktop = [
     "dep:tokio",
     "dep:tokio-util",
     "dep:tracing",
-    "dep:url",
     "dep:uuid",
     "dep:windows",
-    "dep:windows-core",
     "dep:xmlwriter",
 ]
 
@@ -44,39 +39,32 @@ tokio-util = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+workspace-hack = { version = "0.0.0", path = "../workspace-hack" }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "=0.13.13", features = ["file_chooser"], optional = true }
 fuser = { version = "=0.19.0", optional = true }
-url = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 axum = { workspace = true, optional = true }
 httpdate = { workspace = true, optional = true }
-objc2 = { workspace = true, optional = true }
-objc2-app-kit = { workspace = true, optional = true, features = ["NSAlert", "NSApplication", "NSRunningApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSView", "NSControl", "NSTextField", "objc2-core-foundation"] }
-objc2-foundation = { workspace = true, optional = true, features = ["NSString", "NSURL"] }
+objc2-foundation = { workspace = true, optional = true, features = ["NSString"] }
 percent-encoding = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "net", "time", "sync"] }
 xmlwriter = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-core = { workspace = true, optional = true }
 windows = { workspace = true, optional = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_CloudFilters",
     "Win32_Storage_FileSystem",
     "Win32_System_CorrelationVector",
-    "Win32_System_Com",
     "Win32_System_Threading",
     "Win32_System_Diagnostics_Debug",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
 ] }
 
 [dev-dependencies]

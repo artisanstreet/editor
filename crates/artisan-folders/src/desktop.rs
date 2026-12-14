@@ -37,16 +37,6 @@ pub enum SourceError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum DialogError {
-    #[error("decode folder dialog configuration")]
-    Input(#[source] serde_json::Error),
-    #[error("write folder selection")]
-    Output(#[source] serde_json::Error),
-    #[error("show the project folder dialog")]
-    Platform(#[from] platform::PanelError),
-}
-
-#[derive(Debug, thiserror::Error)]
 pub enum PickError {
     #[error("launch the project dialog at {}", executable.display())]
     Launch {
@@ -88,10 +78,8 @@ pub enum PickError {
     Lookup(#[from] LookupError),
 }
 
-const SWITCH: &str = "--pick-project-folder";
-
-#[derive(Deserialize, Serialize)]
-pub(crate) enum Dialog {
+#[derive(Debug, Deserialize, Serialize)]
+pub enum Dialog {
     Local {
         title: String,
     },
@@ -103,7 +91,10 @@ pub(crate) enum Dialog {
 }
 
 impl Dialog {
-    pub(crate) fn title(&self) -> &str {
+    pub const SWITCH: &str = "--pick-project-folder";
+
+    #[must_use]
+    pub fn title(&self) -> &str {
         match self {
             Self::Local { title } | Self::Remote { title, .. } => title,
         }
@@ -120,7 +111,7 @@ async fn run(
     }
     let config = serde_json::to_vec(dialog).map_err(PickError::Encode)?;
     let mut child = Command::new(executable)
-        .arg(SWITCH)
+        .arg(Dialog::SWITCH)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -158,19 +149,6 @@ async fn run(
         return Err(PickError::Exit(status));
     }
     serde_json::from_slice(&bytes).map_err(PickError::Decode)
-}
-
-pub fn dialog_main() -> Option<Result<(), DialogError>> {
-    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(SWITCH)) {
-        return None;
-    }
-    Some(show())
-}
-
-fn show() -> Result<(), DialogError> {
-    let dialog = serde_json::from_reader(io::stdin().lock()).map_err(DialogError::Input)?;
-    let selected = platform::choose(&dialog)?;
-    serde_json::to_writer(io::stdout().lock(), &selected).map_err(DialogError::Output)
 }
 
 pub async fn pick_local(executable: &Path, name: &str) -> Result<Option<String>, PickError> {

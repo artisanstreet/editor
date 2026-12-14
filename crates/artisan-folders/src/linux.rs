@@ -1,9 +1,7 @@
-mod panel;
 mod volume;
 
 use crate::{PickError, catalog::Catalog};
 use fuser::{Config, MountOption, Session};
-pub(super) use panel::{PanelError, choose};
 use std::{
     fs, io,
     os::unix::fs::MetadataExt,

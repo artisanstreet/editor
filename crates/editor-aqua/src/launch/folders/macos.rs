@@ -1,4 +1,4 @@
-use crate::desktop::Dialog;
+use artisan_folders::Dialog;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -155,5 +155,5 @@ pub(super) fn choose(dialog: &Dialog) -> Result<Option<PathBuf>, PanelError> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/finder/panel.rs"]
+#[path = "../../../tests/launch/folders/macos.rs"]
 mod tests;
