@@ -13,6 +13,7 @@ use tokio::sync::broadcast;
 mod accounts;
 mod pooled;
 mod seats;
+mod updates;
 
 pub use accounts::NotInstalled;
 pub use pooled::{
@@ -63,6 +64,7 @@ struct Inner {
 #[derive(Debug)]
 struct Slot {
     install: Mutex<Machine>,
+    released: Arc<tokio::sync::Notify>,
     models: Mutex<ModelCache>,
     sign_in: Arc<crate::SignIn>,
     sign_in_follower: Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
@@ -122,6 +124,7 @@ impl Drop for Slot {
 pub struct BinaryLease {
     path: PathBuf,
     usage: std::fs::File,
+    released: Arc<tokio::sync::Notify>,
 }
 impl BinaryLease {
     #[must_use]
@@ -135,6 +138,7 @@ impl Drop for BinaryLease {
         if let Err(error) = fs2::FileExt::unlock(&self.usage) {
             tracing::warn!(path = %self.path.display(), %error, "release engine binary lease");
         }
+        self.released.notify_one();
     }
 }
 
@@ -302,6 +306,7 @@ impl Engines {
             machine.handle(&loaded(&layout, engine).0);
             Slot {
                 install: Mutex::new(machine),
+                released: Arc::default(),
                 models: Mutex::new(ModelCache::default()),
                 sign_in: crate::SignIn::new(engine, layout.home(engine)),
                 sign_in_follower: Mutex::new(None),
@@ -559,7 +564,11 @@ impl Engines {
             return None;
         }
         let path = self.binary(engine)?;
-        Some(BinaryLease { path, usage })
+        Some(BinaryLease {
+            path,
+            usage,
+            released: Arc::clone(&self.slot(engine).released),
+        })
     }
 
     #[must_use]
@@ -635,6 +644,10 @@ impl Engines {
             let current = layout
                 .installed(engine)
                 .map_err(|source| InstallError::Pointer { engine, source })?;
+            let selection = match &target {
+                Target::Exact(_) | Target::Previous => install::Selection::Pinned,
+                Target::Present | Target::Latest => install::Selection::Latest,
+            };
             let version = match (target, &current) {
                 (Target::Present, Some(current)) => return Ok(current.clone()),
                 (Target::Exact(version), _) => version,
@@ -655,7 +668,12 @@ impl Engines {
                 let switching = self.clone();
                 let switching_version = version.clone();
                 tokio::task::spawn_blocking(move || {
-                    install::switch(&switching.inner.layout, engine, &switching_version)
+                    install::select(
+                        &switching.inner.layout,
+                        engine,
+                        &switching_version,
+                        selection,
+                    )
                 })
                 .await
                 .map_err(|source| InstallError::SwitchTask { engine, source })?
@@ -674,7 +692,7 @@ impl Engines {
                     version: version.clone(),
                     source,
                 })?;
-            self.fetch(engine, artifact, &resolved)
+            self.fetch(engine, artifact, &resolved, selection)
                 .await
                 .map_err(InstallError::Fetch)?;
             Ok(version)
@@ -688,9 +706,10 @@ impl Engines {
         engine: EngineId,
         artifact: Artifact,
         resolved: &Resolved,
+        selection: install::Selection,
     ) -> Result<(), install::FetchError> {
         let report = |event: Event| self.apply(engine, &event);
-        install::fetch(
+        let staged = install::stage(
             &self.inner.layout,
             &self.inner.http,
             engine,
@@ -698,7 +717,15 @@ impl Engines {
             resolved,
             &report,
         )
-        .await
+        .await?;
+        let layout = self.inner.layout.clone();
+        tokio::task::spawn_blocking(move || staged.activate(&layout, selection))
+            .await
+            .map_err(|source| install::FetchError::Task {
+                engine,
+                version: resolved.version.clone(),
+                source,
+            })?
     }
 
     async fn finish(
