@@ -798,9 +798,9 @@ async fn measure_transport_budgets(store: &forge_store::Store, address: std::net
     let transcript: artisan_api::ItemsPage =
         serde_json::from_slice(&open_raw).expect("decode transcript");
     assert_eq!(
-        transcript.items.len(),
+        transcript.items.len() + transcript.work.len(),
         40,
-        "transcript returns 40 visible items"
+        "transcript returns 40 visible rows, each folded run of tools counting as one"
     );
     assert!(
         transcript
