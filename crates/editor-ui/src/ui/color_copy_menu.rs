@@ -20,6 +20,7 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ColorCopyEffect {
     Clipboard(String),
+    Quote(String),
     Search(String),
     RequestFrame,
     Dismissed,
@@ -41,7 +42,7 @@ impl Panel {
             Container::new().style(Style::new().axis(Axis::Column).min_width(Length::Px(160.0)));
         for (index, entry) in self.menu.entries.iter().enumerate() {
             let kind = entry.kind;
-            if index > 0 && self.menu.entries[index - 1].kind != kind {
+            if index > 0 && !same_section(self.menu.entries[index - 1].kind, kind) {
                 rows = rows.child(Divider::Rule.build(&theme, Surface::Menu.padding_px()));
             }
             let icon = Container::new()
@@ -57,6 +58,7 @@ impl Panel {
             };
             let icon = match (kind, &self.search_icon) {
                 (CopyKind::Primary, _) => icon.child(glyph(AssetId::TABLER_COPY)),
+                (CopyKind::Quote, _) => icon.child(glyph(AssetId::TABLER_QUOTE)),
                 (CopyKind::Search, Some(image)) => icon.child(
                     aqua_ui::element::Media::new(image.clone())
                         .width(IconSize::Md.px())
@@ -88,6 +90,7 @@ impl Panel {
                         CopyKind::Primary | CopyKind::Alternative => {
                             ColorCopyEffect::Clipboard(text.clone())
                         }
+                        CopyKind::Quote => ColorCopyEffect::Quote(text.clone()),
                         CopyKind::Search => ColorCopyEffect::Search(text.clone()),
                     });
                     select_pending.set(true);
@@ -336,6 +339,16 @@ impl ColorCopyMenuHost {
         }
         Ok(self.root(app).is_some() && self.popup.is_animating(app))
     }
+}
+
+fn same_section(previous: CopyKind, next: CopyKind) -> bool {
+    matches!(
+        (previous, next),
+        (
+            CopyKind::Primary | CopyKind::Quote,
+            CopyKind::Primary | CopyKind::Quote
+        )
+    ) || previous == next
 }
 
 fn give_back_focus(app: &mut aqua::UiApp, return_focus: Option<NodeId>) {

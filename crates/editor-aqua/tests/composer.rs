@@ -14,6 +14,8 @@ mod persistence;
 mod picker;
 #[path = "composer/questionnaire.rs"]
 mod questionnaire;
+#[path = "composer/quote.rs"]
+mod quote;
 #[path = "composer/sliding_tab.rs"]
 mod sliding_tab;
 #[cfg(windows)]
