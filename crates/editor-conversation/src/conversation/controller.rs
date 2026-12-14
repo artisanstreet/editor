@@ -934,12 +934,7 @@ impl Conversation {
         }
     }
 
-    pub fn advance_disclosure_frame(
-        &mut self,
-        core: &Core,
-        now: Instant,
-        reduce_motion: bool,
-    ) -> super::disclosure::DisclosureFrame {
+    pub fn advance_disclosure_frame(&mut self, core: &Core, now: Instant, reduce_motion: bool) {
         let frame = self.disclosures.advance_disclosures(
             &self.rows,
             &self.row_heights,
@@ -966,7 +961,6 @@ impl Conversation {
                 self.row_heights.remove(key);
             }
         }
-        frame
     }
 
     pub(crate) fn observe_live_preparation(

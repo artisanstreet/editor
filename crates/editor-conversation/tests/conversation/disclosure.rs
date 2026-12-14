@@ -48,7 +48,7 @@ fn a_tool_chain_reveals_rows_in_order_and_reverses_without_losing_its_height() {
     state.advance_disclosures(&closing, &heights, None, at(160), false);
     assert!(state.disclosure_clips[&RowKey::Item(ItemId("a".into()))].height < top.height);
     let done = state.advance_disclosures(&closing, &heights, None, at(170), true);
-    assert!(done.refold && !done.active);
+    assert!(done.refold && !state.active());
     assert!(state.disclosure_clips.is_empty());
 }
 
