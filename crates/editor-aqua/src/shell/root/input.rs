@@ -252,10 +252,9 @@ impl RootViews {
         if let Some(dialog) = &self.dialogs.resource_dialog {
             dialog.sync(ui);
         }
-        let wheel_changed = {
-            let _tm = crate::shell::application::Tm::new("input.views.wheel");
-            self.sync_wheel(shell, ui, ctx, window)
-        };
+        if self.scroll.wheel.active() {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
         let palette = {
             let _tm = crate::shell::application::Tm::new("input.views.palette");
             self.dispatch_palette(shell, ui) | self.dispatch_resource(shell, ui, ctx)
@@ -268,8 +267,7 @@ impl RootViews {
             let _tm = crate::shell::application::Tm::new("input.views.sidebar");
             self.sync_sidebar(shell, ui, ctx, window)
         };
-        let palette_changed = self.noted.note(Cause::WheelInput, wheel_changed)
-            | self.noted.note(Cause::PaletteInput, palette)
+        let palette_changed = self.noted.note(Cause::PaletteInput, palette)
             | self.noted.note(Cause::ConversationInput, conversation)
             | self.noted.note(Cause::SidebarInput, sidebar);
         if let Some(dialog) = &self.dialogs.settings {

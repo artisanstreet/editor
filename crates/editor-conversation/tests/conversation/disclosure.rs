@@ -53,6 +53,64 @@ fn a_tool_chain_reveals_rows_in_order_and_reverses_without_losing_its_height() {
 }
 
 #[test]
+fn a_long_chain_reveals_at_the_same_pace_while_hidden_rows_await_measurement() {
+    let thread = ThreadId("thread".into());
+    let (mut view, _) = ThreadView::open(thread.clone());
+    for seq in 1..=32 {
+        let id = format!("file-{seq}");
+        assert!(view.apply_item(item(id.clone(), thread.clone(), seq, read_tool(id)), None));
+    }
+    let first = ItemId::from("file-1");
+    let now = Instant::now();
+    let mut state = DisclosureState::default();
+    let folded = fold::fold(&view, None, None);
+    let closed = fold::expanded(&view, folded.rows, &folded.runs);
+    state.start_disclosure(
+        &closed,
+        &HashMap::new(),
+        RowKey::Chain(first.clone()),
+        true,
+        now,
+    );
+    view.ui
+        .make_mut()
+        .entry(first.clone())
+        .or_default()
+        .chain_open = Some(true);
+    let folded = fold::fold(&view, None, None);
+    let opened = state.retain_disclosure_rows(fold::expanded(&view, folded.rows, &folded.runs));
+    state.index_disclosure_rows(&opened);
+    state.advance_disclosures(&opened, &HashMap::new(), None, now, false);
+    let last = &opened.last().unwrap().0;
+    let last_row = state.row_disclosure(last);
+    assert!(
+        last_row.hidden && last_row.clip.is_none(),
+        "the end of the list should not be laid out on the opening frame"
+    );
+    let heights = HashMap::from([(RowKey::Item(first), 40.0)]);
+    let halfway = now + Duration::from_millis(115);
+    state.advance_disclosures(&opened, &heights, None, halfway, false);
+    let visible = |state: &DisclosureState| {
+        state
+            .disclosure_clips
+            .values()
+            .map(|clip| clip.height)
+            .sum::<f32>()
+    };
+    let partial = visible(&state);
+    assert!(partial > 40.0 && state.row_disclosure(last).clip.is_none());
+    let heights = opened
+        .iter()
+        .filter(|(row, _)| matches!(row, Row::WorkEntry { .. }))
+        .map(|(row, _)| (row.key(), 40.0))
+        .collect();
+    state.advance_disclosures(&opened, &heights, None, halfway, false);
+    test_support::assert_near!(visible(&state), partial);
+    state.advance_disclosures(&opened, &heights, None, now + Duration::from_secs(1), false);
+    test_support::assert_near!(state.row_disclosure(last).clip.unwrap().height, 40.0);
+}
+
+#[test]
 fn rapid_toggles_keep_position_and_momentum_even_between_painted_frames() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);

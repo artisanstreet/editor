@@ -792,12 +792,21 @@ impl Workspace {
         ctx.request_animation_deadline(window, at);
     }
 
-    pub(crate) fn take_code_frame(&mut self, now: aqua::Instant) -> bool {
-        let due = self.code_deadline.is_some_and(|at| now >= at);
-        if due {
-            self.code_deadline = None;
+    pub(crate) fn take_code_frame(
+        &mut self,
+        ctx: &mut aqua::AppCtx<'_>,
+        window: aqua::prelude::AquaWindowId,
+    ) -> bool {
+        let mut pending = std::mem::take(&mut self.code_frame_pending);
+        if let Some(at) = self.code_deadline {
+            if ctx.now() >= at {
+                self.code_deadline = None;
+                pending = true;
+            } else {
+                ctx.request_animation_deadline(window, at);
+            }
         }
-        std::mem::take(&mut self.code_frame_pending) || due
+        pending
     }
 
     pub(crate) fn sync_composer_dialog(

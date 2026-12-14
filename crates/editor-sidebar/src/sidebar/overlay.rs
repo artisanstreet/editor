@@ -364,6 +364,14 @@ impl SidebarOverlays {
         }
     }
 
+    #[must_use]
+    pub fn is_animating(&self, app: &aqua::UiApp) -> bool {
+        self.retiring
+            .iter()
+            .chain(self.menu.as_ref().map(|entry| &entry.popup))
+            .any(|popup| popup.is_open(app) && popup.is_animating(app))
+    }
+
     pub fn advance(&mut self, app: &mut aqua::UiApp, now: f64) -> Result<bool, PopoverError> {
         let mut animating = false;
         for popup in self

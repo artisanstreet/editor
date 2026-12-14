@@ -38,6 +38,13 @@ pub struct RowDisclosure {
     pub hidden: bool,
     pub gap: Option<f32>,
 }
+
+impl RowDisclosure {
+    pub(crate) const fn deferred(self) -> bool {
+        self.hidden && self.clip.is_none() && self.fraction.is_none()
+    }
+}
+
 #[derive(Debug)]
 pub struct Flight {
     members: HashSet<ItemId>,
@@ -113,8 +120,64 @@ impl Flight {
     fn includes(&self, row: &Row) -> bool {
         row.member().is_some_and(|id| self.members.contains(id))
     }
+
+    fn estimated_height(&self) -> f32 {
+        let (height, count) = self
+            .keys
+            .iter()
+            .filter_map(|key| self.heights.get(key))
+            .filter(|height| **height > 0.0)
+            .fold((0.0, 0.0_f32), |(total, count), height| {
+                (total + height, count + 1.0)
+            });
+        height / count.max(1.0)
+    }
+
+    fn clip_rows(&self, fraction: f32, clips: &mut HashMap<RowKey, RowClip>) {
+        let estimate = self.estimated_height();
+        let full: f32 = self
+            .keys
+            .iter()
+            .map(|key| self.heights.get(key).copied().unwrap_or(estimate))
+            .sum();
+        let frontier = full * fraction;
+        let mut top = 0.0;
+        let mut measuring = false;
+        for key in &self.keys {
+            let measured = self.heights.get(key).copied();
+            if measured.is_none() && top >= frontier {
+                if measuring {
+                    top += estimate;
+                    continue;
+                }
+                measuring = true;
+            }
+            let height = measured.unwrap_or(estimate);
+            let revealed = (frontier - top).clamp(0.0, height);
+            let fade_distance = (1.75 * height).min(full - top).max(1.0);
+            let clip = RowClip {
+                height: revealed,
+                opacity: MotionCurve::EaseInOut
+                    .sample_f32(f64::from((frontier - top) / fade_distance)),
+            };
+            clips
+                .entry(key.clone())
+                .and_modify(|old| {
+                    old.height = old.height.min(clip.height);
+                    old.opacity = old.opacity.min(clip.opacity);
+                })
+                .or_insert(clip);
+            top += height;
+        }
+    }
 }
+
 impl DisclosureState {
+    #[must_use]
+    pub fn active(&self) -> bool {
+        !self.disclosures.is_empty()
+    }
+
     pub(crate) fn start_disclosure(
         &mut self,
         rows: &[(Row, u64)],
@@ -268,31 +331,7 @@ impl DisclosureState {
                     gaps.insert(key, gap);
                 }
                 hidden.extend(flight.members.iter().cloned());
-                let full: f32 = flight
-                    .keys
-                    .iter()
-                    .map(|key| flight.heights.get(key).copied().unwrap_or(0.0))
-                    .sum();
-                let frontier = full * fraction;
-                let mut top = 0.0;
-                for key in &flight.keys {
-                    let height = flight.heights.get(key).copied().unwrap_or(0.0);
-                    let revealed = (frontier - top).clamp(0.0, height);
-                    let fade_distance = (1.75 * height).min(full - top).max(1.0);
-                    let clip = RowClip {
-                        height: revealed,
-                        opacity: MotionCurve::EaseInOut
-                            .sample_f32(f64::from((frontier - top) / fade_distance)),
-                    };
-                    clips
-                        .entry(key.clone())
-                        .and_modify(|old| {
-                            old.height = old.height.min(clip.height);
-                            old.opacity = old.opacity.min(clip.opacity);
-                        })
-                        .or_insert(clip);
-                    top += height;
-                }
+                flight.clip_rows(fraction, &mut clips);
             }
         }
         let changed: HashSet<_> = {

@@ -87,16 +87,13 @@ pub enum Cause {
     ConversationInput,
     PaletteInput,
     SidebarInput,
-    WheelInput,
     Landed,
-    LoadingAnimation,
     Navigation,
     Projections,
     Reveals,
     Rows,
     Sidebar,
     Viewport,
-    Wheel,
 }
 
 impl Cause {
@@ -161,16 +158,13 @@ impl Cause {
             Self::ConversationInput => "in_conversation",
             Self::PaletteInput => "in_palette",
             Self::SidebarInput => "in_sidebar",
-            Self::WheelInput => "in_wheel",
             Self::Landed => "landed",
-            Self::LoadingAnimation => "loading_anim",
             Self::Navigation => "navigation",
             Self::Projections => "projections",
             Self::Reveals => "reveals",
             Self::Rows => "rows",
             Self::Sidebar => "sidebar",
             Self::Viewport => "viewport",
-            Self::Wheel => "wheel",
         }
     }
 
@@ -217,12 +211,9 @@ impl Cause {
             | Self::PaletteInput
             | Self::SidebarInput
             | Self::TitleReveal
-            | Self::WheelInput
-            | Self::LoadingAnimation
             | Self::Navigation
             | Self::Projections
-            | Self::Sidebar
-            | Self::Wheel => Refresh::Workspace,
+            | Self::Sidebar => Refresh::Workspace,
             Self::ViewsFrame => Refresh::None,
             Self::SidebarTick | Self::SidebarState => Refresh::Sidebar,
             Self::ListedThreads => Refresh::Sections,

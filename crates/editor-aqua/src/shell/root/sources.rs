@@ -188,6 +188,7 @@ impl RootViews {
                     origin: PreviewOrigin::Conversation(scope),
                     owner: None,
                     view,
+                    sampled_at: now,
                     focus_pending: true,
                 });
                 true

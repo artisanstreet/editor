@@ -123,6 +123,7 @@ struct ImagePreview {
     origin: PreviewOrigin,
     owner: Option<std::sync::Arc<[u64]>>,
     view: crate::ui::media::preview::Preview,
+    sampled_at: web_time::Instant,
     focus_pending: bool,
 }
 
@@ -378,7 +379,7 @@ impl SectionViews for RootViews {
     }
 
     fn glide_active(&self) -> bool {
-        self.scroll.wheel.active()
+        self.scroll.wheel.active() || self.scroll.smooth_scroll.active()
     }
 
     fn open_composer_images(&mut self, shell: &mut Shell, ui: &mut UiApp) -> bool {

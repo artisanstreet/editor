@@ -142,6 +142,57 @@ impl RootViews {
         ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce
     }
 
+    fn animate_overlays(
+        &mut self,
+        shell: &mut Shell,
+        ui: &mut UiApp,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+        now: web_time::Instant,
+    ) {
+        let preview_changed = self.animate_image_preview(shell, ui, ctx, window, now);
+        self.noted.note(Cause::ImagePreview, preview_changed);
+        if self.navigation_views.composer_glide.sync(ui, now) {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
+        if Self::sync_transcript_reveal(shell, ui) {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
+        let (moving, gone) = self.navigation_views.latest.sync(ui, now);
+        if moving {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
+        if gone {
+            self.noted.note(Cause::ConversationInvalidated, true);
+        }
+        if self.sync_navigation(ui, ctx, window, now) {
+            crate::core::diagnostics::rebuild_stats::record_event("inv_nav_wake");
+            let rebuild = self.refresh_navigation(shell, ui, ctx, window);
+            self.noted.note(Cause::Navigation, rebuild);
+        }
+        if let Some(menu) = &mut self.menus.color_menu {
+            match menu.advance(ui, ctx.now().as_secs_f64()) {
+                Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not advance color copy menu");
+                }
+            }
+        }
+        match self
+            .sidebar_views
+            .sidebar_overlays
+            .advance(ui, ctx.now().as_secs_f64())
+        {
+            Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(error = %diagnostics::chain(&error), "could not advance sidebar overlays");
+            }
+        }
+        self.sync_edges(shell, ui, ctx, window);
+    }
+
     pub(super) fn step_animation(
         &mut self,
         shell: &mut Shell,
@@ -149,8 +200,35 @@ impl RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) -> bool {
+        self.sync_context(shell, ui, ctx, window);
         let reduced = Self::reduced(ui);
         let now = shell.core.clock().now();
+        self.animate_overlays(shell, ui, ctx, window, now);
+        let connecting = self.lost.animating(reduced);
+        if let Some(key) = self.thread_loading.animated_key(
+            now,
+            reduced || matches!(shell.core.screen(), Screen::Settings(_)),
+        ) {
+            crate::shell::wheel::repaint(ui, key);
+        }
+        let disclosing = self.transcript.rows.is_some()
+            && shell
+                .entry
+                .workspace()
+                .is_some_and(|workspace| workspace.conversation.disclosures.active());
+        let row_motion = self
+            .transcript
+            .rows
+            .as_ref()
+            .is_some_and(|rows| rows.motion_active(ui));
+        let text_motion = self
+            .transcript
+            .mounted_reveals
+            .borrow()
+            .animating(ui.tree());
+        if disclosing || row_motion || text_motion {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
         let signing_in = matches!(
             shell.core.entry_gate(),
             crate::core::EntryGate::Restoring | crate::core::EntryGate::SignedOut
@@ -185,6 +263,10 @@ impl RootViews {
             (false, false) => Cause::SidebarAnimation,
         };
         let causes = [
+            (Cause::ConnectionAnimation, connecting),
+            (Cause::Disclosure, disclosing),
+            (Cause::LayoutMotion, row_motion),
+            (Cause::Reveals, text_motion),
             (Cause::RevealActed, revealing == reveal::Progress::Acted),
             (Cause::SidebarEvents, sidebar_events),
             (Cause::WorkClock, clock),

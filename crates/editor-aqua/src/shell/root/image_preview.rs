@@ -3,6 +3,9 @@ use crate::core::Screen;
 use crate::shell::host::Shell;
 use aqua::prelude::AquaWindowId;
 use aqua::{AppCtx, UiApp};
+use std::rc::Rc;
+
+const LAYER: &str = "image-preview-layer";
 
 impl RootViews {
     pub(super) fn image_preview_stale(&self, shell: &Shell) -> bool {
@@ -51,19 +54,21 @@ impl RootViews {
             return false;
         };
         self.media_views.preview_generation = self.media_views.preview_generation.wrapping_add(1);
+        let now = shell.core.clock().now();
         let view = crate::ui::media::preview::Preview::from_ready(
             self.media_views.preview_generation,
             host,
             instance,
             image,
             opener_key,
-            shell.core.clock().now(),
+            now,
         );
         self.menus.dispose(ui);
         self.media_views.image_preview = Some(ImagePreview {
             origin: PreviewOrigin::Composer,
             owner: None,
             view,
+            sampled_at: now,
             focus_pending: true,
         });
         true
@@ -117,6 +122,69 @@ impl RootViews {
         ui.tree_mut().set_focused(Some(order[next]))
     }
 
+    pub(super) fn image_preview_layer(
+        &mut self,
+        theme: &crate::ui::theme::ArtisanTheme,
+        window: &aqua::prelude::ObservedWindowState,
+        now: web_time::Instant,
+        reduced: bool,
+    ) -> Option<aqua_ui::element::Element> {
+        let preview = self.media_views.image_preview.as_mut()?;
+        preview.sampled_at = now;
+        let events = Rc::clone(&self.media_views.preview_actions);
+        Some(
+            crate::shell::titlebar::below_workspace_bar(theme, window, |size| {
+                preview.view.view(
+                    theme,
+                    size,
+                    now,
+                    reduced,
+                    Rc::new(move |generation, action| {
+                        events.borrow_mut().push_back((generation, action));
+                    }),
+                )
+            })
+            .with_key(LAYER),
+        )
+    }
+
+    pub(super) fn animate_image_preview(
+        &mut self,
+        shell: &Shell,
+        ui: &mut UiApp,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+        now: web_time::Instant,
+    ) -> bool {
+        let Some(preview) = &mut self.media_views.image_preview else {
+            return false;
+        };
+        let reduced = Self::reduced(ui);
+        if !preview.view.animating(preview.sampled_at, reduced) {
+            return false;
+        }
+        preview.view.advance(now, reduced);
+        if preview.view.finished(now, reduced) {
+            self.close_image_preview(ui, true);
+            return true;
+        }
+        if preview.view.animating(now, reduced) {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
+        let Some(layer) = ctx.window_state(window).and_then(|state| {
+            self.image_preview_layer(&shell.preferences.theme(), state, now, reduced)
+        }) else {
+            return true;
+        };
+        match ui.refresh_subtree(LAYER, layer) {
+            Ok(refreshed) => !refreshed,
+            Err(error) => {
+                tracing::warn!(error = %diagnostics::chain(&error), "could not refresh image preview");
+                true
+            }
+        }
+    }
+
     pub(super) fn sync_image_preview(
         &mut self,
         shell: &Shell,
@@ -152,8 +220,9 @@ impl RootViews {
         };
         ctx.bind_mailbox(window, preview.view.wake_mailbox());
         changed |= preview.view.refresh(&shell.core);
-        let animating = preview.view.animating(now, reduced);
-        preview.view.advance(now, reduced);
+        if reduced {
+            preview.view.advance(now, reduced);
+        }
         if preview.view.finished(now, reduced) {
             self.close_image_preview(ui, true);
             return true;
@@ -162,9 +231,9 @@ impl RootViews {
             preview.focus_pending = false;
             changed = true;
         }
-        if animating {
+        if preview.view.animating(now, reduced) {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
-        changed || animating
+        changed
     }
 }

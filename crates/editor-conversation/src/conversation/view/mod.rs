@@ -109,8 +109,10 @@ fn row_frame_with_body_observer(
     body_observer: Option<Rc<dyn Fn(aqua_core::Rect)>>,
     painted: Option<Rc<dyn Fn(aqua_core::Rect)>>,
 ) -> Element {
+    if disclosure.deferred() {
+        return spacer(model.end);
+    }
     let gap = disclosure.gap.unwrap_or(model.gap);
-    let deferred = disclosure.clip.is_none() && disclosure.fraction.is_none() && disclosure.hidden;
     let chained = match model.row.semantic() {
         Row::WorkEntry { id, .. } => model
             .items
@@ -152,11 +154,7 @@ fn row_frame_with_body_observer(
             .child(filling(content))
             .build()
     });
-    let top = if content.is_some() && !held && !deferred {
-        gap
-    } else {
-        0.0
-    };
+    let top = if content.is_some() && !held { gap } else { 0.0 };
     let tail = if content.is_some() && matches!(model.row, Row::Status(_)) {
         STATUS_TAIL.px()
     } else {
@@ -186,7 +184,7 @@ fn row_frame_with_body_observer(
     }
     if let Some(clip) = disclosure.clip {
         body = body.height(clip.height).clip(true).opacity(clip.opacity);
-    } else if held || deferred {
+    } else if held {
         body = body.height(0.0).clip(true);
     }
     Container::column()

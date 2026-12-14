@@ -136,6 +136,18 @@ impl MountedReveal {
 }
 
 impl MountedReveals {
+    #[must_use]
+    pub fn animating(&self, tree: &UiTree) -> bool {
+        self.rows.iter().any(|(key, owner)| {
+            owner
+                .upgrade()
+                .is_some_and(|row| row.borrow().reveal.is_animating())
+                && tree
+                    .find_by_key(super::transcript::row_key_hash(key))
+                    .is_some()
+        })
+    }
+
     pub fn ready(&self, key: &RowKey) -> Option<bool> {
         self.rows
             .get(key)?

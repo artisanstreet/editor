@@ -95,49 +95,11 @@ impl RootViews {
             self.transcript.conversation_invalidated.set(true);
             ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
         }
-        if self
-            .navigation_views
-            .composer_glide
-            .sync(ui, shell.core.clock().now())
-        {
-            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-        }
-        if Self::sync_transcript_reveal(shell, ui) {
-            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-        }
-        let (moving, gone) = self
-            .navigation_views
-            .latest
-            .sync(ui, shell.core.clock().now());
-        if moving {
-            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-        }
-        if gone {
-            self.transcript.conversation_invalidated.set(true);
-        }
-        if self.sync_navigation(ui, ctx, window, shell.core.clock().now()) {
-            crate::core::diagnostics::rebuild_stats::record_event("inv_nav_wake");
-            self.navigation_views.navigation_invalidated.set(true);
-        }
-        if let Some(menu) = &mut self.menus.color_menu {
-            match menu.advance(ui, ctx.now().as_secs_f64()) {
-                Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not advance color copy menu");
-                }
-            }
-        }
-        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let pause_thread_motion = reduced || matches!(shell.core.screen(), Screen::Settings(_));
-        let now = shell.core.clock().now();
+        self.navigation_views.composer_glide.measure(ui);
         aqua_core::checkpoint::reach();
         self.sync_edges(shell, ui, ctx, window);
-        let wheel = self.sync_wheel(shell, ui, ctx, window);
         let dispatched = self.dispatch_conversation(shell, ui, ctx, window);
         let sidebar = self.sync_sidebar(shell, ui, ctx, window);
-        let connecting = self.lost.animating(reduced);
-        let loading = self.thread_loading.animating(now, pause_thread_motion);
         let previous_end = crate::conversation::adapter::transcript_end(self.composer_height);
         let composer_resized = if let Some(height) = self.composer_measurement.take()
             && self
@@ -149,11 +111,8 @@ impl RootViews {
         } else {
             false
         };
-        let action_changed = self.noted.note(Cause::Wheel, wheel)
-            | self.noted.note(Cause::Dispatch, dispatched)
+        let action_changed = self.noted.note(Cause::Dispatch, dispatched)
             | self.noted.note(Cause::Sidebar, sidebar)
-            | self.noted.note(Cause::ConnectionAnimation, connecting)
-            | self.noted.note(Cause::LoadingAnimation, loading)
             | self.noted.note(Cause::ComposerHeight, composer_resized);
         let Some(rows) = &self.transcript.rows else {
             return action_changed;
@@ -164,10 +123,7 @@ impl RootViews {
         let Some(reveals) = early_reveals else {
             return action_changed;
         };
-        let mut changed = self.noted.note(
-            Cause::Reveals,
-            reveals.frontier_changed || reveals.animating,
-        );
+        let mut changed = self.noted.note(Cause::Reveals, reveals.frontier_changed);
         let reveal_active = reveals.changed || reveals.animating;
         let retry = self.pending_stall.observe(
             reveals.pending && !reveals.changed && !reveals.animating,
@@ -380,21 +336,11 @@ impl RootViews {
                     && rows.publish_projections(&mut workspace.conversation, &shell.core)),
         );
         let after_layout = rows.after_layout(ui);
-        if after_layout.rebuild {
-            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-        }
-        self.noted.note(Cause::LayoutMotion, after_layout.rebuild);
         changed |= self.noted.note(Cause::AfterLayout, after_layout.rebuild);
-        let disclosure = workspace.conversation.advance_disclosure_frame(
-            &shell.core,
-            shell.core.clock().now(),
-            reduced,
-        );
-        changed |= self.noted.note(
-            Cause::Disclosure,
-            !disclosure.changed.is_empty() || disclosure.refold || disclosure.active,
-        );
-        if disclosure.active {
+        if after_layout.rebuild
+            || rows.motion_active(ui)
+            || workspace.conversation.disclosures.active()
+        {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         self.sync_scroll(&mut workspace.conversation, ui, ctx, window);
