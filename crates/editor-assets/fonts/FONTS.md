@@ -4,16 +4,16 @@ Settings → General → Fonts selects a pair of typefaces for the interface and
 
 ## Artisan Neo and Artisan Neo Mono
 
-Both upright typefaces were drawn for Artisan Street and are distributed under the [repository license](../../../LICENSE.md). The Glyphs 3 sources live in the private [artisanstreet/font](https://github.com/artisanstreet/font) repository under `src/`. Each includes six masters, spacing, anchors and OpenType features. Only the TrueType files are embedded. The WOFF2 files carry the same outlines for the web.
+Both upright typefaces were drawn for Artisan Street and are distributed under the [repository license](../../../LICENSE.md). The Glyphs 3 sources and build tools live in the private [artisanstreet/font repository](https://github.com/artisanstreet/font/tree/0d598eee45d62ff1c86d8f79331b357aaf74d8fb). Each includes six masters, spacing, anchors and OpenType features. Only the TrueType files are embedded. The WOFF2 files carry the same outlines for the web.
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `src/artisan-neo.glyphs` | 9231598 | `6a2b174419ca3f488ab72fde2b2764c2c44e875e1edc3afdc01c2aff213fe643` |
-| `artisan-neo-variable.ttf` | 869112 | `35b940414bae0c768d45b77cc40071145493f2efaaa62792a500bf289e44840d` |
-| `artisan-neo-variable.woff2` | 276860 | `f2a7500458de9279358cf3f6a5a1e3ed47097c88301eba8399071d91e9823a51` |
-| `src/artisan-neo-mono.glyphs` | 8969379 | `e7fbe7b56fcb7f1e1a70b8f7eaba731c81ac011b9b4cf3576ff15121dcb32d3a` |
-| `artisan-neo-mono-variable.ttf` | 741976 | `89e8f0e93faa6735406342603b4325caf15fdc361cfee8645b583d75d5ee5c72` |
-| `artisan-neo-mono-variable.woff2` | 258640 | `9aaa3a8de8f47806b9b23dabdb6af4da0d27989604147a7a0ed36a9b5f9ec3a8` |
+| `src/artisan-neo.glyphs` | 9308718 | `c5259e1de0879229ed4966b895655254468cf0174d2731675b7ea2415ddcb219` |
+| `artisan-neo-variable.ttf` | 887964 | `1ccfcb7107da6faa780570add56c8c2725d5a674de7c0a64fae45a7111ad2050` |
+| `artisan-neo-variable.woff2` | 282884 | `be3a40d246ea0af986bcbc64c2bc3af019412dd1de7af6a6f733ed4a60cf25ff` |
+| `src/artisan-neo-mono.glyphs` | 8892005 | `ac6536052b4611195bab28881a740f05c1782e3420912512a52a3c69b9dec33f` |
+| `artisan-neo-mono-variable.ttf` | 754800 | `6426ec3ba97ba91a9a82f7bcc7abfe71b435b27fcf0a6327e89bee1cdf516024` |
+| `artisan-neo-mono-variable.woff2` | 262748 | `4ca1c5a5e81fdff574bd12b247668d3c7dd58d7e68a7c888518a9b5dba065707` |
 
 | Axis | Range | Default |
 | --- | --- | --- |
@@ -37,43 +37,17 @@ Both faces support `frac`, `numr`, `dnom`, `sups` and `subs`. Operator substitut
 
 ### Reproducing the files
 
-Version 1.000 uses fontmake 3.12.2, glyphsLib 6.17.2, ufo2ft 3.11.0, fontTools 4.69.1 and Brotli 1.2.1. From the root of artisanstreet/font, run the following commands with those packages installed.
+Version 1.001 keeps overhanging accents in separate kerning groups. Neo and Mono use square dots and level stroke endings. At 10–26 pixels per em, the TrueType instructions align horizontal edges with pixel rows and keep at least one pixel between the dot and stem of i and j. Horizontal advances are unchanged.
+
+Use Python 3.11 in an isolated environment at [the source revision](https://github.com/artisanstreet/font/tree/0d598eee45d62ff1c86d8f79331b357aaf74d8fb). From the root of that repository, run
 
 ```sh
-export SOURCE_DATE_EPOCH=1797120000
-for face in artisan-neo artisan-neo-mono
-do
-    fontmake -g "src/$face.glyphs" -o variable --flatten-components --output-path "$face-variable.ttf"
-done
+python -m pip install -r requirements.txt
+python -m src.build build
+python -m unittest discover -s tests
 ```
 
-Use fontTools to compact the kerning tables in Neo, declare the fixed cell in Mono and enable smart dropout control in both fonts. Both named optical presets read `Display`. Mono uses `48` in combined `STAT` labels to keep the longest style names within 31 characters.
-
-```python
-from fontTools.otlLib.optimize.gpos import compact
-from fontTools.ttLib import TTFont, newTable
-from fontTools.ttLib.tables.ttProgram import Program
-
-for face in ("artisan-neo", "artisan-neo-mono"):
-    path = f"{face}-variable.ttf"
-    font = TTFont(path, recalcTimestamp=False)
-    font["prep"] = newTable("prep")
-    font["prep"].program = Program()
-    font["prep"].program.fromBytecode(bytes.fromhex("b8 01 ff 85 b0 04 8d"))
-    font["maxp"].maxStackElements = max(1, font["maxp"].maxStackElements)
-    if face == "artisan-neo-mono":
-        font["post"].isFixedPitch = 1
-        font["OS/2"].panose.bProportion = 9
-        font["OS/2"].xAvgCharWidth = 600
-        display = next(axis for axis in font["STAT"].table.AxisValueArray.AxisValue
-                       if axis.AxisIndex == 1 and axis.Value == 48)
-        display.ValueNameID = font["name"].addName("48", platforms=((3, 1, 0x409),))
-    else:
-        compact(font, 5)
-    font.save(path)
-    font.flavor = "woff2"
-    font.save(f"{face}-variable.woff2")
-```
+The build writes both pairs of files to `build/`. It compacts the Neo kerning tables, sets Mono’s fixed-width metadata and applies the same grid fitting to both formats. Both named optical presets read `Display`. Mono uses `48` in combined `STAT` labels to keep the longest style names within 31 characters.
 
 ## Spline Sans
 
