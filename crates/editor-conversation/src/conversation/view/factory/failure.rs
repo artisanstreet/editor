@@ -140,13 +140,6 @@ fn summary<'a>(
     )
 }
 
-pub(in crate::conversation::view) fn decision_card(
-    theme: &ArtisanTheme,
-    content: Element,
-) -> Element {
-    card(theme, theme.colors.amber.text, content)
-}
-
 pub(in crate::conversation::view) fn approval_card(
     theme: &ArtisanTheme,
     content: Element,

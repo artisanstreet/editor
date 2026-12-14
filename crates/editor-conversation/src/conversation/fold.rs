@@ -824,8 +824,8 @@ pub(crate) fn composer_only(item: &Item) -> bool {
         ItemKind::Notice {
             kind: NoticeKind::Safety | NoticeKind::YouShouldKnow { .. },
             ..
-        }
-        | ItemKind::Question { .. } => true,
+        } => true,
+        ItemKind::Question { .. } => super::answered::answered(item).is_none(),
         ItemKind::UserMessage { .. } => {
             matches!(item.status, Status::Cancelled)
                 || item.id.as_str().starts_with("coordination-receipt:")
