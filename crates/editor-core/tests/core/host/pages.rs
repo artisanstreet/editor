@@ -1,6 +1,6 @@
 use artisan_api::{Event, Thread, ThreadId, ThreadsPage};
 use axum::http::StatusCode;
-use editor_core::ThreadPageDirection;
+use editor_core::{CoreEvent, HostEvent, ThreadPageDirection};
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::{HeldRequest, empty_state};
 
@@ -365,6 +365,56 @@ fn scrolling_far_back_keeps_a_bounded_window_and_reloads_newer_threads() {
         host.threads.len() <= 1_000,
         "threads outside the window are released"
     );
+}
+
+fn fail_lookup(forge: &mut StubbedHost, lookup: HeldRequest, id: &ThreadId) {
+    lookup.fail(StatusCode::SERVICE_UNAVAILABLE, "internal", "unreachable");
+    test_support::wait::wait_until(
+        "the thread lookup to settle",
+        test_support::wait::LIVENESS,
+        || {
+            let mut settled = false;
+            forge.core.drain_with(|_, event| {
+                settled |= matches!(
+                    event,
+                    CoreEvent::Host {
+                        event: HostEvent::ThreadChanged { thread_id },
+                        ..
+                    } if thread_id == *id
+                );
+            });
+            settled
+        },
+    );
+}
+
+#[test]
+fn a_failed_lookup_does_not_hide_a_thread_already_loaded_by_the_sidebar() {
+    let mut forge = forge();
+    let id = ThreadId("chat".into());
+    forge.host_mut().ensure_thread(&id);
+    let lookup = forge.take("GET", "/threads/chat");
+    start_loading(&mut forge, false, ThreadPageDirection::Latest)
+        .respond(page(vec![thread("chat", 1, 1, false)]));
+    settle(&mut forge, false);
+    fail_lookup(&mut forge, lookup, &id);
+    assert_eq!(title(&forge, "chat").as_deref(), Some("chat"));
+    assert!(forge.host().thread_unavailable(&id).is_none());
+}
+
+#[test]
+fn a_sidebar_page_restores_a_thread_after_a_failed_lookup() {
+    let mut forge = forge();
+    let id = ThreadId("chat".into());
+    forge.host_mut().ensure_thread(&id);
+    let lookup = forge.take("GET", "/threads/chat");
+    fail_lookup(&mut forge, lookup, &id);
+    assert!(forge.host().thread_unavailable(&id).is_some());
+    start_loading(&mut forge, false, ThreadPageDirection::Latest)
+        .respond(page(vec![thread("chat", 1, 1, false)]));
+    settle(&mut forge, false);
+    assert_eq!(title(&forge, "chat").as_deref(), Some("chat"));
+    assert!(forge.host().thread_unavailable(&id).is_none());
 }
 
 fn opened(refusal: serde_json::Value) -> editor_core::ThreadUnavailable {
