@@ -8,7 +8,7 @@ impl FolderId {
     pub const ROOT: Self = Self(0);
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Folder {
     pub id: FolderId,
     pub name: String,
@@ -49,7 +49,11 @@ pub enum Failure {
     reason = "Cloud Files passes requests and directory metadata across its native callback ABI"
 )]
 pub mod explorer;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+pub mod finder;
+#[cfg(any(unix, windows))]
 pub mod forge;
 pub mod names;
+#[cfg(any(windows, target_os = "macos"))]
+mod transport;
 pub mod wire;

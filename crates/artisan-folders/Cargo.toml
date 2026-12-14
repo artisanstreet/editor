@@ -4,7 +4,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 version.workspace = true
-description = "Browse directories from a remote Forge in Windows Explorer."
+description = "Browse directories from a remote Forge in Explorer or Finder."
 autotests = false
 
 [lib]
@@ -23,6 +23,18 @@ thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+axum.workspace = true
+rustix = { workspace = true, features = ["event"] }
+httpdate.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSRunningApplication", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSView", "NSControl", "NSTextField", "objc2-core-foundation"] }
+objc2-foundation = { workspace = true, features = ["NSString", "NSURL"] }
+percent-encoding.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync"] }
+uuid.workspace = true
+xmlwriter.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-core.workspace = true

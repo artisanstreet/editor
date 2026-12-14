@@ -1,16 +1,19 @@
 use crate::{Failure, Folder, FolderId, Reply, Request, wire};
-use rustix::{
-    fd::OwnedFd,
-    fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat},
-    io::Errno,
-};
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+use platform::Identity;
 use std::{
     collections::HashMap,
-    ffi::OsStr,
+    ffi::OsString,
     io::{self, BufRead, Write},
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
+use {rustix::io::Errno as Source, unix as platform};
+#[cfg(windows)]
+use {std::io::Error as Source, windows as platform};
 
 const MAX_LISTING: usize = 32_768;
 const MAX_FOLDERS: usize = 262_144;
@@ -27,19 +30,19 @@ pub enum BrowseError {
     Open {
         path: PathBuf,
         #[source]
-        source: Errno,
+        source: Source,
     },
     #[error("inspect folder {}", path.display())]
     Inspect {
         path: PathBuf,
         #[source]
-        source: Errno,
+        source: Source,
     },
     #[error("enumerate folder {}", path.display())]
     List {
         path: PathBuf,
         #[source]
-        source: Errno,
+        source: Source,
     },
     #[error("missing or replaced folder {0:?}")]
     Gone(FolderId),
@@ -57,11 +60,7 @@ impl BrowseError {
             Self::Encoding(_) | Self::Root { .. } => Failure::Unavailable,
             Self::Open { source, .. }
             | Self::List { source, .. }
-            | Self::Inspect { source, .. } => match *source {
-                Errno::NOENT | Errno::NOTDIR | Errno::LOOP => Failure::Gone,
-                Errno::ACCESS | Errno::PERM => Failure::Denied,
-                _ => Failure::Unavailable,
-            },
+            | Self::Inspect { source, .. } => Failure::from(source),
         }
     }
 }
@@ -74,23 +73,31 @@ pub enum ServeError {
     Request(#[from] wire::ReadError),
     #[error(transparent)]
     Reply(#[from] wire::SendError),
+    #[error("launch folder client {program:?}")]
+    Launch {
+        program: OsString,
+        #[source]
+        source: io::Error,
+    },
+    #[error("wait for folder client {program:?}")]
+    Wait {
+        program: OsString,
+        #[source]
+        source: io::Error,
+    },
+    #[error("folder client {program:?} exited with {status}")]
+    Exit {
+        program: OsString,
+        status: std::process::ExitStatus,
+    },
     #[error("report folder request failure")]
     Report(#[source] io::Error),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Identity {
-    device: fs::Dev,
-    inode: u64,
-}
-
-impl From<&Stat> for Identity {
-    fn from(stat: &Stat) -> Self {
-        Self {
-            device: stat.st_dev,
-            inode: stat.st_ino,
-        }
-    }
+struct Child {
+    name: OsString,
+    identity: Identity,
+    modified: i64,
 }
 
 #[derive(Debug)]
@@ -106,39 +113,18 @@ pub struct Folders {
     ids: HashMap<PathBuf, FolderId>,
 }
 
-fn open_flags() -> OFlags {
-    OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW
-}
-
-fn open(base: &Path, relative: &Path) -> Result<(OwnedFd, Identity), BrowseError> {
-    let mut fd =
-        fs::open(base, open_flags(), Mode::empty()).map_err(|source| BrowseError::Open {
-            path: base.to_owned(),
-            source,
-        })?;
-    for name in relative {
-        fd = fs::openat(&fd, name, open_flags(), Mode::empty()).map_err(|source| {
-            BrowseError::Open {
-                path: base.join(relative),
-                source,
-            }
-        })?;
-    }
-    let stat = fs::fstat(&fd).map_err(|source| BrowseError::Inspect {
-        path: base.join(relative),
-        source,
-    })?;
-    Ok((fd, Identity::from(&stat)))
-}
-
 impl Folders {
     pub fn new(root: &Path) -> Result<Self, BrowseError> {
-        let base = root.canonicalize().map_err(|source| BrowseError::Root {
+        #[cfg(unix)]
+        let canonical = root.canonicalize();
+        #[cfg(windows)]
+        let canonical = std::path::absolute(root);
+        let base = canonical.map_err(|source| BrowseError::Root {
             path: root.to_owned(),
             source,
         })?;
         let relative = PathBuf::new();
-        let (_, identity) = open(&base, &relative)?;
+        let (_, identity) = platform::open(&base, &relative)?;
         Ok(Self {
             base,
             locations: vec![Location { relative, identity }],
@@ -172,7 +158,7 @@ impl Folders {
             .locations
             .get(folder.index())
             .ok_or(BrowseError::Gone(folder))?;
-        let (fd, identity) = open(&self.base, &location.relative)?;
+        let (fd, identity) = platform::open(&self.base, &location.relative)?;
         if identity != location.identity {
             return Err(BrowseError::Gone(folder));
         }
@@ -188,44 +174,19 @@ impl Folders {
             };
         }
         let relative = location.relative.clone();
-        let list_error = |source| BrowseError::List {
-            path: self.base.join(&relative),
-            source,
-        };
-        let entries = Dir::read_from(&fd).map_err(list_error)?;
-        let mut folders = Vec::new();
-        for result in entries {
-            let entry = result.map_err(|source| BrowseError::List {
-                path: self.base.join(&relative),
-                source,
-            })?;
-            let name = OsStr::from_bytes(entry.file_name().to_bytes());
-            if name.as_bytes().starts_with(b".")
-                || !matches!(entry.file_type(), FileType::Directory | FileType::Unknown)
-            {
-                continue;
-            }
-            let stat = match fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => stat,
-                Err(Errno::NOENT) => continue,
-                Err(source) => {
-                    return Err(BrowseError::Inspect {
-                        path: self.base.join(&relative).join(name),
-                        source,
-                    });
-                }
-            };
-            if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
-                continue;
-            }
-            if folders.len() == MAX_LISTING {
-                return Err(BrowseError::TooLarge(folder));
-            }
-            let id = self.register(folder, relative.join(name), Identity::from(&stat))?;
+        let entries = platform::children(&fd, &self.base.join(&relative), folder)?;
+        let mut folders = Vec::with_capacity(entries.len());
+        for Child {
+            name,
+            identity,
+            modified,
+        } in entries
+        {
+            let id = self.register(folder, relative.join(&name), identity)?;
             folders.push(Folder {
                 id,
                 name: name.to_string_lossy().into_owned(),
-                modified: stat.st_mtime,
+                modified,
             });
         }
         folders.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
@@ -264,6 +225,44 @@ impl Folders {
 
 pub fn serve(root: &Path) -> Result<(), ServeError> {
     Folders::new(root)?.serve(io::stdin().lock(), io::stdout().lock())
+}
+
+pub fn send_to(root: &Path, command: &[OsString]) -> Result<(), ServeError> {
+    use std::process::{Command, Stdio};
+    let Some((program, args)) = command.split_first() else {
+        return serve(root);
+    };
+    let mut folders = Folders::new(root)?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|source| ServeError::Launch {
+            program: program.clone(),
+            source,
+        })?;
+    let input = child
+        .stdout
+        .take()
+        .expect("invariant: folder client stdout is piped");
+    let output = child
+        .stdin
+        .take()
+        .expect("invariant: folder client stdin is piped");
+    let result = folders.serve(io::BufReader::new(input), output);
+    let status = child.wait().map_err(|source| ServeError::Wait {
+        program: program.clone(),
+        source,
+    })?;
+    result?;
+    if !status.success() {
+        return Err(ServeError::Exit {
+            program: program.clone(),
+            status,
+        });
+    }
+    Ok(())
 }
 
 impl FolderId {

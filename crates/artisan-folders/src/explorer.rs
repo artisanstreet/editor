@@ -8,7 +8,7 @@ mod cloud;
 )]
 mod dialog;
 mod directory;
-mod transport;
+use crate::transport;
 
 pub use browser::disconnect;
 

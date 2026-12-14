@@ -5,13 +5,37 @@ use std::path::PathBuf;
 #[derive(Debug, Parser)]
 #[command(about = "Serve a read-only directory tree over standard input and output.")]
 struct Arguments {
-    #[arg(help = "Only expose directories under this root")]
+    #[cfg(target_os = "macos")]
+    #[arg(
+        long,
+        value_enum,
+        help = "Receive a remote directory tree on standard I/O and mount it in Finder"
+    )]
+    receive: Option<artisan_folders::finder::Mode>,
+    #[arg(help = "Directory to expose or new mount point for a received volume")]
     root: PathBuf,
 }
 
 #[cfg(unix)]
-fn main() -> Result<(), artisan_folders::forge::ServeError> {
-    artisan_folders::forge::serve(&Arguments::parse().root)
+fn main() -> Result<(), CommandError> {
+    let args = Arguments::parse();
+    #[cfg(target_os = "macos")]
+    if let Some(mode) = args.receive {
+        return Ok(artisan_folders::finder::receive(&args.root, mode)?);
+    }
+    Ok(artisan_folders::forge::serve(&args.root)?)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CommandError {
+    #[error(transparent)]
+    Serve(#[from] artisan_folders::forge::ServeError),
+    #[cfg(target_os = "macos")]
+    #[error(transparent)]
+    Finder(#[from] artisan_folders::finder::MountError),
+    #[cfg(windows)]
+    #[error(transparent)]
+    Explorer(#[from] artisan_folders::explorer::PreviewError),
 }
 
 #[cfg(windows)]
@@ -27,6 +51,14 @@ struct Projection {
 #[derive(Debug, Parser)]
 #[command(about)]
 enum Action {
+    #[command(
+        about = "Serve Windows folders to a remote client over standard I/O or a child command"
+    )]
+    Serve {
+        root: PathBuf,
+        #[arg(last = true)]
+        transport: Vec<std::ffi::OsString>,
+    },
     #[command(about = "Open Explorer and serve folders until the disconnect command")]
     Browse(Projection),
     #[command(about = "Disconnect a running Explorer preview")]
@@ -40,9 +72,10 @@ enum Action {
 }
 
 #[cfg(windows)]
-fn main() -> Result<(), artisan_folders::explorer::PreviewError> {
+fn main() -> Result<(), CommandError> {
     use artisan_folders::explorer;
     match Action::parse() {
+        Action::Serve { root, transport } => artisan_folders::forge::send_to(&root, &transport)?,
         Action::Browse(args) => explorer::browse(&args.root, &args.transport)?,
         Action::Disconnect { root } => explorer::disconnect(&root)?,
         Action::Mount(args) => explorer::mount(&args.root, &args.transport)?,

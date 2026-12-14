@@ -21,6 +21,7 @@ dhat-heap = ["dep:dhat"]
 
 [dependencies]
 dhat = { workspace = true, optional = true }
+artisan-folders.workspace = true
 artisan-paths.workspace = true
 clap.workspace = true
 diagnostics.workspace = true
@@ -32,9 +33,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 tracing.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-artisan-folders.workspace = true
 
 [target.'cfg(not(unix))'.dependencies]
 notify.workspace = true

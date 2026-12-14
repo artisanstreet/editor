@@ -1,9 +1,15 @@
-use crate::{Failure, Folder, FolderId, Reply, Request, names, wire};
+#[cfg(windows)]
+use crate::names;
+use crate::{Failure, Folder, FolderId, Reply, Request, wire};
+#[cfg(windows)]
 use std::{
     ffi::OsString,
-    io::{self, BufReader},
+    io::BufReader,
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
+};
+use std::{
+    io,
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
     time::Duration,
@@ -11,6 +17,7 @@ use std::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
+    #[cfg(windows)]
     #[error("start folder transport {program:?}")]
     Start {
         program: OsString,
@@ -37,8 +44,10 @@ pub enum ExchangeError {
     },
     #[error("connection closed during {0:?}")]
     Closed(Request),
+    #[cfg(windows)]
     #[error("Windows requested an unprojected folder {0:?}")]
     Unknown(FolderId),
+    #[cfg(windows)]
     #[error("folder {0:?} already has a different path")]
     Conflict(FolderId),
     #[error("queue folder request {0:?}")]
@@ -57,6 +66,7 @@ pub enum ExchangeError {
         #[source]
         source: Failure,
     },
+    #[cfg(windows)]
     #[error("project folder names under {folder:?}")]
     Names {
         folder: FolderId,
@@ -71,7 +81,7 @@ struct Job {
 }
 
 #[derive(Debug)]
-pub(super) struct Client {
+pub(crate) struct Client {
     jobs: SyncSender<Job>,
 }
 
@@ -92,7 +102,8 @@ fn process(mut input: impl io::BufRead, mut output: impl io::Write, jobs: Receiv
 }
 
 impl Client {
-    pub(super) fn connect(transport: &[OsString]) -> Result<(Self, Child), ConnectError> {
+    #[cfg(windows)]
+    pub(crate) fn connect(transport: &[OsString]) -> Result<(Self, Child), ConnectError> {
         let (program, arguments) = transport
             .split_first()
             .expect("invariant: the CLI requires a transport");
@@ -120,7 +131,7 @@ impl Client {
         Ok((client, child))
     }
 
-    pub(super) fn from_streams(
+    pub(crate) fn from_streams(
         input: impl io::BufRead + Send + 'static,
         output: impl io::Write + Send + 'static,
     ) -> Result<Self, ConnectError> {
@@ -151,11 +162,14 @@ impl Client {
         }
     }
 
-    pub(super) fn list(&self, folder: FolderId) -> Result<Vec<Folder>, ExchangeError> {
+    pub(crate) fn list(&self, folder: FolderId) -> Result<Vec<Folder>, ExchangeError> {
         let request = Request::List { folder };
         match self.exchange(request)? {
             Reply::Listing { folders } => {
-                names::windows(folders).map_err(|source| ExchangeError::Names { folder, source })
+                #[cfg(windows)]
+                let folders = names::windows(folders)
+                    .map_err(|source| ExchangeError::Names { folder, source })?;
+                Ok(folders)
             }
             Reply::Selected { .. } => Err(ExchangeError::Unexpected(request)),
             Reply::Failed { .. } => {
@@ -164,7 +178,7 @@ impl Client {
         }
     }
 
-    pub(super) fn resolve(&self, folder: FolderId) -> Result<String, ExchangeError> {
+    pub(crate) fn resolve(&self, folder: FolderId) -> Result<String, ExchangeError> {
         let request = Request::Resolve { folder };
         match self.exchange(request)? {
             Reply::Selected { path } => Ok(path),

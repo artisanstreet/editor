@@ -1,6 +1,5 @@
 use std::process::Command;
 
-#[cfg(unix)]
 #[tokio::test]
 async fn serving_folders_uses_the_selected_root_without_opening_the_running_forge_database() {
     use artisan_folders::{FolderId, Reply, Request, wire};
@@ -10,11 +9,12 @@ async fn serving_folders_uses_the_selected_root_without_opening_the_running_forg
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let root = dir.path().join("projects");
-    let project = root.join("Plan:alpha");
+    let project = root.join("Plan alpha");
     std::fs::create_dir(&data).unwrap();
     let _lock = forge_http::lock_data_dir(&data).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(root.join("local.ini"), "private").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&data, root.join("other")).unwrap();
 
     let mut child = tokio::process::Command::new(test_support::built_binary!("forge"))
@@ -45,7 +45,7 @@ async fn serving_folders_uses_the_selected_root_without_opening_the_running_forg
             panic!("Forge must answer the directory request before EOF");
         };
         assert_eq!(folders.len(), 1, "files and symlinks stay on the server");
-        assert_eq!(folders[0].name, "Plan:alpha");
+        assert_eq!(folders[0].name, "Plan alpha");
         bytes.clear();
         wire::send(
             &mut bytes,
@@ -61,7 +61,10 @@ async fn serving_folders_uses_the_selected_root_without_opening_the_running_forg
         let Some(Reply::Selected { path }) = wire::receive(&mut &bytes[..]).unwrap() else {
             panic!("Forge must resolve the selected folder ID");
         };
-        assert_eq!(project.canonicalize().unwrap(), std::path::Path::new(&path));
+        assert_eq!(
+            project.canonicalize().unwrap(),
+            std::fs::canonicalize(&path).unwrap()
+        );
         let status = child.wait().await.unwrap();
         assert!(status.success(), "folder session ended with {status}");
     })

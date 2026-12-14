@@ -7461,7 +7461,11 @@ Used by:
 - miniz_oxide 0.8.9 <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide>
 - miniz_oxide 0.9.1 <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide>
 - num-conv 0.2.2 <https://github.com/jhpratt/num-conv>
+- objc2-app-kit 0.3.2 <https://github.com/madsmtm/objc2>
 - objc2-core-foundation 0.3.2 <https://github.com/madsmtm/objc2>
+- objc2-core-graphics 0.3.2 <https://github.com/madsmtm/objc2>
+- objc2-quartz-core 0.3.2 <https://github.com/madsmtm/objc2>
+- objc2-uniform-type-identifiers 0.3.2 <https://github.com/madsmtm/objc2>
 - pin-project-lite 0.2.19 <https://github.com/taiki-e/pin-project-lite>
 - portable-atomic 1.15.0 <https://github.com/taiki-e/portable-atomic>
 - proc-macro2 1.0.107 <https://github.com/dtolnay/proc-macro2>
