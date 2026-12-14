@@ -1179,19 +1179,27 @@ fn right_pane(
             .children(controls)
             .build()
     };
+    let pane = Container::column()
+        .clip(true)
+        .style(
+            Depth::Raised
+                .style(theme, palette.pane)
+                .flex_grow(1.0)
+                .padding(Length::Px(RIGHT_PADDING))
+                .radius(Length::Px(RIGHT_RADIUS))
+                .shadows(editor_ui::chrome::card::rest_shadows(theme)),
+        )
+        .child(body)
+        .build();
     Some(
         Container::column()
             .width(RIGHT_WIDTH)
-            .clip(true)
             .style(
-                Depth::Raised
-                    .style(theme, palette.pane)
+                Style::new()
                     .flex_shrink(0.0)
-                    .padding(Length::Px(RIGHT_PADDING))
-                    .radius(Length::Px(RIGHT_RADIUS))
-                    .shadows(editor_ui::chrome::card::rest_shadows(theme)),
+                    .radius(Length::Px(RIGHT_RADIUS)),
             )
-            .child(body)
+            .child(pane)
             .child(editor_ui::carved::face::Outline::of(theme).layer(RIGHT_RADIUS))
             .build()
             .with_key("composer-model-tuning"),
@@ -1277,7 +1285,6 @@ pub(crate) fn model_menu(
                 .build()
                 .with_key("composer-model-page"),
         )
-        .child(editor_ui::carved::face::Outline::of(theme).layer(SHELL_RADIUS))
         .build();
     Container::column()
         .style(
@@ -1287,6 +1294,7 @@ pub(crate) fn model_menu(
                 .shadows(Surface::Picker(Picker::Sheet).shadows(theme)),
         )
         .child(shell_inner)
+        .child(editor_ui::carved::face::Outline::of(theme).layer(SHELL_RADIUS))
         .build()
         .with_key("composer-model-menu")
 }

@@ -568,7 +568,6 @@ impl Ramp {
                         .height(Length::Pct(100.0))
                         .align(aqua_ui::AlignItems::CENTER)
                         .justify(aqua_ui::JustifyContent::CENTER)
-                        .clip(true)
                         .background_paint(fill),
                 )
                 .radius(5.0)

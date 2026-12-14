@@ -7,10 +7,36 @@ use editor_aqua::shell::{host::ShellResources, wheel::keyed_node};
 use editor_aqua::ui::{dialog::DialogHost, theme::ArtisanTheme};
 use std::rc::Rc;
 
-fn settings_panel_bounds(viewport: Size) -> aqua_core::Rect {
+fn general_dialog(
+    viewport: Size,
+    theme: &ArtisanTheme,
+    controller: &SettingsController,
+) -> editor_aqua::ui::dialog::Dialog {
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
     core.navigate(Screen::Settings(SettingsPage::General));
+    let page = view::build(
+        controller,
+        &core,
+        theme,
+        &BuildInfo::default(),
+        viewport,
+        true,
+        Rc::new(|_| {}),
+    );
+    editor_aqua::shell::settings_frame::settings_dialog(
+        theme,
+        editor_aqua::shell::layout::Size {
+            width: viewport.w,
+            height: viewport.h,
+        },
+        Container::new().build(),
+        page,
+        Rc::new(|| {}),
+    )
+}
+
+fn settings_panel_bounds(viewport: Size) -> aqua_core::Rect {
     let mut resources = ShellResources::new(1.0).unwrap();
     let app = &mut resources.ui;
     app.set_viewport(viewport.w, viewport.h, 1.0);
@@ -23,29 +49,53 @@ fn settings_panel_bounds(viewport: Size) -> aqua_core::Rect {
     .unwrap();
     app.build_frame().unwrap();
     let owner = app.tree().root().unwrap();
-    let page = view::build(
-        &SettingsController::default(),
-        &core,
-        &ArtisanTheme::resolved(),
-        &BuildInfo::default(),
+    let dialog = general_dialog(
         viewport,
-        true,
-        Rc::new(|_| {}),
-    );
-    let dialog = editor_aqua::shell::settings_frame::settings_dialog(
         &ArtisanTheme::resolved(),
-        editor_aqua::shell::layout::Size {
-            width: viewport.w,
-            height: viewport.h,
-        },
-        Container::new().build(),
-        page,
-        Rc::new(|| {}),
+        &SettingsController::default(),
     );
     let _host = DialogHost::open(app, owner, dialog).unwrap();
     app.build_frame().unwrap();
     let panel = keyed_node(app, "settings-dialog").unwrap();
     app.tree().visual_rect(panel).unwrap()
+}
+
+#[test]
+fn scroll_fades_stay_inside_the_settings_page_and_behind_its_outline() {
+    use editor_aqua::ui::{scroll_edge::Hidden, theme::ThemeMode};
+    use test_support::editor::shell::render_region;
+
+    let size = Size::new(720.0, 480.0);
+    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let paint = |hidden| {
+        let controller = SettingsController::default();
+        controller.scroll_edges.restore(Hidden {
+            above: hidden,
+            below: hidden,
+        });
+        let panel = general_dialog(size, theme, &controller).build_panel(size);
+        render_region(size, panel, "settings-main-scroll")
+    };
+    let idle = paint(0.0);
+    let faded = paint(100.0);
+    let (w, h) = idle.dimensions();
+    let content = (w / 2, h - 6);
+    assert_ne!(
+        idle[content], faded[content],
+        "the bottom fade must cover content"
+    );
+    for point in [
+        (w - 1, 0),
+        (0, h - 1),
+        (w - 1, h - 1),
+        (w - 24, 1),
+        (w - 24, h - 2),
+    ] {
+        assert_eq!(
+            idle[point], faded[point],
+            "the scroll fade changed the page frame at {point:?}"
+        );
+    }
 }
 
 #[test]
