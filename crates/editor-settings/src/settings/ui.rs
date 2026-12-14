@@ -849,7 +849,7 @@ pub(crate) fn language_card(
     use aqua_ui::element::Media;
     const HEIGHT: f32 = 76.0;
     const PAD: f32 = 6.0;
-    const FLAG_HEIGHT: f32 = HEIGHT - 2.0 * PAD;
+    const FLAG_HEIGHT: f32 = HEIGHT - (PAD + PAD);
     let carve = Carve::of(theme);
     let mut card = Container::column()
         .width(Length::Pct(100.0))
