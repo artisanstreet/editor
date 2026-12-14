@@ -9,7 +9,6 @@ use crate::ui::kit::tokens::{Elevation, IconSize, Radius, Space, TextRole, conce
 use crate::ui::theme::{ArtisanTheme, Cast, Oklch};
 use aqua::ShadowLayer;
 use aqua_core::{CursorIcon, DisplayItem, Insets};
-use aqua_text::overflow::OverflowMode;
 use aqua_ui::element::{Button as UiButton, Canvas, Element, Key, Text};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::tree::ActionEvent;
@@ -52,12 +51,6 @@ impl ButtonSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Ellipsis {
-    Start,
-    End,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Label {
     Text(String),
@@ -79,7 +72,6 @@ pub struct Button {
     size: ButtonSize,
     label: Label,
     radius: f32,
-    ellipsis: Option<Ellipsis>,
     disabled: bool,
     hover: Hover,
     on_activate: Option<Box<dyn Fn(ActionEvent)>>,
@@ -111,7 +103,6 @@ impl Button {
             size,
             label,
             radius: Radius::Field.px(),
-            ellipsis: None,
             disabled: false,
             hover: Hover::Neutral,
             on_activate: None,
@@ -150,12 +141,6 @@ impl Button {
     #[must_use]
     pub fn nested(mut self, outer_radius: f32, inset: f32) -> Self {
         self.radius = concentric(outer_radius, inset);
-        self
-    }
-
-    #[must_use]
-    pub(crate) const fn ellipsis(mut self, ellipsis: Ellipsis) -> Self {
-        self.ellipsis = Some(ellipsis);
         self
     }
 
@@ -216,17 +201,9 @@ impl Button {
 
     fn content(&self) -> Vec<Element> {
         let ink = self.ink();
-        let mut text = Text::new(self.label.words().to_owned())
+        let text = Text::new(self.label.words().to_owned())
             .text_style(TextRole::LabelStrong.style(&self.theme))
             .hsl_color(ink.to_reference_text_color());
-        if let Some(ellipsis) = self.ellipsis {
-            text = text
-                .overflow(match ellipsis {
-                    Ellipsis::Start => OverflowMode::StartEllipsis,
-                    Ellipsis::End => OverflowMode::EndEllipsis,
-                })
-                .style(Style::new().flex_shrink(1.0).min_width(Length::Px(0.0)));
-        }
         let text = text.build();
         match &self.label {
             Label::Text(_) => vec![text],
@@ -243,11 +220,11 @@ impl Button {
         let theme = self.theme;
         let height = self.size.height();
         let pad = self.size.pad().px();
-        let mut style = Style::new()
+        let style = Style::new()
             .height(Length::Px(height))
             .align(AlignItems::CENTER)
             .justify(JustifyContent::CENTER)
-            .flex_shrink(if self.ellipsis.is_some() { 1.0 } else { 0.0 })
+            .flex_shrink(0.0)
             .padding_insets(Insets {
                 left: pad,
                 right: pad,
@@ -255,11 +232,6 @@ impl Button {
                 bottom: 0.0,
             })
             .radius(Length::Px(self.radius));
-        if self.ellipsis.is_some() {
-            style = style
-                .min_width(Length::Px(0.0))
-                .max_width(Length::Pct(100.0));
-        }
         let shadows = match self.tone {
             ButtonTone::Primary => self.press(),
             ButtonTone::Special => Elevation::Rest.shadows(&theme),

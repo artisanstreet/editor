@@ -48,17 +48,7 @@ images load. Click the comparison to open it fullscreen. Drag horizontally anywh
 }
 ```
 
-## Code and findings
-
-### code-ref
-
-Use a project-relative `ref` with an optional line or range. The path opens
-the file. An optional `excerpt` starts at the first referenced line. Use
-`note` to explain why the passage matters.
-
-```artisan-code-ref
-{ "ref": "src/cache.rs:42-43", "excerpt": "let entry = cache.get(key)?;\nentry.value()", "note": "A cache miss returns early." }
-```
+## Findings
 
 ### stats
 

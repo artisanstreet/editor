@@ -1,5 +1,4 @@
-use crate::ui::kit::{IconButtonSize, Space, Spaced, Surface, TextRole};
-use crate::ui::rich::narrative::callout::text;
+use crate::ui::kit::{IconButtonSize, Space, Spaced, Surface};
 use crate::ui::theme::ArtisanTheme;
 use aqua_ui::AlignItems;
 use aqua_ui::element::{Element, ui};
@@ -9,43 +8,6 @@ use aqua_ui::style::{Length, Style};
 pub(crate) enum CopyPlacement {
     TopRight,
     CenterRight,
-}
-
-pub(crate) fn envelope(
-    theme: &ArtisanTheme,
-    title: Option<&str>,
-    subtitle: Option<&str>,
-    caption: Option<&str>,
-    content: Element,
-) -> Element {
-    let mut body = ui::Container::column()
-        .width(Length::Pct(100.0))
-        .spaced(Space::S12);
-    if title.is_some() || subtitle.is_some() {
-        let mut heading = ui::Container::column().spaced(Space::S2);
-        if let Some(title) = title {
-            heading = heading.child(text(theme, title, TextRole::Title, theme.colors.text));
-        }
-        if let Some(subtitle) = subtitle {
-            heading = heading.child(text(
-                theme,
-                subtitle,
-                TextRole::Label,
-                theme.colors.text_muted,
-            ));
-        }
-        body = body.child(heading.build());
-    }
-    body = body.child(content);
-    if let Some(caption) = caption {
-        body = body.child(text(
-            theme,
-            caption,
-            TextRole::Caption,
-            theme.colors.text_muted,
-        ));
-    }
-    body.build()
 }
 
 fn copy_slot(action: Element, placement: CopyPlacement) -> Element {

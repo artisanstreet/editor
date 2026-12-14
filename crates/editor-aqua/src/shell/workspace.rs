@@ -175,7 +175,7 @@ pub struct Workspace {
     pub(crate) markdown: Rc<RefCell<crate::conversation::presentation::MarkdownOwners>>,
     pub(crate) status_shimmers: Rc<RefCell<crate::conversation::view::status::StatusShimmers>>,
     pub(crate) images: Rc<crate::ui::media::image::Images>,
-    code_actions: Rc<RefCell<VecDeque<crate::conversation::presentation::ScopedCodeAction>>>,
+    code_actions: Rc<RefCell<VecDeque<crate::ui::code_copy::CopyEffect>>>,
     code_frame_pending: bool,
     code_deadline: Option<aqua::Instant>,
     inspector_actions: Rc<RefCell<VecDeque<crate::inspector::OwnerAction>>>,
@@ -720,31 +720,23 @@ impl Workspace {
         changed
     }
 
-    pub(crate) fn code_action_emit(
-        &self,
-    ) -> Rc<dyn Fn(crate::conversation::presentation::ScopedCodeAction)> {
+    pub(crate) fn code_action_emit(&self) -> Rc<dyn Fn(crate::ui::code_copy::CopyEffect)> {
         let actions = Rc::clone(&self.code_actions);
         Rc::new(move |action| actions.borrow_mut().push_back(action))
     }
 
     pub(crate) fn drain_code_actions(
         &mut self,
-        core: &Core,
         failures: &mut crate::shell::action_failure::ActionFailureDialog,
         ctx: &mut aqua::AppCtx<'_>,
         window: aqua::prelude::AquaWindowId,
     ) -> bool {
-        use crate::conversation::presentation::CodeAction;
         use crate::ui::code_copy::CopyEffect;
         let actions = std::mem::take(&mut *self.code_actions.borrow_mut());
         let mut changed = false;
         for action in actions {
-            let Some(action) = action.accept(&self.conversation, core, &self.markdown.borrow())
-            else {
-                continue;
-            };
             match action {
-                CodeAction::Copy(CopyEffect::Clipboard(request)) => {
+                CopyEffect::Clipboard(request) => {
                     match ctx.clipboard().set_text(request.text().to_owned()) {
                         Ok(()) => {
                             let deadline = request.copied(self.clock.now());
@@ -757,16 +749,9 @@ impl Workspace {
                         }
                     }
                 }
-                CodeAction::Copy(CopyEffect::RequestFrame) => self.request_code_frame(ctx, window),
-                CodeAction::Copy(CopyEffect::WakeAt(deadline)) => {
+                CopyEffect::RequestFrame => self.request_code_frame(ctx, window),
+                CopyEffect::WakeAt(deadline) => {
                     self.wake_code_at(ctx, window, deadline);
-                }
-                CodeAction::Reference(reference) => {
-                    let scope = reference
-                        .scope
-                        .map(|scope| (crate::core::HostId(scope.host), scope.thread));
-                    self.open_reference(core, reference.path, reference.line, scope);
-                    changed = true;
                 }
             }
         }

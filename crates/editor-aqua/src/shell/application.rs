@@ -1034,7 +1034,7 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(workspace) = self.shell.entry.workspace_mut() {
             domain_changed |= causes.note(
                 Cause::CodeActions,
-                workspace.drain_code_actions(&self.shell.core, &mut self.shell.failures, ctx, id),
+                workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
             domain_changed |= causes.note(
                 Cause::QuestionSource,
@@ -1367,7 +1367,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             }
             refresh |= causes.note(
                 Cause::CodeActions,
-                workspace.drain_code_actions(&self.shell.core, &mut self.shell.failures, ctx, id),
+                workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
             refresh |= causes.note(Cause::CodeFrame, workspace.take_code_frame(ctx.now()));
             if workspace

@@ -272,10 +272,7 @@ impl MarkdownPresenter {
         };
         if matches!(
             &envelope.block,
-            Prepared::Model(_)
-                | Prepared::Image(_)
-                | Prepared::Audio(_)
-                | Prepared::ImageCompare(_)
+            Prepared::Model(_) | Prepared::Audio(_) | Prepared::ImageCompare(_)
         ) {
             self.media_invalidations
                 .borrow_mut()
@@ -289,17 +286,11 @@ impl MarkdownPresenter {
             glyph: services.glyph,
             invalidate: services.invalidate,
             heatmap: services.charts,
-            code: services.code,
-            reference_scope: body.scope,
         };
         let element = match &envelope.block {
             Prepared::Model(model) => self.render_model(model, call)?,
-            Prepared::Image(model) => self.render_image(model, call)?,
             Prepared::Audio(block) => self.render_audio(block, call)?,
             Prepared::ImageCompare(model) => self.render_image_compare(model, call)?,
-            Prepared::AnnotatedCode(block) => self.render_annotated_code(block, call)?,
-            Prepared::FileTree(tree) => self.render_file_tree(tree, call)?,
-            Prepared::CodeRef(reference) => Self::render_code_ref(reference, call)?,
             Prepared::Stats(stats) => self.render_stats(stats, call),
             Prepared::Callout(callout) => self.render_callout(callout, call),
             Prepared::Chart(charts::Prepared::Heatmap(spec)) => {
@@ -310,9 +301,6 @@ impl MarkdownPresenter {
             }
             Prepared::Chart(charts::Prepared::Hierarchy(spec)) => {
                 self.render_hierarchy_chart(spec, call)?
-            }
-            Prepared::Chart(charts::Prepared::Sankey(graph)) => {
-                self.render_sankey_chart(graph, call)?
             }
             Prepared::Chart(charts::Prepared::Chart(style, model)) => {
                 self.render_line_chart(style, model, call)?

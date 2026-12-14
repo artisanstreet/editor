@@ -53,30 +53,6 @@ impl MarkdownPresenter {
         Ok(enveloped(theme, envelope, content))
     }
 
-    pub(super) fn render_image(
-        &self,
-        model: &Arc<rich::media::image::ImageBlock>,
-        call: RichCall<'_>,
-    ) -> Result<Element, PresenterError> {
-        let RichCall {
-            entry,
-            envelope,
-            id,
-            theme,
-            invalidate,
-            ..
-        } = call;
-        let services = self
-            .media_services
-            .borrow()
-            .get(id)
-            .cloned()
-            .ok_or(PresenterError::Unavailable("measured media services"))?;
-        let block_id = format!("{id}-rich-{}-image", entry.id);
-        let content = self.image_view(id, &block_id, model, theme, &services, invalidate)?;
-        Ok(enveloped(theme, envelope, content))
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "one image block render covering fetch, open, retry and caption"
