@@ -253,6 +253,38 @@ fn swipe_folders(app: &mut aqua::UiApp) {
     assert_eq!(fixed, app.tree().visual_rect(footer));
 }
 
+fn assert_controls_fit(app: &aqua::UiApp) {
+    use test_support::editor::ui::node_with_key;
+
+    let aqua_core::Size {
+        w: width,
+        h: height,
+    } = app.viewport();
+    let panel = app
+        .tree()
+        .visual_rect(node_with_key(app, "sidebar-add-project"))
+        .unwrap();
+    for key in [
+        "dialog-close",
+        "sidebar-folder-search",
+        "folder-row-30",
+        "sidebar-folder-add",
+    ] {
+        let bounds = app.tree().visual_rect(node_with_key(app, key)).unwrap();
+        assert!(
+            bounds.x >= 0.0
+                && bounds.right() <= width
+                && bounds.y >= panel.y
+                && bounds.bottom() <= panel.bottom().min(height),
+            "{key} fell outside the {width} by {height} viewport, {bounds:?}"
+        );
+    }
+    assert_eq!(
+        app.tree().focused(),
+        Some(node_with_key(app, "sidebar-folder-search"))
+    );
+}
+
 #[test]
 fn filtering_and_rotating_keep_the_controls_visible_and_open_the_matching_child() {
     use aqua_ui::element::Container;
@@ -283,7 +315,16 @@ fn filtering_and_rotating_keep_the_controls_visible_and_open_the_matching_child(
         })
         .collect::<Vec<_>>();
     let target = selection(&session, &children[30]);
-    list(&forge, selection(&session, &session.home[0]), Ok(children));
+    let parent: Vec<Folder> = (41..=72)
+        .map(|id| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": format!("Parent {id}"), "modified": 0
+            }))
+            .unwrap()
+        })
+        .collect();
+    let nested = selection(&session, &parent[9]);
+    list(&forge, selection(&session, &session.home[0]), Ok(parent));
     wait_for(&mut sidebar, &mut core, "workspace");
 
     let mut app = mounted(390.0, 844.0, Container::new().build());
@@ -299,6 +340,22 @@ fn filtering_and_rotating_keep_the_controls_visible_and_open_the_matching_child(
     app.build_frame().unwrap();
     swipe_folders(&mut app);
     assert!(emitted.borrow().is_empty(), "a swipe opened a folder");
+    click(&mut app, "folder-row-9");
+    for action in emitted.take() {
+        dispatch(&mut sidebar, &mut core, action);
+    }
+    list(&forge, nested, Ok(children));
+    wait_for(&mut sidebar, &mut core, "Parent 50");
+    overlays
+        .sync(&mut app, owner, &sidebar, &core, &theme, 0.0, &emit)
+        .unwrap();
+    app.build_frame().unwrap();
+    let scroll = node_with_key(&app, editor_aqua::sidebar::view::FOLDER_SCROLL);
+    assert_eq!(
+        app.tree().scroll_offset(scroll).unwrap().y,
+        0.0,
+        "opening a child inherited the parent folder's scroll position"
+    );
     assert!(app.focus_key("sidebar-folder-search"));
     app.handle_input(&aqua_core::InputEvent::TextInput {
         text: "MÉL".into()
@@ -306,30 +363,19 @@ fn filtering_and_rotating_keep_the_controls_visible_and_open_the_matching_child(
     for action in emitted.take() {
         dispatch(&mut sidebar, &mut core, action);
     }
-    for (width, height) in [(390.0, 844.0), (844.0, 390.0), (320.0, 568.0)] {
+    for (width, height) in [
+        (390.0, 844.0),
+        (844.0, 390.0),
+        (816.0, 280.0),
+        (640.0, 240.0),
+        (320.0, 568.0),
+    ] {
         app.set_viewport(width, height, 1.0);
         overlays
             .sync(&mut app, owner, &sidebar, &core, &theme, 0.0, &emit)
             .unwrap();
         app.build_frame().unwrap();
-        for key in [
-            "sidebar-folder-search",
-            "folder-row-30",
-            "sidebar-folder-add",
-        ] {
-            let bounds = app.tree().visual_rect(node_with_key(&app, key)).unwrap();
-            assert!(
-                bounds.x >= 0.0
-                    && bounds.right() <= width
-                    && bounds.y >= 0.0
-                    && bounds.bottom() <= height,
-                "{key} fell outside the {width} by {height} viewport, {bounds:?}"
-            );
-        }
-        assert_eq!(
-            app.tree().focused(),
-            Some(node_with_key(&app, "sidebar-folder-search"))
-        );
+        assert_controls_fit(&app);
     }
     click(&mut app, "folder-row-30");
     for action in emitted.take() {

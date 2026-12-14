@@ -35,6 +35,10 @@ impl Browser<'_> {
         self.picker.loading() || self.picker.creating()
     }
 
+    fn compact(&self) -> bool {
+        self.viewport.h < 332.0 || (self.picker.problem().is_some() && self.viewport.h < 406.0)
+    }
+
     fn navigate(&self, destination: Destination) -> impl Fn() + 'static + use<> {
         let emit = Rc::clone(&self.emit);
         let picker = self.picker.identity.clone();
@@ -134,13 +138,32 @@ impl Browser<'_> {
         } else {
             bar = bar.child(Container::new().style(Style::new().flex_grow(1.0)).build());
         }
-        bar.child(
+        bar = bar.child(
             Button::text("sidebar-folder-home", *theme, ButtonTone::Quiet, "Home")
                 .size(ButtonSize::Sm)
                 .disabled(self.busy())
                 .on_activate(move |_| home())
                 .build(),
+        );
+        if self.compact() {
+            bar = bar.child(self.close());
+        }
+        bar.build()
+    }
+
+    fn close(&self) -> Element {
+        let identity = self.picker.identity.clone();
+        let emit = Rc::clone(&self.emit);
+        IconButton::new(
+            "dialog-close",
+            *self.theme,
+            AssetId::TABLER_X,
+            "Close",
+            IconButtonSize::Md,
+            Finish::Plain,
         )
+        .disabled(self.picker.creating())
+        .on_activate(move |_| emit(ViewAction::DismissProjectPicker(identity.clone())))
         .build()
     }
 
@@ -197,14 +220,14 @@ impl Browser<'_> {
             .map(|(index, name)| (index, name.to_owned()))
             .collect::<Vec<_>>();
         let count = rows.len();
-        let height = (self.viewport.h
-            - if self.picker.problem().is_some() {
-                334.0
-            } else {
-                260.0
-            })
-        .clamp(
-            72.0,
+        let controls = if self.compact() { 196.0 } else { 260.0 };
+        let notice = if self.picker.problem().is_some() {
+            74.0
+        } else {
+            0.0
+        };
+        let height = (self.viewport.h - controls - notice).clamp(
+            36.0,
             if self.viewport.w < 500.0 {
                 548.0
             } else {
@@ -248,10 +271,12 @@ impl Browser<'_> {
                         .align(AlignItems::CENTER)
                         .justify(JustifyContent::CENTER),
                 )
-                .child(IconSize::Lg.glyph(
-                    AssetId::TABLER_FOLDER_OPEN,
-                    theme.colors.text_faint.to_reference_paint(),
-                ))
+                .children((height >= 64.0).then(|| {
+                    IconSize::Lg.glyph(
+                        AssetId::TABLER_FOLDER_OPEN,
+                        theme.colors.text_faint.to_reference_paint(),
+                    )
+                }))
                 .child(
                     TextRole::Label
                         .text(&theme, message)
@@ -382,24 +407,30 @@ pub(crate) fn project_picker_dialog(
         .width(Length::Pct(100.0))
         .spaced(Space::S8);
     let mut count = 0;
-    if let Some(directory) = picker.directory().filter(|directory| !directory.selected()) {
-        let (folders, total) = browser.folders(directory, &filter);
-        count = total;
-        content = content.child(browser.toolbar(directory)).child(folders);
+    let directory = picker.directory().filter(|directory| !directory.selected());
+    if let Some(directory) = directory {
+        content = content.child(browser.toolbar(directory));
+        if picker.problem().is_none() || viewport.h >= 308.0 {
+            let (folders, total) = browser.folders(directory, &filter);
+            count = total;
+            content = content.child(folders);
+        }
     }
     if let Some(problem) = picker.problem() {
         content =
             content.child(ProblemNotice::new("sidebar-folder-problem", *theme, problem).build());
     }
-    content = content.child(browser.footer(count));
+    let panel = content.child(browser.footer(count)).build();
     let identity = picker.identity.clone();
-    let dialog = Dialog::new(
-        "sidebar-add-project",
-        *theme,
-        "Add a project",
-        content.build(),
-    )
-    .dismissible(!picker.creating())
-    .on_dismiss(move |_| emit(ViewAction::DismissProjectPicker(identity.clone())));
+    let dialog = |panel| {
+        Dialog::new("sidebar-add-project", *theme, "Add a project", panel)
+            .dismissible(!picker.creating())
+            .on_dismiss(move |_| emit(ViewAction::DismissProjectPicker(identity.clone())))
+    };
+    let dialog = if browser.compact() && directory.is_some() {
+        dialog(Surface::Dialog.build(theme, vec![panel])).bare()
+    } else {
+        dialog(panel)
+    };
     (dialog, filter)
 }

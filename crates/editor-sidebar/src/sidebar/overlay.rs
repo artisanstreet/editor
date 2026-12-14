@@ -310,6 +310,9 @@ impl SidebarOverlays {
                     source,
                 }
             })?;
+            if picker.revision != revision && model.ready() {
+                app.scroll_collection_to(view::FOLDER_SCROLL, aqua_core::Point::new(0.0, 0.0));
+            }
             picker.overlay
         } else {
             let mut options = editor_ui::dialog::popup_options();

@@ -280,6 +280,10 @@ impl FolderPicker {
         self.revision
     }
 
+    pub(super) const fn ready(&self) -> bool {
+        matches!(self.stage, Stage::Ready(_))
+    }
+
     pub const fn creating(&self) -> bool {
         matches!(self.stage, Stage::Creating(_))
     }
