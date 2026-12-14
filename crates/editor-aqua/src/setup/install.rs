@@ -19,6 +19,11 @@ pub enum InstallError {
     },
     #[error("wait for the installer")]
     Wait(#[source] std::io::Error),
+    #[error("the installer at {} stopped with {status}", path.display())]
+    Exited {
+        path: PathBuf,
+        status: std::process::ExitStatus,
+    },
     #[error("{reason}")]
     Refused { code: Option<i32>, reason: String },
     #[error("setup was closed before the installer finished")]
@@ -82,8 +87,7 @@ fn command(staged: &Staged, arguments: &[String]) -> Result<Command, InstallErro
         .arg("--bundled-editor-notices")
         .arg(&staged.notices)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stdout(Stdio::null());
     if let Some(linux_ae) = &staged.linux_ae {
         command.arg("--bundled-linux-ae").arg(linux_ae);
     }
@@ -116,6 +120,7 @@ pub(super) fn run(
         return Err(InstallError::Cancelled);
     }
     let mut child = command(&staged, arguments)?
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|source| InstallError::Start {
             path: staged.ae.clone(),
@@ -146,12 +151,31 @@ pub(super) fn run(
     Ok(())
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "a headless install reports its progress lines on stderr"
-)]
 pub(super) fn headless(arguments: &[String]) -> Result<(), InstallError> {
     let mut all = vec!["install".to_owned(), "--apply".to_owned()];
     all.extend_from_slice(arguments);
-    run(&all, &Cancel::default(), |line| eprintln!("{line}"))
+    let staged = payload::stage().map_err(InstallError::Stage)?;
+    run_headless(&mut command(&staged, &all)?)
 }
+
+fn run_headless(command: &mut Command) -> Result<(), InstallError> {
+    let path = PathBuf::from(command.get_program());
+    let status = command
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|source| InstallError::Start {
+            path: path.clone(),
+            source,
+        })?
+        .wait()
+        .map_err(InstallError::Wait)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(InstallError::Exited { path, status })
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "../../tests/setup/install.rs"]
+mod tests;
