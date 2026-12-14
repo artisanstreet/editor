@@ -194,7 +194,7 @@ impl Session {
                         data,
                     )
                     .expect("invariant: decoder delivered a full RGBA frame");
-                    match self.assets.insert(decoded) {
+                    match self.assets.insert_video_frame(decoded) {
                         Ok(image) => match mode {
                             Mode::Poster => {
                                 self.playback = Playback::Ready(Frame {
@@ -216,9 +216,8 @@ impl Session {
                             }
                         },
                         Err(error) => {
-                            tracing::warn!(%error,"display video frame");
-                            self.playback =
-                                Playback::Failed("Not enough space to display this video");
+                            tracing::warn!(%error, "display video frame");
+                            self.playback = Playback::Failed("Image cache full");
                         }
                     }
                 }
@@ -353,3 +352,7 @@ impl Videos {
         video.inline(theme, media)
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/ui/media/video.rs"]
+mod tests;
