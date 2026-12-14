@@ -37,5 +37,4 @@ Group "Artisan Editor"
   ScrollView
     TextInput "Message" value="Say hello" [focused]
   Group "Composer actions"
-    Button "Voice input" [disabled]
     Button "Send message"
