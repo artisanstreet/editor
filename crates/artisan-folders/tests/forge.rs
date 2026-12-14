@@ -147,13 +147,12 @@ fn opening_at_home_starts_at_the_correct_folder_and_allows_visiting_its_parent()
     let (mut folders, opened) = Folders::computer(&home).unwrap();
     let account = opened.home.last().unwrap().id;
     let parent = opened.home[opened.home.len() - 2].id;
+    let resolved = folders.resolve(account).unwrap();
+    assert!(!resolved.starts_with(r"\\?\"));
+    assert!(std::path::Path::new(&resolved).is_absolute());
     assert_eq!(
-        folders.resolve(account).unwrap(),
-        fs::canonicalize(&home)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .trim_start_matches(r"\\?\")
+        fs::canonicalize(resolved).unwrap(),
+        fs::canonicalize(&home).unwrap()
     );
     assert_eq!(folders.list(account).unwrap()[0].name, "Projects");
     let siblings = folders.list(parent).unwrap();
