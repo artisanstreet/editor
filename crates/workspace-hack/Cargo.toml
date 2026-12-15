@@ -138,7 +138,7 @@ toml_parser = { version = "1" }
 winnow = { version = "1" }
 
 [target.x86_64-pc-windows-gnu.dependencies]
-aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "6c04c1bd617ff375060a0c1bbc9ecf7ecced43cb", default-features = false, features = ["double"] }
+aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "4b1d2c721770e0bef9bd1c1387efd8f1e3d0ec7e", default-features = false, features = ["double"] }
 crossbeam-utils = { version = "0.8" }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
@@ -165,7 +165,7 @@ getrandom = { version = "0.4", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.x86_64-pc-windows-msvc.dependencies]
-aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "6c04c1bd617ff375060a0c1bbc9ecf7ecced43cb", default-features = false, features = ["double"] }
+aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "4b1d2c721770e0bef9bd1c1387efd8f1e3d0ec7e", default-features = false, features = ["double"] }
 crossbeam-utils = { version = "0.8" }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }

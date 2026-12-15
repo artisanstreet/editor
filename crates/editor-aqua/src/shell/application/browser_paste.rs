@@ -1,6 +1,4 @@
 pub(super) use editor_composer::encode::{EncodeError as DecodeError, clipboard as decode};
-#[cfg(target_arch = "wasm32")]
-const MAX_FILE_BYTES: u64 = editor_composer::encode::MAX_INPUT_BYTES as u64;
 
 #[cfg(target_arch = "wasm32")]
 pub(super) use browser::BrowserPaste;
@@ -8,7 +6,7 @@ pub(super) use browser::BrowserPaste;
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use super::super::browser_input::Listener;
-    use super::{MAX_FILE_BYTES, decode};
+    use super::decode;
     use aqua::mailbox::{Mailbox, SendError, Sender};
     use aqua::prelude::NodeId;
     use aqua_ui::input::ClipboardPaste;
@@ -64,9 +62,6 @@ mod browser {
 
         #[wasm_bindgen(method, getter, js_name = type)]
         fn mime(this: &ClipboardFile) -> String;
-
-        #[wasm_bindgen(method, getter)]
-        fn size(this: &ClipboardFile) -> f64;
 
         #[wasm_bindgen(method, catch, js_name = arrayBuffer)]
         fn read(this: &ClipboardFile) -> Result<js_sys::Promise, JsValue>;
@@ -381,8 +376,12 @@ mod browser {
 
     #[derive(Debug, thiserror::Error)]
     enum ReadError {
-        #[error("clipboard image exceeds the byte limit")]
-        TooLarge,
+        #[error("allocate {bytes} bytes for the clipboard image")]
+        Allocate {
+            bytes: usize,
+            #[source]
+            source: std::collections::TryReserveError,
+        },
         #[error("read clipboard image from the browser: {0:?}")]
         Browser(JsValue),
         #[error(transparent)]
@@ -390,17 +389,17 @@ mod browser {
     }
 
     async fn decode_file(file: &ClipboardFile) -> Result<aqua_ui::input::PasteImage, ReadError> {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the decoder source limit is exact in an f64"
-        )]
-        let limit = MAX_FILE_BYTES as f64;
-        if file.size() > limit {
-            return Err(ReadError::TooLarge);
-        }
         let buffer = JsFuture::from(file.read().map_err(ReadError::Browser)?)
             .await
             .map_err(ReadError::Browser)?;
-        Ok(decode(&js_sys::Uint8Array::new(&buffer).to_vec())?)
+        let source = js_sys::Uint8Array::new(&buffer);
+        let bytes = source.length() as usize;
+        let mut image = Vec::new();
+        image
+            .try_reserve_exact(bytes)
+            .map_err(|source| ReadError::Allocate { bytes, source })?;
+        image.resize(bytes, 0);
+        source.copy_to(&mut image);
+        Ok(decode(&image)?)
     }
 }

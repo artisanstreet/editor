@@ -75,6 +75,48 @@ fn stored(hash: &str) -> BlobRef {
 }
 
 #[test]
+fn a_dropped_image_with_pixels_past_128_mib_reaches_the_message() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    let mut bmp = Vec::new();
+    image::codecs::bmp::BmpEncoder::new(&mut bmp)
+        .encode(
+            &[224, 21, 19, 17, 53, 222],
+            2,
+            1,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+    let pixels = u32::from_le_bytes(bmp[10..14].try_into().unwrap()) as usize;
+    let offset = 128 * 1024 * 1024_u32;
+    let size = offset + u32::try_from(bmp.len() - pixels).unwrap();
+    bmp[2..6].copy_from_slice(&size.to_le_bytes());
+    bmp[10..14].copy_from_slice(&offset.to_le_bytes());
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(&bmp[..pixels]).unwrap();
+    file.seek(SeekFrom::Start(u64::from(offset))).unwrap();
+    file.write_all(&bmp[pixels..]).unwrap();
+    let source = Source::Path(file.path().to_owned());
+    let webp = source.read().unwrap();
+    assert_eq!(
+        image::guess_format(&webp).unwrap(),
+        image::ImageFormat::WebP
+    );
+    let decoded = image::load_from_memory(&webp).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (2, 1));
+
+    let (forge, mut attachments) = stub_forge();
+    let assets = aqua::images::ImageAssets::default();
+    assert!(attachments.add(source, "panorama.bmp".into()));
+    upload_request(&forge, &mut attachments, &assets)
+        .unwrap()
+        .respond(stored("ab"));
+    settle(&mut attachments, &assets, |current| {
+        current.ready_hashes() == Some(vec![BlobHash("ab".into())])
+    });
+}
+
+#[test]
 fn an_image_uploads_even_when_its_preview_cannot_be_shown() {
     let (forge, mut attachments) = stub_forge();
     assert!(attachments.add(Source::Bytes(noisy_png(1024)), "pasted.png".into()));

@@ -6,17 +6,16 @@ use image::{DynamicImage, GenericImageView as _};
 #[cfg(not(target_arch = "wasm32"))]
 const QUALITY: f32 = 85.0;
 const LONG_EDGE: u32 = 2576;
-pub const MAX_INPUT_BYTES: usize = decode::still::MAX_SOURCE_BYTES;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EncodeError {
     #[cfg(target_arch = "wasm32")]
     #[error("encode the image as WebP")]
     BrowserStill(#[source] image::ImageError),
-    #[error(
-        "Image has {bytes} bytes and exceeds the decoder's source limit of {MAX_INPUT_BYTES} bytes"
-    )]
-    TooLarge { bytes: usize },
+    #[error("read the image header")]
+    Header(#[source] std::io::Error),
+    #[error("check the PNG animation header")]
+    Png(#[source] image::ImageError),
     #[error("The converted animation exceeds the Forge transfer limit")]
     TooLargeToSend,
     #[error("The image format is unsupported")]
@@ -47,9 +46,6 @@ pub enum EncodeError {
 }
 
 pub fn to_webp(bytes: &[u8]) -> Result<Vec<u8>, EncodeError> {
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err(EncodeError::TooLarge { bytes: bytes.len() });
-    }
     let format = decode::still::sniff(bytes).ok_or(EncodeError::Unsupported)?;
     let (width, height) = decode::still::dimensions(bytes).map_err(EncodeError::Dimensions)?;
     let long_edge = width.max(height);
@@ -75,6 +71,43 @@ pub fn to_webp(bytes: &[u8]) -> Result<Vec<u8>, EncodeError> {
     encode(&without_opaque_alpha(DynamicImage::ImageRgba8(pixels(
         bytes, LONG_EDGE,
     )?)))
+}
+
+pub(super) fn large_still(
+    reader: &mut (impl std::io::BufRead + std::io::Seek),
+) -> Result<Option<Vec<u8>>, EncodeError> {
+    let mut header = [0; 32];
+    reader
+        .read_exact(&mut header)
+        .map_err(EncodeError::Header)?;
+    reader.rewind().map_err(EncodeError::Header)?;
+    let format = decode::still::sniff(&header).ok_or(EncodeError::Unsupported)?;
+    let stream = match format {
+        StillFormat::Bmp | StillFormat::Jpeg | StillFormat::Tiff | StillFormat::Ico => true,
+        StillFormat::WebP => !decode::animation::is_animated(&header),
+        StillFormat::Png => {
+            let animated = image::codecs::png::PngDecoder::new(&mut *reader)
+                .and_then(|decoder| decoder.is_apng())
+                .map_err(EncodeError::Png)?;
+            reader.rewind().map_err(EncodeError::Header)?;
+            !animated
+        }
+        StillFormat::Gif | StillFormat::Heic | StillFormat::Avif => false,
+    };
+    if !stream {
+        return Ok(None);
+    }
+    let still = decode::still::decode_still_reader(
+        reader,
+        format,
+        Detail::at_most(LONG_EDGE),
+        u64::from(LONG_EDGE).pow(2) * 4,
+    )
+    .map_err(EncodeError::Media)?;
+    encode(&without_opaque_alpha(DynamicImage::ImageRgba8(rgba(
+        still.image,
+    )?)))
+    .map(Some)
 }
 
 fn pixels(bytes: &[u8], long_edge: u32) -> Result<image::RgbaImage, EncodeError> {

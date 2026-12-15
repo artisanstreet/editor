@@ -68,8 +68,14 @@ pub enum Source {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadImageError {
-    #[error("The image exceeds the decoder source limit")]
-    TooLarge,
+    #[error("{} is not a regular image file", path.display())]
+    NotRegular { path: PathBuf },
+    #[error("convert {}", path.display())]
+    Convert {
+        path: PathBuf,
+        #[source]
+        source: super::encode::EncodeError,
+    },
     #[error("the pasted {width}×{height} image is too large to encode")]
     ClipboardExtent {
         width: usize,
@@ -128,20 +134,31 @@ impl Source {
                     path: path.clone(),
                     source,
                 };
+                if !path.metadata().map_err(failed)?.is_file() {
+                    return Err(ReadImageError::NotRegular { path: path.clone() });
+                }
                 let file = std::fs::File::open(path).map_err(failed)?;
-                if file.metadata().map_err(failed)?.len() > super::encode::MAX_INPUT_BYTES as u64 {
-                    return Err(ReadImageError::TooLarge);
+                let size = file.metadata().map_err(failed)?.len();
+                let mut reader = std::io::BufReader::new(file);
+                if size > artisan_api::TUNNEL_BODY_MAX_BYTES as u64
+                    && let Some(webp) =
+                        super::encode::large_still(&mut reader).map_err(|source| {
+                            ReadImageError::Convert {
+                                path: path.clone(),
+                                source,
+                            }
+                        })?
+                {
+                    return Ok(webp);
                 }
                 let mut bytes = Vec::new();
-                file.take((super::encode::MAX_INPUT_BYTES + 1) as u64)
-                    .read_to_end(&mut bytes)
-                    .map_err(failed)?;
+                reader.take(size).read_to_end(&mut bytes).map_err(failed)?;
+                if bytes.len() as u64 != size {
+                    return Err(failed(std::io::ErrorKind::UnexpectedEof.into()));
+                }
                 bytes
             }
         };
-        if bytes.len() > super::encode::MAX_INPUT_BYTES {
-            return Err(ReadImageError::TooLarge);
-        }
         Ok(bytes)
     }
 }
@@ -351,12 +368,6 @@ impl Attachments {
             self.notice = Some(editor_core::Problem::new(format!(
                 "A message can contain at most {MAX_MESSAGE_IMAGES} images."
             )));
-            return false;
-        }
-        if matches!(&source, Source::Bytes(bytes) if bytes.len() > super::encode::MAX_INPUT_BYTES) {
-            self.notice = Some(editor_core::Problem::new(
-                "The image exceeds the decoder source limit.",
-            ));
             return false;
         }
         let source = Arc::new(source);
