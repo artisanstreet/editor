@@ -60,3 +60,23 @@ fn a_damaged_picture_leaves_the_track_seekable() {
     assert_eq!(metadata.duration, Some(Duration::from_secs(1)));
     assert!(metadata.artwork.is_none());
 }
+
+#[test]
+fn a_large_embedded_tag_keeps_its_front_cover_and_duration() {
+    let mut file = wav(1, 8_000, &[0; 4_000]);
+    let tag = pictures(&[(4, vec![0; 8 * 1024 * 1024]), (3, png(139))]);
+    file.extend(b"id3 ");
+    file.extend(u32::try_from(tag.len()).unwrap().to_le_bytes());
+    file.extend(tag);
+    if !file.len().is_multiple_of(2) {
+        file.push(0);
+    }
+    let size = u32::try_from(file.len() - 8).unwrap();
+    file[4..8].copy_from_slice(&size.to_le_bytes());
+    let metadata = read(file.into()).unwrap();
+    assert_eq!(metadata.duration, Some(Duration::from_millis(500)));
+    assert_eq!(
+        metadata.artwork.unwrap().pixel_at(0, 0),
+        Some([139, 139, 139, 255])
+    );
+}
