@@ -34,8 +34,8 @@ pub(crate) enum PairError {
         "this Forge has an Artisan Cloud account or a pending pairing. Sign in to Artisan Cloud to continue."
     )]
     Cloud,
-    #[error("the Local Forge must listen on this computer's loopback address")]
-    Remote,
+    #[error("Forge listens on {address}. Local requires a loopback address on this computer.")]
+    Remote { address: SocketAddr },
     #[error(transparent)]
     Data(#[from] ForgeDataError),
     #[error(transparent)]
@@ -122,21 +122,12 @@ fn paired_devices(data: &Path) -> Result<Vec<forge_store::Device>, ListDevicesEr
         })
 }
 
-fn reachable_address() -> Result<SocketAddr, AddressError> {
-    let address = service::address()?;
-    Ok(if address.ip().is_unspecified() {
-        SocketAddr::from(([127, 0, 0, 1], address.port()))
-    } else {
-        address
-    })
-}
-
 pub(crate) fn invite(standalone: Option<crate::Standalone>) -> Result<(), PairError> {
     let data = data()?;
-    let address = reachable_address()?;
+    let address = service::address()?;
     if let Some(action) = standalone {
         if !address.ip().is_loopback() {
-            return Err(PairError::Remote);
+            return Err(PairError::Remote { address });
         }
         if matches!(
             crate::account::load_account(&data.join("ast_account.json"))?,
@@ -149,6 +140,11 @@ pub(crate) fn invite(standalone: Option<crate::Standalone>) -> Result<(), PairEr
             return Ok(());
         }
     }
+    let address = if address.ip().is_unspecified() {
+        SocketAddr::from(([127, 0, 0, 1], address.port()))
+    } else {
+        address
+    };
     let invite =
         forge_http::invite_offline(&administer(&data)?).map_err(|source| PairError::Invite {
             data: data.clone(),
