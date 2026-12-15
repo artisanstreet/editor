@@ -1,4 +1,4 @@
-use crate::{Folder, FolderId, Source, SourceError};
+use crate::{Folder, FolderId, SourceError, desktop::Source};
 use std::{
     collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
@@ -115,6 +115,19 @@ impl Catalog {
         }
         let folders =
             (self.source)(id).map_err(|source| LookupError::Exchange { folder: id, source })?;
+        self.insert(id, folders)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn loaded(&self, id: FolderId) -> bool {
+        self.listings.contains_key(&id)
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        id: FolderId,
+        folders: Vec<Folder>,
+    ) -> Result<Arc<[Folder]>, LookupError> {
         #[cfg(unix)]
         let folders = {
             let mut children = folders;

@@ -9,10 +9,10 @@ use std::{
 use windows::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FileDispositionInfo, GetFileInformationByHandle,
-        SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FileDispositionInfo,
+        GetFileInformationByHandle, SetFileInformationByHandle,
     },
 };
 
@@ -22,24 +22,15 @@ pub(super) struct Identity {
     file: i64,
 }
 
-impl Identity {
-    pub(super) fn child(self, file: i64) -> Self {
-        Self {
-            volume: self.volume,
-            file,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Directory,
     SyncRoot,
 }
 
-fn open(path: &Path, kind: Kind) -> io::Result<(File, Identity)> {
+fn open(path: &Path, kind: Kind, access: FILE_ACCESS_RIGHTS) -> io::Result<(File, Identity)> {
     let file = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES.0 | DELETE.0)
+        .access_mode(access.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -63,15 +54,16 @@ fn open(path: &Path, kind: Kind) -> io::Result<(File, Identity)> {
 }
 
 pub(super) fn identity(path: &Path, kind: Kind) -> Result<Identity, MountError> {
-    let (_directory, id) = open(path, kind).map_err(|source| MountError::Inspect {
-        path: path.to_owned(),
-        source,
-    })?;
+    let (_directory, id) =
+        open(path, kind, FILE_READ_ATTRIBUTES).map_err(|source| MountError::Inspect {
+            path: path.to_owned(),
+            source,
+        })?;
     Ok(id)
 }
 
 pub(super) fn remove(path: &Path, expected: Identity) -> Result<(), MountError> {
-    let (directory, id) = match open(path, Kind::Directory) {
+    let (directory, id) = match open(path, Kind::Directory, FILE_READ_ATTRIBUTES | DELETE) {
         Ok(opened) => opened,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {

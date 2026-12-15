@@ -7,11 +7,11 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Mutex,
+    sync::Arc,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
+    process::{ChildStdin, ChildStdout, Command},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +22,7 @@ use crate::finder as platform;
 #[cfg(target_os = "linux")]
 use crate::linux as platform;
 
-pub type Source = Box<dyn Fn(FolderId) -> Result<Vec<Folder>, SourceError> + Send + Sync>;
+pub(super) type Source = Box<dyn Fn(FolderId) -> Result<Vec<Folder>, SourceError> + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -101,15 +101,17 @@ impl Dialog {
     }
 }
 
-async fn run(
+pub(super) async fn run<T, F: Future<Output = Result<Option<T>, PickError>>>(
     dialog: &Dialog,
     executable: &Path,
     cancel: &CancellationToken,
-) -> Result<Option<PathBuf>, PickError> {
+    exchange: impl FnOnce(ChildStdout, ChildStdin) -> F,
+) -> Result<Option<T>, PickError> {
     if cancel.is_cancelled() {
         return Ok(None);
     }
-    let config = serde_json::to_vec(dialog).map_err(PickError::Encode)?;
+    let mut config = serde_json::to_vec(dialog).map_err(PickError::Encode)?;
+    config.push(b'\n');
     let mut child = Command::new(executable)
         .arg(Dialog::SWITCH)
         .stdin(Stdio::piped())
@@ -124,7 +126,7 @@ async fn run(
         .stdin
         .take()
         .expect("invariant: project dialog stdin is piped");
-    let mut output = child
+    let output = child
         .stdout
         .take()
         .expect("invariant: project dialog stdout is piped");
@@ -132,28 +134,41 @@ async fn run(
         .write_all(&config)
         .await
         .map_err(PickError::Configure)?;
-    drop(input);
-    let mut bytes = Vec::new();
-    let wait = async {
-        output.read_to_end(&mut bytes).await?;
-        child.wait().await
-    };
-    let status = tokio::select! {
-        result = wait => result.map_err(PickError::Read)?,
+    let selection = tokio::select! {
+        biased;
         () = cancel.cancelled() => {
             child.kill().await.map_err(PickError::Cancel)?;
             return Ok(None);
         }
+        result = exchange(output, input) => result,
     };
+    if selection.is_err() && child.try_wait().map_err(PickError::Read)?.is_none() {
+        child.kill().await.map_err(PickError::Cancel)?;
+        return selection;
+    }
+    let status = child.wait().await.map_err(PickError::Read)?;
     if !status.success() {
         return Err(PickError::Exit(status));
     }
+    selection
+}
+
+async fn selection(
+    mut output: ChildStdout,
+    input: ChildStdin,
+) -> Result<Option<PathBuf>, PickError> {
+    drop(input);
+    let mut bytes = Vec::new();
+    output
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(PickError::Read)?;
     serde_json::from_slice(&bytes).map_err(PickError::Decode)
 }
 
 pub async fn pick_local(executable: &Path, name: &str) -> Result<Option<String>, PickError> {
     let dialog = Dialog::Local { title: title(name) };
-    let folder = run(&dialog, executable, &CancellationToken::new()).await?;
+    let folder = run(&dialog, executable, &CancellationToken::new(), selection).await?;
     folder
         .map(|path| {
             path.into_os_string()
@@ -180,13 +195,16 @@ fn label(name: &str) -> String {
     crate::names::windows_name(&name)
 }
 
-pub fn pick_remote(
+pub fn pick_remote<F: Future<Output = Result<Vec<Folder>, SourceError>> + Send>(
     executable: &Path,
     name: &str,
     home: &[Folder],
-    source: Source,
+    source: impl Fn(FolderId) -> F + Send + Sync + 'static,
     cancel: &CancellationToken,
 ) -> Result<Option<FolderId>, PickError> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
     let label = label(name);
     let mut temporary = tempfile::Builder::new();
     temporary.prefix("Artisan-");
@@ -205,7 +223,13 @@ pub fn pick_remote(
         source,
     })?;
     let root = path.join(&label);
-    let mut tree = Catalog::new(source, label.clone());
+    let runtime = tokio::runtime::Handle::current();
+    let source = Arc::new(source);
+    let blocking = Arc::clone(&source);
+    let mut tree = Catalog::new(
+        Box::new(move |id| runtime.block_on(blocking(id))),
+        label.clone(),
+    );
     let initial = tree.initial(&root, home)?;
     let request = Dialog::Remote {
         title: title(&label),
@@ -213,6 +237,9 @@ pub fn pick_remote(
         initial,
     };
     let directory = holder.keep();
+    #[cfg(windows)]
+    let result = platform::choose(&root, tree, &request, executable, cancel, &*source);
+    #[cfg(unix)]
     let result = platform::project(&root, tree, |catalog| {
         select(executable, &root, catalog, &request, cancel)
     });
@@ -229,14 +256,16 @@ pub fn pick_remote(
     result
 }
 
+#[cfg(unix)]
 fn select(
     executable: &Path,
     root: &Path,
-    catalog: &Mutex<Catalog>,
+    catalog: &std::sync::Mutex<Catalog>,
     dialog: &Dialog,
     cancel: &CancellationToken,
 ) -> Result<Option<FolderId>, PickError> {
-    let selected = tokio::runtime::Handle::current().block_on(run(dialog, executable, cancel))?;
+    let selected =
+        tokio::runtime::Handle::current().block_on(run(dialog, executable, cancel, selection))?;
     selected
         .map(|path| {
             let mut catalog = catalog

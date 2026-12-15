@@ -44,7 +44,18 @@ pub(super) fn open() -> Option<Result<(), DialogError>> {
 }
 
 fn show() -> Result<(), DialogError> {
-    let dialog = serde_json::from_reader(io::stdin().lock()).map_err(DialogError::Input)?;
+    let dialog = serde::Deserialize::deserialize(&mut serde_json::Deserializer::from_reader(
+        io::stdin().lock(),
+    ))
+    .map_err(DialogError::Input)?;
     let selected = platform::choose(&dialog)?;
+    #[cfg(windows)]
+    if matches!(dialog, Dialog::Remote { .. }) {
+        return serde_json::to_writer(
+            io::stdout().lock(),
+            &artisan_folders::DialogEvent::Finish(selected),
+        )
+        .map_err(DialogError::Output);
+    }
     serde_json::to_writer(io::stdout().lock(), &selected).map_err(DialogError::Output)
 }
