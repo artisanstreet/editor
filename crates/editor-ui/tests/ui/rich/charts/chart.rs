@@ -77,3 +77,55 @@ fn the_keyboard_explorable_plot_is_a_named_focusable_group_for_assistive_tech() 
         "assistive tech can focus the plot the keyboard reaches with Tab"
     );
 }
+
+#[test]
+fn a_dense_chart_keeps_the_readout_extrema_and_breaks_in_the_line() {
+    use crate::ui::rich::{self, Prepared, RichFence, charts};
+    let mut points: Vec<_> = (0..32_000).map(|x| (x, Some(x % 3))).collect();
+    points[7_301].1 = Some(400);
+    points[7_302].1 = Some(-300);
+    points[9_200].1 = None;
+    let json = serde_json::json!({"series":[{"points":points}]}).to_string();
+    let Some(RichFence::Ready(envelope)) = rich::prepare(Some("artisan-chart"), &json, true) else {
+        panic!("a chart with many measurements must be explorable")
+    };
+    let Prepared::Chart(charts::Prepared::Chart(_, model)) = &envelope.block else {
+        panic!("expected a line chart")
+    };
+    let view = model.x_domain(super::Mark::Line);
+    let tracks = model.tracks(&[true], false, false);
+    let sampled = super::plot::samples(&tracks[0], view, 220.0);
+    assert!(sampled.len() < 1_400);
+    for index in [0, 7_301, 7_302, 9_200, 31_999] {
+        assert!(sampled.contains(&tracks[0][index]));
+    }
+    let position = model.nearest(15_001.1, view).unwrap();
+    assert_eq!(model.value_at(0, model.xs[position]), Some(1.0));
+}
+
+#[test]
+fn sparse_stacks_normalize_visible_contributions_without_filling_missing_columns() {
+    let mut series = vec![
+        serde_json::json!({"points":[[0,5],[0,3],[1,null],[2,1]]}),
+        serde_json::json!({"points":[[0,-1],[1,2]]}),
+    ];
+    for index in 0..150 {
+        let points: Vec<_> = (0..150).map(|x| (10 + index + x * 150, 5)).collect();
+        series.push(serde_json::json!({"points":points}));
+    }
+    let (_, model) = prepare(&serde_json::json!({"series":series})).unwrap();
+    let tracks = model.tracks(&[], true, true);
+    assert_eq!(
+        tracks[0],
+        [
+            (0.0, Some((0.0, 75.0))),
+            (1.0, None),
+            (2.0, Some((0.0, 100.0)))
+        ]
+    );
+    assert_eq!(tracks[1][0], (0.0, Some((0.0, -25.0))));
+    assert!(tracks.iter().map(Vec::len).sum::<usize>() <= 45_008);
+    let hidden = model.tracks(&[true, false], true, true);
+    assert_eq!(hidden[0][0], (0.0, Some((0.0, 100.0))));
+    assert!(hidden[1].is_empty());
+}

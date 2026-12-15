@@ -1,7 +1,9 @@
 use super::model::{Model, Track, XScale, y_ticks};
 use super::{Axis, ChartStyle, Mark};
 use crate::ui::rich::charts::finish;
-use crate::ui::rich::charts::scale::{Domain, Ticks, f64_of, reading, ticks_within};
+use crate::ui::rich::charts::scale::{
+    Domain, Ticks, extrema, f64_of, index_of, reading, ticks_within,
+};
 use crate::ui::rich::charts::scene::Shape;
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace, Hsla};
@@ -86,7 +88,7 @@ fn number_ticks(ticks: &Ticks, unit: Option<&str>, down: bool) -> Vec<Tick> {
         .collect()
 }
 fn label_budget(width: f32, spacing: f32) -> usize {
-    crate::ui::rich::charts::scale::index_of(f64::from(
+    index_of(f64::from(
         (width / spacing.max(1.0)).floor().clamp(2.0, 24.0),
     ))
 }
@@ -194,11 +196,22 @@ pub(super) fn layout(
         y: y.domain,
         stacked: spec.stacks(),
     };
+    let sampled = (!matches!(spec.mark, Mark::Scatter)
+        && tracks
+            .iter()
+            .any(|track| track.len() > index_of(f64::from(snapshot.width)).saturating_mul(2)))
+    .then(|| {
+        tracks
+            .iter()
+            .map(|track| samples(track, view, snapshot.width))
+            .collect::<Vec<_>>()
+    });
+    let drawing = sampled.as_deref().unwrap_or(&tracks);
     match spec.mark {
-        Mark::Line => marks.lines(&tracks, &mut shapes, false),
-        Mark::Area => marks.lines(&tracks, &mut shapes, true),
-        Mark::Bar => marks.bars(&tracks, &mut shapes),
-        Mark::Scatter => marks.dots(&tracks, &mut shapes),
+        Mark::Line => marks.lines(drawing, &mut shapes, false),
+        Mark::Area => marks.lines(drawing, &mut shapes, true),
+        Mark::Bar => marks.bars(drawing, &mut shapes),
+        Mark::Scatter => marks.dots(drawing, &mut shapes),
     }
     if let Some(hover) = snapshot.hover.and_then(|index| model.xs.get(index))
         && spec.mark != Mark::Bar
@@ -581,9 +594,10 @@ impl Marks<'_> {
 
     fn hover_dots(&self, tracks: &[Track], hover: f64, shapes: &mut Vec<Shape>) {
         for (index, track) in tracks.iter().enumerate() {
-            let at = track
+            let first = track.partition_point(|(x, _)| x.total_cmp(&hover).is_lt());
+            let at = track[first..]
                 .iter()
-                .filter(|(x, _)| x.total_cmp(&hover).is_eq())
+                .take_while(|(x, _)| x.total_cmp(&hover).is_eq())
                 .find_map(|(_, extent)| *extent);
             if let Some((_, top)) = at {
                 let (x, y) = self.point(hover, top);
@@ -602,6 +616,33 @@ impl Marks<'_> {
             }
         }
     }
+}
+
+pub(super) fn samples(track: &Track, view: Domain, width: f32) -> Track {
+    let start = track
+        .partition_point(|(x, _)| *x < view.lo)
+        .saturating_sub(1);
+    let end = (track.partition_point(|(x, _)| *x <= view.hi) + 1).min(track.len());
+    let mut sampled = Vec::new();
+    for run in track[start..end].chunk_by(|a, b| a.1.is_some() == b.1.is_some()) {
+        if run[0].1.is_none() {
+            sampled.push(run[0]);
+            continue;
+        }
+        extrema(
+            run.len(),
+            |index| {
+                let (x, extent) = run[index];
+                let (base, top) = extent.expect("invariant: a populated chart run has no gaps");
+                let column = index_of(f64::from(
+                    (view.fraction(x) * width).floor().max(-1.0) + 1.0,
+                ));
+                (column, base, top)
+            },
+            |index| sampled.push(run[index]),
+        );
+    }
+    sampled
 }
 
 fn runs(track: &Track) -> Vec<Vec<(f64, (f64, f64))>> {

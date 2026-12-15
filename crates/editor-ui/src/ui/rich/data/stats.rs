@@ -53,11 +53,6 @@ impl Figure {
 
 fn tiles<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Arc<[Tile]>, D::Error> {
     let tiles = Vec::<Tile>::deserialize(deserializer)?;
-    if tiles.len() > 64 {
-        return Err(serde::de::Error::custom(
-            "stats preview supports at most 64 tiles",
-        ));
-    }
     Ok(tiles.into())
 }
 
@@ -106,10 +101,6 @@ impl Stats {
                 })
                 .sum::<usize>()
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one stats view laying out every tile"
-    )]
     pub(crate) fn view(
         &self,
         id: String,
@@ -119,19 +110,85 @@ impl Stats {
         hint: &HintFactory,
         invalidate: &Rc<dyn Fn()>,
     ) -> Element {
+        let theme = *theme;
+        let states = states.clone();
+        let glyph = Rc::clone(glyph);
+        let hint = Rc::clone(hint);
+        let invalidate = Rc::clone(invalidate);
+        let tiles = Arc::clone(&self.tiles);
+        let count = self.tiles.len();
+        let key = id.clone();
+        let strip = move |range: std::ops::Range<usize>| {
+            Strip {
+                id: &id,
+                tiles: &tiles,
+                theme: &theme,
+                states: &states,
+                glyph: &glyph,
+                hint: &hint,
+                invalidate: &invalidate,
+            }
+            .view(range)
+        };
+        if count <= 12 {
+            return strip(0..count).with_key(key);
+        }
+        let height = theme.typography.size(110.0);
+        aqua_ui::collection::List::new()
+            .items(0..count.div_ceil(3))
+            .key(|row| *row)
+            .virtualize()
+            .estimated_row_height(Length::Px(height))
+            .style(
+                Style::new()
+                    .width(Length::Pct(100.0))
+                    .height(Length::Px(height * 4.0)),
+            )
+            .row(move |row| strip((*row * 3)..((*row + 1) * 3).min(count)))
+            .build()
+            .with_key(key)
+    }
+}
+
+struct Strip<'a> {
+    id: &'a str,
+    tiles: &'a [Tile],
+    theme: &'a ArtisanTheme,
+    states: &'a StatsState,
+    glyph: &'a GlyphFactory,
+    hint: &'a HintFactory,
+    invalidate: &'a Rc<dyn Fn()>,
+}
+
+impl Strip<'_> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one stats view laying out each visible tile"
+    )]
+    fn view(self, range: std::ops::Range<usize>) -> Element {
+        let Self {
+            id,
+            tiles,
+            theme,
+            states,
+            glyph,
+            hint,
+            invalidate,
+        } = self;
         let hovered = states
             .0
             .borrow()
-            .get(&id)
+            .get(id)
             .copied()
-            .filter(|index| *index < self.tiles.len());
+            .filter(|index| range.contains(index));
         let mut strip = ui::Container::row().style(
             Style::new()
                 .width(Length::Pct(100.0))
                 .wrap(true)
                 .gap(Space::S8.px()),
         );
-        for (index, tile) in self.tiles.iter().enumerate() {
+        for index in range {
+            let tile = &tiles[index];
             let tone = tile.tone();
             let color = match tone {
                 Tone::Success => theme.colors.banner_success.text,
@@ -224,29 +281,20 @@ impl Stats {
                     );
                 }
                 if tile.sparkline.len() >= 2 {
-                    #[expect(
-                        clippy::cast_precision_loss,
-                        reason = "sparkline samples fit the preview limit"
-                    )]
-                    let points = tile
-                        .sparkline
-                        .0
-                        .iter()
-                        .enumerate()
-                        .map(|(index, value)| {
-                            (
-                                index as f32 / (tile.sparkline.len() - 1) as f32,
-                                1.0 - value,
-                            )
-                        })
-                        .collect();
-                    let shapes = vec![Shape::Line {
-                        points,
-                        width: 1.5,
-                        color: theme.colors.text.with_alpha(0.96).to_reference_paint(),
-                        dash: false,
-                    }];
-                    let spark_scene = scene::Scene::of_shapes(shapes, scene::Clip::Overflow);
+                    let data = Arc::clone(&tile.sparkline.0);
+                    let color = theme.colors.text.with_alpha(0.96).to_reference_paint();
+                    let spark_scene = scene::Scene::drawn(
+                        move |size| {
+                            let line = Shape::Line {
+                                points: Sparkline::points(&data, size.0),
+                                width: 1.5,
+                                color,
+                                dash: false,
+                            };
+                            scene::shape_items(size, &[line])
+                        },
+                        scene::Clip::Overflow,
+                    );
                     let spark = ui::Canvas::new()
                         .height(22.0)
                         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
@@ -264,7 +312,7 @@ impl Stats {
             let mut cell = cell.build().with_key(format!("{id}-tile-{index}"));
             if tile.hint().is_some() {
                 let state = states.clone();
-                let key = id.clone();
+                let key = id.to_owned();
                 let invalidate = Rc::clone(invalidate);
                 cell = cell.on_hover_change(move |over| {
                     let mut state = state.0.borrow_mut();
@@ -279,7 +327,7 @@ impl Stats {
             }
             strip = strip.child(cell);
         }
-        strip.build().with_key(id)
+        strip.build()
     }
 }
 
@@ -329,6 +377,22 @@ impl Tile {
 struct Sparkline(Arc<[f32]>);
 
 impl Sparkline {
+    fn points(values: &[f32], width: f32) -> Vec<(f32, f32)> {
+        use crate::ui::rich::charts::scale::{extrema, f32_of, f64_of, index_of};
+        let mut result = Vec::new();
+        let fraction = |index: usize| f64_of(index) / f64_of(values.len() - 1);
+        extrema(
+            values.len(),
+            |index| {
+                let column = index_of(fraction(index) * f64::from(width));
+                let value = f64::from(values[index]);
+                (column, value, value)
+            },
+            |index| result.push((f32_of(fraction(index)), 1.0 - values[index])),
+        );
+        result
+    }
+
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -373,11 +437,10 @@ impl Sparkline {
 impl<'de> Deserialize<'de> for Sparkline {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let values = Vec::<f64>::deserialize(deserializer)?;
-        if values.len() > 4096 {
-            return Err(serde::de::Error::custom(
-                "sparkline preview supports at most 4096 samples",
-            ));
-        }
         Ok(Self::normalize(&values))
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/ui/rich/data/stats.rs"]
+mod tests;

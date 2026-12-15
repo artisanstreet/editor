@@ -113,16 +113,9 @@ pub(crate) fn prepare(language: Option<&str>, source: &str, closed: bool) -> Opt
             kind: kind.replace('-', " "),
         });
     }
-    let parsed = if source.len() > crate::ui::markdown::MAX_MARKDOWN_SOURCE_BYTES {
-        Err(format!(
-            "the spec is larger than {} KiB",
-            crate::ui::markdown::MAX_MARKDOWN_SOURCE_BYTES / 1024
-        ))
-    } else {
-        serde_json::from_str::<serde_json::Value>(source)
-            .map_err(|error| format!("the JSON does not parse: {error}"))
-            .and_then(|value| prepare_value(block, &value))
-    };
+    let parsed = serde_json::from_str::<serde_json::Value>(source)
+        .map_err(|error| format!("the JSON does not parse: {error}"))
+        .and_then(|value| prepare_value(block, &value));
     Some(match parsed {
         Ok(prepared) => RichFence::Ready(Box::new(prepared)),
         Err(error) => RichFence::Invalid {
@@ -138,7 +131,6 @@ fn prepare_value(kind: Kind, value: &serde_json::Value) -> Result<Envelope, Stri
     if !value.is_object() {
         return Err("the spec must be a JSON object".to_owned());
     }
-    validate_value_budget(value)?;
     let block = kind.prepare(value)?;
     let field = |name: &str| {
         value
@@ -161,41 +153,5 @@ fn prepare_value(kind: Kind, value: &serde_json::Value) -> Result<Envelope, Stri
     })
 }
 
-fn validate_value_budget(root: &serde_json::Value) -> Result<(), String> {
-    const VALUES: usize = 32768;
-    const DEPTH: usize = 32;
-    let mut pending = vec![(root, 0usize)];
-    let mut visited = 0;
-    while let Some((value, depth)) = pending.pop() {
-        visited += 1;
-        if visited > VALUES || depth > DEPTH {
-            return Err("rich preview exceeds 32768 JSON values or 32 nesting levels".into());
-        }
-        let count = match value {
-            serde_json::Value::Array(values) => values.len(),
-            serde_json::Value::Object(values) => values.len(),
-            serde_json::Value::Null
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::String(_) => 0,
-        };
-        if pending.len().saturating_add(count) > VALUES - visited {
-            return Err("rich preview exceeds 32768 JSON values".into());
-        }
-        match value {
-            serde_json::Value::Array(values) => {
-                pending.extend(values.iter().map(|value| (value, depth + 1)));
-            }
-            serde_json::Value::Object(values) => {
-                pending.extend(values.values().map(|value| (value, depth + 1)));
-            }
-            serde_json::Value::Null
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::String(_) => {}
-        }
-    }
-    Ok(())
-}
 pub(crate) mod code;
 pub(crate) mod media;

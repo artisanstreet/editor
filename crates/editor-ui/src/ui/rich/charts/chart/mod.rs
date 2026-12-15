@@ -217,25 +217,9 @@ impl ChartStyle {
 }
 
 pub(crate) fn prepare(value: &serde_json::Value) -> Result<(ChartStyle, model::Model), String> {
-    let spec: ChartSpec =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    let spec = ChartSpec::deserialize(value).map_err(|error| error.to_string())?;
     let model = model::Model::from_spec(&spec);
-    if model.series.len() > 128
-        || model
-            .series
-            .iter()
-            .map(|series| series.points.len())
-            .sum::<usize>()
-            > 16384
-    {
-        return Err("chart preview supports at most 128 series and 16384 populated points".into());
-    }
     let style = ChartStyle::from(spec);
-    if style.stacks() && model.series.len().saturating_mul(model.xs.len()) > 16_384 {
-        return Err(
-            "stacked chart preview exceeds 16384 aligned cells; use fewer series or points".into(),
-        );
-    }
     if style.stacks() && !style.normalize {
         let tracks = model.tracks(&vec![true; model.series.len()], true, false);
         if tracks
