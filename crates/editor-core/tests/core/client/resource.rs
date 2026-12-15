@@ -105,6 +105,37 @@ fn closing_video_while_the_first_page_is_being_written_cancels_the_rest() {
 }
 
 #[test]
+fn a_preview_spans_resource_pages_without_holding_the_file_in_memory() {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let server = runtime().block_on(TlsServer::serve(
+        Router::new().route("/threads/{id}/resource", get(serve)),
+    ));
+    let read = |path: &str| {
+        runtime().block_on(server.client().resource_preview(
+            &ThreadId::from("thread"),
+            path,
+            true,
+            Some("reply"),
+            ImageSize::requested(Some(1000)),
+        ))
+    };
+    let editor_core::media::MediaData::File(file) = read("a picture.bmp").unwrap() else {
+        panic!("a paged preview should be readable from disk");
+    };
+    let mut input = file.reopen().unwrap();
+    input
+        .seek(SeekFrom::Start(RESOURCE_RANGE_BYTES as u64 - 2))
+        .unwrap();
+    let mut boundary = [0; 6];
+    input.read_exact(&mut boundary).unwrap();
+    assert_eq!(&boundary, b"\x01\x01tail");
+    assert!(matches!(
+        *read("changed").unwrap_err().failure,
+        CallFailure::Inconsistent { .. }
+    ));
+}
+
+#[test]
 fn preview_reassembles_the_original_from_the_same_reply_and_rejects_torn_files() {
     let server = runtime().block_on(TlsServer::serve(
         Router::new().route("/threads/{id}/resource", get(serve)),

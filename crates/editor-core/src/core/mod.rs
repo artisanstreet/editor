@@ -11,6 +11,7 @@ pub mod delivery;
 pub mod host;
 pub mod hosts;
 pub mod mcp_sign_in;
+pub mod media;
 pub mod media_http;
 pub mod problem;
 pub mod range_window;

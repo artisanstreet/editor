@@ -90,6 +90,10 @@ fn long_attachments_preserve_every_frame_including_offsets_alpha_and_delays() {
     use image::AnimationDecoder as _;
     let gif = changing_gif(521);
     let bytes = to_webp(&gif).unwrap();
+    let streamed = super::large_file(&mut std::io::Cursor::new(&gif))
+        .unwrap()
+        .unwrap();
+    assert_eq!(streamed, bytes);
     let before = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&gif)).unwrap();
     let after = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes)).unwrap();
     let loops = |count| match count {
@@ -115,6 +119,14 @@ fn conversion_scales_the_whole_animation_when_its_encoded_transfer_would_be_too_
     let complete = to_webp(&gif).unwrap();
     let limit = complete.len() - 1;
     let webp = super::animation::encode(&gif, 17, limit).unwrap();
+    let streamed = super::animation::encode_reader(
+        &mut std::io::Cursor::new(&gif),
+        aqua_media::decode::animation::AnimationFormat::Gif,
+        17,
+        limit,
+    )
+    .unwrap();
+    assert_eq!(streamed, webp);
     assert!(webp.len() <= limit);
     let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(webp)).unwrap();
     assert!(decoder.dimensions().0 < 17);

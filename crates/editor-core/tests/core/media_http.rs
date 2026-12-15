@@ -56,9 +56,100 @@ fn consecutive_media_loads_share_one_connection() {
             Duration::from_secs(10),
             http.get(&url, false),
         ));
-        assert_eq!(response.expect("the media loads").body, b"ok");
+        let editor_core::media::MediaData::Bytes(bytes) = response.expect("the media loads").body
+        else {
+            panic!("a two-byte response should be immediately available");
+        };
+        assert_eq!(bytes.as_ref(), b"ok");
     }
     assert_eq!(accepted.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_large_download_keeps_the_last_pixels_on_disk_until_the_preview_closes() {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    runtime().block_on(within(
+        "downloading a large bitmap",
+        Duration::from_secs(120),
+        async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let http =
+                media_http::MediaHttpClient::new(test_support::editor::media::LoopbackStubs(vec![
+                    address,
+                ]));
+            let fetch = http.get(&format!("http://{address}/photo.bmp"), true);
+            let offset = 128 * 1024 * 1024_u64;
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 512];
+                assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+                let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", offset + 4);
+                socket.write_all(header.as_bytes()).await.unwrap();
+                let chunk = vec![7; 64 * 1024];
+                for _ in 0..offset / chunk.len() as u64 {
+                    socket.write_all(&chunk).await.unwrap();
+                }
+                socket.write_all(&[255, 63, 17, 0]).await.unwrap();
+            };
+            let (response, ()) = tokio::join!(fetch, serve);
+            let editor_core::media::MediaData::File(file) = response.unwrap().body else {
+                panic!("the preview should not hold the entire original in memory");
+            };
+            let path = file.path().to_owned();
+            let mut input = file.reopen().unwrap();
+            let mut pixels = [0; 4];
+            input.read_exact(&mut pixels).unwrap();
+            assert_eq!(pixels, [7; 4]);
+            input.seek(SeekFrom::Start(offset)).unwrap();
+            input.read_exact(&mut pixels).unwrap();
+            assert_eq!(pixels, [255, 63, 17, 0]);
+            drop(input);
+            drop(file);
+            assert!(!path.try_exists().unwrap());
+        },
+    ));
+}
+
+#[test]
+fn leaving_a_preview_closes_the_unfinished_http_response() {
+    runtime().block_on(within(
+        "cancelling an unfinished preview",
+        Duration::from_secs(10),
+        async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let http =
+                media_http::MediaHttpClient::new(test_support::editor::media::LoopbackStubs(vec![
+                    address,
+                ]));
+            let fetch = http.get(&format!("http://{address}/photo.bmp"), true);
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 512];
+                assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16777216\r\n\r\n")
+                    .await
+                    .unwrap();
+                let chunk = vec![7; 64 * 1024];
+                for _ in 0..128 {
+                    socket.write_all(&chunk).await.unwrap();
+                }
+                socket
+            };
+            let mut socket = tokio::select! {
+                response = fetch => panic!("the response ended early: {:?}", response.err()),
+                socket = serve => socket,
+            };
+            if let Err(error) = socket.read_to_end(&mut Vec::new()).await {
+                assert!(matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ));
+            }
+        },
+    ));
 }
 
 #[test]

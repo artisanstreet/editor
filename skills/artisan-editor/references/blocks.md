@@ -25,12 +25,13 @@ between pictures to start a separate group.
 Use a project-relative path, an absolute path, a `file://` URI or an HTTP(S)
 URL. Keep audio and video files inside the project. Desktop video playback
 requires FFmpeg. Forge reads paths on its own machine and can resolve Windows
-paths under WSL. Save local files before finishing the reply. Forge copies
-files up to 32 MiB each when the reply finishes.
+paths under WSL. Save local files before finishing the reply. Forge saves a
+snapshot of each accessible file when the reply finishes. Large files travel
+in parts.
 
 Use the original image format. The Editor reads PNG, JPEG, WebP, GIF, BMP,
-TIFF, ICO, AVIF, HEIC and SVG. Limits are 128 MiB, 65,535 px per side and
-128 megapixels.
+TIFF, ICO, AVIF, HEIC and SVG. The raster decoder checks pixel dimensions
+before expanding an image. Animated previews decode frames as they play.
 
 ## Image comparison
 
@@ -39,7 +40,9 @@ TIFF, ICO, AVIF, HEIC and SVG. Limits are 128 MiB, 65,535 px per side and
 Capture the same content, viewport and theme for both images. Supply both
 `before` and `after` as objects. Each requires a `src` path or URL and accepts
 an optional `label`. Optional `width` and `height` reserve space while the
-images load. Click the comparison to open it fullscreen. Drag horizontally anywhere on the comparison to move the divider.
+images load. Click the comparison to open it fullscreen. Use the wheel to
+zoom both images around the pointer. Drag either image to pan while zoomed,
+or drag the divider to change the split.
 
 ```artisan-image-compare
 {

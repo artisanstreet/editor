@@ -142,7 +142,7 @@ impl Source {
                 let mut reader = std::io::BufReader::new(file);
                 if size > artisan_api::TUNNEL_BODY_MAX_BYTES as u64
                     && let Some(webp) =
-                        super::encode::large_still(&mut reader).map_err(|source| {
+                        super::encode::large_file(&mut reader).map_err(|source| {
                             ReadImageError::Convert {
                                 path: path.clone(),
                                 source,

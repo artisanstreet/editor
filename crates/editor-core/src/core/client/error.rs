@@ -36,6 +36,8 @@ pub enum CallFailure {
     Answer(#[source] ResponseError),
     #[error("read Forge's answer")]
     Read(#[source] ReadBodyError),
+    #[error("store the preview file")]
+    Preview(#[source] crate::core::media::CollectError),
     #[error("reserve memory for the resource at byte {offset}")]
     ReserveResource {
         offset: u64,
@@ -337,6 +339,7 @@ impl CallFailure {
             Self::Build(_)
             | Self::StreamingBody
             | Self::EncodeBody(_)
+            | Self::Preview(_)
             | Self::WriteResource { .. } => ForgeFault::Failed,
         }
     }
@@ -359,6 +362,7 @@ impl CallFailure {
             Self::Build(_)
             | Self::Reach(_)
             | Self::Read(_)
+            | Self::Preview(_)
             | Self::ReserveResource { .. }
             | Self::WriteResource { .. }
             | Self::Decode(_)
