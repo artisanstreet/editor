@@ -34,6 +34,17 @@ pub struct Update {
 }
 
 impl Preferences {
+    pub fn complete_setup(&mut self) {
+        self.0.insert("onboarding_complete".into(), "true".into());
+    }
+
+    #[must_use]
+    pub fn setup_complete(&self) -> bool {
+        self.0
+            .get("onboarding_complete")
+            .is_some_and(|value| value == "true")
+    }
+
     pub fn record(&mut self, key: &str, value: &Value) {
         if owner(key, value).is_some() {
             self.0.insert(key.to_owned(), value.to_string());
@@ -174,6 +185,7 @@ pub fn portable(server: &artisan_api::McpServer) -> bool {
 
 fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
     let valid = match key {
+        "microphone" | artisan_api::ZOOM_KEY => return None,
         SKILLS => BTreeMap::<String, bool>::deserialize(value).is_ok(),
         ENDPOINTS => BTreeMap::<String, Option<artisan_api::McpServer>>::deserialize(value)
             .is_ok_and(|entries| {
@@ -199,15 +211,29 @@ fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
     valid.then_some(SettingOwner::Forge)
 }
 
+#[derive(Debug)]
+pub enum FleetSync<'a> {
+    Read,
+    ShareVersion,
+    Write(&'a Update),
+}
+
 impl CoreSessionClient {
     pub async fn fleet(
         &self,
         session: &SessionToken,
-        update: Option<&Update>,
+        sync: FleetSync<'_>,
     ) -> Result<Fleet, NetworkError> {
-        match update {
-            None => self.get(PATH, Some(session), "read fleet settings").await,
-            Some(change) => {
+        match sync {
+            FleetSync::Read => self.get(PATH, Some(session), "read fleet settings").await,
+            FleetSync::ShareVersion => {
+                let action = "read fleet settings";
+                let release = format!("{} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+                let request = Self::authorize(self.http.get(self.url(PATH)), Some(session))
+                    .header("X-Artisan-Editor", release);
+                Self::read(Self::send(request, action).await?, action).await
+            }
+            FleetSync::Write(change) => {
                 self.post(PATH, change, Some(session), "save fleet settings")
                     .await
             }

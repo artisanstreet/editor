@@ -22,6 +22,8 @@ fn remote_preferences_cannot_turn_on_computer_control_or_forward_credentials() {
         "theme":"\"dark\"",
         "codex_enabled":"true",
         "computer_use":"true",
+        "microphone":"\"remote device\"",
+        "zoom":"175",
         "mcp_auth":"{}",
         "claude_enabled":"\"yes\"",
         "thread_retention_days":"7",
@@ -92,7 +94,7 @@ async fn an_enrolled_reader_gets_the_selected_engine_without_the_editors_session
     use artisan_account::{CoreMachineClient, MachineCredential, network::fleet::Update};
     use axum::routing::post;
     let saved = std::sync::Arc::new(std::sync::OnceLock::new());
-    let output = saved.clone();
+    let output = std::sync::Arc::clone(&saved);
     let router = axum::Router::new().route(
         "/v1/config/fleet",
         post(move |headers: HeaderMap, body: String| async move {
@@ -131,7 +133,10 @@ async fn an_enrolled_reader_gets_the_selected_engine_without_the_editors_session
         preferences,
     };
     let published = editor
-        .fleet(&SessionToken::new("session".into()), Some(&update))
+        .fleet(
+            &SessionToken::new("session".into()),
+            artisan_account::network::fleet::FleetSync::Write(&update),
+        )
         .await
         .unwrap();
     let restored = machine.fleet().await.unwrap();

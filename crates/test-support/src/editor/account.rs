@@ -1,4 +1,5 @@
 use super::forge::HeldRequest;
+use artisan_account::network::fleet::{Fleet, Preferences, Update};
 use artisan_account::network::{
     AccountProfile, CoreSessionClient, Jwk, MachineEntry, SessionToken,
 };
@@ -18,6 +19,7 @@ struct Session {
     clients: HashMap<String, ForgeClient>,
     refused_dials: HashMap<String, u32>,
     sync: SyncReply,
+    fleet: Fleet,
 }
 
 #[derive(Clone)]
@@ -46,6 +48,7 @@ static ACCOUNTS: LazyLock<Accounts> = LazyLock::new(|| {
     );
     let router = axum::Router::new()
         .route("/v1/me", get(me))
+        .route("/v1/config/fleet", get(read_fleet).post(write_fleet))
         .route("/v1/relay/quota", get(relay_quota))
         .route("/v1/relay/ticket", post(relay_ticket))
         .route("/v1/auth/magic/request", post(magic_request))
@@ -80,6 +83,31 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
         .ok()?
         .strip_prefix("Bearer ")
         .map(str::to_owned)
+}
+
+async fn read_fleet(headers: HeaderMap) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match sessions().get(&token) {
+        Some(session) => axum::Json(&session.fleet).into_response(),
+        None => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+async fn write_fleet(headers: HeaderMap, axum::Json(update): axum::Json<Update>) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let mut sessions = sessions();
+    let Some(session) = sessions.get_mut(&token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !update.initialize || session.fleet.revision == 0 {
+        session.fleet.preferences.extend(update.preferences);
+        session.fleet.revision += 1;
+    }
+    axum::Json(&session.fleet).into_response()
 }
 
 async fn me(headers: HeaderMap) -> Response {
@@ -275,6 +303,10 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
             clients: HashMap::new(),
             refused_dials: HashMap::new(),
             sync: SyncReply::Answer,
+            fleet: Fleet {
+                revision: 0,
+                preferences: Preferences::default(),
+            },
         },
     );
     profile

@@ -1,6 +1,6 @@
 use super::{AbortOnDropHandle, Account, Message, NetworkError, access, config_file, runtime};
 use crate::core::{Problem, account::LocalForge};
-use artisan_account::network::fleet::{Fleet, Preferences, Update};
+use artisan_account::network::fleet::{Fleet, FleetSync, Preferences, Update};
 use std::time::Duration;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -17,6 +17,7 @@ pub(super) struct Replica {
     task: Option<AbortOnDropHandle<()>>,
     error: Option<Problem>,
     writing: bool,
+    version_shared: bool,
 }
 
 impl Account {
@@ -150,11 +151,11 @@ impl Account {
 
     pub fn refresh_fleet(&mut self) {
         if !self.replica.writing {
-            self.request_fleet(Duration::ZERO);
+            self.request_fleet(Duration::ZERO, false);
         }
     }
 
-    fn request_fleet(&mut self, delay: Duration) {
+    fn request_fleet(&mut self, delay: Duration, share_version: bool) {
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -170,7 +171,12 @@ impl Account {
                     .await
                     .expect("invariant: fleet timer remains available");
             }
-            let result = http.fleet(&session, update.as_ref()).await;
+            let sync = match update.as_ref() {
+                Some(pending) => FleetSync::Write(pending),
+                None if share_version => FleetSync::ShareVersion,
+                None => FleetSync::Read,
+            };
+            let result = http.fleet(&session, sync).await;
             sender
                 .offer(Message::Fleet(generation, update, result))
                 .await;
@@ -216,6 +222,16 @@ impl Account {
                 self.changed();
             }
         }
-        self.request_fleet(delay);
+        let share = !cfg!(target_arch = "wasm32")
+            && !self.replica.version_shared
+            && self.replica.error.is_none()
+            && self.replica.saved.pending.is_none()
+            && self.fleet().is_some_and(|fleet| {
+                fleet
+                    .preferences
+                    .matches("telemetry", &serde_json::Value::Bool(true))
+            });
+        self.replica.version_shared |= share;
+        self.request_fleet(delay, share);
     }
 }
