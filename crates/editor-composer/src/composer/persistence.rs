@@ -87,6 +87,11 @@ struct Snapshot {
     images: Vec<(String, AdoptedImage)>,
 }
 
+struct PreparedDraft {
+    draft: KeptDraft,
+    images: Vec<Arc<[u8]>>,
+}
+
 impl Snapshot {
     fn of(state: &DraftSession) -> Self {
         Self {
@@ -869,7 +874,7 @@ fn recover_spooled(
     }
 }
 
-fn read_images(host: &HostId, snapshot: Snapshot) -> (KeptDraft, Vec<Arc<[u8]>>) {
+fn read_images(host: &HostId, snapshot: Snapshot) -> PreparedDraft {
     let Snapshot {
         scope,
         mut draft,
@@ -899,7 +904,7 @@ fn read_images(host: &HostId, snapshot: Snapshot) -> (KeptDraft, Vec<Arc<[u8]>>)
             },
         })
         .collect();
-    (draft, images)
+    PreparedDraft { draft, images }
 }
 
 fn unspool(
@@ -958,7 +963,7 @@ impl DraftHandle {
     fn commit(
         &self,
         serving: &Serving,
-        (draft, images): (KeptDraft, Vec<Arc<[u8]>>),
+        PreparedDraft { draft, images }: PreparedDraft,
     ) -> Result<(), KeepLocallyError> {
         let kept = *self.0.kept();
         let scope = &self.0.scope;
@@ -1009,9 +1014,9 @@ impl DraftHandle {
         };
         let Keeping { turn, snapshot } = keeping;
         let kept = self.on_device(move |session| {
-            let images = read_images(&session.0.host, snapshot);
+            let prepared = read_images(&session.0.host, snapshot);
             let serving = turn.wait();
-            (session.commit(&serving, images), serving)
+            (session.commit(&serving, prepared), serving)
         });
         let Some(holdings) = self.0.held_by.holdings.upgrade() else {
             tracing::warn!(
@@ -1190,14 +1195,18 @@ impl DraftHandle {
         let turn = self.retiring();
         self.on_device(move |session| {
             let serving = turn.wait();
-            (session.retire_within(&serving), serving)
+            (session.retire_within(&serving, read_images), serving)
         })
     }
 
-    fn retire_within(&self, serving: &Serving) -> Result<(), KeepLocallyError> {
+    fn retire_within(
+        &self,
+        serving: &Serving,
+        mut prepare: impl FnMut(&HostId, Snapshot) -> PreparedDraft,
+    ) -> Result<(), KeepLocallyError> {
         loop {
             let version = self.0.shared().version;
-            self.settle_within(serving)?;
+            self.settle_within(serving, &mut prepare)?;
             let shared = self.0.shared();
             if shared.version == version {
                 self.publish(shared, |shared| shared.state.remove());
@@ -1213,10 +1222,14 @@ impl DraftHandle {
     fn settle_on_device(&self) -> editor_core::runtime::JoinHandle<Result<bool, KeepLocallyError>> {
         let turn = self.0.spool.turn(&self.0.host, &self.0.scope);
         let session = self.clone();
-        runtime().spawn_blocking(move || session.settle_within(&turn.wait()))
+        runtime().spawn_blocking(move || session.settle_within(&turn.wait(), read_images))
     }
 
-    fn settle_within(&self, serving: &Serving) -> Result<bool, KeepLocallyError> {
+    fn settle_within(
+        &self,
+        serving: &Serving,
+        prepare: impl FnOnce(&HostId, Snapshot) -> PreparedDraft,
+    ) -> Result<bool, KeepLocallyError> {
         let (snapshot, settled) = {
             let shared = self.0.shared();
             (
@@ -1230,7 +1243,7 @@ impl DraftHandle {
             }
             return Ok(false);
         };
-        self.commit(serving, read_images(&self.0.host, snapshot))
+        self.commit(serving, prepare(&self.0.host, snapshot))
             .map(|()| true)
     }
 
@@ -1393,10 +1406,10 @@ impl DraftHandle {
         };
         let session = self.clone();
         runtime().spawn_blocking(move || {
-            let images = snapshot.map(|snapshot| read_images(&session.0.host, snapshot));
+            let prepared = snapshot.map(|snapshot| read_images(&session.0.host, snapshot));
             let serving = turn.wait();
             let rejected = session.choose(choice);
-            let kept = images.map(|images| session.commit(&serving, images));
+            let kept = prepared.map(|draft| session.commit(&serving, draft));
             match (kept, rejected) {
                 (Some(Err(error)), _) => tracing::error!(
                     host = %session.0.host,
