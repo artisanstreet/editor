@@ -54,6 +54,7 @@ pub enum Action {
     Retry(Side),
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ComparisonLayout {
     pub frame: Size,
     pub image: aqua_core::Rect,
@@ -750,7 +751,7 @@ fn frame(
             return InputResponse::default();
         };
         if interaction.zoomed
-            && (position.x - interaction.split * event.bounds.w).abs() > DIVIDER_REACH
+            && interaction.split.mul_add(-event.bounds.w, position.x).abs() > DIVIDER_REACH
         {
             return InputResponse::default();
         }
