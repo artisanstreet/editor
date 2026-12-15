@@ -6,8 +6,8 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
-    kit::{ButtonTone, Row, Space, Spaced, TextRole},
-    theme::ArtisanTheme,
+    kit::{ButtonTone, Row, Space, Spaced, Surface, TextRole, surface::Depth},
+    theme::{ArtisanTheme, Contrast, Opacity},
 };
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -30,37 +30,67 @@ fn account_heading_offset(roomy: bool, height: f32) -> f32 {
     }
 }
 
-fn account_header(identity: Element, cloud: bool, compact: bool) -> Element {
-    if compact {
-        return card::header(AlignItems::START, vec![identity]);
-    }
-    let source: Arc<str> = if cloud {
-        include_str!("view/aurora.svg")
-    } else {
-        include_str!("view/ridge.svg")
-    }
-    .into();
-    let landscape = Canvas::new()
-        .style(
-            Style::new()
-                .width(Length::Pct(100.0))
-                .height(Length::Px(84.0)),
-        )
+fn artwork(svg: &'static str, style: Style, opacity: f32) -> Element {
+    let source: Arc<str> = svg.into();
+    Canvas::new()
+        .style(style)
         .on_paint(move |bounds| {
             vec![aqua_core::DisplayItem::SvgMask {
                 bounds,
                 source: Arc::clone(&source),
                 tint: None,
-                opacity: 1.0,
+                opacity,
             }]
         })
         .build()
         .aria_hidden()
-        .exclude_from_hit_testing();
-    ui::stack(Space::S8)
-        .child(landscape)
-        .child(card::header(AlignItems::START, vec![identity]))
-        .build()
+        .exclude_from_hit_testing()
+}
+
+fn account_frame(
+    theme: &ArtisanTheme,
+    cloud: bool,
+    compact: bool,
+    identity: Element,
+    body: Element,
+) -> Element {
+    let contrast = theme.colors.contrast == Contrast::High;
+    let title = card::header(AlignItems::START, vec![identity]);
+    let header = if compact || contrast {
+        title
+    } else {
+        let landscape = if cloud {
+            Container::new().height(84.0).build()
+        } else {
+            artwork(
+                include_str!("view/ridge.svg"),
+                Style::new()
+                    .width(Length::Pct(100.0))
+                    .height(Length::Px(84.0)),
+                1.0,
+            )
+        };
+        ui::stack(Space::S8).child(landscape).child(title).build()
+    };
+    if !cloud || contrast {
+        return card::framed(theme, header, vec![body]);
+    }
+    let dye = artwork(
+        include_str!("view/aurora.svg"),
+        Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+        if theme.colors.mode.is_dark() && !compact {
+            1.0
+        } else {
+            0.36
+        },
+    );
+    let glass = Surface::Inset
+        .build(theme, vec![body])
+        .style(Depth::Recessed.style(theme, theme.colors.frame.at(Opacity::ScrollEdgeTint)));
+    let stack = ui::stack(Space::S8).child(header).child(glass).build();
+    Surface::Card
+        .build(theme, vec![dye, stack])
+        .style(Style::new().clip(true))
 }
 
 fn heading(theme: &ArtisanTheme, title: &str, subtitle: &str, centered: bool) -> Element {
@@ -261,15 +291,7 @@ impl Entry {
                 },
                 cloud,
             ),
-            (
-                Icon::Plug,
-                if compact {
-                    "ADR relay"
-                } else {
-                    "Relay connections through ADR"
-                },
-                cloud,
-            ),
+            (Icon::Plug, "Use your computer anywhere, anytime", cloud),
         ];
         let list = Container::column()
             .children(rows.map(|(icon, label, available)| {
@@ -287,13 +309,12 @@ impl Entry {
                 }
             }))
             .build();
-        let header = account_header(identity, cloud, compact);
         let body = card::body(vec![list, control])
             .spaced(if compact { Space::S20 } else { Space::S32 })
             .build();
         Container::column()
             .width(width)
-            .child(card::framed(theme, header, vec![body]))
+            .child(account_frame(theme, cloud, compact, identity, body))
             .build()
     }
 
