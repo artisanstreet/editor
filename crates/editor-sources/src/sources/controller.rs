@@ -272,7 +272,7 @@ impl ContentText {
                     .acquire()
                     .await
                     .expect("invariant: the static copy semaphore is never closed");
-                let result = client.copy_content(&source, 32 * 1024 * 1024).await;
+                let result = client.copy_content(&source).await;
                 sender.offer(Completion::Copy(key, result, permit)).await;
             });
     }

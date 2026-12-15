@@ -105,12 +105,12 @@ pub enum RangeError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CopyContentError {
-    #[error(
-        "source {source_id} has {bytes} bytes, too large for the clipboard; export it to a file instead"
-    )]
-    TooLarge {
+    #[error("allocate space to copy source {source_id} at byte {offset}")]
+    Allocate {
         source_id: artisan_api::ContentId,
-        bytes: u64,
+        offset: u64,
+        #[source]
+        source: std::collections::TryReserveError,
     },
     #[error("read source {source_id}")]
     Range {

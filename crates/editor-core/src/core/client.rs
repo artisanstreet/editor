@@ -843,17 +843,9 @@ impl ForgeClient {
     pub async fn copy_content(
         &self,
         source: &artisan_api::ContentRef,
-        limit: usize,
     ) -> Result<String, CopyContentError> {
         let source_id = source.id.clone();
-        let capacity = usize::try_from(source.bytes)
-            .ok()
-            .filter(|bytes| *bytes <= limit.min(32 * 1024 * 1024))
-            .ok_or_else(|| CopyContentError::TooLarge {
-                source_id: source_id.clone(),
-                bytes: source.bytes,
-            })?;
-        let mut text = String::with_capacity(capacity);
+        let mut text = String::new();
         let mut offset = 0;
         while offset < source.bytes {
             let range = self
@@ -870,8 +862,14 @@ impl ForgeClient {
                     start: range.start,
                 });
             }
-            offset = range.end;
+            text.try_reserve(range.text.len())
+                .map_err(|source| CopyContentError::Allocate {
+                    source_id: source_id.clone(),
+                    offset,
+                    source,
+                })?;
             text.push_str(&range.text);
+            offset = range.end;
         }
         Ok(text)
     }

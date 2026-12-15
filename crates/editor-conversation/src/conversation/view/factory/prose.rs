@@ -3,7 +3,7 @@ use super::{Part, RealizeRowError, RowFactory, Staleness, media_width, user_bubb
 use crate::conversation::fold::{self, Slot};
 use crate::conversation::live::LiveBinding;
 use crate::conversation::presentation::{
-    BodyKey, BodyText, MarkdownOwners, MarkdownRender, PreparedProjectedRow,
+    BodyError, BodyKey, BodyText, MarkdownOwners, MarkdownRender, PreparedProjectedRow,
 };
 use crate::conversation::view::reveal::{MountedReveal, RevealHandle};
 use aqua_ui::element::Element;
@@ -312,7 +312,10 @@ impl RowFactory {
                     Ok(Preparation::Failed(
                         super::super::source_actions::failed_body(
                             &self.theme,
-                            error.to_string(),
+                            match error {
+                                BodyError::Present { source, .. } => source.to_string(),
+                                other => other.to_string(),
+                            },
                             format!("copy-full-{id}"),
                             copy_source,
                             copy,

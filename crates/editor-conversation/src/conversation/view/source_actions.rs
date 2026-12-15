@@ -5,8 +5,6 @@ use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 use std::sync::Arc;
 
-const CLIPBOARD_MAX_BYTES: usize = 32 * 1024 * 1024;
-
 #[derive(Debug, Clone)]
 pub enum CopySource {
     Text(Arc<str>),
@@ -18,12 +16,6 @@ impl CopySource {
         live.map_or_else(|| Self::Text(text), Self::Live)
     }
 
-    fn bytes(&self) -> usize {
-        match self {
-            Self::Text(text) => text.len(),
-            Self::Live(text) => text.len_bytes(),
-        }
-    }
     pub fn into_text(self) -> String {
         match self {
             Self::Text(text) => text.to_string(),
@@ -38,28 +30,13 @@ fn copy_action(
     source: CopySource,
     copy: Rc<dyn Fn(CopySource)>,
 ) -> Element {
-    let admitted = source.bytes() <= CLIPBOARD_MAX_BYTES;
     let label = match &source {
         CopySource::Text(_) => "Copy full content",
         CopySource::Live(_) => "Copy live preview",
     };
-    let button = Button::text(key, *theme, ButtonTone::Quiet, label)
-        .disabled(!admitted)
-        .on_activate(move |_| {
-            if admitted {
-                copy(source.clone());
-            }
-        })
-        .build();
-    let mut root = Container::column().width(Length::Pct(100.0)).child(button);
-    if !admitted {
-        root = root.child(
-            TextRole::Label
-                .text(theme, "Full content exceeds the 32 MiB clipboard limit.")
-                .build(),
-        );
-    }
-    root.build()
+    Button::text(key, *theme, ButtonTone::Quiet, label)
+        .on_activate(move |_| copy(source.clone()))
+        .build()
 }
 
 pub(crate) fn failed_body(

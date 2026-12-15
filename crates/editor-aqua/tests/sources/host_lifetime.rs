@@ -276,6 +276,57 @@ fn collection_change_reporting_ignores_repeated_back_and_pending_request() {
 }
 
 #[test]
+fn copying_a_large_stored_source_delivers_every_range_and_the_final_partial_line() {
+    use artisan_api::{ContentQuery, ContentRange};
+    use axum::{Json, extract::Query, routing::get};
+    use editor_aqua::sources::Copied;
+    use std::sync::Arc;
+
+    let mut text = String::from("x");
+    text.push_str(&"🌄".repeat(8 * 1024 * 1024));
+    text.push_str("\nlast line");
+    let expected = Arc::new(text);
+    let source = ContentRef::from_text(&expected);
+    let id = source.id.clone();
+    let body = Arc::clone(&expected);
+    let router = axum::Router::new().route(
+        &format!("/content/{id}"),
+        get(move |Query(query): Query<ContentQuery>| {
+            let body = Arc::clone(&body);
+            let id = id.clone();
+            async move {
+                let start = usize::try_from(query.offset).unwrap();
+                let end = body.floor_char_boundary(start + query.limit.unwrap() as usize);
+                Json(ContentRange {
+                    id,
+                    start: query.offset,
+                    end: end as u64,
+                    total: body.len() as u64,
+                    text: body[start..end].to_owned(),
+                })
+            }
+        }),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let forge = editor_aqua::core::runtime::runtime().block_on(StubForge::serve(
+        test_support::editor::forge::empty_state(),
+        router,
+    ));
+    let config = connected(&mut core, &forge);
+    let mut view = ContentText::new(core.host(&config.id).unwrap(), source);
+    let delivered = Delivered::watch(view.action_wake());
+    view.copy(&core);
+    delivered.wait("the full source copy");
+    let copy = view.drain(&core).expect("all ranges reached the clipboard");
+    let result = copy.write(&core, |copied| {
+        assert!(copied == *expected, "the copied source must be intact");
+        Ok::<(), std::io::Error>(())
+    });
+    assert_eq!(result, Copied::Written);
+}
+
+#[test]
 fn a_clipboard_that_refuses_the_copy_shows_the_failure_in_the_source() {
     use aqua_text::document::{SelectionDocumentId, SelectionSourceId};
     use editor_aqua::sources::{Copied, content_view};
