@@ -20,7 +20,9 @@ fn height(source: &str, width: f32) -> f32 {
             None,
         )
         .with_key("card");
-    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    let fonts = SharedFonts::without_system_fonts();
+    crate::ui::fonts::register_bundled_fonts(&fonts);
+    let mut app = aqua::UiApp::new(fonts, SharedRuns::new());
     app.mount(move |_| ui::Container::column().child(card).build())
         .unwrap();
     app.set_viewport(width, 3000.0, 1.0);
