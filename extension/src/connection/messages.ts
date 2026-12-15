@@ -2,7 +2,6 @@ import { Schema } from "effect";
 
 export const PairRequest = Schema.TaggedStruct("Pair", {
   code: Schema.String,
-  name: Schema.String,
   address: Schema.String,
 });
 export type PairRequest = typeof PairRequest.Type;

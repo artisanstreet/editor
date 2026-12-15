@@ -26,7 +26,8 @@ mod tunnel;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
 pub use browser::{
-    BrowserConnection, BrowserId, BrowserPairCode, Browsers, ListenProblem, PairedBrowser,
+    BrowserConnection, BrowserIcon, BrowserId, BrowserPairCode, Browsers, ListenProblem,
+    PairedBrowser,
 };
 pub use clock::WallClock;
 pub use content::{

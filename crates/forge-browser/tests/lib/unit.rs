@@ -261,7 +261,7 @@ async fn pair_inner(forge: &Forge, code: &str, replaces: Option<&str>) -> Pairin
             "share": share.encoded(),
             "identity": browser.identity(),
             "code_proof": browser_side::code_proof(&key, &share, &browser),
-            "name": "Helium",
+            "name": "Personal laptop",
             "product": "Helium 138",
             "replaces": replaces,
         }),
@@ -405,7 +405,7 @@ async fn a_browser_pairs_with_a_code_once_and_reconnects_with_its_key() {
     let browser = pairing.reply["browser"].as_str().unwrap().to_owned();
     until(&forge, |browsers| {
         browsers.paired().iter().any(|paired| {
-            paired.name == "Helium"
+            paired.name == crate::presentation::fallback("Helium")
                 && matches!(&paired.connection, BrowserConnection::Connected { product, .. } if product == "Helium 138")
         })
     })
@@ -436,6 +436,38 @@ async fn a_browser_pairs_with_a_code_once_and_reconnects_with_its_key() {
     let reused = pair(&forge, &code, None).await;
     assert_eq!(reused.reply["reason"], "bad_code", "{}", reused.reply);
     assert_eq!(forge.broker.browsers().paired().len(), code_is_spent);
+}
+
+#[test]
+fn reconnecting_upgrades_a_named_pairing_and_preserves_its_identity_offline() {
+    let identity = Browser::new().identity();
+    let old = json!([{
+        "id": "brw_mine",
+        "name": "My custom name",
+        "identity": identity,
+        "paired_at": 12,
+        "last_seen": 27
+    }]);
+    let mut pairings = crate::pairings::parse(&old.to_string()).unwrap();
+    let name = "Helium Browser on DESKTOP-71328";
+    let icon = artisan_api::BrowserIcon::from_rgba(vec![42; 48 * 48 * 4]).unwrap();
+    pairings[0].identify(
+        Some(crate::presentation::Presentation {
+            name: name.to_owned(),
+            icon: Some(icon.clone()),
+        }),
+        "Chrome 159",
+    );
+    let mut saved = serde_json::to_value(&pairings).unwrap();
+    assert_eq!(saved[0]["identity"], identity);
+    let mut reloaded = crate::pairings::parse(&saved.to_string()).unwrap();
+    reloaded[0].identify(None, "Chrome 159");
+    assert_eq!(reloaded[0].name, name);
+    assert_eq!(reloaded[0].icon.as_ref(), Some(&icon));
+    saved[0]["icon"] = json!("incomplete");
+    let repaired = crate::pairings::parse(&saved.to_string()).unwrap();
+    assert_eq!(repaired[0].identity, pairings[0].identity);
+    assert!(repaired[0].icon.is_none());
 }
 
 #[tokio::test]

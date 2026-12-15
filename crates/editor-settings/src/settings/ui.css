@@ -1,0 +1,47 @@
+@import "../../../editor-ui/src/ui/carved/web.css";
+
+body.artisan {
+  background: var(--bg);
+  margin: 0;
+}
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(100%, 632px);
+  margin: 0 auto;
+  padding: 28px min(6vw, var(--page-pad-x)) 40px;
+}
+
+.section-heading, .row, .inline, .actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.section-heading, .row {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.section-heading { padding-inline: 2px; }
+.artisan h1, .section-title { font: var(--section-title); }
+.inline { gap: 12px; }
+.actions { justify-content: flex-end; }
+.grow { flex: 1; }
+.stack, .block, .titled { display: flex; flex-direction: column; min-width: 0; }
+.stack, .block { gap: 14px; }
+.block { padding: 16px var(--row-pad-x); }
+.block + .block { box-shadow: inset 0 1px var(--rule-shade), inset 0 2px var(--rule-light); }
+.titled { gap: 3px; flex: 1; }
+.artisan .description { color: var(--ink-dim); font: var(--desc); }
+.artisan .meta { color: var(--ink-dim); font: var(--meta); }
+.artisan .success { color: var(--ok); }
+.artisan .danger { color: var(--err); }
+.artisan summary { cursor: pointer; }
+.artisan summary:hover { color: var(--ink); }
+.artisan details.block { display: block; }
+.artisan summary + .stack { margin-top: 14px; }
+.artisan .message { white-space: pre-wrap; max-height: 40vh; overflow: auto; }

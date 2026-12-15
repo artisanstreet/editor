@@ -1,0 +1,35 @@
+.auth {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+}
+
+.auth .frame {
+  --inset-size: 8px;
+  --radius: calc(var(--radius-md) + var(--inset-size));
+  width: min(400px, 100% - 32px);
+  background: var(--bg);
+  padding: 0 var(--inset-size) var(--inset-size);
+}
+
+.auth header {
+  padding: 24px 16px;
+}
+
+.auth .wordmark {
+  display: block;
+  height: 72px;
+  aspect-ratio: 136.675 / 225.15;
+  background-color: currentColor;
+  mask: url("../../../crates/editor-assets/svg/artisan/wordmark-stacked.svg") center / contain no-repeat;
+}
+
+.auth .inner {
+  background: var(--card);
+}
+
+.auth .body {
+  gap: 16px;
+  padding: 16px;
+}

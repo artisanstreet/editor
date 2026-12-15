@@ -39,14 +39,14 @@ describe("inbound frames", () => {
 describe("outbound frames", () => {
   test("handshake frames use the wire type field", () => {
     expect(
-      JSON.parse(encode_outbound(Pair.make({ protocol: 2, share: "s", identity: "i", code_proof: "p", name: "Helium", product: "Helium 138" }))),
+      JSON.parse(encode_outbound(Pair.make({ protocol: 2, share: "s", identity: "i", code_proof: "p", product: "Helium 138" }))),
     ).toEqual({
       type: "pair",
       protocol: 2,
       share: "s",
       identity: "i",
       code_proof: "p",
-      name: "Helium",
+      name: "",
       product: "Helium 138",
     });
     expect(JSON.parse(encode_outbound(Ping.make({})))).toEqual({ type: "ping" });
@@ -93,7 +93,7 @@ describe("the wire contract shared with Forge", () => {
     wire.forge.forEach((frame) => expect(Either.isRight(decode_inbound(JSON.stringify(frame)))).toBe(true));
     const product = "Helium 138";
     const sent = [
-      Pair.make({ protocol: 2, share: v.share, identity: v.identity, code_proof: v.pair, name: "Helium", product, replaces: v.browser }),
+      Pair.make({ protocol: 2, share: v.share, identity: v.identity, code_proof: v.pair, product, replaces: v.browser }),
       Hello.make({ protocol: 2, browser: v.browser, share: v.share, product }),
       Prove.make({ signature: v.browser_signature }),
       Ping.make({}),

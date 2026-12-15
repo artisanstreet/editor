@@ -17,6 +17,7 @@ fn browser(id: &str, name: &str, connection: BrowserConnection) -> PairedBrowser
     PairedBrowser {
         id: BrowserId::from(id),
         name: name.into(),
+        icon: None,
         paired_at: START,
         connection,
     }
@@ -155,9 +156,26 @@ fn an_unused_pairing_code_disappears_when_it_expires() {
     clock.advance(Duration::from_secs(1));
     assert_eq!(
         forge.host().browser_pairing(),
-        BrowserPairing::Idle,
+        BrowserPairing::Expired,
         "an expired code is no longer offered"
     );
+}
+
+#[test]
+fn dismissing_a_pairing_and_requesting_another_code_starts_a_fresh_session() {
+    let clock = ManualClock::starting_at(START);
+    let mut forge = forge_with(Vec::new(), &clock);
+    forge.host_mut().pair_browser();
+    let first = forge.take("POST", "/browsers/pair");
+    forge.host_mut().dismiss_browser_pairing();
+    first.respond(code(START + TEN_MINUTES));
+    show_code(&mut forge, START + 2 * TEN_MINUTES);
+    assert_eq!(
+        forge.host().browser_pairing(),
+        BrowserPairing::Showing(code(START + 2 * TEN_MINUTES))
+    );
+    forge.host_mut().dismiss_browser_pairing();
+    assert_eq!(forge.host().browser_pairing(), BrowserPairing::Idle);
 }
 
 #[test]

@@ -104,6 +104,8 @@ sys-locale = { workspace = true, features = ["js"] }
 
 [build-dependencies]
 aqua-shader-build.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 aqua-gpu-ref.workspace = true

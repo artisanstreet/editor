@@ -85,7 +85,9 @@ memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["libm"] }
 once_cell = { version = "1", default-features = false, features = ["alloc"] }
 quote = { version = "1" }
-serde_core = { version = "1", default-features = false, features = ["alloc", "std"] }
+serde = { version = "1", default-features = false, features = ["derive", "rc", "std"] }
+serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
@@ -129,9 +131,7 @@ winnow = { version = "1" }
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 indexmap = { version = "2" }
 libc = { version = "0.2" }
-serde = { version = "1", features = ["derive"] }
-serde_core = { version = "1", default-features = false, features = ["result"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde = { version = "1" }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["visit-mut"] }
 toml_datetime = { version = "1", features = ["serde"] }
 toml_parser = { version = "1" }
@@ -162,7 +162,6 @@ windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61", feat
 
 [target.x86_64-pc-windows-gnu.build-dependencies]
 getrandom = { version = "0.4", default-features = false, features = ["std"] }
-serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.x86_64-pc-windows-msvc.dependencies]
 aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "aa48c09094552daf1865b095b699f0c4a65e63ae", default-features = false, features = ["double"] }
@@ -186,7 +185,6 @@ windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61", feat
 
 [target.x86_64-pc-windows-msvc.build-dependencies]
 getrandom = { version = "0.4", default-features = false, features = ["std"] }
-serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.aarch64-apple-darwin.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
@@ -214,6 +212,5 @@ tower-http = { version = "0.6", default-features = false, features = ["compressi
 
 [target.aarch64-apple-darwin.build-dependencies]
 libc = { version = "0.2" }
-serde_json = { version = "1", features = ["preserve_order"] }
 
 ### END HAKARI SECTION

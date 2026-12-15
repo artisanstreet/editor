@@ -2,7 +2,7 @@ use crate::broker::{Admission, AdmitError, Admitted, Broker, Challenge, Issued};
 use crate::keys::{OpenError, Session};
 use crate::wire::{FrameError, FromBrowser, Introduction, ProveFrame, Refusal, ToBrowser};
 use artisan_api::BrowserId;
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{FutureExt as _, SinkExt as _, StreamExt as _, future::FusedFuture as _};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
@@ -263,7 +263,7 @@ async fn introduce(
     let admission = match first {
         Introduction::OtherProtocol => Admission::Refused(
             Refusal::Outdated,
-            "This extension speaks another protocol than this Forge. Update the Artisan extension.",
+            "This extension speaks another protocol than this Forge. Update Artisan Editor for Browsers.",
         ),
         Introduction::Unreadable => Admission::Refused(Refusal::Malformed, INTRODUCE_FIRST),
         Introduction::Pair(request) => broker
@@ -320,6 +320,26 @@ async fn prove(
     )
 }
 
+async fn identify(
+    broker: &Broker,
+    browser: &BrowserId,
+    session: u64,
+    peer: std::net::SocketAddr,
+    local: std::io::Result<std::net::SocketAddr>,
+) {
+    match local {
+        Ok(address) if peer.ip().is_loopback() && address.ip().is_loopback() => {
+            let connection = crate::presentation::Connection {
+                client: peer.port(),
+                server: address.port(),
+            };
+            broker.identify(browser, session, connection).await;
+        }
+        Ok(_) => tracing::debug!(%browser, "browser connection is not loopback"),
+        Err(error) => tracing::warn!(%browser, "read browser socket address: {error}"),
+    }
+}
+
 async fn connection(
     broker: &Broker,
     stream: TcpStream,
@@ -354,6 +374,8 @@ async fn connection(
         }
         let welcome = admitted.welcome.clone();
         send_sealed(&mut socket, &party, &mut admitted.keys, &welcome).await?;
+        let identify = identify(broker, &browser, session, peer, socket.get_ref().local_addr()).fuse();
+        tokio::pin!(identify);
         let silent_at = tokio::time::sleep(SILENT_AT_MOST);
         tokio::pin!(silent_at);
         loop {
@@ -365,6 +387,7 @@ async fn connection(
                     }
                     return close(&mut socket, &party).await;
                 }
+                () = &mut identify, if !identify.is_terminated() => {}
                 incoming = socket.next() => match incoming {
                     Some(Ok(Message::Binary(sealed))) => {
                         silent_at.as_mut().reset(tokio::time::Instant::now() + SILENT_AT_MOST);

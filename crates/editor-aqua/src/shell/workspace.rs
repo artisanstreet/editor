@@ -94,6 +94,7 @@ impl SettingsPlatformEffect {
             | ViewAction::McpCancelSignIn(_)
             | ViewAction::McpSignOut(_)
             | ViewAction::PairBrowser(_)
+            | ViewAction::DismissBrowserPairing(_)
             | ViewAction::RemoveBrowser(..)
             | ViewAction::PromptChanged
             | ViewAction::PromptPresentationChanged
