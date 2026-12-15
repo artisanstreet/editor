@@ -647,7 +647,7 @@ pub(crate) enum OpenCodeLogoutError {
     },
 }
 
-pub(crate) async fn opencode_logout(binary: &Path, home: &Path) -> Result<(), OpenCodeLogoutError> {
+async fn opencode_logout(binary: &Path, home: &Path) -> Result<(), OpenCodeLogoutError> {
     for credential in opencode_credentials(binary, home)
         .await
         .map_err(OpenCodeLogoutError::Credentials)?

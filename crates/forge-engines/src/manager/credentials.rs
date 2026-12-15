@@ -46,8 +46,12 @@ pub enum AccessError {
         #[source]
         source: io::Error,
     },
-    #[error("export the managed OpenCode login")]
-    Export(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("run the OpenCode credential {operation} command")]
+    Command {
+        operation: &'static str,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[error("OpenCode refused credential {operation}")]
     Refused { operation: &'static str },
     #[error("import the OpenCode login")]
@@ -128,7 +132,7 @@ pub(crate) async fn set_key(
 ) -> Result<(), AccessError> {
     match engine {
         EngineId::Claude | EngineId::Antigravity => files::save(home, &Login::parse(engine, key)?),
-        EngineId::OpenCode => opencode::import(binary, home, &opencode::api_key(&key)?).await,
+        EngineId::OpenCode => opencode::set_key(binary, home, &key).await,
         EngineId::Codex => unreachable!("Codex reads the API key from standard input"),
     }
 }

@@ -52,6 +52,55 @@ fn opencode_normalizes_export_order_and_excludes_nonportable_account_types() {
 }
 
 #[test]
+fn replacing_the_opencode_key_preserves_other_accounts_and_activates_the_right_login() {
+    let current = serde_json::json!([
+        {"id":"cred_1","integrationID":"opencode","active":true,"label":"OpenCode","value":{"type":"key","key":"old"}},
+        {"id":"cred_2","integrationID":"opencode","active":false,"label":"Work","value":{"type":"key","key":"work"}},
+        {"id":"cred_3","integrationID":"other","active":true,"label":"Other","value":{"type":"key","key":"other"}}
+    ]);
+    let login = Login::parse(EngineId::OpenCode, Secret::new(current.to_string())).unwrap();
+    let updated = opencode::api_key(Some(&login), &Secret::from("new")).unwrap();
+    let snapshot = |login: &Login| {
+        let mut values: Vec<serde_json::Value> =
+            serde_json::from_str(login.contents().expose()).unwrap();
+        values.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
+        values
+            .into_iter()
+            .map(|v| {
+                (
+                    v["value"]["key"].as_str().unwrap().to_owned(),
+                    v["active"].as_bool().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        snapshot(&updated),
+        [
+            ("new".to_owned(), true),
+            ("other".to_owned(), true),
+            ("work".to_owned(), false)
+        ]
+    );
+    assert_eq!(
+        opencode::api_key(Some(&updated), &Secret::from("new")).unwrap(),
+        updated
+    );
+    let reused = opencode::api_key(Some(&updated), &Secret::from("work")).unwrap();
+    assert_eq!(
+        snapshot(&reused),
+        [
+            ("new".to_owned(), false),
+            ("other".to_owned(), true),
+            ("work".to_owned(), true)
+        ]
+    );
+    let mut conflicting = current;
+    conflicting[1]["active"] = true.into();
+    Login::parse(EngineId::OpenCode, Secret::new(conflicting.to_string())).unwrap_err();
+}
+
+#[test]
 fn gemini_provider_is_enabled_with_the_key_and_unrelated_settings_survive_sign_out() {
     let folder = tempfile::tempdir().unwrap();
     let home = folder.path();
