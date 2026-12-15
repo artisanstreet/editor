@@ -5,7 +5,7 @@ mod depth;
 pub use depth::Depth;
 
 use crate::ui::carved::face::Outline;
-use crate::ui::chrome::card::{Glow, Surfaces, outlined};
+use crate::ui::chrome::card::{Surfaces, outlined};
 use crate::ui::kit::Spaced;
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
@@ -289,7 +289,7 @@ pub fn floating_field(theme: &ArtisanTheme) -> Style {
 }
 
 #[must_use]
-pub fn rimmed(theme: &ArtisanTheme, color: Oklch, padding: Space, content: Element) -> Element {
+pub fn rimmed(theme: &ArtisanTheme, padding: Space, content: Element) -> Element {
     let radius = Surface::Card.radius_px();
     Container::column()
         .radius(radius)
@@ -297,6 +297,5 @@ pub fn rimmed(theme: &ArtisanTheme, color: Oklch, padding: Space, content: Eleme
         .style(frame(theme))
         .child(content)
         .child(Outline::of(theme).layer(radius))
-        .child(Glow::Top.build(color))
         .build()
 }

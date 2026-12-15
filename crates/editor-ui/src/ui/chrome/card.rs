@@ -5,57 +5,6 @@ use aqua_core::{BackgroundPaint, BackgroundStop, DisplayItem, GradientColorSpace
 use aqua_ui::element::Element;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug)]
-pub enum Glow {
-    Top,
-    Left,
-}
-impl Glow {
-    #[must_use]
-    pub(crate) fn build(self, color: Oklch) -> Element {
-        use aqua_ui::{element::Canvas, style::Style};
-        let color = hex(color);
-        Canvas::new()
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .scroll_stable()
-        .on_paint(move |bounds| {
-            let (w, h) = (bounds.w, bounds.h);
-            if w <= 2.0 || h <= 2.0 {
-                return Vec::new();
-            }
-            let (length, transform) = match self {
-                Self::Top => (w, ""),
-                Self::Left => (h, "matrix(0 1 1 0 0 0) "),
-            };
-            let source = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">
-<defs>
-<radialGradient id="highlight" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="{transform}translate({middle} 0) scale({focus} 2.4)">
-<stop stop-color="{color}" stop-opacity=".68"/><stop offset=".45" stop-color="{color}" stop-opacity=".24"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
-</radialGradient>
-<radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="{transform}translate({middle} 0) scale({spread} 30)">
-<stop stop-color="{color}" stop-opacity=".26"/><stop offset=".28" stop-color="{color}" stop-opacity=".11"/><stop offset=".65" stop-color="{color}" stop-opacity=".03"/><stop offset="1" stop-color="{color}" stop-opacity="0"/>
-</radialGradient>
-</defs>
-<rect width="{w}" height="{h}" fill="url(#halo)"/>
-<rect width="{w}" height="{h}" fill="url(#highlight)"/>
-</svg>"#,
-                middle = length * 0.5,
-                focus = (length * 0.26).min(156.0),
-                spread = (length * 0.43).min(260.0),
-            );
-            vec![DisplayItem::SvgMask {
-                bounds,
-                source: source.into(),
-                tint: None,
-                opacity: 1.0,
-            }]
-        })
-        .build()
-        .exclude_from_hit_testing()
-    }
-}
-
 const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
 
 #[derive(Debug)]

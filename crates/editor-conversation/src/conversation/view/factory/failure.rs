@@ -108,7 +108,7 @@ fn summary<'a>(
                     title: "Usage limit reached".to_owned(),
                     body,
                     color: colors.amber.text,
-                    icon: AssetId::TABLER_ALERT_TRIANGLE,
+                    icon: AssetId::TABLER_ALERT_CIRCLE,
                 },
                 diagnostic,
             );
@@ -134,7 +134,7 @@ fn summary<'a>(
             title,
             body: body.to_owned(),
             color,
-            icon: AssetId::TABLER_ALERT_TRIANGLE,
+            icon: AssetId::TABLER_ALERT_CIRCLE,
         },
         diagnostic,
     )
@@ -144,9 +144,9 @@ pub(in crate::conversation::view) fn approval_card(
     theme: &ArtisanTheme,
     content: Element,
 ) -> Element {
-    card(
+    rimmed(
         theme,
-        theme.colors.action_top,
+        Space::S16,
         Container::column().padded(Space::S8).child(content).build(),
     )
     .style(
@@ -161,15 +161,11 @@ pub(in crate::conversation::view) fn approval_card(
     reason = "the compact notice lifts its rimmed frame with the card surface's own shadow token"
 )]
 pub fn compact_notice(theme: &ArtisanTheme, content: Element) -> Element {
-    rimmed(theme, theme.colors.amber.text, Space::S8, content).style(
+    rimmed(theme, Space::S8, content).style(
         Style::new()
             .max_width(Length::Pct(100.0))
             .shadows(Surface::Card.shadows(theme)),
     )
-}
-
-fn card(theme: &ArtisanTheme, color: Oklch, content: Element) -> Element {
-    rimmed(theme, color, Space::S16, content)
 }
 
 impl RowFactory {
@@ -212,11 +208,11 @@ impl RowFactory {
             title: "The conversation couldn’t be summarized".into(),
             body: "There may be less room for new messages in this conversation.".into(),
             color,
-            icon: AssetId::TABLER_ALERT_TRIANGLE,
+            icon: AssetId::TABLER_ALERT_CIRCLE,
         };
-        card(
+        rimmed(
             &self.theme,
-            color,
+            Space::S16,
             self.failure_summary(summary, None, None),
         )
         .style(Style::new().width(Length::Pct(100.0)))
@@ -304,7 +300,7 @@ impl RowFactory {
             title: title.to_owned(),
             body,
             color: self.theme.colors.amber.text,
-            icon: AssetId::TABLER_ALERT_TRIANGLE,
+            icon: AssetId::TABLER_ALERT_CIRCLE,
         };
         self.status_card(&item.id, Presentation::Card(summary), details, expanded)
     }
@@ -345,9 +341,9 @@ impl RowFactory {
         });
         let details = expanded.then(|| self.failure_details(diagnostic)).flatten();
         match presentation {
-            Presentation::Card(summary) => card(
+            Presentation::Card(summary) => rimmed(
                 theme,
-                summary.color,
+                Space::S16,
                 self.failure_summary(summary, details_button, details),
             ),
             Presentation::Inline(icon, label) => Container::column()
@@ -384,7 +380,10 @@ impl RowFactory {
         details: Option<Element>,
     ) -> Element {
         let theme = &self.theme;
-        let icon = IconSize::Md.glyph(summary.icon, summary.color.to_reference_paint());
+        let icon = IconSize::Md
+            .glyph(summary.icon, summary.color.to_reference_paint())
+            .style(Style::new().flex_shrink(0.0))
+            .debug_selector("status-card-icon");
         let heading = TextRole::LabelStrong
             .text(theme, summary.title)
             .hsl_color(theme.colors.text.to_reference_text_color())

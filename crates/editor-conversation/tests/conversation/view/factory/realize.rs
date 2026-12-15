@@ -110,6 +110,14 @@ fn error_details_can_be_revealed_and_hidden_without_leaking_into_the_transcript(
         shown.transcript.text_bounds(LIMIT).is_empty(),
         "collapsed diagnostics must stay hidden"
     );
+    let icon_width = |shown: &Shown| {
+        shown
+            .transcript
+            .selector_bounds("status-card-icon")
+            .expect("the error icon is visible")
+            .w
+    };
+    let collapsed_width = icon_width(&shown);
     for expanded in [true, false] {
         let mut actions = shown.transcript.click("failure-details-limit");
         assert_eq!(actions.len(), 1, "a click should toggle exactly once");
@@ -129,6 +137,7 @@ fn error_details_can_be_revealed_and_hidden_without_leaking_into_the_transcript(
         shown
             .transcript
             .render(&mut shown.conversation, &shown.core);
+        assert!((icon_width(&shown) - collapsed_width).abs() < 0.5);
         if expanded {
             assert_wraps_inside_the_column(&shown, LIMIT);
         } else {

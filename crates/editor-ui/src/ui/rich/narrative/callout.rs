@@ -204,7 +204,6 @@ impl Callout {
                 top: Space::S4.px(),
                 bottom: Space::S4.px(),
             }))
-            .child(crate::ui::chrome::card::Glow::Left.build(color))
             .child(stripe)
             .child(content.build())
             .build()
