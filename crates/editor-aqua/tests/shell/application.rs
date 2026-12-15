@@ -69,3 +69,77 @@ fn assistive_tech_reads_the_editor_window_by_name() {
         .expect("the root is in the tree");
     assert_eq!(root.semantic.label, "Artisan Editor");
 }
+
+#[test]
+fn closing_the_sidebar_keeps_a_frame_due_until_the_rail_is_in_place() {
+    use editor_aqua::core::EditorFiles;
+    use editor_aqua::frame::sidebar::{COLLAPSED_WIDTH, OPEN_WIDTH, RESIZE};
+    use editor_aqua::frame::view::SIDEBAR;
+    use editor_aqua::shell::application::{SectionViews, ShellApplication};
+    use editor_aqua::shell::root::RootViews;
+    use std::time::Duration;
+    use test_support::clock::ManualClock;
+    use test_support::editor::shell::{Motion, ThreadShell, headless};
+
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let mut opened = ThreadShell::open_at("host", "thread", Motion::Full, clock.clock());
+    opened.workspace().conversation_mut().landing = None;
+    let mut window = opened.window("sidebar");
+    window.inner_size.width = 1400.0;
+    opened.resources.ui.set_viewport(1400.0, 700.0, 1.0);
+    let mut runtime = headless(window.clone());
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.shell = opened.shell;
+    let ui = app.ui.ui_mut();
+    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+    app.mounted = true;
+    let width = |ui: &aqua::UiApp| {
+        let node = editor_aqua::shell::wheel::keyed_node(ui, SIDEBAR).unwrap();
+        ui.tree().visual_rect(node).unwrap().w
+    };
+    runtime.dispatch_input(
+        &mut app,
+        window.id,
+        &InputEvent::KeyDown(KeyEvent {
+            key: Key::Char('b'),
+            modifiers: Modifiers::CONTROL,
+            repeat: false,
+        }),
+    );
+    let step = Duration::from_millis(40);
+    clock.advance(step);
+    let frame = runtime.clock() + step;
+    runtime.draw_ready(&mut app, frame);
+    app.prepare_accessibility(&window, frame);
+    let next = app.build_scene(&window, frame);
+    let middle = width(app.ui.ui());
+    assert!(middle > COLLAPSED_WIDTH && middle < OPEN_WIDTH, "{middle}");
+    assert!(
+        next.is_some_and(|at| at <= frame),
+        "sidebar stopped at {middle}"
+    );
+    let (_, _, controls) = app.a11y_nodes_for(window.id).unwrap();
+    assert_eq!(
+        controls
+            .iter()
+            .filter(|node| node.semantic.role == aqua_core::Role::Button
+                && node.semantic.label == "Marketplace")
+            .count(),
+        1,
+        "only one set of sidebar destinations should be available during collapse"
+    );
+    clock.advance(RESIZE.duration);
+    let end = frame + RESIZE.duration;
+    runtime.draw_ready(&mut app, end);
+    app.build_scene(&window, end);
+    assert!((width(app.ui.ui()) - COLLAPSED_WIDTH).abs() < 1.0);
+    assert!(!app.views.glide_active());
+}
