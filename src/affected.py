@@ -48,6 +48,7 @@ EXTENSION = (
     "crates/editor-ui/src/ui/carved/tokens.json",
     "crates/editor-ui/src/ui/carved/web.css",
     "crates/editor-settings/src/settings/ui.css",
+    "crates/editor-assets/svg/artisan/wordmark-stacked.svg",
     "crates/editor-assets/fonts/spline-sans-variable.ttf",
     "crates/editor-assets/fonts/spline-sans-mono-variable.ttf",
     "crates/editor-assets/licenses/spline-sans-OFL.txt",

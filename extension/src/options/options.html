@@ -6,53 +6,52 @@
     <title>Artisan</title>
     <link rel="stylesheet" href="./fonts.css" />
     <link rel="stylesheet" href="../../../crates/editor-settings/src/settings/ui.css" />
+    <link rel="stylesheet" href="./auth-card.css" />
     <link rel="stylesheet" href="./otp.css" />
   </head>
   <body class="artisan">
-    <main class="settings">
-      <header class="section-heading">
-        <h1 class="inline">
-          <img src="/icons/icon-48.png" alt="" width="24" height="24" />
-          Artisan
-        </h1>
-        <span id="status-text" class="meta" role="status">Checking…</span>
-      </header>
-      <section class="card outlined" aria-labelledby="title">
-        <div class="block">
-          <div class="row">
+    <main class="auth">
+      <section class="card outlined frame" aria-labelledby="title">
+        <header>
+          <span class="wordmark" role="img" aria-label="Artisan"></span>
+          <span class="art" aria-hidden="true"></span>
+        </header>
+        <div class="card outlined inner">
+          <span class="pattern" aria-hidden="true"></span>
+          <div class="stack body">
             <div class="titled">
-              <h2 id="title">Pair this browser</h2>
+              <div class="row">
+                <h1 id="title">Pair this browser</h1>
+                <span id="status-text" class="meta" role="status"></span>
+              </div>
               <p id="status-detail" class="description" aria-live="polite"></p>
             </div>
-            <button id="unpair" type="button" class="secondary outlined" hidden>Unpair</button>
-          </div>
-          <form id="pair-form" class="stack" hidden>
-            <div class="row">
+            <form id="pair-form" class="stack" hidden>
               <div class="otp" id="otp">
                 <input id="code" type="text" aria-label="Pairing code" aria-describedby="status-detail code-hint"
                   autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required />
               </div>
+              <p id="code-hint" class="description" role="alert" hidden></p>
               <button id="connect" type="submit" class="horizon outlined" disabled>Connect</button>
-            </div>
-            <p id="code-hint" class="description" role="alert" hidden></p>
-          </form>
-          <p id="problem" class="description danger" role="alert" hidden></p>
+            </form>
+            <button id="unpair" type="button" class="secondary outlined" hidden>Unpair</button>
+            <p id="problem" class="description danger" role="alert" hidden></p>
+            <details id="forge">
+              <summary class="description">Forge address</summary>
+              <form id="address-form" class="stack">
+                <div class="row">
+                  <div class="well outlined grow">
+                    <input id="address" type="text" aria-label="Forge address" aria-describedby="address-detail"
+                      autocomplete="off" spellcheck="false" required />
+                  </div>
+                  <button type="submit" class="secondary outlined">Save</button>
+                </div>
+                <p id="address-detail" class="description"></p>
+              </form>
+            </details>
+          </div>
         </div>
-        <details class="block" id="forge">
-          <summary class="description">Forge address</summary>
-          <form id="address-form" class="stack">
-            <div class="row">
-              <div class="well outlined grow">
-                <input id="address" type="text" aria-label="Forge address" aria-describedby="address-detail"
-                  autocomplete="off" spellcheck="false" required />
-              </div>
-              <button type="submit" class="secondary outlined">Save</button>
-            </div>
-            <p id="address-detail" class="description"></p>
-          </form>
-        </details>
       </section>
-      <p id="access" class="description">Pairing lets Artisan agents use your logins and open background tabs grouped by thread.</p>
     </main>
     <script type="module" src="./options.ts"></script>
   </body>

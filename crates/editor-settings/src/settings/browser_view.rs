@@ -26,7 +26,6 @@ use editor_ui::{
     theme::ArtisanTheme,
 };
 
-const EXTENSION_URL: &str = "https://github.com/artisanstreet/editor/tree/master/extension";
 const ADD: &str = "settings-browser-pair";
 
 fn browser_host(core: &Core) -> Option<&HostData> {
@@ -256,32 +255,13 @@ pub(crate) fn section(
         .flat_map(|browser| browser_row(&controller.browser_icons, theme, host, browser, now, emit))
         .collect();
     if rows.is_empty() {
-        let open = Rc::clone(emit);
         rows.push(ui::row(
             theme,
             "No browsers paired yet",
-            "Run pnpm install and pnpm build in the extension folder. In your browser’s extensions, choose Load unpacked and select dist.",
-            Some(ui::button(
-                theme,
-                "settings-browser-get-extension",
-                "Extension source",
-                ButtonTone::Neutral,
-                false,
-                move || open(ViewAction::OpenUrl(EXTENSION_URL.to_owned())),
-            )),
+            "Open the Artisan extension in your browser, then choose Add new here.",
+            None,
         ));
     }
     rows.extend(readiness(theme, host));
-    ui::section(
-        theme,
-        "Paired browsers",
-        Some(add),
-        ui::stack_gap(12.0)
-            .child(ui::card(theme, rows))
-            .child(ui::desc(
-                theme,
-                "Agents use your browser’s logins and open background tabs grouped by thread.",
-            ))
-            .build(),
-    )
+    ui::section(theme, "Paired browsers", Some(add), ui::card(theme, rows))
 }

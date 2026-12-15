@@ -12,7 +12,6 @@ const element = <T extends HTMLElement>(id: string) =>
   );
 
 const title = element<HTMLHeadingElement>("title");
-const access = element<HTMLParagraphElement>("access");
 const status_text = element<HTMLSpanElement>("status-text");
 const status_detail = element<HTMLParagraphElement>("status-detail");
 const unpair_button = element<HTMLButtonElement>("unpair");
@@ -26,7 +25,7 @@ const address_detail = element<HTMLParagraphElement>("address-detail");
 const address_form = element<HTMLFormElement>("address-form");
 const address_input = element<HTMLInputElement>("address");
 
-const instructions = "In Artisan, open Settings → Browser and choose Add new. Enter the code here.";
+const instructions = "Enter the code from Settings → Browser → Add new in Artisan.";
 
 const show = (status: Status, paired: boolean) => {
   const view = Match.value(status).pipe(
@@ -36,7 +35,7 @@ const show = (status: Status, paired: boolean) => {
       Connected: () => ({
         state: "Connected",
         title: "This browser is paired",
-        detail: "Agents open background tabs grouped by thread. Click the Artisan extension to share the current tab or take it back.",
+        detail: "Click the Artisan extension to share the current tab or take it back.",
       }),
       Offline: ({ problem, retry_at }) => ({
         state: "Offline",
@@ -58,7 +57,7 @@ const show = (status: Status, paired: boolean) => {
   unpair_button.hidden = !paired && status._tag !== "Connecting" && status._tag !== "Offline";
   unpair_button.textContent = paired ? "Unpair" : "Cancel";
   pair_form.hidden = !refused && status._tag !== "Unpaired";
-  access.hidden = pair_form.hidden;
+  status_text.hidden = status._tag === "Unpaired" || status._tag === "Connecting";
   if (status._tag === "Connected") set_code("");
   if (refused && (status.reason === "bad_code" || status.reason === "expired_code")) {
     code_input.focus();

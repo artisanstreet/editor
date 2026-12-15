@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Artisan",
-  "description": "Lets your Artisan agents use this browser: background tabs, page reading and actions, and handing steps back to you.",
+  "description": "Connect your browser to Artisan so agents can read pages and take actions in your tabs.",
   "version": "0.1.0",
   "minimum_chrome_version": "125",
   "icons": {
