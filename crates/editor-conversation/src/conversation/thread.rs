@@ -910,10 +910,18 @@ pub(crate) fn contiguous_page(fetch: Fetch, mut page: ItemsPage) -> ItemsPage {
     if page.work.is_empty() {
         return page;
     }
+    let detailed: HashSet<_> = page
+        .items
+        .iter()
+        .filter(|item| item.folds_into_work())
+        .filter_map(|item| item.run_id.as_ref())
+        .collect();
     let expanded: HashSet<_> = page
         .runs
         .iter()
-        .filter(|run| run.expands_transcript_work())
+        .filter(|run| {
+            run.is_live() || (run.expands_transcript_work() && detailed.contains(&run.id))
+        })
         .map(|run| &run.id)
         .collect();
     let mut gaps = page

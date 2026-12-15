@@ -60,7 +60,13 @@ async fn put(
     clippy::unwrap_used,
     reason = "test helper; a failure fails the calling test"
 )]
-async fn run(store: &Store, thread: &ThreadId, id: &RunId, status: RunStatus) {
+async fn run_with(
+    store: &Store,
+    thread: &ThreadId,
+    id: &RunId,
+    status: RunStatus,
+    continuation: Option<artisan_api::Continuation>,
+) {
     store
         .upsert_run(Run {
             config: None,
@@ -81,11 +87,15 @@ async fn run(store: &Store, thread: &ThreadId, id: &RunId, status: RunStatus) {
             session_id: None,
             seq: 0,
             started_at: 0,
-            continuation: None,
+            continuation,
             seat: artisan_api::Seat::Primary,
         })
         .await
         .unwrap();
+}
+
+async fn run(store: &Store, thread: &ThreadId, id: &RunId, status: RunStatus) {
+    run_with(store, thread, id, status, None).await;
 }
 
 fn user(text: &str, steer: bool) -> ItemKind {
@@ -562,6 +572,104 @@ async fn live_work_split_by_prompts_spends_one_page_on_the_newest_steps() {
             .collect::<Vec<_>>(),
         steps[341..441],
     );
+}
+
+#[tokio::test]
+async fn paging_across_restarts_keeps_the_prompt_and_reply_together_and_the_work_reachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let stopped = RunId::from("stopped");
+    run(&store, &thread, &stopped, RunStatus::Interrupted).await;
+    let unfinished = put(&store, &thread, &stopped, Status::Done, shell("unfinished")).await;
+    let initial = RunId::from("initial");
+    run(&store, &thread, &initial, RunStatus::Interrupted).await;
+    let prompt = put(
+        &store,
+        &thread,
+        &initial,
+        Status::Done,
+        user("Compare", false),
+    )
+    .await;
+    let mut commands = Vec::new();
+    for _ in 0..12 {
+        commands.push(put(&store, &thread, &initial, Status::Done, shell("measure")).await);
+    }
+    let retry = RunId::from("retry");
+    let completed = RunId::from("completed");
+    for (id, status) in [
+        (&retry, RunStatus::Interrupted),
+        (&completed, RunStatus::Done),
+    ] {
+        run_with(
+            &store,
+            &thread,
+            id,
+            status,
+            Some(artisan_api::Continuation::Restart),
+        )
+        .await;
+        put(&store, &thread, id, Status::Done, shell("check")).await;
+    }
+    let reply = put(
+        &store,
+        &thread,
+        &completed,
+        Status::Done,
+        text("Done", Phase::Final),
+    )
+    .await;
+
+    let earlier = store
+        .transcript_rows(
+            &thread,
+            ItemsQuery {
+                before: Some(commands.last().unwrap().position + 1),
+                after: None,
+                limit: Some(2),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(earlier.items, std::slice::from_ref(&prompt));
+    assert!(earlier.more);
+
+    for after in [None, Some(0)] {
+        let page = store
+            .transcript_rows(
+                &thread,
+                ItemsQuery {
+                    before: None,
+                    after,
+                    limit: Some(6),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items,
+            [unfinished.clone(), prompt.clone(), reply.clone()]
+        );
+        assert!(!page.more);
+        assert_eq!(
+            page.work.iter().map(|span| span.count).collect::<Vec<_>>(),
+            [12, 1, 1]
+        );
+        let first = &page.work[0];
+        let details = store
+            .work_page(
+                &thread,
+                ItemsQuery {
+                    after: Some(first.first - 1),
+                    before: Some(first.last + 1),
+                    limit: Some(20),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(details.items, commands);
+    }
 }
 
 #[tokio::test]
