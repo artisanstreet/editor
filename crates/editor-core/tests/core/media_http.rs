@@ -62,6 +62,42 @@ fn consecutive_media_loads_share_one_connection() {
 }
 
 #[test]
+fn the_first_video_bytes_reach_the_player_while_the_server_is_still_sending() {
+    runtime().block_on(within(
+        "streaming the recording",
+        Duration::from_secs(10),
+        async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let http =
+                media_http::MediaHttpClient::new(test_support::editor::media::LoopbackStubs(vec![
+                    address,
+                ]));
+            let (mut input, output) = tokio::io::duplex(128);
+            let fetch = http.download(&format!("http://{address}/recording.mp4"), output);
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = [0; 512];
+                assert_ne!(socket.read(&mut bytes).await.unwrap(), 0);
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\nhead")
+                    .await
+                    .unwrap();
+                let mut head = [0; 4];
+                input.read_exact(&mut head).await.unwrap();
+                assert_eq!(&head, b"head");
+                socket.write_all(b"tail").await.unwrap();
+                let mut tail = Vec::new();
+                input.read_to_end(&mut tail).await.unwrap();
+                assert_eq!(&tail, b"tail");
+            };
+            let (status, ()) = tokio::join!(fetch, serve);
+            assert!(status.unwrap().is_success());
+        },
+    ));
+}
+
+#[test]
 fn a_reply_image_never_reaches_this_machine_or_its_network() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let port = runtime().block_on(async {

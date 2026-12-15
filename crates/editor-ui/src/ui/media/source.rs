@@ -42,6 +42,16 @@ pub struct ServerStatus {
     status: u16,
 }
 
+pub(super) fn received(status: u16) -> Result<(), MediaLoadError> {
+    match status {
+        200..=299 => Ok(()),
+        404 | 410 => Err(MediaLoadError::Fetch(MediaFailure::Missing)),
+        status => Err(MediaLoadError::Fetch(MediaFailure::Unreadable(Arc::new(
+            ServerStatus { status },
+        )))),
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum MediaLoadError {
     #[error("the path is not valid")]
@@ -57,6 +67,13 @@ impl From<editor_core::client::CallError> for MediaLoadError {
         use artisan_api::{ErrorCode, Failure, ResourceFailure, ThreadFailure};
         if error.too_large() {
             return Self::TooLarge;
+        }
+        if matches!(
+            error.failure.as_ref(),
+            editor_core::client::CallFailure::WriteResource { .. }
+                | editor_core::client::CallFailure::Inconsistent { .. }
+        ) {
+            return Self::Fetch(MediaFailure::Unreadable(Arc::new(error)));
         }
         Self::Fetch(match error.refused() {
             Some(
@@ -118,13 +135,46 @@ impl RemoteConsent {
     }
 }
 
+enum Loader {
+    Forge {
+        client: editor_core::client::ForgeClient,
+        thread: artisan_api::ThreadId,
+    },
+    Bytes(Box<dyn Fn(MediaRequest) -> MediaFetch + Send + Sync>),
+}
+
+impl Loader {
+    fn fetch(&self, request: MediaRequest) -> MediaFetch {
+        match self {
+            Self::Bytes(fetch) => fetch(request),
+            Self::Forge { client, thread } => {
+                let client = client.clone();
+                let thread = thread.clone();
+                Box::pin(async move {
+                    client
+                        .resource(
+                            &thread,
+                            &request.path,
+                            request.from_home,
+                            request.item.as_deref(),
+                            request.size,
+                        )
+                        .await
+                        .map(Arc::<[u8]>::from)
+                        .map_err(MediaLoadError::from)
+                })
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct MediaFetcher {
     scope: String,
     item: Option<Arc<str>>,
     owner: Arc<[u64]>,
     revision: u64,
-    fetch: Arc<dyn Fn(MediaRequest) -> MediaFetch + Send + Sync>,
+    loader: Arc<Loader>,
     resources: Arc<ResourceCache>,
     remote: Arc<RemoteConsent>,
 }
@@ -140,12 +190,25 @@ impl MediaFetcher {
         scope: impl Into<String>,
         fetch: impl Fn(MediaRequest) -> MediaFetch + Send + Sync + 'static,
     ) -> Self {
+        Self::with_loader(scope.into(), Loader::Bytes(Box::new(fetch)))
+    }
+
+    #[must_use]
+    pub fn forge(
+        scope: String,
+        client: editor_core::client::ForgeClient,
+        thread: artisan_api::ThreadId,
+    ) -> Self {
+        Self::with_loader(scope, Loader::Forge { client, thread })
+    }
+
+    fn with_loader(scope: String, loader: Loader) -> Self {
         Self {
-            scope: scope.into(),
+            scope,
             item: None,
             owner: Arc::from([]),
             revision: 0,
-            fetch: Arc::new(fetch),
+            loader: Arc::new(loader),
             resources: ResourceCache::new(),
             remote: Arc::default(),
         }
@@ -166,7 +229,7 @@ impl MediaFetcher {
     }
 
     fn fetch(&self, request: MediaRequest) -> MediaFetch {
-        (self.fetch)(request)
+        self.loader.fetch(request)
     }
 
     #[must_use]
@@ -218,16 +281,11 @@ impl MediaFetcher {
     }
 
     pub fn provider(&self) -> MediaProvider {
-        let (item, fetch) = (self.item.clone(), Arc::clone(&self.fetch));
         MediaProvider {
             scope: self.scope.clone(),
             owner: self.resources.id(),
-            fetch: Arc::new(move |request| {
-                fetch(MediaRequest {
-                    item: request.item.or_else(|| item.clone()),
-                    ..request
-                })
-            }),
+            loader: Arc::clone(&self.loader),
+            item: self.item.clone(),
         }
     }
 }
@@ -251,7 +309,8 @@ impl Hash for MediaFetcher {
 pub struct MediaProvider {
     scope: String,
     owner: u64,
-    fetch: Arc<dyn Fn(MediaRequest) -> MediaFetch + Send + Sync>,
+    loader: Arc<Loader>,
+    item: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for MediaProvider {
@@ -260,12 +319,46 @@ impl std::fmt::Debug for MediaProvider {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) enum Download<'a> {
+    Url(&'a str),
+    File {
+        client: &'a editor_core::client::ForgeClient,
+        thread: &'a artisan_api::ThreadId,
+        path: &'a str,
+        from_home: bool,
+        item: Option<&'a str>,
+    },
+    Buffered,
+}
+
 impl MediaProvider {
     pub(crate) fn scope(&self) -> &str {
         &self.scope
     }
     pub fn fetch(&self, request: MediaRequest) -> MediaFetch {
-        (self.fetch)(request)
+        self.loader.fetch(MediaRequest {
+            item: request.item.or_else(|| self.item.clone()),
+            ..request
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn download<'a>(&'a self, source: &'a MediaSource) -> Download<'a> {
+        match source.parsed() {
+            Parsed::Url(url) => Download::Url(url),
+            Parsed::File { path, from_home } => match self.loader.as_ref() {
+                Loader::Forge { client, thread } => Download::File {
+                    client,
+                    thread,
+                    path,
+                    from_home: *from_home,
+                    item: self.item.as_deref(),
+                },
+                Loader::Bytes(_) => Download::Buffered,
+            },
+            Parsed::Data(_) | Parsed::Invalid => Download::Buffered,
+        }
     }
 }
 
@@ -449,13 +542,8 @@ pub async fn load_image_bytes(
                 tracing::warn!(error = %::diagnostics::chain(&error), "fetch image");
                 MediaLoadError::Fetch(MediaFailure::ServerUnreachable(Arc::new(error)))
             })?;
-            match response.status.as_u16() {
-                200..=299 => Ok(response.body.into()),
-                404 | 410 => Err(MediaLoadError::Fetch(MediaFailure::Missing)),
-                status => Err(MediaLoadError::Fetch(MediaFailure::Unreadable(Arc::new(
-                    ServerStatus { status },
-                )))),
-            }
+            received(response.status.as_u16())?;
+            Ok(response.body.into())
         }
         Parsed::Data(payload) => Ok(Arc::clone(&payload.bytes)),
         Parsed::File { path, from_home } => {

@@ -28,7 +28,7 @@ async fn serve(Query(request): Query<Request>) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(start) = request.offset else {
-        if request.edge.is_none() {
+        if request.edge.is_none() && request.path != "recording.mp4" {
             return StatusCode::BAD_REQUEST.into_response();
         }
         let failure = Failure::Resource(ResourceFailure::TooLarge {
@@ -62,6 +62,46 @@ async fn serve(Query(request): Query<Request>) -> Response {
         _ => {}
     }
     Json(page).into_response()
+}
+
+#[test]
+fn closing_video_while_the_first_page_is_being_written_cancels_the_rest() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use test_support::wait::{LIVENESS, within};
+    use tokio::io::AsyncReadExt as _;
+
+    let pages = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&pages);
+    let route = get(move |request: Query<Request>| {
+        if request.offset.is_some() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        serve(request)
+    });
+    let server = runtime().block_on(TlsServer::serve(
+        Router::new().route("/threads/{id}/resource", route),
+    ));
+    let client = server.client();
+    let thread = ThreadId::from("thread");
+    runtime().block_on(within("the first bytes of the video", LIVENESS, async {
+        let (mut output, mut input) = tokio::io::duplex(64);
+        tokio::select! {
+            result = client.resource_into(&thread, "recording.mp4", true, Some("reply"), &mut output) => {
+                panic!("finished before the file could accept a page: {result:?}");
+            }
+            byte = input.read_u8() => assert_eq!(byte.unwrap(), 1),
+        }
+    }));
+    assert_eq!(pages.load(Ordering::SeqCst), 1);
+    let mut saved = Vec::new();
+    runtime()
+        .block_on(client.resource_into(&thread, "recording.mp4", true, Some("reply"), &mut saved))
+        .unwrap();
+    assert_eq!(&saved[RESOURCE_RANGE_BYTES..], b"tail");
+    assert_eq!(pages.load(Ordering::SeqCst), 3);
 }
 
 #[test]

@@ -2,9 +2,9 @@ mod audio;
 
 use self::audio::AudioTrack;
 use super::{DecodedFrame, Frames, MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
-use crate::ui::media::source::MediaLoadError;
+use crate::ui::media::source::{Download, MediaFailure, MediaLoadError, media_permit, received};
 use serde::Deserialize;
-use std::{io::Write, process::Stdio, sync::Arc, time::Duration};
+use std::{process::Stdio, sync::Arc, time::Duration};
 use tempfile::NamedTempFile;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
@@ -168,30 +168,69 @@ fn metadata(data: &[u8], file: NamedTempFile) -> Result<Clip, Error> {
     })
 }
 
+async fn input_file(source: &MediaSource, provider: MediaProvider) -> Result<NamedTempFile, Error> {
+    use tokio::io::AsyncWriteExt as _;
+    let (file, output) = tokio::task::spawn_blocking(|| {
+        let file = NamedTempFile::new()?;
+        let output = file.reopen()?;
+        Ok((file, output))
+    })
+    .await?
+    .map_err(Error::Input)?;
+    let mut destination = tokio::fs::File::from_std(output);
+    match provider.download(source) {
+        Download::Url(url) => {
+            let _permit = media_permit().await;
+            let status = editor_core::media_http::client()
+                .download(url, destination)
+                .await
+                .map_err(|source| {
+                    MediaLoadError::Fetch(MediaFailure::ServerUnreachable(Arc::new(source)))
+                })?;
+            received(status.as_u16())?;
+        }
+        Download::File {
+            client,
+            thread,
+            path,
+            from_home,
+            item,
+        } => {
+            let _permit = media_permit().await;
+            client
+                .resource_into(thread, path, from_home, item, &mut destination)
+                .await
+                .map_err(MediaLoadError::from)?;
+            destination.flush().await.map_err(Error::Input)?;
+        }
+        Download::Buffered => {
+            let fetcher = MediaFetcher::new(provider.scope().to_owned(), move |request| {
+                provider.fetch(request)
+            });
+            let video = load_image_bytes(
+                source,
+                Some(&fetcher),
+                &editor_core::media_http::client(),
+                artisan_api::ImageSize::Original,
+            )
+            .await?;
+            destination
+                .write_all(&video.bytes)
+                .await
+                .map_err(Error::Input)?;
+            destination.flush().await.map_err(Error::Input)?;
+        }
+    }
+    Ok(file)
+}
+
 pub(super) async fn prepare(
     source: MediaSource,
     provider: MediaProvider,
     position: Duration,
     frames: Arc<Frames>,
 ) -> Result<(), Error> {
-    let fetcher = MediaFetcher::new(provider.scope().to_owned(), move |request| {
-        provider.fetch(request)
-    });
-    let video = load_image_bytes(
-        &source,
-        Some(&fetcher),
-        &editor_core::media_http::client(),
-        artisan_api::ImageSize::Original,
-    )
-    .await?;
-    let bytes = video.bytes;
-    let file = tokio::task::spawn_blocking(move || {
-        let mut file = NamedTempFile::new()?;
-        file.write_all(&bytes)?;
-        Ok(file)
-    })
-    .await?
-    .map_err(Error::Input)?;
+    let file = input_file(&source, provider).await?;
     let output = command("ffprobe", &file)?
         .args([
             "-show_entries",

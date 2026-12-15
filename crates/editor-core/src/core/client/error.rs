@@ -42,6 +42,12 @@ pub enum CallFailure {
         #[source]
         source: std::collections::TryReserveError,
     },
+    #[error("write the downloaded resource at byte {offset}")]
+    WriteResource {
+        offset: u64,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("decode Forge's answer")]
     Decode(#[source] serde_json::Error),
     #[error("Forge's answer is inconsistent: {check}")]
@@ -328,7 +334,10 @@ impl CallFailure {
             Self::Read(ReadBodyError::Chunk(_)) | Self::Decode(_) | Self::Inconsistent { .. } => {
                 ForgeFault::Unreadable
             }
-            Self::Build(_) | Self::StreamingBody | Self::EncodeBody(_) => ForgeFault::Failed,
+            Self::Build(_)
+            | Self::StreamingBody
+            | Self::EncodeBody(_)
+            | Self::WriteResource { .. } => ForgeFault::Failed,
         }
     }
 
@@ -351,6 +360,7 @@ impl CallFailure {
             | Self::Reach(_)
             | Self::Read(_)
             | Self::ReserveResource { .. }
+            | Self::WriteResource { .. }
             | Self::Decode(_)
             | Self::Inconsistent { .. }
             | Self::Incompatible { .. }

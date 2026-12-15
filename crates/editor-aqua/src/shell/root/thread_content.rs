@@ -92,26 +92,10 @@ impl RootViews {
                 })?
                 .client
                 .clone();
-            let thread = scope.thread.clone();
-            let fetcher = crate::ui::media::source::MediaFetcher::new(
+            let fetcher = crate::ui::media::source::MediaFetcher::forge(
                 format!("{}/{}", scope.host, scope.thread),
-                move |request| {
-                    let client = client.clone();
-                    let thread = thread.clone();
-                    Box::pin(async move {
-                        client
-                            .resource(
-                                &thread,
-                                &request.path,
-                                request.from_home,
-                                request.item.as_deref(),
-                                request.size,
-                            )
-                            .await
-                            .map(std::sync::Arc::<[u8]>::from)
-                            .map_err(crate::ui::media::source::MediaLoadError::from)
-                    })
-                },
+                client,
+                scope.thread.clone(),
             );
             self.media_views.media = Some(ConversationMedia {
                 host: scope.host.clone(),
