@@ -225,3 +225,7 @@ pub(super) async fn run(
         }} => {}
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/fleet.rs"]
+mod tests;
