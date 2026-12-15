@@ -6,7 +6,7 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
-    kit::{ButtonTone, IconSize, Space, Spaced, Surface, TextRole},
+    kit::{ButtonTone, Space, Spaced, Surface, TextRole},
     theme::ArtisanTheme,
 };
 use aqua_ui::{
@@ -161,21 +161,12 @@ impl Entry {
 
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
         let carve = Carve::of(theme);
-        let compact = width < 300.0;
-        let mark = if compact { 32.0 } else { 42.0 };
-        let (icon, title, control) = if cloud {
+        let compact = width < 330.0;
+        let (title, scope, surface, control) = if cloud {
             (
-                IconSize::Lg
-                    .glyph(
-                        editor_assets::AssetId::ARTISAN_WORDMARK_RING,
-                        carve.ink.to_reference_paint(),
-                    )
-                    .style(
-                        Style::new()
-                            .width(Length::Px(mark))
-                            .height(Length::Px(mark)),
-                    ),
                 "Artisan account",
+                "Multiple computers",
+                Surface::Dialog,
                 self.primary(
                     theme,
                     if compact {
@@ -188,52 +179,77 @@ impl Entry {
             )
         } else {
             (
-                glyph(Icon::Laptop, mark * 0.8, carve.ink),
-                "Local",
+                "Local account",
+                "This computer only",
+                Surface::Card,
                 self.control(
                     theme,
-                    if compact {
-                        "Continue locally"
-                    } else {
-                        "Continue without an account"
-                    },
+                    "Continue locally",
                     Action::Local,
                     ButtonTone::Neutral,
                 ),
             )
         };
-        let identity = ui::inline(Space::S8.px())
-            .height(mark)
-            .child(icon)
-            .child(TextRole::Title.text(theme, title).build())
-            .children((cloud && !compact).then(|| ui::inset_tag(theme, "Recommended")))
+        let identity = ui::stack(Space::S6)
+            .child(
+                ui::inline(Space::S8.px())
+                    .height(Space::S24.px())
+                    .child(TextRole::Title.text(theme, title).build())
+                    .children((cloud && !compact).then(|| ui::inset_tag(theme, "Recommended")))
+                    .build(),
+            )
+            .child(ui::desc(theme, scope))
             .build();
         let rows = [
-            ("Computers", "This computer only", "Multiple computers"),
-            ("Engines & settings", "Stored locally", "Synced"),
-            ("Remote access", "Unavailable", "Included"),
-            ("New computers", "Manual setup", "Automatic setup"),
-        ];
-        let list = ui::stack(if compact { Space::S12 } else { Space::S16 })
-            .children(rows.map(|(label, local, account)| {
-                let value = if cloud { account } else { local };
-                let name = ui::desc(theme, label);
-                let detail = ui::text(theme, TextRole::Label, ui::Ink::Plain, value);
+            ("Run engines locally", true),
+            ("Skip Artisan sign-in", !cloud),
+            ("Sign in from anywhere", cloud),
+            (
                 if compact {
-                    ui::stack(Space::S2).child(name).child(detail).build()
+                    "Sync settings"
                 } else {
-                    between(name, detail)
-                }
+                    "Sync engines and settings"
+                },
+                cloud,
+            ),
+            (
+                if compact {
+                    "Automatic PC setup"
+                } else {
+                    "Set up new computers automatically"
+                },
+                cloud,
+            ),
+            (
+                if compact {
+                    "ADR relay"
+                } else {
+                    "Relay connections through ADR"
+                },
+                cloud,
+            ),
+        ];
+        let list = ui::stack(if compact { Space::S12 } else { Space::S20 })
+            .children(rows.map(|(label, available)| {
+                let (icon, tint, ink, state) = if available {
+                    (Icon::Check, carve.ink, ui::Ink::Plain, "Included")
+                } else {
+                    (Icon::Close, carve.ink_dim, ui::Ink::Muted, "Unavailable")
+                };
+                ui::inline(Space::S8.px())
+                    .child(glyph(icon, 16.0, tint).aria_label(state))
+                    .child(ui::text(theme, TextRole::Label, ink, label))
+                    .build()
             }))
             .build();
-        let content = ui::stack(Space::S24)
+        let content = ui::stack(if compact { Space::S20 } else { Space::S32 })
             .child(identity)
             .child(list)
             .child(control)
             .build();
         Container::column()
             .width(width)
-            .child(Surface::Card.build(theme, vec![ui::block(content)]))
+            .child(surface.build(theme, vec![ui::block(content)]))
             .build()
     }
 
@@ -406,7 +422,29 @@ impl Entry {
                     .height(Length::Pct(100.0)),
             )
             .child(titlebar)
+            .children(matches!(self.setup.page, Page::Choice).then(|| {
+                let (_, height) = crate::frame::view::wordmark_size();
+                Container::new()
+                    .height(height + crate::frame::view::WORDMARK_INK_RISE)
+                    .build()
+            }))
             .child(viewport)
+            .children(matches!(self.setup.page, Page::Choice).then(|| {
+                let (left, top) = crate::frame::view::wordmark_origin();
+                let (width, height) = crate::frame::view::wordmark_size();
+                let rows = crate::frame::wordmark::Wordmark::default().shown(core.clock().now());
+                Container::new()
+                    .width(width)
+                    .height(height)
+                    .style(Style::new().absolute_at(Some(left), Some(top), None, None))
+                    .child(crate::frame::view::wordmark_ink(
+                        theme,
+                        &rows,
+                        theme.colors.text,
+                    ))
+                    .build()
+                    .with_key("setup-wordmark")
+            }))
             .build()
     }
 }
