@@ -85,3 +85,57 @@ fn fleet_endpoint_edits_keep_secrets_local_and_propagate_removal() {
     preferences.change_server(&McpMutation::Remove { previous: public });
     assert!(preferences.matches("mcp_endpoints", &json!({"docs": null})));
 }
+
+#[tokio::test]
+async fn an_enrolled_reader_gets_the_selected_engine_without_the_editors_session() {
+    use super::{CoreSessionClient, HeaderMap, SessionToken, StubServer, authorized};
+    use artisan_account::{CoreMachineClient, MachineCredential, network::fleet::Update};
+    use axum::routing::post;
+    let saved = std::sync::Arc::new(std::sync::OnceLock::new());
+    let output = saved.clone();
+    let router = axum::Router::new().route(
+        "/v1/config/fleet",
+        post(move |headers: HeaderMap, body: String| async move {
+            assert!(authorized(&headers));
+            let update: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(update["initialize"], true);
+            let state = json!({"revision":1,"preferences":update["preferences"]}).to_string();
+            output.set(state.clone()).unwrap();
+            state
+        })
+        .get(move |headers: HeaderMap| async move {
+            assert_eq!(headers["X-AST-Machine"], "second");
+            assert!(
+                headers["authorization"]
+                    .as_bytes()
+                    .starts_with(b"AST-Machine ")
+            );
+            saved.get().unwrap().clone()
+        }),
+    );
+    let server = StubServer::serve(router).await;
+    let editor = CoreSessionClient::new(server.url()).unwrap();
+    let machine = CoreMachineClient::new(
+        server.url(),
+        MachineCredential::new("account".into(), "second".into(), [17; 32]),
+    )
+    .unwrap();
+    let mut preferences = Preferences::default();
+    preferences.record("codex_enabled", &json!(true));
+    preferences.record(
+        "global_prompt",
+        &json!("Use a test project.\nKeep changes small."),
+    );
+    let update = Update {
+        initialize: true,
+        preferences,
+    };
+    let published = editor
+        .fleet(&SessionToken::new("session".into()), Some(&update))
+        .await
+        .unwrap();
+    let restored = machine.fleet().await.unwrap();
+    assert!(restored.preferences.selected(EngineId::Codex));
+    assert_eq!(restored.preferences, published.preferences);
+    assert_eq!(restored.preferences, update.preferences);
+}
