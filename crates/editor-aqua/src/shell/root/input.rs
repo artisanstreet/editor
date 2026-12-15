@@ -232,6 +232,12 @@ impl RootViews {
         input: &InputEvent,
         consumed: bool,
     ) -> bool {
+        if matches!(input, InputEvent::PointerMove(_))
+            && let Some(menu) = crate::shell::wheel::keyed_node(ui, editor_ui::select::SCROLLER)
+            && editor_ui::kit::live::settle_within(ui, menu)
+        {
+            ctx.request_frame(window, aqua::prelude::FrameReason::INPUT);
+        }
         if self.scroll.picker_pan.offer(ui, input) {
             ctx.request_frame(window, aqua::prelude::FrameReason::INPUT);
         }
@@ -244,6 +250,9 @@ impl RootViews {
             && self.media_views.image_preview.is_none()
             && delta.y != 0.0
         {
+            if Self::reduced(ui) || delta.x != 0.0 {
+                self.scroll.wheel.refresh_select_hover(ui);
+            }
             self.scroll_transcript(shell, ui, *at, delta.y);
         }
         if let Some(dialog) = &self.dialogs.palette_dialog {

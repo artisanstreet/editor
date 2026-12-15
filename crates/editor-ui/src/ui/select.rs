@@ -4,7 +4,7 @@ use web_time::Instant;
 use super::picker_motion::MenuMotion;
 use super::scroll_edge::{Edge, EdgePaint, EdgeSurface, ScrollEdges, inset_shadow_color};
 
-const SCROLLER: &str = "select-options";
+pub const SCROLLER: &str = "select-options";
 const TOP: &str = "select-options-top";
 const BOTTOM: &str = "select-options-bottom";
 

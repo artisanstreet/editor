@@ -136,9 +136,25 @@ fn layer_of(app: &aqua::UiApp, owner: NodeId) -> Option<NodeId> {
 }
 
 pub fn advance(app: &mut aqua::UiApp, now: Instant, reduced: bool) -> Frame {
+    advance_layers(app, now, reduced, None)
+}
+
+pub fn settle_within(app: &mut aqua::UiApp, root: NodeId) -> bool {
+    advance_layers(app, Instant::now(), true, Some(root)).changed
+}
+
+fn advance_layers(
+    app: &mut aqua::UiApp,
+    now: Instant,
+    reduced: bool,
+    root: Option<NodeId>,
+) -> Frame {
     let mut frame = Frame::default();
     LIVE.with(|live| {
         live.borrow_mut().retain(|owner, highlight| {
+            if root.is_some_and(|root| !app.tree().is_within(*owner, root)) {
+                return true;
+            }
             let Some(node) = layer_of(app, *owner) else {
                 return false;
             };
