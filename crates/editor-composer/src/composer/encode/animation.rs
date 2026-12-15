@@ -1,24 +1,52 @@
 use super::{EncodeError, rgba};
 use aqua_media::decode::{
-    animation::{AnimationFrame, AnimationLoops, frame_stream},
+    animation::{
+        AnimationFormat, AnimationFrame, AnimationLoops, FrameStream, frame_stream, reader_frames,
+    },
     still::MAX_DETAIL_PIXELS,
 };
 use image::{DynamicImage, RgbaImage, imageops::FilterType};
 
 const MAX_DURATION: u32 = 0x00ff_ffff;
 
-pub(super) fn encode(bytes: &[u8], mut edge: u32, limit: usize) -> Result<Vec<u8>, EncodeError> {
+pub(super) fn encode(bytes: &[u8], edge: u32, limit: usize) -> Result<Vec<u8>, EncodeError> {
+    fit_transfer(edge, |edge| {
+        let frames = frame_stream(bytes, MAX_DETAIL_PIXELS * 4).map_err(EncodeError::Media)?;
+        convert(frames, edge, limit)
+    })
+}
+
+pub(super) fn encode_reader(
+    reader: &mut (impl std::io::BufRead + std::io::Seek),
+    format: AnimationFormat,
+    edge: u32,
+    limit: usize,
+) -> Result<Vec<u8>, EncodeError> {
+    fit_transfer(edge, |edge| {
+        reader.rewind().map_err(EncodeError::Rewind)?;
+        let frames = reader_frames(&mut *reader, format, MAX_DETAIL_PIXELS * 4)
+            .map_err(EncodeError::Media)?;
+        convert(frames, edge, limit)
+    })
+}
+
+fn fit_transfer(
+    mut edge: u32,
+    mut attempt: impl FnMut(u32) -> Result<Vec<u8>, EncodeError>,
+) -> Result<Vec<u8>, EncodeError> {
     loop {
-        match convert(bytes, edge, limit) {
+        match attempt(edge) {
             Err(EncodeError::TooLargeToSend) if edge > 1 => edge /= 2,
             result => return result,
         }
     }
 }
 
-fn convert(bytes: &[u8], edge: u32, limit: usize) -> Result<Vec<u8>, EncodeError> {
-    let (loops, mut frames) =
-        frame_stream(bytes, MAX_DETAIL_PIXELS * 4).map_err(EncodeError::Media)?;
+fn convert(
+    (loops, mut frames): (AnimationLoops, FrameStream<'_>),
+    edge: u32,
+    limit: usize,
+) -> Result<Vec<u8>, EncodeError> {
     let first = frames
         .next()
         .ok_or(EncodeError::NoFrames)?

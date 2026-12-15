@@ -16,6 +16,8 @@ struct Query<'a> {
 
 enum Destination<'a> {
     Memory(&'a mut Vec<u8>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Preview(&'a mut crate::core::media::Collector),
     Writer(&'a mut (dyn AsyncWrite + Send + Unpin)),
 }
 
@@ -33,6 +35,11 @@ impl Destination<'_> {
                 }
                 Ok(())
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Preview(preview) => preview
+                .append(offset, &page)
+                .await
+                .map_err(CallFailure::Preview),
             Self::Writer(writer) => writer
                 .write_all(&page)
                 .await
@@ -61,6 +68,32 @@ impl ForgeClient {
         self.receive_resource(thread, query, Destination::Memory(&mut bytes))
             .await?;
         Ok(bytes)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn resource_preview(
+        &self,
+        thread: &ThreadId,
+        path: &str,
+        from_home: bool,
+        item: Option<&str>,
+        size: ImageSize,
+    ) -> Result<crate::core::media::MediaData, CallError> {
+        let query = Query {
+            path,
+            from_home,
+            item,
+            edge: size.edge(),
+            offset: None,
+        };
+        let mut preview = crate::core::media::Collector::new();
+        self.receive_resource(thread, query, Destination::Preview(&mut preview))
+            .await?;
+        preview.finish().await.map_err(|source| CallError {
+            method: Method::GET,
+            path: format!("/threads/{thread}/resource"),
+            failure: Box::new(CallFailure::Preview(source)),
+        })
     }
 
     pub async fn resource_into(

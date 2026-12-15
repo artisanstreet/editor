@@ -4,11 +4,12 @@ use aqua::images::{ImageAssetError, ImageAssets, ImageHandle, ImageStatus};
 use aqua_media::decode::{self, Detail, Still};
 use artisan_api::ImageSize;
 use editor_core::host::ImageSurface;
+use editor_core::media::MediaData;
 use editor_core::runtime::AbortHandle;
 
 use super::{
     resource_cache::{Load, LoadTicket, ResourceLoader},
-    source::{self, MediaBytes, MediaFetcher, MediaLoadError, MediaSource, Owned, Parsed},
+    source::{self, MediaFetcher, MediaLoadError, MediaSource, Owned, Parsed, PreviewInput},
 };
 use editor_core::{delivery::OwnedDelivery, media_http, runtime};
 
@@ -115,26 +116,48 @@ struct Completion {
 }
 
 enum Delivery {
-    Encoded(MediaBytes),
+    Encoded(PreviewInput),
     Thumbnail(Still),
 }
 
 enum Phase {
     Fetching,
-    Decoding(ImageHandle, Arc<[u8]>),
+    Decoding(ImageHandle, MediaData),
 }
 
-async fn thumbnail(bytes: Arc<[u8]>) -> Result<Delivery, ImageError> {
+async fn thumbnail(input: MediaData) -> Result<Delivery, ImageError> {
     let permit = source::media_permit().await;
     runtime::spawn_blocking(move || {
         let _permit = permit;
-        if decode::is_svg(&bytes) || decode::animation::is_animated(&bytes) {
-            return Err(ImageError::Asset(ImageAssetError::OverBudget));
-        }
         let detail = Detail::covering(512.0);
-        decode::decode_still(&bytes, detail, u64::from(detail.long_side()).pow(2) * 4)
-            .map(Delivery::Thumbnail)
-            .map_err(|error| ImageError::Asset(ImageAssetError::Decode(error.to_string())))
+        let bytes = u64::from(detail.long_side()).pow(2) * 4;
+        let failed = |error: decode::MediaError| {
+            ImageError::Asset(ImageAssetError::Decode(error.to_string()))
+        };
+        match input {
+            MediaData::Bytes(source) => {
+                if decode::is_svg(&source) || decode::animation::is_animated(&source) {
+                    return Err(ImageError::Asset(ImageAssetError::OverBudget));
+                }
+                decode::decode_still(&source, detail, bytes)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            MediaData::File(file) => {
+                let mut reader = std::io::BufReader::new(file.reopen().map_err(|error| {
+                    ImageError::Load(MediaLoadError::Fetch(source::MediaFailure::Unreadable(
+                        Arc::new(error),
+                    )))
+                })?);
+                let decode::ReaderFormat::Still(format) =
+                    decode::reader_format(&mut reader).map_err(failed)?
+                else {
+                    return Err(ImageError::Asset(ImageAssetError::OverBudget));
+                };
+                decode::still::decode_still_reader(reader, format, detail, bytes)
+            }
+        }
+        .map(Delivery::Thumbnail)
+        .map_err(failed)
     })
     .await
     .map_err(|error| ImageError::Asset(ImageAssetError::Worker(error.to_string())))?
@@ -270,18 +293,11 @@ impl Images {
                 let provider = fetcher.provider();
                 let size = key.source.size;
                 let task = runtime::runtime().spawn(async move {
-                    let scope = provider.scope().to_owned();
-                    let transport =
-                        MediaFetcher::new(scope, move |request| provider.fetch(request));
-                    let result = source::load_image_bytes(
-                        &source,
-                        Some(&transport),
-                        &media_http::client(),
-                        size,
-                    )
-                    .await
-                    .map(Delivery::Encoded)
-                    .map_err(ImageError::Load);
+                    let result =
+                        source::load_preview(&source, Some(&provider), &media_http::client(), size)
+                            .await
+                            .map(Delivery::Encoded)
+                            .map_err(ImageError::Load);
                     sender.offer(Completion { id, result }).await;
                 });
                 let abort = task.abort_handle();
@@ -316,7 +332,7 @@ impl Images {
             }
             match completion.result {
                 Ok(Delivery::Encoded(bytes)) => {
-                    let encoded = Arc::clone(&bytes.bytes);
+                    let encoded = bytes.data.clone();
                     match bytes.decode(assets) {
                         Ok(image) => {
                             job.phase = Phase::Decoding(image, encoded);
@@ -339,7 +355,7 @@ impl Images {
         self.poll_assets() || changed
     }
 
-    fn reduce(&self, mut job: Job, encoded: Arc<[u8]>) {
+    fn reduce(&self, mut job: Job, encoded: MediaData) {
         let mut state = self.state.borrow_mut();
         let id = state.next;
         state.next = state.next.wrapping_add(1);
