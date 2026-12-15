@@ -4,6 +4,7 @@ mod keys;
 mod listener;
 mod mcp;
 mod pairings;
+mod presentation;
 mod reply;
 mod tools;
 mod wire;

@@ -1,6 +1,8 @@
 use crate::Timestamp;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -43,10 +45,54 @@ pub enum BrowserConnection {
     Offline { last_seen: Timestamp },
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct BrowserIcon(Arc<[u8]>);
+
+impl fmt::Debug for BrowserIcon {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrowserIcon").finish_non_exhaustive()
+    }
+}
+
+impl BrowserIcon {
+    pub const EDGE: u32 = 48;
+    const BYTES: usize = (Self::EDGE * Self::EDGE * 4) as usize;
+
+    #[must_use]
+    pub fn from_rgba(bytes: Vec<u8>) -> Option<Self> {
+        (bytes.len() == Self::BYTES).then(|| Self(bytes.into()))
+    }
+
+    #[must_use]
+    pub fn rgba(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Serialize for BrowserIcon {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(self.rgba()))
+    }
+}
+
+impl<'de> Deserialize<'de> for BrowserIcon {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let encoded = String::deserialize(deserializer)?;
+        if encoded.len() != Self::BYTES.div_ceil(3) * 4 {
+            return Err(D::Error::custom("unexpected browser icon length"));
+        }
+        let bytes = STANDARD.decode(encoded).map_err(D::Error::custom)?;
+        Self::from_rgba(bytes).ok_or_else(|| D::Error::custom("incomplete browser icon"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedBrowser {
     pub id: BrowserId,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<BrowserIcon>,
     pub paired_at: Timestamp,
     pub connection: BrowserConnection,
 }

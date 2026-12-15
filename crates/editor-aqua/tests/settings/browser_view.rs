@@ -22,6 +22,7 @@ fn browser(id: &str, name: &str, connection: BrowserConnection) -> PairedBrowser
     PairedBrowser {
         id: BrowserId::from(id),
         name: name.into(),
+        icon: None,
         paired_at: START,
         connection,
     }

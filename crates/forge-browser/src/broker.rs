@@ -439,6 +439,7 @@ impl Broker {
             .map(|pairing| PairedBrowser {
                 id: pairing.id.clone(),
                 name: pairing.name.clone(),
+                icon: pairing.icon.clone(),
                 paired_at: pairing.paired_at,
                 connection: state.live.get(&pairing.id).map_or(
                     BrowserConnection::Offline {
@@ -584,7 +585,8 @@ impl Broker {
         };
         let pairing = Pairing {
             id: browser.clone(),
-            name: pairings::display_name(&request.name, &request.product),
+            name: crate::presentation::fallback(&request.product),
+            icon: None,
             identity,
             paired_at: now,
             last_seen: now,
@@ -857,6 +859,44 @@ impl Broker {
         drop(state);
         if call.answer.send(outcome).is_err() {
             tracing::debug!(%browser, call = %id, "the caller stopped waiting before the answer");
+        }
+    }
+
+    pub(crate) async fn identify(
+        &self,
+        browser: &BrowserId,
+        session: u64,
+        connection: crate::presentation::Connection,
+    ) {
+        let identified = crate::presentation::identify(connection).await;
+        let _writing = self.0.writes.lock().await;
+        let product = {
+            let state = self.state();
+            match state.live.get(browser) {
+                Some(live) if live.session == session => live.product.clone(),
+                Some(_) | None => return,
+            }
+        };
+        let found = match identified {
+            Ok(found) => Some(found),
+            Err(error) => {
+                tracing::debug!(%browser, session, "could not identify browser: {}", diagnostics::chain(&error));
+                None
+            }
+        };
+        let id = browser.clone();
+        let updated = self
+            .rewrite(move |pairings| {
+                if let Some(pairing) = pairings.iter_mut().find(|held| held.id == id) {
+                    pairing.identify(found, &product);
+                }
+            })
+            .await;
+        match updated {
+            Ok((stored, ())) => self.refresh(stored),
+            Err(error) => {
+                tracing::warn!(%browser, session, "could not store the browser name and icon: {}", diagnostics::chain(&error));
+            }
         }
     }
 

@@ -1,19 +1,54 @@
 use crate::keys::{BrowserIdentity, CodeKey, PairOffer};
-use artisan_api::{BrowserId, Timestamp};
+use crate::presentation::Presentation;
+use artisan_api::{BrowserIcon, BrowserId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LIFETIME_MS: Timestamp = 10 * 60 * 1000;
 const CODES_HELD: usize = 4;
-const NAME_CHARS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pairing {
     pub(crate) id: BrowserId,
     pub(crate) name: String,
+    #[serde(
+        default,
+        deserialize_with = "read_icon",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) icon: Option<BrowserIcon>,
     pub(crate) identity: BrowserIdentity,
     pub(crate) paired_at: Timestamp,
     pub(crate) last_seen: Timestamp,
+}
+
+fn read_icon<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<BrowserIcon>, D::Error> {
+    let data = serde_json::Value::deserialize(input)?;
+    match serde_json::from_value(data) {
+        Ok(icon) => Ok(icon),
+        Err(error) => {
+            tracing::warn!(
+                "ignored damaged browser artwork: {}",
+                diagnostics::chain(&error)
+            );
+            Ok(None)
+        }
+    }
+}
+
+impl Pairing {
+    pub(crate) fn identify(&mut self, found: Option<Presentation>, product: &str) {
+        match found {
+            Some(Presentation { name, icon }) => {
+                self.name = name;
+                if icon.is_some() {
+                    self.icon = icon;
+                }
+            }
+            None if self.icon.is_none() => self.name = crate::presentation::fallback(product),
+            None => {}
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -35,19 +70,6 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Pairing>, serde_json::Error> {
             }
         })
         .collect())
-}
-
-pub(crate) fn display_name(name: &str, product: &str) -> String {
-    let trimmed = name.trim();
-    let chosen = if trimmed.is_empty() {
-        product
-            .split([' ', '/'])
-            .find(|part| !part.is_empty())
-            .unwrap_or("Chromium")
-    } else {
-        trimmed
-    };
-    chosen.chars().take(NAME_CHARS).collect()
 }
 
 pub(crate) fn new_code() -> Result<String, getrandom::Error> {
