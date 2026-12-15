@@ -324,14 +324,17 @@ impl Hash for Payload {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(from = "String")]
 pub struct MediaSource {
-    raw: String,
+    raw: Arc<str>,
     parsed: Parsed,
 }
 
 impl From<String> for MediaSource {
     fn from(raw: String) -> Self {
         let parsed = parse(&raw);
-        Self { raw, parsed }
+        Self {
+            raw: raw.into(),
+            parsed,
+        }
     }
 }
 
@@ -355,7 +358,7 @@ impl MediaSource {
     }
 
     pub(crate) fn resident_bytes(&self) -> usize {
-        self.raw.capacity()
+        self.raw.len()
             + match &self.parsed {
                 Parsed::Url(url) => url.capacity(),
                 Parsed::Data(payload) => payload.bytes.len(),
@@ -382,19 +385,31 @@ pub fn parse(src: &str) -> Parsed {
         return Parsed::Invalid;
     }
     if has_scheme(src, "http://") || has_scheme(src, "https://") {
-        return url::Url::parse(src)
-            .ok()
-            .filter(|url| url.host().is_some())
-            .map_or(Parsed::Invalid, |_| Parsed::Url(src.to_owned()));
+        return match url::Url::parse(src) {
+            Ok(url) if url.host().is_some() => Parsed::Url(src.to_owned()),
+            Ok(_) | Err(_) => Parsed::Invalid,
+        };
     }
     if has_scheme(src, "data:") {
-        return data_url(src).map_or(Parsed::Invalid, |bytes| {
-            let mut hasher = std::hash::DefaultHasher::new();
-            bytes.hash(&mut hasher);
-            Parsed::Data(Payload {
-                id: hasher.finish(),
-                bytes: bytes.into(),
-            })
+        let url = match data_url::DataUrl::process(src) {
+            Ok(url) => url,
+            Err(error) => {
+                tracing::debug!(bytes = src.len(), ?error, "parse embedded media URL");
+                return Parsed::Invalid;
+            }
+        };
+        let (bytes, _) = match url.decode_to_vec() {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                tracing::debug!(bytes = src.len(), ?error, "decode embedded media");
+                return Parsed::Invalid;
+            }
+        };
+        let mut hasher = std::hash::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        return Parsed::Data(Payload {
+            id: hasher.finish(),
+            bytes: bytes.into(),
         });
     }
     if has_scheme(src, "file://") {
@@ -419,25 +434,6 @@ fn has_scheme(source: &str, prefix: &str) -> bool {
     source
         .get(..prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-}
-
-fn data_url(source: &str) -> Option<Vec<u8>> {
-    const MAX_ENCODED: usize = 44 * 1024 * 1024;
-    const MAX_DECODED: usize = 32 * 1024 * 1024;
-    if source.len() > MAX_ENCODED {
-        return None;
-    }
-    let url = data_url::DataUrl::process(source).ok()?;
-    let mut body = Vec::new();
-    url.decode(|bytes| {
-        if body.len().saturating_add(bytes.len()) > MAX_DECODED {
-            return Err(());
-        }
-        body.extend_from_slice(bytes);
-        Ok(())
-    })
-    .ok()?;
-    Some(body)
 }
 
 pub async fn load_image_bytes(

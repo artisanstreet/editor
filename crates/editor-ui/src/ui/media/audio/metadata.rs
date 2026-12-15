@@ -11,8 +11,6 @@ use symphonia::core::{
 };
 use tokio::sync::oneshot;
 
-const MAX_PICTURE_BYTES: usize = 8 * 1024 * 1024;
-
 #[derive(Clone, Default)]
 pub(crate) struct Label {
     pub(crate) duration: Option<Duration>,
@@ -125,18 +123,16 @@ fn read_chunk(tag: &[u8], options: &MetadataOptions) -> Result<MetadataRevision,
 
 fn read(bytes: Arc<[u8]>) -> Result<Metadata, Error> {
     let options = MetadataOptions {
-        limit_visual_bytes: Limit::Maximum(MAX_PICTURE_BYTES),
+        limit_visual_bytes: Limit::Maximum(bytes.len()),
         ..MetadataOptions::default()
     };
-    let embedded = id3_chunk(&bytes)
-        .filter(|tag| tag.len() <= MAX_PICTURE_BYTES)
-        .and_then(|tag| match read_chunk(tag, &options) {
-            Ok(tags) => Some(tags),
-            Err(error) => {
-                tracing::debug!(%error, "read embedded audio tag");
-                None
-            }
-        });
+    let embedded = id3_chunk(&bytes).and_then(|tag| match read_chunk(tag, &options) {
+        Ok(tags) => Some(tags),
+        Err(error) => {
+            tracing::debug!(%error, "read embedded audio tag");
+            None
+        }
+    });
     let stream = MediaSourceStream::new(
         Box::new(Cursor::new(bytes)),
         MediaSourceStreamOptions::default(),
@@ -166,7 +162,7 @@ fn read(bytes: Arc<[u8]>) -> Result<Metadata, Error> {
         )
         .chain(embedded.as_ref())
         .flat_map(MetadataRevision::visuals)
-        .filter(|picture| !picture.data.is_empty() && picture.data.len() <= MAX_PICTURE_BYTES);
+        .filter(|picture| !picture.data.is_empty());
     let front = Some(StandardVisualKey::FrontCover);
     let artwork = pictures
         .clone()

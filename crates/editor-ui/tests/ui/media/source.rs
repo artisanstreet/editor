@@ -185,3 +185,19 @@ async fn a_failed_remote_image_never_writes_its_url_credentials_to_the_log() {
     }
     assert!(!log.contains(SENTINEL), "the log names a URL: {log}");
 }
+
+#[test]
+fn a_large_embedded_asset_is_shared_without_a_second_transfer_gate() {
+    let mut raw = String::from("data:application/octet-stream,");
+    raw.push_str(&"a".repeat(32 * 1024 * 1024));
+    raw.push_str("%00%21#ignored");
+    let source = MediaSource::from(raw);
+    let other = source.clone();
+    let (Parsed::Data(payload), Parsed::Data(copy)) = (source.parsed(), other.parsed()) else {
+        panic!("the complete data URL should be decoded")
+    };
+    assert!(payload.bytes().ends_with(&[0, 33]));
+    assert!(Arc::ptr_eq(&payload.bytes, &copy.bytes));
+    assert!(Arc::ptr_eq(&source.raw, &other.raw));
+    assert_eq!(parse("data:image/png;base64,%%%"), Parsed::Invalid);
+}
