@@ -99,6 +99,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "process", "net"] }
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
 
+[target.'cfg(any(target_arch = "wasm32", target_os = "macos"))'.dependencies]
+sys-locale = { workspace = true, features = ["js"] }
+
 [build-dependencies]
 aqua-shader-build.workspace = true
 

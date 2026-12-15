@@ -111,3 +111,16 @@ fn a_windows_locale_with_a_sort_order_formats_for_its_language() {
     assert_eq!(windows_locale("de-DE_phoneb"), locale!("de-DE"));
     assert_eq!(windows_locale("nb-NO"), locale!("nb-NO"));
 }
+
+#[test]
+fn windows_clock_preference_overrides_the_regional_default() {
+    let at = NaiveDate::from_ymd_opt(2026, 12, 15)
+        .unwrap()
+        .and_hms_opt(14, 41, 0)
+        .unwrap();
+    let mut locale = windows_locale("en-US");
+    super::system::apply_hour_cycle(&mut locale, "1");
+    assert_eq!(formats(&locale).clock(at), "14:41");
+    super::system::apply_hour_cycle(&mut locale, "0");
+    assert_eq!(formats(&locale).clock(at), "2:41\u{202f}PM");
+}

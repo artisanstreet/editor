@@ -1,10 +1,8 @@
 use crate::ui::hint_card::Phrase;
 use artisan_api::{
-    Capacity, EngineId, EngineStatus, ForecastBasis, ForecastLatest, PlanReading, SignInState,
-    SpendLine, Timestamp, UsageCadence, UsageForecast, UsageLimits, UsageWindow,
+    Capacity, EngineId, EngineStatus, PlanReading, SignInState, SpendLine, Timestamp, UsageCadence,
+    UsageLimits, UsageWindow,
 };
-
-const HOUR_MS: i64 = 3_600_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limit {
@@ -13,7 +11,6 @@ pub struct Limit {
     pub scope: Option<String>,
     pub used_percent: f64,
     pub resets_at: Option<Timestamp>,
-    pub forecast: Option<UsageForecast>,
     pub accounts: Accounts,
 }
 
@@ -114,7 +111,6 @@ fn pooled_limit(pool: Pool) -> Limit {
         scope: None,
         used_percent: pool.used_percent(),
         resets_at: pool.refills.first().map(|refill| refill.at),
-        forecast: None,
         accounts: Accounts::Pooled(pool),
     }
 }
@@ -157,22 +153,6 @@ const fn engine_order(engine: EngineId) -> u8 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outlook {
-    RunsOut {
-        basis: ForecastBasis,
-        likely: Timestamp,
-        earliest: Timestamp,
-        latest: ForecastLatest,
-    },
-    Lasts {
-        basis: ForecastBasis,
-        resets_at: Timestamp,
-    },
-    Resets(Timestamp),
-    Unknown,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineLimits {
     pub engine: EngineId,
@@ -208,7 +188,10 @@ fn quick_limit(engine: EngineId, usage: &UsageLimits) -> Option<EngineLimits> {
         .filter(|window| match engine {
             EngineId::Claude | EngineId::Codex => {
                 window.scope.is_none()
-                    && matches!(window.cadence, UsageCadence::Week | UsageCadence::Session)
+                    && matches!(
+                        window.cadence,
+                        UsageCadence::Week | UsageCadence::Session | UsageCadence::Month
+                    )
             }
             EngineId::Antigravity => window
                 .scope
@@ -338,54 +321,7 @@ fn limit(window: &UsageWindow) -> Limit {
         scope: window.scope.clone(),
         used_percent: window.used_percent,
         resets_at: window.resets_at,
-        forecast: window.forecast,
         accounts: Accounts::One,
-    }
-}
-
-#[must_use]
-pub fn outlook(limit: &Limit, now: Timestamp) -> Outlook {
-    let Some(reset) = limit.resets_at.filter(|reset| *reset > now) else {
-        return Outlook::Unknown;
-    };
-    if limit.used_percent.round() >= 100.0 {
-        return Outlook::Resets(reset);
-    }
-    match limit.forecast {
-        Some(UsageForecast::RunsOut {
-            basis,
-            likely,
-            earliest,
-            latest,
-        }) if likely < reset => {
-            let likely = likely.max(now);
-            Outlook::RunsOut {
-                basis,
-                likely,
-                earliest: earliest.clamp(now, likely),
-                latest: match latest {
-                    ForecastLatest::RunsOut(at) if at < reset => {
-                        ForecastLatest::RunsOut(at.max(likely))
-                    }
-                    ForecastLatest::RunsOut(_) | ForecastLatest::MayLast => ForecastLatest::MayLast,
-                },
-            }
-        }
-        Some(UsageForecast::RunsOut { basis, .. } | UsageForecast::Lasts { basis }) => {
-            Outlook::Lasts {
-                basis,
-                resets_at: reset,
-            }
-        }
-        None => Outlook::Resets(reset),
-    }
-}
-
-#[must_use]
-pub(crate) fn title(engine: EngineId, limit: &Limit) -> String {
-    match &limit.accounts {
-        Accounts::One => format!("{} usage for {}", limit.label, engine.display_name()),
-        Accounts::Pooled(pool) => format!("{} usage for {} accounts", limit.label, pool.counted),
     }
 }
 
@@ -433,7 +369,8 @@ pub(crate) fn pool_explanation(pool: &Pool, when: impl Fn(Timestamp) -> String) 
 #[must_use]
 pub fn explanation(
     limit: &Limit,
-    outlook: Outlook,
+    engine: EngineId,
+    now: Timestamp,
     when: impl Fn(Timestamp) -> String,
 ) -> Vec<Phrase> {
     let allowance = match (limit.cadence, &limit.scope) {
@@ -443,65 +380,22 @@ pub fn explanation(
         (cadence, Some(scope)) => format!("{} {scope} usage", cadence_word(cadence)),
     };
     let percent = limit.used_percent.round().clamp(0.0, 100.0);
-    let strong = |at: Timestamp| Phrase::Strong(when(at));
-    let muted = |words: &str| Phrase::Muted(words.to_owned());
-    let forecast = match outlook {
-        Outlook::RunsOut {
-            basis,
-            likely,
-            earliest,
-            latest,
-        } => {
-            let lead = match basis {
-                ForecastBasis::Pattern => " Going by how you usually work, you'll likely run out ",
-                ForecastBasis::Pace => " At your current pace you'll run out ",
-            };
-            let spread = |at: Timestamp| at - earliest >= HOUR_MS;
-            let range = match latest {
-                ForecastLatest::RunsOut(latest) if spread(latest) => vec![
-                    muted(" (earliest "),
-                    strong(earliest),
-                    muted(", latest "),
-                    strong(latest),
-                    muted(")"),
-                ],
-                ForecastLatest::RunsOut(_) => Vec::new(),
-                ForecastLatest::MayLast if spread(likely) => vec![
-                    muted(" (earliest "),
-                    strong(earliest),
-                    muted("). A lighter week could last until it resets"),
-                ],
-                ForecastLatest::MayLast => {
-                    vec![muted(". A lighter week could last until it resets")]
-                }
-            };
-            [muted(lead), strong(likely)]
-                .into_iter()
-                .chain(range)
-                .collect()
-        }
-        Outlook::Lasts { basis, resets_at } => {
-            let lead = match basis {
-                ForecastBasis::Pattern => {
-                    " Going by how you usually work, it should last until it resets "
-                }
-                ForecastBasis::Pace => " At your current pace it will last until it resets ",
-            };
-            vec![muted(lead), strong(resets_at)]
-        }
-        Outlook::Resets(at) => vec![muted(" It resets "), strong(at)],
-        Outlook::Unknown => Vec::new(),
-    };
-    let closes = !forecast.is_empty();
-    [
-        muted("You have used up "),
+    let mut phrases = vec![
+        Phrase::Muted("You have used ".to_owned()),
         Phrase::Strong(format!("{percent:.0}%")),
-        Phrase::Muted(format!(" of your {allowance}.")),
-    ]
-    .into_iter()
-    .chain(forecast)
-    .chain(closes.then(|| muted(".")))
-    .collect()
+        Phrase::Muted(format!(
+            " of your {allowance} for {}.",
+            engine.display_name()
+        )),
+    ];
+    if let Some(reset) = limit.resets_at.filter(|at| *at > now) {
+        phrases.extend([
+            Phrase::Muted(" It resets ".to_owned()),
+            Phrase::Strong(when(reset)),
+            Phrase::Muted(".".to_owned()),
+        ]);
+    }
+    phrases
 }
 
 const fn cadence_word(cadence: UsageCadence) -> &'static str {
