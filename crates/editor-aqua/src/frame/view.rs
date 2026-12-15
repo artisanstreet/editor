@@ -212,7 +212,7 @@ fn rail_view(theme: &ArtisanTheme, width: f32, emit: &Rc<dyn Fn(Event)>) -> Elem
 
 fn sidebar_blend(width: f32) -> f32 {
     let progress = (width - COLLAPSED_WIDTH) / (OPEN_WIDTH - COLLAPSED_WIDTH);
-    (2.0 * progress - 1.0).clamp(-1.0, 1.0)
+    progress.mul_add(2.0, -1.0).clamp(-1.0, 1.0)
 }
 
 #[must_use]
