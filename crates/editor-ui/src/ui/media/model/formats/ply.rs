@@ -1,7 +1,7 @@
-use super::super::mesh::{Corner, MAX_TRIANGLES, MeshBuilder, Vec3, srgb_to_linear};
+use super::super::mesh::{Corner, MeshBuilder, Vec3, srgb_to_linear};
 use ply_rs_bw::{
     parser::{Parser, Reader},
-    ply::{BeginList, Encoding, Property, PropertyAccess, PropertyAccessResult},
+    ply::{Encoding, Property, PropertyAccess, PropertyAccessResult},
 };
 use std::io::{BufRead, Cursor};
 
@@ -38,17 +38,6 @@ impl Record {
         })
     }
 }
-macro_rules! bounded_list {
-    ($method:ident,$ty:ty) => {
-        fn $method(&mut self, _: &str, len: usize) -> BeginList<'_, $ty> {
-            if len <= 4096 {
-                BeginList::UseSetter
-            } else {
-                BeginList::UnsupportedType
-            }
-        }
-    };
-}
 impl PropertyAccess for Record {
     fn new() -> Self {
         Self::default()
@@ -84,50 +73,32 @@ impl PropertyAccess for Record {
         }
         PropertyAccessResult::Set
     }
-    bounded_list!(begin_list_char, i8);
-    bounded_list!(begin_list_uchar, u8);
-    bounded_list!(begin_list_short, i16);
-    bounded_list!(begin_list_ushort, u16);
-    bounded_list!(begin_list_int, i32);
-    bounded_list!(begin_list_uint, u32);
-    bounded_list!(begin_list_float, f32);
-    bounded_list!(begin_list_double, f64);
 }
 pub(in super::super) fn parse(bytes: &[u8], mesh: &mut MeshBuilder) -> Result<(), String> {
-    let header_end = bytes
-        .windows(b"end_header".len())
-        .position(|window| window == b"end_header")
-        .ok_or("the PLY header does not end")?;
-    if header_end > 64 * 1024 {
-        return Err("the PLY header exceeds 64 KiB".into());
-    }
     let parser = Parser::<Record>::new();
     let mut reader = Reader::new(Cursor::new(bytes));
     let header = parser
         .read_header(&mut reader)
         .map_err(|error| error.to_string())?;
-    let mut records = 0usize;
-    let mut work = 0usize;
+    let mut available = reader
+        .get_mut()
+        .fill_buf()
+        .map_err(|error| error.to_string())?
+        .len();
     for element in header.elements.values() {
-        records = records
-            .checked_add(element.count)
-            .ok_or("PLY record count overflow")?;
-        work = work
-            .checked_add(
-                element
-                    .count
-                    .checked_mul(element.properties.len())
-                    .ok_or("PLY work count overflow")?,
-            )
-            .ok_or("PLY work count overflow")?;
-        if records > MAX_TRIANGLES * 4 || work > 8 * 1024 * 1024 {
-            return Err("the PLY record work exceeds the preview budget".into());
+        let width = element.properties.len().max(1);
+        if element.count > available / width {
+            return Err(format!(
+                "the declared PLY {} records do not fit in the file",
+                element.name
+            ));
         }
+        available -= element.count * width;
     }
     let mut vertices = Vec::new();
-    let mut faces = Vec::new();
-    let mut face_corners = 0usize;
-    let mut triangles = 0usize;
+    let mut pending = Vec::new();
+    let mut corners = Vec::new();
+    let mut have_vertices = false;
     let mut line = String::new();
     for element in header.elements.values() {
         for _ in 0..element.count {
@@ -156,28 +127,38 @@ pub(in super::super) fn parse(bytes: &[u8], mesh: &mut MeshBuilder) -> Result<()
                 "vertex" => vertices.push(record.corner()?),
                 "face" => {
                     let indices = record.indices.ok_or("a PLY face needs vertex_indices")?;
-                    triangles += indices.len().saturating_sub(2);
-                    face_corners += indices.len();
-                    if triangles > MAX_TRIANGLES || face_corners > MAX_TRIANGLES * 5 {
-                        return Err("the PLY has too many face corners".into());
+                    if have_vertices {
+                        polygon(mesh, &vertices, indices, &mut corners)?;
+                    } else {
+                        pending.push(indices);
                     }
-                    faces.push(indices);
                 }
                 _ => {}
             }
         }
-    }
-    let mut corners = Vec::new();
-    for face in faces {
-        corners.clear();
-        for index in face {
-            corners.push(
-                *vertices
-                    .get(index as usize)
-                    .ok_or("a PLY face names a vertex that does not exist")?,
-            );
+        if element.name == "vertex" {
+            have_vertices = true;
         }
-        mesh.polygon(&corners)?;
+    }
+    for face in pending {
+        polygon(mesh, &vertices, face, &mut corners)?;
     }
     Ok(())
+}
+
+fn polygon(
+    mesh: &mut MeshBuilder,
+    vertices: &[Corner],
+    face: Vec<u32>,
+    corners: &mut Vec<Corner>,
+) -> Result<(), String> {
+    corners.clear();
+    for index in face {
+        corners.push(
+            *vertices
+                .get(index as usize)
+                .ok_or("a PLY face names a vertex that does not exist")?,
+        );
+    }
+    mesh.polygon(corners)
 }

@@ -1,14 +1,7 @@
-use super::super::mesh::{
-    Corner, MAX_TRIANGLES, Mat4, MeshBuilder, Vec3, normal_matrix, transform_normal,
-};
+use super::super::mesh::{Corner, Mat4, MeshBuilder, Vec3, normal_matrix, transform_normal};
 use base64::Engine as _;
 use gltf::{Semantic, buffer::Source, mesh::Mode};
 use std::borrow::Cow;
-
-const MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
-const OVER_BUDGET: &str = "glTF buffers exceed the 64 MiB preview budget";
-const MAX_ACCESSOR_ELEMENTS: usize = MAX_TRIANGLES * 3;
-const MAX_NODE_VISITS: usize = 4096;
 
 pub(in super::super) fn is_glb(bytes: &[u8]) -> bool {
     bytes.starts_with(b"glTF")
@@ -31,18 +24,12 @@ pub(in super::super) fn parse(bytes: &[u8], mesh: &mut MeshBuilder) -> Result<()
     }
     let file = gltf::Gltf::from_slice(bytes).map_err(|error| format!("Invalid glTF: {error}"))?;
     for accessor in file.accessors() {
-        if accessor.count() > MAX_ACCESSOR_ELEMENTS {
-            return Err("glTF accessor exceeds the preview element budget".into());
-        }
+        validate_accessor(&accessor)?;
     }
-    let mut retained = 0usize;
     let mut buffers = Vec::new();
     for buffer in file.buffers() {
-        retained = retained
-            .checked_add(buffer.length())
-            .ok_or("glTF buffer size overflow")?;
-        if retained > MAX_BUFFER_BYTES {
-            return Err(OVER_BUDGET.into());
+        if buffer.length() > bytes.len() {
+            return Err("glTF buffer cannot fit in this self-contained file".into());
         }
         let data = match buffer.source() {
             Source::Bin => {
@@ -58,10 +45,6 @@ pub(in super::super) fn parse(bytes: &[u8], mesh: &mut MeshBuilder) -> Result<()
                 if !header.ends_with(";base64") {
                     return Err("glTF buffer data URI must be base64".into());
                 }
-                let available = MAX_BUFFER_BYTES - retained + buffer.length();
-                if body.len() / 4 * 3 > available + 2 {
-                    return Err("glTF embedded buffer exceeds preview budget".into());
-                }
                 Cow::Owned(
                     base64::engine::general_purpose::STANDARD
                         .decode(body)
@@ -69,21 +52,28 @@ pub(in super::super) fn parse(bytes: &[u8], mesh: &mut MeshBuilder) -> Result<()
                 )
             }
         };
-        if data.len() < buffer.length() || data.len() > MAX_BUFFER_BYTES {
-            return Err("glTF buffer length does not fit its declaration or preview budget".into());
-        }
-        retained = retained
-            .checked_add(data.len() - buffer.length())
-            .ok_or("glTF buffer size overflow")?;
-        if retained > MAX_BUFFER_BYTES {
-            return Err(OVER_BUDGET.into());
+        if data.len() < buffer.length() {
+            return Err("glTF buffer is shorter than declared".into());
         }
         buffers.push(data);
     }
-    let mut visits = 0;
     if let Some(scene) = file.default_scene().or_else(|| file.scenes().next()) {
-        for root in scene.nodes() {
-            node(&root, Mat4::IDENTITY, 0, &mut visits, &buffers, mesh)?;
+        let mut stack: Vec<_> = scene.nodes().map(|node| (node, Mat4::IDENTITY)).collect();
+        let mut visited = vec![false; file.nodes().len()];
+        while let Some((node, parent)) = stack.pop() {
+            if std::mem::replace(&mut visited[node.index()], true) {
+                return Err(format!(
+                    "glTF node {} occurs twice in one scene",
+                    node.index()
+                ));
+            }
+            let matrix = node.transform().matrix();
+            let flat = std::array::from_fn(|index| matrix[index / 4][index % 4]);
+            let world = parent * Mat4::from_cols_array(&flat.map(f64::from));
+            if let Some(entry) = node.mesh() {
+                primitive_mesh(&entry, world, &buffers, mesh)?;
+            }
+            stack.extend(node.children().map(|child| (child, world)));
         }
     } else {
         for entry in file.meshes() {
@@ -93,26 +83,51 @@ pub(in super::super) fn parse(bytes: &[u8], mesh: &mut MeshBuilder) -> Result<()
     Ok(())
 }
 
-fn node(
-    node: &gltf::Node<'_>,
-    parent: Mat4,
-    depth: usize,
-    visits: &mut usize,
-    buffers: &[Cow<'_, [u8]>],
-    mesh: &mut MeshBuilder,
-) -> Result<(), String> {
-    *visits += 1;
-    if depth > 64 || *visits > MAX_NODE_VISITS {
-        return Err("glTF node traversal exceeds preview budget".into());
+fn validate_accessor(accessor: &gltf::Accessor<'_>) -> Result<(), String> {
+    let fits = |view: &gltf::buffer::View<'_>, offset: usize, count: usize, width: usize| {
+        let stride = view.stride().unwrap_or(width);
+        stride >= width
+            && count > 0
+            && view
+                .offset()
+                .checked_add(view.length())
+                .is_some_and(|end| end <= view.buffer().length())
+            && offset.checked_add(width).is_some_and(|end| {
+                end <= view.length() && count - 1 <= (view.length() - end) / stride
+            })
+    };
+    let width = accessor.size();
+    let count = accessor.count();
+    let invalid = || {
+        format!(
+            "glTF accessor {} does not fit its buffer view",
+            accessor.index()
+        )
+    };
+    if let Some(view) = accessor.view() {
+        if !fits(&view, accessor.offset(), count, width) {
+            return Err(invalid());
+        }
+    } else if accessor.sparse().is_none() || count > 64 * 1024 * 1024 / width {
+        return Err(format!(
+            "glTF accessor {} has an invalid implicit array",
+            accessor.index()
+        ));
     }
-    let matrix = node.transform().matrix();
-    let flat = std::array::from_fn(|index| matrix[index / 4][index % 4]);
-    let world = parent * Mat4::from_cols_array(&flat.map(f64::from));
-    if let Some(entry) = node.mesh() {
-        primitive_mesh(&entry, world, buffers, mesh)?;
-    }
-    for child in node.children() {
-        self::node(&child, world, depth + 1, visits, buffers, mesh)?;
+    if let Some(sparse) = accessor.sparse() {
+        let indices = sparse.indices();
+        let values = sparse.values();
+        if sparse.count() > count
+            || !fits(
+                &indices.view(),
+                indices.offset(),
+                sparse.count(),
+                indices.index_type().size(),
+            )
+            || !fits(&values.view(), values.offset(), sparse.count(), width)
+        {
+            return Err(invalid());
+        }
     }
     Ok(())
 }
@@ -129,12 +144,13 @@ fn primitive_mesh(
 ) -> Result<(), String> {
     let normal_matrix = normal_matrix(world);
     for primitive in entry.primitives() {
-        let mode = match primitive.mode() {
-            Mode::Triangles => 4,
-            Mode::TriangleStrip => 5,
-            Mode::TriangleFan => 6,
-            Mode::Points | Mode::Lines | Mode::LineLoop | Mode::LineStrip => continue,
-        };
+        let mode = primitive.mode();
+        if !matches!(
+            mode,
+            Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan
+        ) {
+            continue;
+        }
         if primitive.get(&Semantic::Positions).is_none() {
             continue;
         }
@@ -152,13 +168,6 @@ fn primitive_mesh(
             .material()
             .pbr_metallic_roughness()
             .base_color_factor();
-        let indices: Vec<usize> = match reader.read_indices() {
-            Some(indices) => indices.into_u32().map(|index| index as usize).collect(),
-            None if primitive.indices().is_some() => {
-                return Err("glTF indices cannot be read".into());
-            }
-            None => (0..positions.len()).collect(),
-        };
         let corner = |index: usize| -> Result<Corner, String> {
             let [x, y, z] = *positions
                 .get(index)
@@ -179,30 +188,52 @@ fn primitive_mesh(
                 color: has_color.then(|| Vec3::new(r * factor[0], g * factor[1], b * factor[2])),
             })
         };
-        for [a, b, c] in assemble(mode, &indices) {
-            mesh.triangle([corner(a)?, corner(b)?, corner(c)?])?;
+        let emit = |[a, b, c]: [usize; 3]| mesh.triangle([corner(a)?, corner(b)?, corner(c)?]);
+        match reader.read_indices() {
+            Some(indices) => assemble(mode, indices.into_u32().map(|index| index as usize), emit)?,
+            None if primitive.indices().is_some() => {
+                return Err("glTF indices cannot be read".into());
+            }
+            None => assemble(mode, 0..positions.len(), emit)?,
         }
     }
     Ok(())
 }
 
-fn assemble(mode: u32, indices: &[usize]) -> Vec<[usize; 3]> {
+fn assemble(
+    mode: Mode,
+    mut indices: impl Iterator<Item = usize>,
+    mut emit: impl FnMut([usize; 3]) -> Result<(), String>,
+) -> Result<(), String> {
     match mode {
-        5 => indices
-            .windows(3)
-            .enumerate()
-            .map(|(at, w)| {
-                if at % 2 == 0 {
-                    [w[0], w[1], w[2]]
+        Mode::Triangles => {
+            while let Some(a) = indices.next() {
+                let (Some(b), Some(c)) = (indices.next(), indices.next()) else {
+                    return Err("glTF triangle has incomplete indices".into());
+                };
+                emit([a, b, c])?;
+            }
+        }
+        Mode::TriangleStrip | Mode::TriangleFan => {
+            let (Some(mut a), Some(mut b)) = (indices.next(), indices.next()) else {
+                return Err("glTF triangle strip or fan has incomplete indices".into());
+            };
+            for (index, c) in indices.enumerate() {
+                let strip = mode == Mode::TriangleStrip;
+                emit(if strip && index % 2 == 1 {
+                    [b, a, c]
                 } else {
-                    [w[1], w[0], w[2]]
+                    [a, b, c]
+                })?;
+                if strip {
+                    a = b;
                 }
-            })
-            .collect(),
-        6 => match indices.split_first() {
-            Some((first, rest)) => rest.windows(2).map(|w| [*first, w[0], w[1]]).collect(),
-            None => Vec::new(),
-        },
-        _ => indices.as_chunks::<3>().0.to_vec(),
+                b = c;
+            }
+        }
+        Mode::Points | Mode::Lines | Mode::LineLoop | Mode::LineStrip => {
+            unreachable!("invariant: only triangles reach mesh assembly");
+        }
     }
+    Ok(())
 }

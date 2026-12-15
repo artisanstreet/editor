@@ -1,6 +1,5 @@
-use super::super::mesh::{Corner, MAX_TRIANGLES, MeshBuilder, Up, Vec3, srgb_to_linear};
+use super::super::mesh::{Corner, MeshBuilder, Up, Vec3, srgb_to_linear};
 
-const MAX_FACE_CORNERS: u32 = 4096;
 const MAX_SCENE_BYTES: usize = 64 * 1024 * 1024;
 
 #[expect(
@@ -76,15 +75,9 @@ pub(super) fn parse(
                 )
             };
             face_ordinal += 1;
-            if face.num_indices > MAX_FACE_CORNERS {
-                return Err("a model face has more than 4096 corners".into());
-            }
             triangles = triangles
                 .checked_add(face.num_indices.saturating_sub(2) as usize)
                 .ok_or("model triangle count overflow")?;
-            if triangles > MAX_TRIANGLES {
-                return Err(format!("the model has more than {MAX_TRIANGLES} triangles"));
-            }
             let begin = face.index_begin as usize;
             let end = begin
                 .checked_add(face.num_indices as usize)
