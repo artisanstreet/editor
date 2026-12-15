@@ -611,29 +611,31 @@ impl Preview {
                 at,
                 delta,
                 viewport,
-            } => {
-                let zoom = (self.zoom * ZOOM_PER_NOTCH.powf(-delta / NOTCH)).clamp(1.0, MAX_ZOOM);
-                if zoom.to_bits() == self.zoom.to_bits() {
-                    return false;
-                }
-                let ratio = zoom / self.zoom;
-                let centre = aqua_core::Point {
-                    x: viewport.w / 2.0 + self.pan.x,
-                    y: viewport.h / 2.0 + self.pan.y,
-                };
-                self.zoom = zoom;
-                self.pan = self.clamped(
-                    aqua_core::Point {
-                        x: (at.x - centre.x).mul_add(1.0 - ratio, self.pan.x),
-                        y: (at.y - centre.y).mul_add(1.0 - ratio, self.pan.y),
-                    },
-                    viewport,
-                );
-                true
-            }
+            } => self.zoom_at(at, delta, viewport),
             Action::CycleFocus(_) => false,
             Action::Retry => self.retry(core),
         }
+    }
+
+    fn zoom_at(&mut self, at: aqua_core::Point, delta: f32, viewport: Size) -> bool {
+        let zoom = (self.zoom * ZOOM_PER_NOTCH.powf(-delta / NOTCH)).clamp(1.0, MAX_ZOOM);
+        if zoom.to_bits() == self.zoom.to_bits() {
+            return false;
+        }
+        let ratio = zoom / self.zoom;
+        let centre = aqua_core::Point {
+            x: viewport.w / 2.0 + self.pan.x,
+            y: viewport.h / 2.0 + self.pan.y,
+        };
+        self.zoom = zoom;
+        self.pan = self.clamped(
+            aqua_core::Point {
+                x: (at.x - centre.x).mul_add(1.0 - ratio, self.pan.x),
+                y: (at.y - centre.y).mul_add(1.0 - ratio, self.pan.y),
+            },
+            viewport,
+        );
+        true
     }
 
     fn retry(&mut self, core: &Core) -> bool {
