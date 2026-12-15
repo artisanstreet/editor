@@ -249,3 +249,72 @@ fn repainting_a_keyed_loader_advances_it_without_touching_its_ancestors() {
     assert!(paints.get() > before, "the loader paints its next frame");
     assert!(!editor_aqua::shell::wheel::repaint(&mut app, "missing"));
 }
+
+#[test]
+fn scrolling_a_select_tracks_the_option_under_a_stationary_pointer() {
+    use aqua_core::{PointerEvent, PointerKind};
+    use aqua_ui::element::{Container, Scroll};
+    use editor_ui::kit::{Row, RowItem, Surface as Material};
+    use editor_ui::theme::ArtisanTheme;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let theme = ArtisanTheme::resolved();
+    let hovered = Rc::new(Cell::new(None));
+    let mut rows = Container::column();
+    for index in 0..20 {
+        let current = Rc::clone(&hovered);
+        rows = rows.child(
+            RowItem::new(
+                index.to_string(),
+                theme,
+                Row::MenuItem,
+                Material::Menu,
+                format!("Language {index}"),
+            )
+            .on_hover(move |inside| current.set(inside.then_some(index)))
+            .build(),
+        );
+    }
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.set_viewport(240.0, 200.0, 1.0);
+    app.mount(|_| {
+        Scroll::new()
+            .layout("column")
+            .width(240.0)
+            .height(200.0)
+            .child(rows.build())
+            .build()
+            .with_key(editor_ui::select::SCROLLER)
+    })
+    .unwrap();
+    app.build_frame().unwrap();
+    let mut glides = WheelGlides::default();
+    let at = Point::new(50.0, 50.0);
+    let pointer = InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: at,
+        buttons: 0,
+    });
+    glides.offer(&app, &pointer, Instant::ZERO);
+    app.handle_input(&pointer);
+    let first = hovered.get().unwrap();
+    glides.offer(&app, &notch(1.0), Instant::ZERO);
+    for frame in 1..=40 {
+        let now = Instant::ZERO + Duration::from_millis(frame * 16);
+        glides.advance(&mut app, now);
+        app.build_frame().unwrap();
+        let row = hovered.get().expect("a row stays lit throughout the glide");
+        let node = editor_aqua::shell::wheel::keyed_node(&app, &row.to_string()).unwrap();
+        assert!(
+            app.tree().visual_rect(node).unwrap().contains(at),
+            "row {row} missed the cursor on frame {frame}"
+        );
+    }
+    assert!(hovered.get().unwrap() >= first + 2);
+    let reverse = Instant::ZERO + Duration::from_secs(1);
+    glides.offer(&app, &notch(-1.0), reverse);
+    glide_to_rest(&mut app, &mut glides, reverse);
+    assert_eq!(hovered.get(), Some(first));
+}
