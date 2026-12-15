@@ -288,6 +288,8 @@ impl StoredConversation {
         let Some(body) = self.bodies.get_mut(key) else {
             return;
         };
+        self.owner.retire_outside(&body.owner, window);
+        self.literal.retire_outside(&body.owner, window);
         let retired = retired_leaves(
             window,
             body.leases
