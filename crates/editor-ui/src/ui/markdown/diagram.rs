@@ -15,12 +15,7 @@ use crate::ui::theme::{ArtisanTheme, Contrast, Oklch, ThemeMode};
 pub(super) mod view;
 
 const MEMO_CAPACITY: usize = 12;
-const MAX_SOURCE_BYTES: usize = 32 * 1024;
-const MAX_EDGE_PX: f32 = 8192.0;
 const MAX_MEMO_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SEPARATORS: usize = 512;
-const MAX_GRAPH_ITEMS: usize = 512;
 const FONT_FAMILY: &str = "Spline Sans";
 const FONT_SIZE_PX: f32 = 14.0;
 const FALLBACK_SAMPLES: [char; 7] = ['日', 'あ', '한', 'ع', 'א', 'Ж', 'क'];
@@ -41,8 +36,6 @@ const FALLBACK_FAMILIES: [&str; 10] = [
 enum LayoutError {
     #[error("parse the diagram")]
     Parse(#[source] ParseFailure),
-    #[error("the diagram has {items} parts; at most {MAX_GRAPH_ITEMS} are drawn")]
-    TooLarge { items: usize },
     #[error("outline the diagram's text")]
     Outline(#[source] OutlineFailure),
     #[error("the diagram renderer panicked at {location}")]
@@ -109,34 +102,41 @@ pub(super) struct DiagramCache {
 
 impl DiagramCache {
     pub(super) fn get(&mut self, source: &str) -> Option<Arc<DiagramSvg>> {
-        if let Some((_, diagrams)) = self.entries.iter().find(|(key, _)| key == source) {
-            return diagrams.clone();
+        if let Some(position) = self.entries.iter().position(|(key, _)| key == source) {
+            let entry = self
+                .entries
+                .remove(position)
+                .expect("invariant: a diagram cache hit has a position");
+            let diagram = entry.1.clone();
+            self.entries.push_back(entry);
+            return diagram;
         }
         let diagram = render(source).map(Arc::new);
         self.entries.push_back((source.to_owned(), diagram.clone()));
-        while self.entries.len() > MEMO_CAPACITY
-            || self
-                .entries
-                .iter()
-                .map(|(key, svgs)| key.len() + svgs.as_ref().map_or(0, |svg| svg.inks.bytes()))
-                .sum::<usize>()
-                > MAX_MEMO_BYTES
-        {
-            self.entries.pop_front();
+        let mut remaining = MAX_MEMO_BYTES;
+        let mut slots = MEMO_CAPACITY;
+        for index in (0..self.entries.len()).rev() {
+            let (key, cached) = &self.entries[index];
+            if cached
+                .as_ref()
+                .is_some_and(|svg| Arc::strong_count(svg) > 1)
+            {
+                continue;
+            }
+            let bytes = key.len() + cached.as_ref().map_or(0, |svg| svg.inks.bytes());
+            if slots == 0 || bytes > remaining {
+                self.entries.remove(index);
+            } else {
+                remaining -= bytes;
+                slots -= 1;
+            }
         }
         diagram
     }
 }
 
 fn render(source: &str) -> Option<DiagramSvg> {
-    if source.trim().is_empty()
-        || source.len() > MAX_SOURCE_BYTES
-        || source
-            .bytes()
-            .filter(|byte| matches!(byte, b'\n' | b';' | b','))
-            .count()
-            > MAX_SEPARATORS
-    {
+    if source.trim().is_empty() {
         return None;
     }
     let themes = [
@@ -156,9 +156,7 @@ fn render(source: &str) -> Option<DiagramSvg> {
                         error = %diagnostics::chain(&error),
                         "the diagram shows as its source"
                     ),
-                    LayoutError::Parse(_)
-                    | LayoutError::TooLarge { .. }
-                    | LayoutError::Outline(_) => {
+                    LayoutError::Parse(_) | LayoutError::Outline(_) => {
                         tracing::debug!(
                             bytes = source.len(),
                             error = %diagnostics::chain(&error),
@@ -175,19 +173,12 @@ fn render(source: &str) -> Option<DiagramSvg> {
         dark_high: Arc::from(dark_high),
         light_high: Arc::from(light_high),
     };
-    (inks.all().iter().all(|svg| svg.len() <= MAX_SVG_BYTES)
-        && width.is_finite()
-        && height.is_finite()
-        && width >= 1.0
-        && height >= 1.0
-        && width <= MAX_EDGE_PX
-        && height <= MAX_EDGE_PX)
-        .then(|| DiagramSvg {
-            inks,
-            width_bits: width.to_bits(),
-            height_bits: height.to_bits(),
-            summary: Arc::from(summary),
-        })
+    (width.is_finite() && height.is_finite() && width >= 1.0 && height >= 1.0).then(|| DiagramSvg {
+        inks,
+        width_bits: width.to_bits(),
+        height_bits: height.to_bits(),
+        summary: Arc::from(summary),
+    })
 }
 
 fn layout_svg(
@@ -197,17 +188,6 @@ fn layout_svg(
     diagnostics::crash::catch(AssertUnwindSafe(|| {
         let parsed = parse_mermaid_strict(source)
             .map_err(|error| LayoutError::Parse(ParseFailure::from(&error)))?;
-        let items = parsed.graph.nodes.len()
-            + parsed.graph.edges.len()
-            + parsed.graph.subgraphs.len()
-            + parsed.graph.gantt_tasks.len()
-            + parsed.graph.pie_slices.len()
-            + parsed.graph.sequence_participants.len()
-            + parsed.graph.sequence_frames.len()
-            + parsed.graph.sequence_notes.len();
-        if items > MAX_GRAPH_ITEMS {
-            return Err(LayoutError::TooLarge { items });
-        }
         let config = LayoutConfig {
             fast_text_metrics: true,
             ..LayoutConfig::default()

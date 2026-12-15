@@ -180,3 +180,26 @@ fn a_diagram_that_fails_logs_none_of_its_source() {
         reports[0]
     );
 }
+
+#[test]
+fn annotated_diagrams_stay_rendered_and_cached_while_on_screen() {
+    let mut source = "flowchart LR\nA[Start] --> B[Finish]\n".to_owned();
+    source.push_str(&"%% Preserve this documentation in the source of the workflow.\n".repeat(700));
+    let mut cache = DiagramCache::default();
+    let diagram = cache.get(&source).expect("a commented diagram");
+    assert!(diagram.summary.contains("Start → Finish"));
+    for i in 0..14 {
+        cache.get(&format!("flowchart LR\nA --> B{i}")).unwrap();
+    }
+    assert!(Arc::ptr_eq(&diagram, &cache.get(&source).unwrap()));
+}
+
+#[test]
+fn a_tall_sequence_keeps_the_end_of_the_conversation() {
+    let mut source = "sequenceDiagram\nparticipant A\nparticipant B\n".to_owned();
+    source.push_str(&"A->>B: Reading\n".repeat(525));
+    source.push_str("B->>A: Finished\n");
+    let diagram = render(&source).expect("tall diagram");
+    assert!(diagram.height() > 8192.0);
+    assert!(diagram.summary.contains("Finished"));
+}
