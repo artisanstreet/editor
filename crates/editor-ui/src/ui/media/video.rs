@@ -22,7 +22,7 @@ use std::{
 
 struct DecodedFrame {
     clip: Arc<Clip>,
-    data: Vec<u8>,
+    data: Arc<[u8]>,
     position: Duration,
     mode: Mode,
 }
@@ -229,8 +229,9 @@ impl Session {
             mode,
         }: DecodedFrame,
     ) {
-        let decoded = DecodedImage::from_rgba(u32::from(clip.width), u32::from(clip.height), data)
-            .expect("invariant: decoder delivered a full RGBA frame");
+        let decoded =
+            DecodedImage::from_shared_rgba(u32::from(clip.width), u32::from(clip.height), data)
+                .expect("invariant: decoder delivered a full RGBA frame");
         match mode {
             Mode::Poster => {
                 self.playback = match self.assets.video_surface(decoded) {
