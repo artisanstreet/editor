@@ -225,7 +225,9 @@ impl Session {
             (Playback::Loading(_, poster), false) => self.playback = Playback::Dormant(*poster),
             (Playback::Ready(frame), false) => {
                 let position = match frame.transport {
-                    Transport::Playing(_) | Transport::Seeking(_) => return false,
+                    Transport::Playing(_) | Transport::Seeking(_) | Transport::Scrubbing { .. } => {
+                        return false;
+                    }
                     Transport::Paused | Transport::Poster => frame.position,
                     Transport::Ended => Duration::ZERO,
                 };
@@ -259,7 +261,10 @@ impl Session {
     fn drag(&self) -> Option<Drag> {
         match &self.playback {
             Playback::Ready(frame) => frame.drag(),
-            Playback::Consent | Playback::Loading(_) | Playback::Failed(_) => None,
+            Playback::Dormant(_)
+            | Playback::Consent
+            | Playback::Loading(..)
+            | Playback::Failed(_) => None,
         }
     }
 
