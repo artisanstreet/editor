@@ -1,7 +1,7 @@
-import { Effect, Either, Match, Option, Schema, pipe } from "effect";
+import { Effect, Match, Option, Schema, pipe } from "effect";
 import { message_of } from "../cdp/send.ts";
-import { Pair, Reply, SetAddress, Unpair } from "../connection/messages.ts";
-import { load_settings, socket_url } from "../connection/settings.ts";
+import { Pair, Reply, Retry, Unpair } from "../connection/messages.ts";
+import { load_settings } from "../connection/settings.ts";
 import { mount_code } from "./otp.ts";
 import { Connecting, Status, Unpaired, read_status, status_from_change, status_key } from "../connection/status.ts";
 
@@ -20,10 +20,7 @@ const code_input = element<HTMLInputElement>("code");
 const connect = element<HTMLButtonElement>("connect");
 const set_code = mount_code(element("otp"), code_input, connect, element("code-hint"));
 const problem_text = element<HTMLParagraphElement>("problem");
-const forge = element<HTMLDetailsElement>("forge");
-const address_detail = element<HTMLParagraphElement>("address-detail");
-const address_form = element<HTMLFormElement>("address-form");
-const address_input = element<HTMLInputElement>("address");
+const retry = element<HTMLButtonElement>("retry");
 
 const instructions = "Enter the code from Settings → Browser → Add new in Artisan.";
 
@@ -31,7 +28,7 @@ const show = (status: Status, paired: boolean) => {
   const view = Match.value(status).pipe(
     Match.tagsExhaustive({
       Unpaired: () => ({ state: "Not paired", title: "Pair this browser", detail: instructions }),
-      Connecting: ({ address }) => ({ state: "Connecting…", title: "Connecting to Forge", detail: address }),
+      Connecting: () => ({ state: "Connecting…", title: "Connecting to Artisan Editor…", detail: "" }),
       Connected: () => ({
         state: "Connected",
         title: "This browser is paired",
@@ -39,7 +36,7 @@ const show = (status: Status, paired: boolean) => {
       }),
       Offline: ({ problem, retry_at }) => ({
         state: "Offline",
-        title: "Can’t reach Forge",
+        title: "Can’t reach Artisan Editor",
         detail: retry_at > 0 ? `${problem}. Trying again shortly.` : problem,
       }),
       Refused: ({ message }) => ({ state: "Not connected", title: "Pair this browser", detail: message }),
@@ -51,9 +48,7 @@ const show = (status: Status, paired: boolean) => {
   status_detail.textContent = view.detail;
   status_detail.classList.toggle("danger", refused);
   title.textContent = view.title;
-  address_detail.textContent = paired
-    ? "Changing the address unpairs this browser."
-    : "Use the address shown with the code if it differs from the default.";
+  retry.hidden = !paired || !refused;
   unpair_button.hidden = !paired && status._tag !== "Connecting" && status._tag !== "Offline";
   unpair_button.textContent = paired ? "Unpair" : "Cancel";
   pair_form.hidden = !refused && status._tag !== "Unpaired";
@@ -89,22 +84,16 @@ const problem = (message: string) => {
 const run = (effect: Effect.Effect<void, string>) =>
   Effect.runFork(effect.pipe(Effect.catchAll((message) => Effect.sync(() => problem(message)))));
 
-const submit = (form: HTMLFormElement, request: () => Effect.Effect<void, string>) =>
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    problem("");
-    run(Either.match(socket_url(address_input.value), { onLeft: Effect.fail, onRight: request }));
-  });
+pair_form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  problem("");
+  run(ask(Pair.make({ code: code_input.value })));
+});
 
-submit(pair_form, () => ask(Pair.make({ code: code_input.value, address: address_input.value.trim() })));
-submit(address_form, () =>
-  ask(SetAddress.make({ address: address_input.value.trim() })).pipe(
-    Effect.tap(() => Effect.sync(() => {
-      forge.open = false;
-      if (!pair_form.hidden) code_input.focus();
-    })),
-  ),
-);
+retry.addEventListener("click", () => {
+  problem("");
+  run(ask(Retry.make({})));
+});
 
 unpair_button.addEventListener("click", () => {
   problem("");
@@ -119,7 +108,6 @@ const render = (status: Option.Option<Status>) =>
   Effect.gen(function* () {
     const current = yield* settings;
     const paired = Option.isSome(current.pairing);
-    address_input.value ||= current.address;
     show(Option.getOrElse(status, () => paired ? Connecting.make({ address: current.address }) : Unpaired.make({})), paired);
   });
 

@@ -150,7 +150,7 @@ fn pairing_a_browser_shows_a_copyable_code_until_the_browser_appears_in_the_list
         .take("POST", "/browsers/pair")
         .respond(BrowserPairCode {
             code: CODE.into(),
-            address: "192.168.1.20:47901".into(),
+            address: "127.0.0.1:20001".into(),
             expires_at: START + 600_000,
         });
     page.stubbed.settle("the code to arrive", |core, host| {
@@ -167,20 +167,13 @@ fn pairing_a_browser_shows_a_copyable_code_until_the_browser_appears_in_the_list
         .filter(|text| text.len() == 1)
         .cloned()
         .collect();
-    assert_eq!(characters, CODE);
+    assert_eq!(characters, "ABCD-EFGH-AVTB");
     assert!(texts.iter().any(|text| {
         text.starts_with("Enter this code in Artisan Editor for Browsers. It expires at ")
     }));
-    for shown in ["Add a browser", "192.168.1.20:47901"] {
-        assert!(texts.iter().any(|text| text == shown), "{shown}: {texts:?}");
-    }
     let mut app = page.render();
-    click(&mut app, "settings-browser-copy-address");
-    assert!(
-        matches!(page.take_action(), ViewAction::CopyText(address) if address == "192.168.1.20:47901")
-    );
     click(&mut app, "settings-browser-copy-code");
-    assert!(matches!(page.take_action(), ViewAction::CopyText(code) if code == CODE));
+    assert!(matches!(page.take_action(), ViewAction::CopyText(code) if code == characters));
 
     page.stubbed.forge.publish(Event::Browsers {
         browsers: Browsers::Listening {

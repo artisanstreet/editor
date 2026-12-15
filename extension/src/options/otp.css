@@ -11,6 +11,14 @@
   letter-spacing: normal;
 }
 
+.otp:not(.extended) > :nth-child(n + 11) {
+  display: none;
+}
+
+.otp.extended {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) 12px repeat(4, minmax(0, 1fr)) 12px repeat(4, minmax(0, 1fr));
+}
+
 .otp input {
   position: absolute;
   inset: 0;
