@@ -183,7 +183,7 @@ fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
             .style(Style::new().flex_shrink(0.0))
             .build();
         entry
-            .setup_screen(&core, &theme, titlebar, 500.0)
+            .setup_screen(&core, &theme, titlebar, 500.0, 480.0)
             .with_key("wizard")
     };
     entry.setup.page = Page::Features;

@@ -6,19 +6,62 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
-    kit::{ButtonTone, Space, Spaced, TextRole},
+    kit::{ButtonTone, Row, Space, Spaced, TextRole},
     theme::ArtisanTheme,
 };
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Container, Element},
+    element::{Canvas, Container, Element},
     style::{Length, Style},
 };
+
+use std::sync::Arc;
 
 mod engines;
 mod pages;
 
 const FULL_CARD_WIDTH: f32 = 310.0;
+
+fn account_heading_offset(roomy: bool, height: f32) -> f32 {
+    if roomy {
+        Space::S24.px() + ((height - 760.0) / 5.0).clamp(0.0, 64.0)
+    } else {
+        0.0
+    }
+}
+
+fn account_header(identity: Element, cloud: bool, compact: bool) -> Element {
+    if compact {
+        return card::header(AlignItems::START, vec![identity]);
+    }
+    let source: Arc<str> = if cloud {
+        include_str!("view/aurora.svg")
+    } else {
+        include_str!("view/ridge.svg")
+    }
+    .into();
+    let landscape = Canvas::new()
+        .style(
+            Style::new()
+                .width(Length::Pct(100.0))
+                .height(Length::Px(84.0)),
+        )
+        .on_paint(move |bounds| {
+            vec![aqua_core::DisplayItem::SvgMask {
+                bounds,
+                source: Arc::clone(&source),
+                tint: None,
+                opacity: 1.0,
+            }]
+        })
+        .build()
+        .aria_hidden()
+        .exclude_from_hit_testing();
+    ui::stack(Space::S8)
+        .child(landscape)
+        .child(card::header(AlignItems::START, vec![identity]))
+        .build()
+}
 
 fn heading(theme: &ArtisanTheme, title: &str, subtitle: &str, centered: bool) -> Element {
     ui::stack(Space::S6)
@@ -175,16 +218,40 @@ impl Entry {
         .aria_label(format!("{label} with {title}"));
         let rows = [
             (Icon::Terminal, "Run engines locally", true),
-            (Icon::World, "Sign in from anywhere", cloud),
-            (
-                Icon::Refresh,
-                if compact {
-                    "Sync settings"
-                } else {
-                    "Sync engines and settings"
-                },
-                cloud,
-            ),
+            if cloud {
+                (Icon::World, "Sign in from anywhere", true)
+            } else {
+                (
+                    Icon::Laptop,
+                    if compact {
+                        "One computer"
+                    } else {
+                        "Use one Forge on this computer"
+                    },
+                    true,
+                )
+            },
+            if cloud {
+                (
+                    Icon::Refresh,
+                    if compact {
+                        "Sync settings"
+                    } else {
+                        "Sync engines and settings"
+                    },
+                    true,
+                )
+            } else {
+                (
+                    Icon::Gear,
+                    if compact {
+                        "Local settings"
+                    } else {
+                        "Keep settings on this computer"
+                    },
+                    true,
+                )
+            },
             (
                 Icon::Laptop,
                 if compact {
@@ -204,23 +271,10 @@ impl Entry {
                 cloud,
             ),
         ];
-        let list = if compact {
-            ui::stack(Space::S12)
-        } else {
-            Container::column()
-        };
-        let list = list
+        let list = Container::column()
             .children(rows.map(|(icon, label, available)| {
-                let row = ui::inline(Space::S8.px());
-                let row =
-                    if compact {
-                        row
-                    } else {
-                        row.style(Style::new().min_height(Length::Px(
-                            TextRole::Label.line_px(theme) + Space::S32.px(),
-                        )))
-                    };
-                let row = row
+                let row = ui::inline(Row::Key.gap().px())
+                    .style(Style::new().min_height(Length::Px(Row::Key.height(theme))))
                     .child(glyph(icon, 16.0, carve.ink_dim).aria_hidden())
                     .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
                     .build();
@@ -233,7 +287,7 @@ impl Entry {
                 }
             }))
             .build();
-        let header = card::header(AlignItems::START, vec![identity]);
+        let header = account_header(identity, cloud, compact);
         let body = card::body(vec![list, control])
             .spaced(if compact { Space::S20 } else { Space::S32 })
             .build();
@@ -374,12 +428,13 @@ impl Entry {
         theme: &ArtisanTheme,
         titlebar: Element,
         width: f32,
+        height: f32,
     ) -> Element {
         let choice = matches!(self.setup.page, Page::Choice);
         let max_width = if choice { 656.0 } else { 788.0 };
         let width = (width - 64.0).clamp(280.0, max_width);
         let roomy = (width - Space::S16.px()) / 2.0 >= FULL_CARD_WIDTH;
-        let header_offset = if roomy { Space::S24.px() } else { 0.0 };
+        let header_offset = account_heading_offset(roomy, height);
         let body = match self.setup.page {
             Page::Welcome => self.welcome(theme),
             Page::Choice => self.comparison(theme, width),
