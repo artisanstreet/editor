@@ -961,7 +961,7 @@ impl Composer {
                 let client = host.client.clone();
                 let delivery = self.turn_completions.sender();
                 runtime().spawn(async move {
-                    let text = client.copy_content(&source, MAX_MESSAGE_TEXT_BYTES).await;
+                    let text = client.copy_content(&source).await;
                     delivery
                         .offer(TurnUpdate::Draft {
                             instance,
