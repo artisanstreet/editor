@@ -5,6 +5,12 @@ use test_support::wait::{LIVENESS, wait_until};
 
 const INLINE: ImageSize = ImageSize::Fit(artisan_api::Edge::fit(512));
 
+fn request_all(state: &ImageState) {
+    for interaction in &state.interactions {
+        interaction.demand.request();
+    }
+}
+
 #[test]
 fn retry_refetches_the_failed_file_and_releases_the_cached_image() {
     let mut encoded = std::io::Cursor::new(Vec::new());
@@ -32,6 +38,7 @@ fn retry_refetches_the_failed_file_and_releases_the_cached_image() {
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
+    request_all(&state);
     wait_until("the missing image to fail", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -81,12 +88,14 @@ fn a_new_item_revision_fetches_fresh_image_pixels() {
         loader.clone(),
         INLINE,
     );
+    request_all(&first);
     wait_until("the first revision's pixels", LIVENESS, || {
         loader.drain(&assets);
         first.refresh();
         matches!(&first.loaded[0], Loaded::Ready(image, _) if matches!(image.handle.status(), ImageStatus::Ready { width: 2, .. }))
     });
     let mut second = ImageState::new(&block, fetcher.owned_by(&[42], 2), loader.clone(), INLINE);
+    request_all(&second);
     wait_until("the second revision's pixels", LIVENESS, || {
         loader.drain(&assets);
         second.refresh();
@@ -117,6 +126,7 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
+    request_all(&state);
     wait_until("the fetch to fail", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -181,6 +191,7 @@ fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
+    request_all(&state);
     wait_until("the image to load", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -289,6 +300,7 @@ fn evicted_gallery_images_stay_ready_without_refetching() {
     let loader = Images::new();
     let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
+    request_all(&state);
     wait_until("all 12 gallery images to load", LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -377,6 +389,7 @@ fn png_and_webp_transparency_survives_the_gallery_cache() {
     let assets = aqua::images::ImageAssets::default();
     for _ in 0..2 {
         let mut state = ImageState::new(&block, fetcher.clone(), loader.clone(), INLINE);
+        request_all(&state);
         wait_until("the gallery to decode", LIVENESS, || {
             loader.drain(&assets);
             state.refresh();
@@ -395,4 +408,48 @@ fn png_and_webp_transparency_survives_the_gallery_cache() {
             .collect::<Vec<_>>();
         assert_eq!(surfaces, expected);
     }
+}
+
+#[test]
+fn a_valid_image_rejected_by_the_asset_limit_can_be_retried_after_release() {
+    use aqua::images::{DecodedImage, ImageAssetBudget, ImageAssetError, ImageAssets};
+
+    let assets = ImageAssets::new(ImageAssetBudget {
+        images: 1,
+        ..ImageAssetBudget::editor()
+    });
+    let occupied = assets
+        .insert(DecodedImage::from_rgba(1, 1, vec![255; 4]).unwrap())
+        .unwrap();
+    let loader = Images::new();
+    let fetcher = MediaFetcher::new("test", |_| {
+        Box::pin(async { Ok(test_support::editor::forge::png(24).into()) })
+    })
+    .owned_by(&[1], 1);
+    let block = ImageBlock::linked(std::iter::once((
+        "image.png".to_owned().into(),
+        String::new(),
+    )));
+    let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
+    request_all(&state);
+    wait_until(
+        "the full image store to reject the preview",
+        LIVENESS,
+        || {
+            loader.drain(&assets);
+            state.refresh();
+            matches!(state.loaded[0], Loaded::Failed(_))
+        },
+    );
+    assert!(matches!(
+        state.loaded[0],
+        Loaded::Failed(ImageError::Asset(ImageAssetError::OverBudget))
+    ));
+    drop(occupied);
+    assert!(state.retry(0));
+    wait_until("the same image to load after release", LIVENESS, || {
+        loader.drain(&assets);
+        state.refresh();
+        matches!(state.loaded[0], Loaded::Ready(..))
+    });
 }

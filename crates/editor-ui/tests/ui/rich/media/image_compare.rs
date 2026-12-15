@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::media::source::{MediaFailure, MediaLoadError};
 use aqua::images::ImageAssets;
 use std::sync::Arc;
 
@@ -81,6 +82,7 @@ fn data_images_use_asset_decoder_and_release_leases_on_scope_change() {
     let loader = Images::new();
     let fetcher = fetcher();
     let mut state = CompareState::new(&model, fetcher.clone(), loader.clone(), SHOWN);
+    state.demand.request();
     test_support::wait::wait_until(
         "both images to decode",
         test_support::wait::LIVENESS,
@@ -137,6 +139,7 @@ fn a_failed_side_offers_retry_that_refetches_only_that_side() {
     let loader = Images::new();
     let assets = ImageAssets::default();
     let mut state = CompareState::new(&model, fetcher, loader.clone(), SHOWN);
+    state.demand.request();
     test_support::wait::wait_until("both sides to fail", test_support::wait::LIVENESS, || {
         loader.drain(&assets);
         state.refresh();
@@ -193,14 +196,17 @@ fn a_failed_side_offers_retry_that_refetches_only_that_side() {
         || {
             loader.drain(&assets);
             state.refresh();
-            state.failure(Side::After) == Some(Failure::Fetch(MediaFailure::Missing))
+            state.failure(Side::After)
+                == Some(ImageError::Load(MediaLoadError::Fetch(
+                    MediaFailure::Missing,
+                )))
         },
     );
     assert_eq!(
         state.failure(Side::Before),
-        Some(Failure::Fetch(MediaFailure::ForgeUnreachable(Arc::new(
-            std::io::Error::other("Forge did not answer")
-        ))))
+        Some(ImageError::Load(MediaLoadError::Fetch(
+            MediaFailure::ForgeUnreachable(Arc::new(std::io::Error::other("Forge did not answer")))
+        )))
     );
 }
 
@@ -324,6 +330,7 @@ fn evicted_compare_images_stay_ready_without_refetching() {
     let loader = Images::new();
     let assets = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
     let mut state = CompareState::new(&model, fetcher.clone(), loader.clone(), SHOWN);
+    state.demand.request();
     test_support::wait::wait_until(
         "both comparison images to load",
         test_support::wait::LIVENESS,
@@ -354,4 +361,71 @@ fn evicted_compare_images_stay_ready_without_refetching() {
             .all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. })))
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn clipped_comparisons_leave_the_decoder_available_for_the_visible_pair() {
+    use aqua_text::{SharedFonts, SharedRuns};
+    use aqua_ui::{element::Container, style::Style};
+
+    let assets = ImageAssets::new(aqua::images::ImageAssetBudget {
+        images: 2,
+        ..aqua::images::ImageAssetBudget::editor()
+    });
+    let loader = Images::new();
+    let pair = |shade| {
+        serde_json::from_value::<ImageCompare>(serde_json::json!({
+            "before": {"src": test_support::editor::forge::png_data_url(shade)},
+            "after": {"src": test_support::editor::forge::png_data_url(shade + 1)}
+        }))
+        .unwrap()
+    };
+    let first = pair(1);
+    let second = pair(3);
+    let mut hidden = CompareState::new(&first, fetcher(), loader.clone(), SHOWN);
+    let mut shown = CompareState::new(&second, fetcher(), loader.clone(), SHOWN);
+    let frame = |state: &CompareState, model, id, top| {
+        state
+            .view(
+                model,
+                &crate::ui::theme::ArtisanTheme::resolved(),
+                id,
+                320.0,
+                Rc::new(|_| {}),
+            )
+            .unwrap()
+            .style(Style::new().absolute_at(Some(0.0), Some(top), None, None))
+    };
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        Container::new()
+            .width(320.0)
+            .height(180.0)
+            .clip(true)
+            .child(frame(&hidden, &first, "first", -200.0))
+            .child(frame(&shown, &second, "second", 0.0))
+            .build()
+    })
+    .unwrap();
+    app.set_viewport(320.0, 180.0, 1.0);
+    app.build_frame().unwrap();
+    test_support::wait::wait_until(
+        "only the visible pair to load",
+        test_support::wait::LIVENESS,
+        || {
+            hidden.refresh();
+            shown.refresh();
+            loader.drain(&assets);
+            shown
+                .images
+                .iter()
+                .all(|image| matches!(image, ImageState::Decoding(..)))
+        },
+    );
+    assert!(
+        hidden
+            .images
+            .iter()
+            .all(|image| matches!(image, ImageState::Loading))
+    );
 }

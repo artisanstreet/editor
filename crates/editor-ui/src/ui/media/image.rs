@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync::Arc};
 
-use aqua::images::{ImageAssets, ImageHandle, ImageStatus};
+use aqua::images::{ImageAssetError, ImageAssets, ImageHandle, ImageStatus};
 use artisan_api::ImageSize;
 use editor_core::host::ImageSurface;
 use editor_core::runtime::AbortHandle;
@@ -14,7 +14,8 @@ use editor_core::{delivery::OwnedDelivery, media_http, runtime};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ImageError {
     Load(MediaLoadError),
-    Decode,
+    Asset(ImageAssetError),
+    Cancelled,
 }
 
 impl ImageError {
@@ -33,13 +34,52 @@ impl ImageError {
             Self::Load(MediaLoadError::Fetch(source::MediaFailure::Unreadable(_))) => {
                 "Couldn't read the file"
             }
-            Self::Decode => "Not a supported image",
+            Self::Asset(ImageAssetError::Decode(_)) => "Not a supported image",
+            Self::Asset(ImageAssetError::OverBudget) => "Image memory limit reached",
+            Self::Asset(
+                ImageAssetError::Upload(_) | ImageAssetError::Worker(_) | ImageAssetError::Spill(_),
+            ) => "Couldn't display image",
+            Self::Cancelled => "Image loading cancelled",
         }
     }
 
     #[must_use]
     pub(crate) const fn retryable(&self) -> bool {
-        matches!(self, Self::Load(MediaLoadError::Fetch(_)) | Self::Decode)
+        matches!(
+            self,
+            Self::Load(MediaLoadError::Fetch(_)) | Self::Asset(_) | Self::Cancelled
+        )
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PreviewDemand(Rc<std::cell::Cell<bool>>);
+
+impl PreviewDemand {
+    pub(crate) fn requested(&self) -> bool {
+        self.0.get()
+    }
+
+    pub(crate) fn request(&self) -> bool {
+        !self.0.replace(true)
+    }
+
+    pub(crate) fn probe(
+        &self,
+        mailbox: &aqua::mailbox::Mailbox<()>,
+    ) -> Option<aqua_ui::element::Element> {
+        if self.requested() {
+            return None;
+        }
+        let demand = self.clone();
+        let wake = super::wake_on(mailbox);
+        Some(crate::ui::media_frame::visibility_probe(Rc::new(
+            move || {
+                if demand.request() {
+                    wake();
+                }
+            },
+        )))
     }
 }
 
@@ -50,6 +90,18 @@ pub struct ImageLoader;
 pub struct PreviewImage {
     pub(crate) handle: ImageHandle,
     pub(crate) surface: ImageSurface,
+}
+
+impl PreviewImage {
+    fn resident_bytes(&self) -> usize {
+        if self.handle.is_animated() {
+            return size_of::<Self>();
+        }
+        self.handle.decoded_bytes().map_or(usize::MAX, |bytes| {
+            usize::try_from(bytes)
+                .expect("invariant: a decoded preview fits in the image cache's address space")
+        })
+    }
 }
 
 impl ResourceLoader for ImageLoader {
@@ -262,7 +314,7 @@ impl Images {
             match completion.result.and_then(|bytes| {
                 bytes.decode(assets).map_err(|error| {
                     tracing::debug!(%error, "register an image preview");
-                    ImageError::Decode
+                    ImageError::Asset(error)
                 })
             }) {
                 Ok(image) => {
@@ -295,28 +347,23 @@ impl Images {
         let changed = !jobs.is_empty();
         for job in jobs {
             if let Phase::Decoding(image) = job.phase {
-                if matches!(image.status(), ImageStatus::Ready { .. }) {
-                    let bytes = if image.is_animated() {
-                        size_of::<PreviewImage>()
-                    } else {
-                        image.decoded_bytes().map_or(usize::MAX, |bytes| {
-                            usize::try_from(bytes).expect(
-                                "invariant: a decoded preview fits in the image cache's address space",
-                            )
-                        })
-                    };
-                    let surface = ImageSurface::for_preview(Some(&image));
-                    job.ticket.publish(
+                let result = match image.status() {
+                    ImageStatus::Ready { .. } => {
+                        let surface = ImageSurface::for_preview(Some(&image));
                         Ok(PreviewImage {
                             handle: image,
                             surface,
-                        }),
-                        bytes,
-                        drop,
-                    );
-                } else {
-                    job.ticket.publish(Err(ImageError::Decode), 0, drop);
-                }
+                        })
+                    }
+                    ImageStatus::Failed(error) => Err(ImageError::Asset(error)),
+                    ImageStatus::Cancelled => Err(ImageError::Cancelled),
+                    ImageStatus::Pending => unreachable!(
+                        "invariant: image {:?} returned to pending after decode",
+                        image.id()
+                    ),
+                };
+                let bytes = result.as_ref().map_or(0, PreviewImage::resident_bytes);
+                job.ticket.publish(result, bytes, drop);
             }
         }
         changed

@@ -554,7 +554,7 @@ impl MediaFrame {
     }
 }
 
-fn visibility_probe(visible: Rc<dyn Fn()>) -> Element {
+pub(crate) fn visibility_probe(visible: Rc<dyn Fn()>) -> Element {
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_observe(move |tree, node| {

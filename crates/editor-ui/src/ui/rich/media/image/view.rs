@@ -21,7 +21,7 @@ use super::{ImageBlock, layout};
 use crate::ui::media_frame::MediaFrame;
 use crate::ui::{
     media::{
-        image::{ImageError, ImageLoader, Images, PreviewImage, cache_key},
+        image::{ImageError, ImageLoader, Images, PreviewDemand, PreviewImage, cache_key},
         source::{MediaFetcher, MediaLoadError, MediaSource},
     },
     theme::ArtisanTheme,
@@ -51,6 +51,7 @@ pub(crate) enum Action {
 
 #[derive(Default)]
 struct Interaction {
+    demand: PreviewDemand,
     anchor: Cell<Option<aqua_core::Point>>,
     pressed: Cell<Option<u64>>,
 }
@@ -83,7 +84,7 @@ impl ImageState {
             .iter()
             .map(|_| NEXT_WAITER.fetch_add(1, Ordering::Relaxed))
             .collect();
-        let mut state = Self {
+        Self {
             loader,
             fetcher,
             sources,
@@ -92,9 +93,7 @@ impl ImageState {
             interactions,
             waiters,
             wake: aqua::mailbox::Mailbox::new(NonZeroUsize::MIN),
-        };
-        state.refresh();
-        state
+        }
     }
 
     pub(crate) fn preview_sources(&self) -> (MediaFetcher, Vec<MediaSource>) {
@@ -117,6 +116,9 @@ impl ImageState {
         self.wake.drain();
         let mut changed = false;
         for (index, source) in self.sources.iter().enumerate() {
+            if !self.interactions[index].demand.requested() {
+                continue;
+            }
             match &self.loaded[index] {
                 Loaded::Ready(_, asked) if asked.covers(self.size) => continue,
                 Loaded::Failed(_) => continue,
@@ -374,7 +376,9 @@ impl ImageState {
                             });
                     }
                     Loaded::Failed(
-                        ImageError::Load(MediaLoadError::Fetch(_)) | ImageError::Decode,
+                        ImageError::Load(MediaLoadError::Fetch(_))
+                        | ImageError::Asset(_)
+                        | ImageError::Cancelled,
                     ) => {
                         frame = frame.role(aqua_core::Role::Group);
                     }
@@ -383,7 +387,13 @@ impl ImageState {
                         MediaLoadError::Invalid | MediaLoadError::TooLarge,
                     )) => {}
                 }
-                row = row.child(Container::column().width(shown_width).child(frame).build());
+                row = row.child(
+                    Container::column()
+                        .width(shown_width)
+                        .child(frame)
+                        .children(interaction.demand.probe(&self.wake))
+                        .build(),
+                );
                 index += 1;
             }
             root = root.child(row.build());

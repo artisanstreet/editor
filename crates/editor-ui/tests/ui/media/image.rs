@@ -178,7 +178,7 @@ fn discarded_generation_cannot_replace_new_cached_result() {
     else {
         panic!("new ticket")
     };
-    assert!(!old.publish(Err(ImageError::Decode), 0, drop));
+    assert!(!old.publish(Err(ImageError::Cancelled), 0, drop));
     assert!(new.publish(Err(ImageError::Load(MediaLoadError::Invalid)), 0, drop));
     assert!(matches!(
         fetcher
@@ -280,7 +280,7 @@ fn url_cache_entries_are_scoped_to_item_revision() {
     else {
         panic!("second revision must load")
     };
-    assert!(second_ticket.publish(Err(ImageError::Decode), 0, drop));
+    assert!(second_ticket.publish(Err(ImageError::Cancelled), 0, drop));
     assert!(matches!(
         base.resources()
             .load::<ImageLoader>(first.owner(), &first_key, 1, 3, Arc::clone(&wake)),
@@ -289,7 +289,7 @@ fn url_cache_entries_are_scoped_to_item_revision() {
     assert!(matches!(
         base.resources()
             .load::<ImageLoader>(second.owner(), &second_key, 1, 4, wake),
-        Load::Ready(Err(ImageError::Decode))
+        Load::Ready(Err(ImageError::Cancelled))
     ));
 }
 

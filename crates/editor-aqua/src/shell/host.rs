@@ -521,7 +521,11 @@ impl ShellResources {
         if !ui.tree_mut().set_layout_pixel_scale(Some(scale)) {
             return None;
         }
-        let images = ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+        let budget = aqua::images::ImageAssetBudget::editor();
+        let images = ImageAssets::new(aqua::images::ImageAssetBudget {
+            decoded_bytes: 2 * budget.gpu_bytes,
+            ..budget
+        });
         Some(Self { ui, images })
     }
 
