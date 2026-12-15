@@ -84,6 +84,7 @@ impl LiteralLeaf {
 
 enum Phase {
     Loading { collector: Option<RangeCollector> },
+    Published(Arc<LiteralLeaf>),
     Ready(Arc<LiteralLeaf>),
     Failed(String),
 }
@@ -230,13 +231,8 @@ impl LiteralOwner {
                     .entries
                     .remove(index)
                     .unwrap_or_else(|| panic!("invariant: literal {key} was found at {index}"));
-                let result = match &entry.phase {
-                    Phase::Ready(leaf) => LiteralPreparation::Ready(Arc::clone(leaf)),
-                    Phase::Failed(error) => LiteralPreparation::Failed(error.clone()),
-                    Phase::Loading { .. } => LiteralPreparation::Pending,
-                };
                 self.entries.push_back(entry);
-                return result;
+                return self.result(key);
             }
             self.entries[index].valid.store(false, Ordering::Relaxed);
             self.entries.remove(index);
@@ -276,16 +272,34 @@ impl LiteralOwner {
         self.advance(owner, key);
         self.result(key)
     }
-    fn result(&self, key: &str) -> LiteralPreparation {
-        let phase = self
+    pub fn retire_outside(&mut self, owner: &str, window: &std::ops::Range<usize>) {
+        self.entries.retain(|entry| {
+            let ordinal = usize::try_from(entry.descriptor.ordinal)
+                .expect("invariant: a literal prepared from a window has a platform ordinal");
+            let keep = entry.source.owner != owner
+                || window.contains(&ordinal)
+                || matches!(&entry.phase, Phase::Ready(leaf) if Arc::strong_count(leaf) > 1);
+            if !keep {
+                entry.valid.store(false, Ordering::Relaxed);
+            }
+            keep
+        });
+    }
+    fn result(&mut self, key: &str) -> LiteralPreparation {
+        let entry = self
             .entries
-            .iter()
+            .iter_mut()
             .find(|entry| entry.key == key)
-            .map(|entry| &entry.phase);
-        match phase {
-            Some(Phase::Ready(leaf)) => LiteralPreparation::Ready(Arc::clone(leaf)),
-            Some(Phase::Failed(error)) => LiteralPreparation::Failed(error.clone()),
-            _ => LiteralPreparation::Pending,
+            .unwrap_or_else(|| panic!("invariant: requested literal {key} has an entry"));
+        match &entry.phase {
+            Phase::Published(leaf) => {
+                let shown = Arc::clone(leaf);
+                entry.phase = Phase::Ready(Arc::clone(&shown));
+                LiteralPreparation::Ready(shown)
+            }
+            Phase::Ready(leaf) => LiteralPreparation::Ready(Arc::clone(leaf)),
+            Phase::Failed(error) => LiteralPreparation::Failed(error.clone()),
+            Phase::Loading { .. } => LiteralPreparation::Pending,
         }
     }
     fn advance(&mut self, owner: &StoredOwner, key: &str) {
@@ -338,7 +352,7 @@ impl LiteralOwner {
             let leaf = LiteralLeaf {
                 text: Arc::from(text),
             };
-            entry.phase = Phase::Ready(Arc::new(leaf));
+            entry.phase = Phase::Published(Arc::new(leaf));
             self.delivery.wake();
         }
     }
@@ -358,7 +372,7 @@ impl LiteralOwner {
                 match &entry.phase {
                     Phase::Ready(leaf) if Arc::strong_count(leaf) == 1 => Some(leaf.text.len()),
                     Phase::Failed(_) => Some(0),
-                    Phase::Ready(_) | Phase::Loading { .. } => None,
+                    Phase::Published(_) | Phase::Ready(_) | Phase::Loading { .. } => None,
                 }
             });
         }

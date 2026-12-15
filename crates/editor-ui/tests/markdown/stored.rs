@@ -1253,7 +1253,7 @@ fn a_chip_added_then_removed_while_it_is_marked_never_appears() {
                 !remarked(&stored.owner.drain(), 0),
                 "the obsolete chip was published"
             );
-            matches!(stored.owner.leaves[0].phase, LeafPhase::Ready(_))
+            stored.owner.leaves[0].phase.shown().is_some()
         },
     );
     let shown = stored.shown(0, &removed).expect("still shown");
@@ -1290,6 +1290,7 @@ fn marking_and_unmarking_do_not_wait_for_other_visible_leaves() {
     stored.waiting(0, &plain);
     stored.waiting(1, &plain);
     stored.drain_until("both leaves to be prepared", |updates| updates.len() == 2);
+    stored.owner.trim_leaves();
     let old = stored.shown(0, &plain).expect("ready leaf");
     let held = stored.shown(1, &plain).expect("ready sibling");
     let after = vocabulary(&["review"]);
