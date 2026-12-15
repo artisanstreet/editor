@@ -5,7 +5,7 @@ use super::{
     mentions::Mentions,
     model_switch::{Compaction, SwitchChoice, SwitchPrompt},
     persistence::{DraftLease, DraftSessions, SessionEvent},
-    picker::{Menu, PickerState},
+    picker::{self, Menu, PickerState},
     questionnaire::QuestionnairePanel,
 };
 use artisan_api::{
@@ -1348,14 +1348,17 @@ impl Composer {
     }
 
     pub(crate) fn effective_config(&self, host: &HostData) -> Option<EngineConfig> {
-        self.config.clone().or_else(|| match &self.target {
-            ComposerTarget::Thread { thread, .. } => {
-                host.threads.get(thread).map(|thread| thread.config.clone())
-            }
-            ComposerTarget::NewThread { .. } => {
-                remembered_config(host).or_else(|| default_config(host))
-            }
-        })
+        match &self.target {
+            ComposerTarget::Thread { thread, .. } => self
+                .config
+                .clone()
+                .or_else(|| host.threads.get(thread).map(|thread| thread.config.clone())),
+            ComposerTarget::NewThread { .. } => match self.config.clone() {
+                Some(config) if config.model.is_none() => Some(config),
+                Some(config) => available_config(host, config),
+                None => remembered_config(host).or_else(|| default_config(host)),
+            },
+        }
     }
 
     pub fn placeholder(
@@ -1752,22 +1755,12 @@ fn remembered_config(host: &HostData) -> Option<EngineConfig> {
     {
         config = saved.clone();
     }
-    fitted_remembered_config(host, config)
+    available_config(host, config)
 }
 
-fn fitted_remembered_config(host: &HostData, mut config: EngineConfig) -> Option<EngineConfig> {
-    let status = host.engines.get(&config.engine)?;
-    if !matches!(status.install, artisan_api::InstallState::Installed { .. })
-        || matches!(
-            status.sign_in,
-            SignInState::SignedOut | SignInState::LoggingIn { .. } | SignInState::Failed { .. }
-        )
-    {
-        return None;
-    }
-    if let Some(id) = &config.model
-        && !status.models.is_empty()
-    {
+fn available_config(host: &HostData, mut config: EngineConfig) -> Option<EngineConfig> {
+    let status = picker::available_engine(host, config.engine)?;
+    if let Some(id) = &config.model {
         status
             .models
             .iter()
@@ -1778,17 +1771,11 @@ fn fitted_remembered_config(host: &HostData, mut config: EngineConfig) -> Option
 }
 
 fn default_config(host: &HostData) -> Option<EngineConfig> {
-    let engines = || host.engines.values();
-    let Some(status) = engines()
-        .find(|status| {
-            matches!(status.sign_in, SignInState::SignedIn { .. }) && !status.models.is_empty()
-        })
-        .or_else(|| engines().find(|status| !status.models.is_empty()))
-    else {
-        let status = engines()
-            .find(|status| matches!(status.install, artisan_api::InstallState::Installed { .. }))?;
-        return Some(EngineConfig::new(status.engine));
-    };
+    let status = host
+        .engines
+        .keys()
+        .filter_map(|engine| picker::available_engine(host, *engine))
+        .min_by_key(|status| !matches!(status.sign_in, SignInState::SignedIn { .. }))?;
     let model = status
         .default_model
         .as_ref()

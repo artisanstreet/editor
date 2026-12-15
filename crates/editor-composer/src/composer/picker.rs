@@ -218,6 +218,16 @@ fn engine_enabled(host: &editor_core::HostData, engine: EngineId) -> bool {
 }
 
 #[must_use]
+pub(crate) fn available_engine(
+    host: &editor_core::HostData,
+    engine: EngineId,
+) -> Option<&artisan_api::EngineStatus> {
+    host.engines
+        .get(&engine)
+        .filter(|status| engine_enabled(host, engine) && gate(status).is_none())
+}
+
+#[must_use]
 pub(crate) fn offered_engines(host: &editor_core::HostData) -> Vec<&artisan_api::EngineStatus> {
     host.engines
         .values()
@@ -442,12 +452,8 @@ impl PickerState {
         engine: EngineId,
         id: &str,
     ) -> Option<EngineConfig> {
-        let model = host
-            .engines
-            .get(&engine)?
-            .models
-            .iter()
-            .find(|model| model.id == id)?;
+        let status = available_engine(host, engine)?;
+        let model = status.models.iter().find(|model| model.id == id)?;
         let preference = current.clone();
         let current = current.filter(|config| config.engine == engine);
         let saved = host.settings.saved_model_config(engine, id).cloned();
