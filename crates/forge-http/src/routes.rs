@@ -1048,15 +1048,18 @@ async fn project_icon(
             Some(Icon::Unusable) => continue,
             None => {}
         }
-        let bytes = match crate::repository::icon_file(root, candidate).await {
-            Ok(Some(bytes)) => bytes,
+        let file = match crate::repository::icon_file(root, candidate).await {
+            Ok(Some(file)) => file,
             Ok(None) => continue,
             Err(error) => {
                 tracing::info!(project = %id, error = diagnostics::chain(&error), "unreadable project icon");
                 continue;
             }
         };
-        let icon = match store.put_image(bytes).await {
+        let icon = match store
+            .put_image_file(&path, file, forge_store::ImageTarget::ProjectIcon)
+            .await
+        {
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, path = %path.display(), error = diagnostics::chain(&error), "unusable project icon");

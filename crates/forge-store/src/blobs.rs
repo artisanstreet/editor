@@ -1,3 +1,7 @@
+mod source;
+
+pub use source::ImageTarget;
+
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
 use crate::writer::InputFailure;
@@ -98,6 +102,7 @@ fn io(step: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> BlobFai
 
 operation_error!(PutBlobError(BlobFailure), "store a blob of {bytes} bytes", bytes: usize);
 operation_error!(PutImageError(BlobFailure), "store an image of {bytes} bytes", bytes: usize);
+operation_error!(PutImageFileError(BlobFailure), "store image from {path:?}", path: PathBuf);
 operation_error!(InputImagesError(InputFailure), "find the files of {count} input images", count: usize);
 operation_error!(CollectBlobsError(BlobFailure), "collect unreferenced blobs");
 
@@ -326,6 +331,24 @@ impl Store {
         upload.store.persist_blob(webp).await.map_err(failed)
     }
 
+    pub async fn put_image_file(
+        &self,
+        path: &Path,
+        file: fs::File,
+        target: ImageTarget,
+    ) -> Result<BlobRef, PutImageFileError> {
+        let failed = |cause| PutImageFileError {
+            path: path.to_owned(),
+            cause: Box::new(cause),
+        };
+        let upload = self.admit_blob().await;
+        let webp = tokio::task::spawn_blocking(move || source::convert(file, target))
+            .await
+            .map_err(|task| failed(BlobFailure::Storage(StorageError::Task(task))))?
+            .map_err(failed)?;
+        upload.store.persist_blob(webp).await.map_err(failed)
+    }
+
     async fn persist_blob(&self, bytes: Vec<u8>) -> Result<BlobRef> {
         let persisting = std::sync::Arc::clone(&self.inner.blob_lock)
             .lock_owned()
@@ -529,17 +552,21 @@ fn to_webp(bytes: Vec<u8>) -> Result<Vec<u8>> {
         return Ok(bytes);
     }
     let image = image::DynamicImage::from_decoder(decoder).map_err(BlobFailure::Image)?;
+    encode_image(image)
+}
+
+fn encode_image(image: image::DynamicImage) -> Result<Vec<u8>> {
     let (width, height) = (image.width(), image.height());
     let mut config = webp::WebPConfig::new().map_err(|()| BlobFailure::WebPEncoder)?;
     config.quality = WEBP_QUALITY;
     config.use_sharp_yuv = 1;
     let encoded = if image.color().has_alpha() {
-        let rgba = image.to_rgba8();
+        let rgba = image.into_rgba8();
         webp::Encoder::from_rgba(&rgba, width, height)
             .encode_advanced(&config)
             .map(|memory| memory.to_vec())
     } else {
-        let rgb = image.to_rgb8();
+        let rgb = image.into_rgb8();
         webp::Encoder::from_rgb(&rgb, width, height)
             .encode_advanced(&config)
             .map(|memory| memory.to_vec())

@@ -256,7 +256,7 @@ enum ApplyError {
     #[error(transparent)]
     Reopen(#[from] forge_store::ReopenAgentError),
     #[error(transparent)]
-    StoreImage(forge_store::PutImageError),
+    StoreImage(forge_store::PutImageFileError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -267,19 +267,19 @@ enum UnkeepableImage {
         #[source]
         source: std::io::Error,
     },
-    #[error("the image at {path} is over the {limit} byte limit")]
-    TooLarge { path: PathBuf, limit: usize },
+    #[error("the image at {path} is not a regular file")]
+    NotRegular { path: PathBuf },
     #[error("Forge couldn't keep the image at {path}")]
     Refused {
         path: PathBuf,
         #[source]
-        source: forge_store::PutImageError,
+        source: forge_store::PutImageFileError,
     },
 }
 
 enum ImageFailure {
     Unkeepable(UnkeepableImage),
-    Store(forge_store::PutImageError),
+    Store(forge_store::PutImageFileError),
 }
 
 fn carried_usage(carried: Option<&Run>, config: &EngineConfig) -> Usage {
@@ -1731,26 +1731,27 @@ async fn store_image(
     hub: &Hub,
     path: &std::path::Path,
 ) -> Result<artisan_api::BlobHash, ImageFailure> {
-    use tokio::io::AsyncReadExt as _;
     let read = |source| {
         ImageFailure::Unkeepable(UnkeepableImage::Read {
             path: path.to_owned(),
             source,
         })
     };
-    let file = tokio::fs::File::open(path).await.map_err(read)?;
-    let mut bytes = Vec::new();
-    file.take((forge_store::MAX_BLOB_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(read)?;
-    if bytes.len() > forge_store::MAX_BLOB_BYTES {
-        return Err(ImageFailure::Unkeepable(UnkeepableImage::TooLarge {
+    if !tokio::fs::metadata(path).await.map_err(read)?.is_file() {
+        return Err(ImageFailure::Unkeepable(UnkeepableImage::NotRegular {
             path: path.to_owned(),
-            limit: forge_store::MAX_BLOB_BYTES,
         }));
     }
-    match hub.store().put_image(bytes).await {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(read)?
+        .into_std()
+        .await;
+    match hub
+        .store()
+        .put_image_file(path, file, forge_store::ImageTarget::Generated)
+        .await
+    {
         Ok(blob) => Ok(blob.hash),
         Err(error) => {
             let image_fault = match &*error.cause {
