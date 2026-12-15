@@ -167,6 +167,35 @@ fn a_shared_feed_does_not_roll_back_a_newer_install_or_push_a_preview() {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn replacement_editor(home: &Path) -> PathBuf {
+    let bundle = home.join("Artisan Editor.app");
+    let program = bundle.join("Contents/MacOS/artisan-editor");
+    fs::create_dir_all(bundle.join("Contents/MacOS"))
+        .expect("create the bundle executable directory");
+    fs::copy("/bin/echo", &program).expect("copy the replacement executable");
+    fs::write(
+        bundle.join("Contents/Info.plist"),
+        "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>artisan-editor</string><key>CFBundleIdentifier</key><string>com.artisanstreet.editor</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>",
+    ).expect("write the bundle metadata");
+    assert!(
+        Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(bundle)
+            .status()
+            .expect("run codesign on the replacement bundle")
+            .success()
+    );
+    program
+}
+
+#[cfg(not(target_os = "macos"))]
+fn replacement_editor(home: &Path) -> PathBuf {
+    let program = home.join("replacement");
+    fs::write(&program, "new Editor").expect("write the replacement Editor");
+    program
+}
+
 #[test]
 fn changing_the_source_while_the_installer_downloads_preserves_the_local_editor_and_its_notices() {
     let temp = tempfile::tempdir().unwrap();
@@ -179,30 +208,7 @@ fn changing_the_source_while_the_installer_downloads_preserves_the_local_editor_
     let notices = editor.with_file_name("NOTICES.txt");
     fs::write(&notices, "original notices").unwrap();
     fs::write(editor.with_file_name("release-feed"), "local").unwrap();
-    #[cfg(target_os = "macos")]
-    let program = {
-        let bundle = home.join("Artisan Editor.app");
-        let program = bundle.join("Contents/MacOS/artisan-editor");
-        fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::copy("/bin/echo", &program).unwrap();
-        fs::write(
-            bundle.join("Contents/Info.plist"),
-            "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>artisan-editor</string><key>CFBundleIdentifier</key><string>com.artisanstreet.editor</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>",
-        ).unwrap();
-        assert!(
-            Command::new("/usr/bin/codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(bundle)
-                .status()
-                .unwrap()
-                .success()
-        );
-        program
-    };
-    #[cfg(not(target_os = "macos"))]
-    let program = home.join("replacement");
-    #[cfg(not(target_os = "macos"))]
-    fs::write(&program, "new Editor").unwrap();
+    let program = replacement_editor(home);
     let replacement = home.join("notices");
     fs::write(&replacement, "new notices").unwrap();
     let apply = || {

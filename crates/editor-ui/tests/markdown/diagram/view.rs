@@ -415,7 +415,7 @@ fn reset_appears_after_pan_or_zoom_and_restores_the_original_view() {
             .into_iter()
             .find(|node| node.label == "Reset view")
             .and_then(|node| node.bounds)
-            .map(|bounds| bounds.center())
+            .map(Rect::center)
     };
     let update = |app: &mut aqua::UiApp, event| {
         app.handle_input(&event);
