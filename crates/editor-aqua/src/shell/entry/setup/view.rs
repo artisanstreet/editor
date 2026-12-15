@@ -162,42 +162,24 @@ impl Entry {
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
         let carve = Carve::of(theme);
         let compact = width < 330.0;
-        let (title, scope, control) = if cloud {
+        let (title, id, tone, action) = if cloud {
             (
                 "Artisan account",
-                "Multiple computers",
-                self.primary(
-                    theme,
-                    if compact {
-                        "Sign in or sign up"
-                    } else {
-                        "Sign in or create an account"
-                    },
-                    Action::Next,
-                ),
+                "setup-artisan",
+                ButtonTone::Primary,
+                Action::Next,
             )
         } else {
             (
                 "Local account",
-                "This computer only",
-                self.control(
-                    theme,
-                    "Continue locally",
-                    Action::Local,
-                    ButtonTone::Neutral,
-                ),
+                "setup-local",
+                ButtonTone::Neutral,
+                Action::Local,
             )
         };
-        let identity = ui::stack(Space::S6)
-            .child(
-                ui::inline(Space::S8.px())
-                    .height(Space::S24.px())
-                    .child(TextRole::Title.text(theme, title).build())
-                    .children((cloud && !compact).then(|| ui::inset_tag(theme, "Recommended")))
-                    .build(),
-            )
-            .child(ui::desc(theme, scope))
-            .build();
+        let identity = TextRole::Title.text(theme, title).build();
+        let control = ui::button(theme, id, "Continue →", tone, false, self.choose(action))
+            .aria_label(format!("Continue with {title}"));
         let rows = [
             ("Run engines locally", true),
             ("Sign in from anywhere", cloud),
