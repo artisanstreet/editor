@@ -60,7 +60,10 @@ pub(crate) async fn run(
 ) {
     let identity = match crate::sync::load_machine_identity(&data_dir) {
         Ok(Some(identity)) => identity,
-        Ok(None) => return,
+        Ok(None) => {
+            crate::credentials::apply(&data_dir, app.hub.engines(), None).await;
+            return;
+        }
         Err(error) => {
             tracing::warn!(error = diagnostics::chain(&error), "account services off");
             return;
@@ -68,9 +71,8 @@ pub(crate) async fn run(
     };
     let account_id = identity.account_id.clone();
     tracing::info!(machine = %identity.machine_id, "account services starting");
-    tasks.spawn(crate::vault::run(
+    tasks.spawn(crate::credentials::run(
         data_dir.clone(),
-        identity.clone(),
         app.hub.engines().clone(),
         shutdown.clone(),
     ));

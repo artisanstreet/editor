@@ -18,5 +18,4 @@ mod mcp_view;
 pub mod preferences;
 mod speech_view;
 pub mod ui;
-pub mod vault;
 pub mod view;

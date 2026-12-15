@@ -15,7 +15,6 @@ pub struct EnginesForm {
     pub cancelling: BTreeSet<EngineId>,
     pub errors: HashMap<EngineId, Problem>,
     pub(crate) choosing_version: HashSet<EngineId>,
-    pub(crate) vault: Option<super::vault::Form>,
     pub(crate) api_key: Option<Rc<RefCell<Editor>>>,
     generation: u64,
 }
@@ -47,7 +46,6 @@ impl EnginesForm {
         self.errors.clear();
         self.choosing_version.clear();
         self.api_key = None;
-        self.vault = None;
     }
 
     pub(crate) fn begin(&mut self, engine: EngineId) -> Option<EngineRequest> {
@@ -99,7 +97,6 @@ impl EnginesForm {
     }
 
     pub(crate) fn open_api_key(&mut self) {
-        self.vault = None;
         self.api_key = Some(Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))));
     }
 

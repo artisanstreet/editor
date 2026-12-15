@@ -11,12 +11,10 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 mod accounts;
+pub mod credentials;
 mod pooled;
 mod seats;
 mod updates;
-mod vault;
-
-pub use vault::{AccessError, InactiveVault};
 
 pub use accounts::NotInstalled;
 pub use pooled::{
@@ -59,7 +57,6 @@ struct Inner {
     http: reqwest::Client,
     statuses: broadcast::Sender<EngineChange>,
     revision: AtomicU64,
-    vault_sync: tokio::sync::Mutex<()>,
     slots: [Slot; EngineId::ALL.len()],
     usage: crate::UsageCache,
     forecaster: Option<Arc<crate::usage::Forecaster>>,
@@ -67,7 +64,6 @@ struct Inner {
 
 #[derive(Debug)]
 struct Slot {
-    managed: Mutex<vault::Managed>,
     install: Mutex<Machine>,
     released: Arc<tokio::sync::Notify>,
     models: Mutex<ModelCache>,
@@ -310,7 +306,6 @@ impl Engines {
             let mut machine = install::machine();
             machine.handle(&loaded(&layout, engine).0);
             Slot {
-                managed: Mutex::new(vault::Managed::Inactive(InactiveVault::Unavailable)),
                 install: Mutex::new(machine),
                 released: Arc::default(),
                 models: Mutex::new(ModelCache::default()),
@@ -336,7 +331,6 @@ impl Engines {
                 http,
                 statuses: broadcast::channel(64).0,
                 revision: AtomicU64::new(1),
-                vault_sync: tokio::sync::Mutex::new(()),
                 slots,
                 usage: crate::UsageCache::new(accounts::USAGE_TTL),
                 forecaster,
@@ -361,8 +355,7 @@ impl Engines {
             discovery: lock(&slot.models).discovery.clone(),
             engine,
             install,
-            sign_in: self.primary_sign_in(engine),
-            vault: self.vault_status(engine),
+            sign_in: with_plan(slot.sign_in.state(), self.inner.usage.plan(engine)),
             models: listing.models,
             default_model: listing.default,
             commands: self.commands(engine),
@@ -402,7 +395,10 @@ impl Engines {
 
     #[must_use]
     pub fn sign_in_state(&self, engine: EngineId) -> artisan_api::SignInState {
-        self.primary_sign_in(engine)
+        with_plan(
+            self.slot(engine).sign_in.state(),
+            self.inner.usage.plan(engine),
+        )
     }
 
     #[must_use]
@@ -811,9 +807,7 @@ impl Engines {
         let binary = lease.as_ref().map(|lease| lease.path().to_owned());
         let home = self.home(engine);
         let env = crate::engines::environment(engine, binary.as_deref(), &home);
-        let credential = self.vault_credential(engine);
         let program = Program {
-            credential: credential.as_ref(),
             binary: binary.as_deref(),
             env: &env,
             home: &home,
@@ -966,10 +960,6 @@ fn artifact(engine: EngineId) -> Result<Artifact, NoBuild> {
 #[cfg(unix)]
 #[path = "../tests/manager/context.rs"]
 mod context_tests;
-
-#[cfg(all(test, unix))]
-#[path = "../tests/manager/vault.rs"]
-mod vault_tests;
 
 #[cfg(test)]
 #[path = "../tests/manager/snapshot.rs"]

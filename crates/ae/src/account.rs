@@ -497,7 +497,7 @@ pub(crate) fn pair(
         crate::ui::outro("Not paired.");
         return Ok(());
     }
-    let machine_id = finish_confirm(&runtime, &client, key, &enrollment_id, &account_id)?;
+    let machine_id = finish_confirm(&runtime, &client, key, &enrollment_id, &account_id, core)?;
     crate::ui::success(format!(
         "This machine is on {who}'s account as {machine_id}; it shows under Computers in the Editor."
     ));
@@ -626,7 +626,7 @@ fn confirm(
         crate::ui::print(format_args!("Not confirmed."));
         return Ok(());
     }
-    let machine_id = finish_confirm(&runtime, &client, key, &enrollment_id, &account_id)?;
+    let machine_id = finish_confirm(&runtime, &client, key, &enrollment_id, &account_id, core)?;
     crate::ui::success(format!("Enrolled this Forge as {machine_id}."));
     Ok(())
 }
@@ -637,6 +637,7 @@ fn finish_confirm(
     key: MachineKeypair,
     enrollment_id: &str,
     account_id: &str,
+    core: Option<&str>,
 ) -> Result<String, ConfirmError> {
     let confirmed = runtime
         .block_on(client.confirm_enrollment(enrollment_id, account_id, key.public(), key.secret()))
@@ -656,6 +657,10 @@ fn finish_confirm(
     )?;
     if crate::service::is_running().map_err(ConfirmError::Running)? {
         crate::service::restart().map_err(ConfirmError::Restart)?;
+    } else {
+        let data = paths::data(App::Forge)?;
+        let engines = forge_engines::Engines::new(&data);
+        runtime.block_on(forge_http::credentials::apply(&data, &engines, core));
     }
     Ok(machine_id)
 }
@@ -747,6 +752,7 @@ fn sync_config_now(core: Option<&str>) -> Result<(), SyncError> {
     let outcome = runtime()
         .map_err(SyncError::Runtime)?
         .block_on(async {
+            forge_http::credentials::apply(&data_dir, &engines, core).await;
             let hub = forge_runs::Hub::new(store, engines, data_dir.clone());
             let outcome = forge_http::sync::sync_config(
                 &http,

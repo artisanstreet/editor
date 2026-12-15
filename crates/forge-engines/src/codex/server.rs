@@ -68,8 +68,6 @@ pub enum StartError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InitializeError {
-    #[error(transparent)]
-    Vault(#[from] crate::vault::AuthenticateError),
     #[error("send initialize")]
     Send(#[source] SendError),
     #[error("read the answer to initialize")]
@@ -224,11 +222,19 @@ fn launch_key(turn: &Turn) -> u64 {
     turn.home.hash(&mut hasher);
     turn.launch.args.hash(&mut hasher);
     turn.launch.env.hash(&mut hasher);
-    if let Some(credential) = &turn.launch.credential {
-        use sha2::Digest as _;
-        sha2::Sha256::digest(credential.secret().expose().as_bytes()).hash(&mut hasher);
+    let home = super::codex_home(turn);
+    let auth = home.join("auth.json");
+    match std::fs::metadata(&auth).and_then(|meta| meta.modified().map(|time| (time, meta.len()))) {
+        Ok(stamp) => stamp.hash(&mut hasher),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            "signed out".hash(&mut hasher);
+        }
+        Err(error) => {
+            tracing::warn!(path = %auth.display(), %error, "read the Codex login modification time");
+            error.kind().hash(&mut hasher);
+        }
     }
-    let config = super::codex_home(turn).join("config.toml");
+    let config = home.join("config.toml");
     match std::fs::read(&config) {
         Ok(bytes) => bytes.hash(&mut hasher),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".hash(&mut hasher),
@@ -267,13 +273,7 @@ impl Server {
         .await
         .map_err(StartError::Spawn)?
         .with_line_limit(super::MAX_LINE_BYTES);
-        let ready = async {
-            initialize(&mut process).await?;
-            crate::vault::authenticate(&mut process, turn.launch.credential.as_ref())
-                .await
-                .map_err(InitializeError::Vault)
-        };
-        match tokio::time::timeout(INITIALIZE_TIMEOUT, ready).await {
+        match tokio::time::timeout(INITIALIZE_TIMEOUT, initialize(&mut process)).await {
             Err(_elapsed) => {
                 return Err(StartError::InitializeTimedOut {
                     stderr: process.stderr(),

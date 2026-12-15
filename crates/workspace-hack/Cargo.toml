@@ -12,15 +12,12 @@ aho-corasick = { version = "1" }
 arrayvec = { version = "0.7" }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "original-uri", "query", "ws"] }
 base64 = { version = "0.22" }
-block-buffer = { version = "0.12", default-features = false, features = ["zeroize"] }
 bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "std", "suggestions", "usage", "wrap_help"] }
 console = { version = "0.16" }
 crc32fast = { version = "1" }
-crypto-common = { version = "0.2", default-features = false, features = ["getrandom"] }
-digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid", "zeroize"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3", features = ["sink"] }
@@ -28,7 +25,6 @@ futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
 getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2" }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
-hybrid-array = { version = "0.4", default-features = false, features = ["alloc", "ctutils", "extra-sizes", "zeroize"] }
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 icu_collections = { version = "2", default-features = false, features = ["alloc"] }
@@ -48,7 +44,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["serd
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "rustls-tls", "stream", "zstd"] }
-ring = { version = "0.17", features = ["std"] }
+ring = { version = "0.17" }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint", "hooks"] }
 rustc-hash = { version = "1" }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
@@ -69,6 +65,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["loggin
 tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
 tracing = { version = "0.1" }
 tracing-core = { version = "0.1" }
+typenum = { version = "1", default-features = false, features = ["const-generics"] }
 usvg = { version = "0.48", default-features = false, features = ["svgz", "text"] }
 uuid = { version = "1", default-features = false, features = ["std", "v7"] }
 writeable = { version = "0.6", default-features = false, features = ["alloc", "either"] }
@@ -97,6 +94,7 @@ zerocopy = { version = "0.8", default-features = false, features = ["derive", "s
 bitflags = { version = "2", default-features = false, features = ["std"] }
 crossbeam-utils = { version = "0.8" }
 digest-93f6ce9d446188ac = { package = "digest", version = "0.10", features = ["mac", "std"] }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 fastrand = { version = "2" }
 futures-core = { version = "0.3" }
 futures-io = { version = "0.3" }
@@ -142,6 +140,7 @@ winnow = { version = "1" }
 [target.x86_64-pc-windows-gnu.dependencies]
 aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168", default-features = false, features = ["double"] }
 crossbeam-utils = { version = "0.8" }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
 libc = { version = "0.2" }
@@ -168,6 +167,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 [target.x86_64-pc-windows-msvc.dependencies]
 aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "13db587ae26f0c3fc07a8f246485f913cc041168", default-features = false, features = ["double"] }
 crossbeam-utils = { version = "0.8" }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy"] }
 num-bigint = { version = "0.4" }
@@ -192,6 +192,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 block2 = { version = "0.6" }
 crossbeam-utils = { version = "0.8" }
+digest-a6292c17cd707f01 = { package = "digest", version = "0.11", features = ["alloc", "mac", "oid"] }
 dispatch2 = { version = "0.3" }
 errno = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }

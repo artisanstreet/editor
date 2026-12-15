@@ -709,7 +709,6 @@ pub(crate) fn gear_entries(gear: &Gear) -> Vec<Entry<ViewAction>> {
 
 pub(crate) fn page(
     controller: &SettingsController,
-    core: &editor_core::Core,
     host: &HostData,
     engine: EngineId,
     selected: SettingsPage,
@@ -736,9 +735,6 @@ pub(crate) fn page(
     }
     if selected.shows(SettingsSection::Account(engine)) {
         content = content.child(account(controller, status, theme, emit));
-        if let Some(vault) = super::vault::section(controller, core, status, theme, emit) {
-            content = content.child(vault);
-        }
     }
     if let Some(problem) = controller.engines.errors.get(&engine) {
         content = content.child(ui::problem(theme, "engine-error", problem).build());

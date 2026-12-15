@@ -123,7 +123,7 @@ pub enum RemoveError {
     },
 }
 
-pub(crate) fn remove(home: &Path, relative: &Path) -> Result<(), RemoveError> {
+fn remove(home: &Path, relative: &Path) -> Result<(), RemoveError> {
     let path = home.join(relative);
     let removed = match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_dir() => return Err(RemoveError::Folder { path }),

@@ -2,6 +2,7 @@
 
 mod account_service;
 pub mod core;
+pub mod credentials;
 mod desktop;
 pub mod endpoints;
 mod events;
@@ -21,7 +22,6 @@ pub mod tls;
 mod update;
 #[cfg(unix)]
 pub mod upgrade;
-pub mod vault;
 
 use artisan_api::EngineId;
 use artisan_api::Timestamp;

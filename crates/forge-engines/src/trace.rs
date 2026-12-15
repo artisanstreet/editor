@@ -320,12 +320,6 @@ impl Secrets {
         let mut secrets: Vec<Secret> = configured
             .chain(gateway)
             .chain(inherited)
-            .chain(
-                launch
-                    .credential
-                    .iter()
-                    .map(|credential| credential.secret().expose()),
-            )
             .filter_map(Secret::of)
             .flat_map(|secret| {
                 let escaped = secret.escaped();

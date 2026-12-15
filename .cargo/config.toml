@@ -19,9 +19,6 @@ codegen-backend = "llvm"
 [profile.dev.package.ae]
 codegen-backend = "llvm"
 
-[profile.dev.package.artisan-vault]
-codegen-backend = "llvm"
-
 [profile.dev.package.diagnostics]
 codegen-backend = "llvm"
 

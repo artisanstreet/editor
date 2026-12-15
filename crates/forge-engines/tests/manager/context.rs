@@ -3,7 +3,7 @@ use artisan_api::SignInState;
 use std::os::unix::fs::PermissionsExt as _;
 use test_support::wait::{LIVENESS, eventually, within};
 
-pub(super) fn codex_manager(script: &str) -> (tempfile::TempDir, Engines, PathBuf) {
+fn codex_manager(script: &str) -> (tempfile::TempDir, Engines, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let layout = Layout::new(directory.path());
     let engine = EngineId::Codex;
@@ -24,11 +24,7 @@ pub(super) fn codex_manager(script: &str) -> (tempfile::TempDir, Engines, PathBu
     (directory, engines, home)
 }
 
-pub(super) async fn codex_until(
-    engines: &Engines,
-    what: &str,
-    ready: impl Fn(&EngineStatus) -> bool + Sync,
-) {
+async fn codex_until(engines: &Engines, what: &str, ready: impl Fn(&EngineStatus) -> bool + Sync) {
     let mut changes = engines.subscribe();
     within(what, LIVENESS, async {
         while !ready(&engines.status(EngineId::Codex)) {

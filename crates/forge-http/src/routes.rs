@@ -334,8 +334,6 @@ pub(crate) enum Rejected {
     ConfigEngine { engine: EngineId, sent: EngineId },
     #[error("the {engine} config names no model")]
     ConfigWithoutModel { engine: EngineId },
-    #[error("{engine} does not support API key sign-in")]
-    ApiKeyUnsupported { engine: EngineId },
     #[error("invalid API key input for {engine}")]
     ApiKeyInvalid { engine: EngineId },
     #[error("host home directory unavailable; provide a path")]
@@ -388,9 +386,6 @@ impl Rejected {
             }),
             Self::ConfigWithoutModel { engine } => {
                 Failure::Setting(SettingFailure::ConfigWithoutModel { engine: *engine })
-            }
-            Self::ApiKeyUnsupported { engine } => {
-                Failure::Engine(EngineFailure::ApiKeyUnsupported { engine: *engine })
             }
             Self::ApiKeyInvalid { engine } => {
                 Failure::Engine(EngineFailure::ApiKeyInvalid { engine: *engine })
@@ -500,32 +495,6 @@ pub(crate) struct ReadResourceError {
     source: forge_runs::resources::ResourceError,
 }
 
-fn vault_failure(error: &crate::vault::SyncError) -> artisan_api::Failure {
-    use crate::vault::SyncError;
-    use artisan_api::EngineFailure;
-    artisan_api::Failure::Engine(match error {
-        SyncError::Invalid(engine) => EngineFailure::ApiKeyInvalid { engine: *engine },
-        SyncError::Account
-        | SyncError::Unenrolled
-        | SyncError::Blocked
-        | SyncError::Refused {
-            status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
-        } => EngineFailure::VaultAccess,
-        SyncError::Refused {
-            status: StatusCode::CONFLICT,
-        } => EngineFailure::VaultConflict,
-        SyncError::Identity(_)
-        | SyncError::Client(_)
-        | SyncError::Refused { .. }
-        | SyncError::Request(_)
-        | SyncError::Crypto(_)
-        | SyncError::Packet(_)
-        | SyncError::Access(_)
-        | SyncError::Receipt
-        | SyncError::Encode(_) => EngineFailure::VaultSync,
-    })
-}
-
 fn engines_failure(engine: EngineId, kind: EngineKind<'_>) -> artisan_api::Failure {
     use artisan_api::{EngineFailure, Failure};
     Failure::Engine(match kind {
@@ -624,7 +593,7 @@ fn remove_account_failure(error: &forge_engines::RemoveAccountError) -> artisan_
     use forge_engines::RemoveAccountError as Remove;
     match error {
         Remove::Unknown(unknown) => unknown_account(unknown),
-        Remove::Retire(_) => artisan_api::Failure::Internal,
+        Remove::Retire(_) | Remove::Key(_) => artisan_api::Failure::Internal,
     }
 }
 
@@ -744,8 +713,6 @@ route_errors! {
     EditorReply(forge_runs::runtime::EditorReplyError) => forge_runs::runtime::EditorReplyError::wire,
     ValidateVersion(VersionError) => |error| validate_version(&error.source, error.engine),
     NotInstalled(forge_engines::NotInstalled) => |error| engines_failure(error.engine, EngineKind::NotInstalled),
-    VaultAccess(forge_engines::VaultAccessError) => internal,
-    Vault(crate::vault::SyncError) => vault_failure,
     SubmitCode(forge_engines::SubmitCodeError) => submit_code,
     AddAccount(forge_engines::AddAccountError) => add_account_failure,
     PooledLoginCode(forge_engines::PooledLoginCodeError) => pooled_login_code_failure,
@@ -1732,7 +1699,6 @@ async fn engine_action(
                         Command::Rollback {} => engines.rollback(engine).await.map(drop),
                         Command::Use { version } => engines.use_version(engine, &version).await,
                         Command::Login { .. }
-                        | Command::Vault { .. }
                         | Command::LoginApiKey { .. }
                         | Command::LoginCode { .. }
                         | Command::CancelLogin { .. }
@@ -1764,18 +1730,8 @@ async fn engine_action(
                 }
             });
         }
-        Command::Vault {
-            account_id,
-            operation,
-        } => {
-            crate::vault::change(app.hub.data_dir(), &engines, engine, &account_id, operation)
-                .await?;
-        }
         Command::Login {} => engines.login(engine)?,
         Command::LoginApiKey { key } => {
-            if engine != EngineId::Codex {
-                return Err(Rejected::ApiKeyUnsupported { engine }.into());
-            }
             let value = key.expose();
             if value.is_empty()
                 || value.len() > 4096
@@ -1783,15 +1739,16 @@ async fn engine_action(
             {
                 return Err(Rejected::ApiKeyInvalid { engine }.into());
             }
-            engines.login_codex_api_key(key)?;
+            engines.login_api_key(engine, key)?;
         }
         Command::LoginCode { code } => engines.submit_login_code(engine, &code).await?,
         Command::CancelLogin {} => engines.cancel_login(engine),
         Command::Logout {} => {
-            let _guard = engines.vault_sync_guard().await;
-            if !engines.pause_vault(engine)? {
-                engines.logout(engine)?;
+            let slot = forge_engines::credentials::Slot::primary(engine);
+            if let Err(error) = crate::credentials::removing(app.hub.data_dir(), &slot).await {
+                tracing::warn!(%engine, %error, "cannot record engine account removal");
             }
+            engines.logout(engine)?;
         }
         Command::AddAccount {} => {
             engines.add_account(engine)?;
@@ -1800,7 +1757,19 @@ async fn engine_action(
             engines.pooled_login_code(engine, &account, &code).await?;
         }
         Command::CancelAccountLogin { account } => engines.cancel_pooled_login(engine, &account)?,
-        Command::RemoveAccount { account } => engines.remove_account(engine, &account)?,
+        Command::RemoveAccount { account } => {
+            match forge_engines::credentials::Slot::pooled(engine, account.clone()) {
+                Ok(slot) => {
+                    if let Err(error) =
+                        crate::credentials::removing(app.hub.data_dir(), &slot).await
+                    {
+                        tracing::warn!(%engine, %error, "cannot record engine account removal");
+                    }
+                }
+                Err(error) => tracing::debug!(%engine, %error, "local account only"),
+            }
+            engines.remove_account(engine, &account)?;
+        }
         Command::SetPooling { seat, pooling } => engines.set_pooling(engine, &seat, pooling)?,
         Command::Refresh {} => engines.refresh(engine).await,
         Command::Versions {} => {

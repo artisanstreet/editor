@@ -9,7 +9,6 @@ members = [
     "crates/artisan-payload",
     "crates/artisan-runtime",
     "crates/artisan-updates",
-    "crates/artisan-vault",
     "crates/build-info",
     "crates/artisan-mentions",
     "crates/diagnostics",
@@ -61,7 +60,6 @@ artisan-paths = { path = "crates/artisan-paths" }
 artisan-payload = { path = "crates/artisan-payload" }
 artisan-runtime = { path = "crates/artisan-runtime" }
 artisan-updates = { path = "crates/artisan-updates" }
-artisan-vault = { path = "crates/artisan-vault" }
 build-info = { path = "crates/build-info" }
 diagnostics = { path = "crates/diagnostics" }
 editor-aqua = { path = "crates/editor-aqua" }

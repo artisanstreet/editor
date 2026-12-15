@@ -80,6 +80,7 @@ impl CoreClient {
     pub fn new(base_url: &str) -> Result<Self, BuildCoreClientError> {
         Ok(Self {
             http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .map_err(BuildCoreClientError)?,
@@ -257,7 +258,7 @@ impl CoreClient {
         path: &str,
         machine_id: &str,
         secret: &[u8; 32],
-        request: &serde_json::Value,
+        request: &(impl Serialize + Sync),
     ) -> Result<T, CoreCallError> {
         let body =
             serde_json::to_vec(request).map_err(|source| CoreCallError::Encode { call, source })?;

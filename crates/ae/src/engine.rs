@@ -18,8 +18,6 @@ pub(crate) enum EngineError {
     Runtime(#[source] std::io::Error),
     #[error(transparent)]
     Ask(#[from] AskError),
-    #[error(transparent)]
-    Access(#[from] forge_engines::VaultAccessError),
     #[error("install {}", engine.display_name())]
     Install {
         engine: EngineId,
@@ -50,6 +48,12 @@ pub(crate) enum LoginError {
         #[source]
         source: SubmitCodeError,
     },
+    #[error("pipe an API key to standard input")]
+    KeyRequired,
+    #[error("read the API key from standard input")]
+    ReadKey(#[source] std::io::Error),
+    #[error("could not sign out of {engine}")]
+    Logout { engine: EngineId },
     #[error("sign-in cancelled")]
     Cancelled,
 }
@@ -64,7 +68,7 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
     runtime.block_on(async move {
         match command {
             EngineCommand::List { json } => {
-                crate::vault::apply(&data, &engines).await;
+                forge_http::credentials::apply(&data, &engines, None).await;
                 list(&engines, json).await
             }
             EngineCommand::Install { engines: chosen } => {
@@ -79,13 +83,18 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                         .map_err(|source| EngineError::Install { engine, source })?;
                     ui::success(format!("{} {version} is installed", engine.display_name()));
                 }
-                crate::vault::apply(&data, &engines).await;
+                forge_http::credentials::apply(&data, &engines, None).await;
                 Ok(())
             }
-            EngineCommand::Login { engine } => {
+            EngineCommand::Login {
+                engine,
+                with_api_key,
+            } => {
                 let engine =
                     pick_engine(&engines, engine, "Sign in to", "which engine to sign in to")?;
-                Ok(login(&engines, engine).await?)
+                login(&engines, engine, with_api_key).await?;
+                forge_http::credentials::apply(&data, &engines, None).await;
+                Ok(())
             }
             EngineCommand::Logout { engine } => {
                 let engine = pick_engine(
@@ -94,16 +103,18 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                     "Sign out of",
                     "which engine to sign out of",
                 )?;
-                crate::vault::apply(&data, &engines).await;
-                if engines.pause_vault(engine)? {
-                    ui::success(format!(
-                        "{} signed out on this computer",
-                        engine.display_name()
-                    ));
-                    return Ok(());
+                if matches!(
+                    engines.check_sign_in(engine).await,
+                    SignInState::SignedIn { .. }
+                ) {
+                    let slot = forge_engines::credentials::Slot::primary(engine);
+                    if let Err(error) = forge_http::credentials::removing(&data, &slot).await {
+                        tracing::warn!(%engine, %error, "cannot record engine account removal");
+                    }
+                    logout(&engines, engine).await?;
+                    forge_http::credentials::apply(&data, &engines, None).await;
                 }
-                engines.logout(engine)?;
-                ui::success(format!("Signing {} out.", engine.display_name()));
+                ui::success(format!("Signed out of {}.", engine.display_name()));
                 Ok(())
             }
         }
@@ -284,9 +295,59 @@ async fn with_progress<T, E: std::error::Error>(
     result
 }
 
-async fn login(engines: &Engines, engine: EngineId) -> Result<(), LoginError> {
+async fn logout(engines: &Engines, engine: EngineId) -> Result<(), LoginError> {
     let mut statuses = engines.subscribe();
-    engines.login(engine)?;
+    engines.logout(engine)?;
+    let settled = async {
+        loop {
+            match statuses.recv().await {
+                Ok(EngineChange::SignIn {
+                    engine: changed,
+                    sign_in,
+                }) if changed == engine => match sign_in {
+                    SignInState::SignedOut => return Ok(()),
+                    SignInState::Unknown | SignInState::LoggingIn { .. } => {}
+                    SignInState::SignedIn { .. } | SignInState::Failed { .. } => {
+                        return Err(LoginError::Logout { engine });
+                    }
+                },
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return Err(LoginError::StoppedReporting { engine }),
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(90), settled)
+        .await
+        .map_err(|_elapsed| LoginError::Logout { engine })?
+}
+
+fn read_key() -> Result<artisan_api::Secret, LoginError> {
+    use std::io::Read as _;
+    let input = std::io::stdin();
+    if input.is_terminal() {
+        return Err(LoginError::KeyRequired);
+    }
+    let mut value = String::new();
+    input
+        .lock()
+        .take(4099)
+        .read_to_string(&mut value)
+        .map_err(LoginError::ReadKey)?;
+    let key = value.trim_end_matches(['\r', '\n']);
+    if key.is_empty() || key.len() > 4096 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(LoginError::KeyRequired);
+    }
+    value.truncate(key.len());
+    Ok(artisan_api::Secret::new(value))
+}
+
+async fn login(engines: &Engines, engine: EngineId, with_api_key: bool) -> Result<(), LoginError> {
+    let mut statuses = engines.subscribe();
+    if with_api_key {
+        engines.login_api_key(engine, read_key()?)?;
+    } else {
+        engines.login(engine)?;
+    }
     ui::intro(format!("Sign in to {}", engine.display_name()));
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     let interactive = std::io::stdin().is_terminal();

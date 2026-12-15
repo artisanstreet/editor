@@ -16,8 +16,6 @@ name = "replay_engine"
 path = "../forge-engines/tests/fakes/engine/main.rs"
 
 [dependencies]
-artisan-vault.workspace = true
-zeroize.workspace = true
 artisan-folders = { workspace = true, features = ["host"] }
 artisan-paths.workspace = true
 dirs.workspace = true
@@ -43,7 +41,9 @@ tempfile.workspace = true
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["server", "server-auto", "http1", "http2", "service", "tokio"] }
 reqwest = { workspace = true, features = ["stream", "json"] }
+ring.workspace = true
 serde.workspace = true
+zeroize.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 socket2.workspace = true
