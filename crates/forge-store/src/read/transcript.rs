@@ -39,6 +39,41 @@ impl Direction {
     }
 }
 
+enum PageRun {
+    Expanded(Run),
+    Collapsed(Run),
+}
+
+impl PageRun {
+    fn load(conn: &Connection, run: Run) -> Result<Self> {
+        if !run.expands_transcript_work() {
+            return Ok(Self::Collapsed(run));
+        }
+        if run.is_live() {
+            return Ok(Self::Expanded(run));
+        }
+        let step = "transcript/answered_continuation.sql";
+        let answered = conn
+            .prepare_cached(include_str!("../sql/transcript/answered_continuation.sql"))
+            .at(step)?
+            .query_row(params![run.thread_id.as_str(), run.id.as_str()], |row| {
+                row.get::<_, bool>(0)
+            })
+            .at(step)?;
+        Ok(if answered {
+            Self::Collapsed(run)
+        } else {
+            Self::Expanded(run)
+        })
+    }
+
+    fn into_run(self) -> Run {
+        match self {
+            Self::Expanded(run) | Self::Collapsed(run) => run,
+        }
+    }
+}
+
 struct Page<'a> {
     conn: &'a Connection,
     thread: &'a ThreadId,
@@ -46,24 +81,25 @@ struct Page<'a> {
     budget: Budget,
     items: Vec<Item>,
     work: Vec<WorkSpan>,
-    runs: BTreeMap<RunId, Option<Run>>,
+    runs: BTreeMap<RunId, Option<PageRun>>,
 }
 
 impl Page<'_> {
-    fn lookup(&mut self, id: Option<&RunId>) -> Result<Option<&Run>> {
+    fn lookup(&mut self, id: Option<&RunId>) -> Result<Option<&PageRun>> {
         let Some(id) = id else { return Ok(None) };
         let record = match self.runs.entry(id.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(run(self.conn, id)?),
+            Entry::Vacant(entry) => entry.insert(
+                run(self.conn, id)?
+                    .map(|run| PageRun::load(self.conn, run))
+                    .transpose()?,
+            ),
         };
         Ok(record.as_ref())
     }
 
     fn add_work(&mut self, span: WorkSpan, low: u64, high: u64) -> Result<bool> {
-        if self
-            .lookup(span.run_id.as_ref())?
-            .is_some_and(Run::expands_transcript_work)
-        {
+        if let Some(PageRun::Expanded(_)) = self.lookup(span.run_id.as_ref())? {
             let (step, sql) = self.direction.work();
             let mut statement = self.conn.prepare_cached(sql).at(step)?;
             let mut rows = statement
@@ -148,7 +184,8 @@ pub(crate) fn transcript_page(
         && query.after.is_none()
         && let Some(latest) = latest_run(conn, thread)?
     {
-        page.runs.insert(latest.id.clone(), Some(latest));
+        page.runs
+            .insert(latest.id.clone(), Some(PageRun::load(conn, latest)?));
     }
     let more = page.read(query)?;
     if matches!(page.direction, Direction::Earlier) {
@@ -158,7 +195,12 @@ pub(crate) fn transcript_page(
     snapshot.commit().at("finish a transcript read snapshot")?;
     Ok(ItemsPage {
         items: page.items,
-        runs: page.runs.into_values().flatten().collect(),
+        runs: page
+            .runs
+            .into_values()
+            .flatten()
+            .map(PageRun::into_run)
+            .collect(),
         more,
         work: page.work,
     })

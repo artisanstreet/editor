@@ -450,6 +450,15 @@ fn sparse_forge_pages_stop_at_the_nearest_missing_section_of_open_work() {
     assert!(forward.more);
     assert_eq!(forward.items, page.items[..1]);
     assert_eq!(forward.work, page.work[..1]);
+    let stopped = contiguous_page(
+        Fetch::Tail,
+        artisan_api::ItemsPage {
+            runs: vec![run("live", RunStatus::Interrupted, 1000, false)],
+            ..page.clone()
+        },
+    );
+    assert_eq!(stopped.items, page.items[22..]);
+    assert_eq!(stopped.work, page.work[21..]);
     let done = artisan_api::ItemsPage {
         runs: vec![run("live", RunStatus::Done, 1000, false)],
         ..page
@@ -458,6 +467,76 @@ fn sparse_forge_pages_stop_at_the_nearest_missing_section_of_open_work() {
     assert_eq!(closed.items, done.items);
     assert_eq!(closed.work, done.work);
     assert!(!closed.more);
+}
+
+#[test]
+fn scrolling_above_a_resumed_reply_reaches_the_prompt_and_can_expand_the_work() {
+    use crate::conversation::thread::contiguous_page;
+    use crate::conversation::viewport::{Fetch, Input};
+
+    let (mut view, _) = ThreadView::open("thread".into());
+    view.apply_page(
+        Fetch::Tail,
+        artisan_api::ItemsPage {
+            items: vec![reply_in("answer", 1_502)],
+            runs: vec![run("answer", RunStatus::Done, 3_000, true)],
+            work: Vec::new(),
+            more: true,
+        },
+    );
+    view.handle(&Input::TopReached);
+    let older = Fetch::Older { before: 1_502 };
+    let page = artisan_api::ItemsPage {
+        items: vec![prompt_in("first", 1)],
+        runs: vec![
+            run("first", RunStatus::Interrupted, 1_000, false),
+            run("retry", RunStatus::Interrupted, 2_000, true),
+            run("answer", RunStatus::Done, 3_000, true),
+        ],
+        work: [("first", 2), ("retry", 502), ("answer", 1_002)]
+            .into_iter()
+            .map(|(run, first)| WorkSpan {
+                run_id: Some(run.into()),
+                first,
+                last: first + 499,
+                count: 500,
+                worked: true,
+            })
+            .collect(),
+        more: false,
+    };
+    assert_eq!(
+        contiguous_page(Fetch::Newer { after: 0 }, page.clone()),
+        page
+    );
+    view.apply_page(older, contiguous_page(older, page));
+    assert_eq!(
+        row_shape(&expanded_rows(&view, None)),
+        ["prompt-1", "work first#0", "reply-1502"]
+    );
+    view.work_open.make_mut().insert("first".into(), true);
+    let folded = fold(&view, None, None);
+    let open = super::expand(&view, folded.rows, &folded.runs);
+    assert_eq!(
+        open.work
+            .iter()
+            .map(|section| section.first)
+            .collect::<Vec<_>>(),
+        [2, 502, 1_002]
+    );
+    view.apply_work(
+        open.work[0].first,
+        artisan_api::ItemsPage {
+            items: vec![tool_in("first", 501, Status::Done)],
+            runs: Vec::new(),
+            work: Vec::new(),
+            more: true,
+        },
+    );
+    assert_eq!(
+        row_shape(&expanded_rows(&view, None)),
+        ["prompt-1", "work first#0", "chain tool-501", "reply-1502"]
+    );
 }
 
 #[test]
