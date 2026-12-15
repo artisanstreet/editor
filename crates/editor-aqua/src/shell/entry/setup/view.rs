@@ -18,6 +18,8 @@ use aqua_ui::{
 mod engines;
 mod pages;
 
+const FULL_CARD_WIDTH: f32 = 310.0;
+
 fn heading(theme: &ArtisanTheme, title: &str, subtitle: &str, centered: bool) -> Element {
     ui::stack(Space::S6)
         .style(Style::new().align(if centered {
@@ -152,7 +154,7 @@ impl Entry {
 
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
         let carve = Carve::of(theme);
-        let compact = width < 310.0;
+        let compact = width < FULL_CARD_WIDTH;
         let (title, id, label, action) = if cloud {
             ("Artisan account", "setup-artisan", "Sign In", Action::Next)
         } else {
@@ -202,9 +204,23 @@ impl Entry {
                 cloud,
             ),
         ];
-        let list = ui::stack(if compact { Space::S12 } else { Space::S20 })
+        let list = if compact {
+            ui::stack(Space::S12)
+        } else {
+            Container::column()
+        };
+        let list = list
             .children(rows.map(|(icon, label, available)| {
-                let row = ui::inline(Space::S8.px())
+                let row = ui::inline(Space::S8.px());
+                let row =
+                    if compact {
+                        row
+                    } else {
+                        row.style(Style::new().min_height(Length::Px(
+                            TextRole::Label.line_px(theme) + Space::S32.px(),
+                        )))
+                    };
+                let row = row
                     .child(glyph(icon, 16.0, carve.ink_dim).aria_hidden())
                     .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
                     .build();
@@ -362,6 +378,8 @@ impl Entry {
         let choice = matches!(self.setup.page, Page::Choice);
         let max_width = if choice { 656.0 } else { 788.0 };
         let width = (width - 64.0).clamp(280.0, max_width);
+        let roomy = (width - Space::S16.px()) / 2.0 >= FULL_CARD_WIDTH;
+        let header_offset = if roomy { Space::S24.px() } else { 0.0 };
         let body = match self.setup.page {
             Page::Welcome => self.welcome(theme),
             Page::Choice => self.comparison(theme, width),
@@ -391,7 +409,9 @@ impl Entry {
             .children((choice && width >= 400.0).then(|| {
                 let (_, top) = crate::frame::view::wordmark_origin();
                 let (_, height) = crate::frame::view::wordmark_size();
-                Container::new().height(top + height).build()
+                Container::new()
+                    .height(top + height + header_offset)
+                    .build()
             }))
             .build();
         let viewport =
@@ -406,8 +426,12 @@ impl Entry {
             .children(choice.then(|| {
                 let (_, height) = crate::frame::view::wordmark_size();
                 let band = height + crate::frame::view::WORDMARK_INK_RISE;
+                let mut title_theme = *theme;
+                if roomy {
+                    title_theme.typography.scale *= 1.4;
+                }
                 let title = TextRole::Heading
-                    .text(theme, "How do you want to use Artisan Editor?")
+                    .text(&title_theme, "How do you want to use Artisan Editor?")
                     .wrap(true)
                     .build()
                     .role(aqua_core::Role::Heading(1));
@@ -423,7 +447,11 @@ impl Entry {
                         .child(title)
                         .build()
                 } else {
-                    header.height(band).child(title).build()
+                    header
+                        .height(band + header_offset)
+                        .child(Container::new().height(header_offset).build())
+                        .child(title)
+                        .build()
                 }
             }))
             .child(viewport)
