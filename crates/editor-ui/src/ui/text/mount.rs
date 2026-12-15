@@ -601,9 +601,7 @@ impl EditorController {
                 crate::ui::kit::ProblemNotice::new(
                     "prompt-limit-problem",
                     *theme,
-                    &editor_core::Problem::new(
-                        "Text is limited to 64 KiB. Attach a file for larger content.",
-                    ),
+                    &editor_core::Problem::new("There isn’t enough memory for this edit."),
                 )
                 .build(),
             );
