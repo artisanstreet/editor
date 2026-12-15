@@ -56,12 +56,7 @@ fn styled(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: String, wraps: 
         .build()
 }
 
-pub(crate) fn text(
-    theme: &ArtisanTheme,
-    role: TextRole,
-    ink: Ink,
-    value: impl Into<String>,
-) -> Element {
+pub fn text(theme: &ArtisanTheme, role: TextRole, ink: Ink, value: impl Into<String>) -> Element {
     styled(theme, role, ink, value.into(), true)
 }
 
@@ -96,14 +91,14 @@ pub(crate) fn typed(
         .build()
 }
 
-pub(crate) fn label(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
+pub fn label(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
     LABEL
         .text(theme, ink_color(theme, Ink::Plain), value.into())
         .wrap(false)
         .build()
 }
 
-pub(crate) fn desc(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
+pub fn desc(theme: &ArtisanTheme, value: impl Into<String>) -> Element {
     Container::new()
         .style(Style::new().max_width(Length::Px(560.0)))
         .child(typed(theme, DESC, Ink::Muted, value))
@@ -166,7 +161,7 @@ pub(crate) fn prompt_body(
         .build()
 }
 
-pub(crate) fn inline(gap: f32) -> Container {
+pub fn inline(gap: f32) -> Container {
     Container::new().style(Style::new().gap(gap).align(AlignItems::CENTER))
 }
 
@@ -183,11 +178,11 @@ pub(crate) fn page_body() -> Container {
     )
 }
 
-pub(crate) fn stack(space: Space) -> Container {
+pub fn stack(space: Space) -> Container {
     Container::column().spaced(space)
 }
 
-pub(crate) fn actions() -> Container {
+pub fn actions() -> Container {
     Container::new().style(
         Style::new()
             .gap(8.0)
@@ -220,7 +215,7 @@ const fn carved_tone(tone: ButtonTone) -> CarvedTone {
     }
 }
 
-pub(crate) fn button(
+pub fn button(
     theme: &ArtisanTheme,
     id: impl Into<String>,
     label: impl Into<String>,
@@ -234,7 +229,7 @@ pub(crate) fn button(
         .build()
 }
 
-pub(crate) fn carved(
+pub fn carved(
     theme: &ArtisanTheme,
     id: impl Into<String>,
     tone: CarvedTone,
@@ -320,7 +315,7 @@ pub(crate) fn bare_section(body: Element) -> Element {
         .build()
 }
 
-pub(crate) fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
+pub fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
     card_box(theme, blocks).build()
 }
 
@@ -360,7 +355,7 @@ fn card_box(theme: &ArtisanTheme, blocks: Vec<Element>) -> Container {
         .children(rows)
 }
 
-pub(crate) fn row(
+pub fn row(
     theme: &ArtisanTheme,
     title: impl Into<String>,
     description: impl Into<String>,
@@ -423,7 +418,7 @@ pub(crate) fn row_of(
     .build()
 }
 
-pub(crate) fn block(content: Element) -> Element {
+pub fn block(content: Element) -> Element {
     Container::column()
         .width(Length::Pct(100.0))
         .style(Style::new().padding_insets(aqua_core::Insets {
@@ -440,7 +435,7 @@ pub(crate) fn note(theme: &ArtisanTheme, value: &str) -> Element {
     row_of(theme, desc(theme, value), None, false)
 }
 
-pub(crate) fn problem(
+pub fn problem(
     theme: &ArtisanTheme,
     key: impl Into<aqua_ui::element::Key>,
     problem: &Problem,
@@ -545,7 +540,7 @@ pub(crate) fn field(theme: &ArtisanTheme, name: &str, input: Element) -> Element
         .build()
 }
 
-pub(crate) fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
+pub fn inset_tag(theme: &ArtisanTheme, value: &str) -> Element {
     let carve = Carve::of(theme);
     Container::new()
         .height(22.0)
@@ -599,7 +594,7 @@ pub(crate) fn code_pill(theme: &ArtisanTheme, value: &str) -> Element {
         .build()
 }
 
-pub(crate) fn tile(mark: Element) -> Element {
+pub fn tile(mark: Element) -> Element {
     Container::new()
         .width(24.0)
         .height(24.0)
@@ -807,7 +802,7 @@ pub(crate) fn overlap(width: f32, height: f32, layers: Vec<(f32, Element)>) -> E
         .build()
 }
 
-pub(crate) fn machine_row(
+pub fn machine_row(
     tile: Option<Element>,
     text: Element,
     control: Option<Element>,

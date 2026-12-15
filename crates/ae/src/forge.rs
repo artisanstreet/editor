@@ -28,6 +28,14 @@ pub(crate) enum AdministerError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PairError {
+    #[error("read this computer's account")]
+    Account(#[from] crate::account::AccountFileError),
+    #[error(
+        "this Forge has an Artisan Cloud account or a pending pairing. Sign in to Artisan Cloud to continue."
+    )]
+    Cloud,
+    #[error("Forge listens on {address}. Local requires a loopback address on this computer.")]
+    Remote { address: SocketAddr },
     #[error(transparent)]
     Data(#[from] ForgeDataError),
     #[error(transparent)]
@@ -114,17 +122,29 @@ fn paired_devices(data: &Path) -> Result<Vec<forge_store::Device>, ListDevicesEr
         })
 }
 
-fn reachable_address() -> Result<SocketAddr, AddressError> {
+pub(crate) fn invite(standalone: Option<crate::Standalone>) -> Result<(), PairError> {
+    let data = data()?;
     let address = service::address()?;
-    Ok(if address.ip().is_unspecified() {
+    if let Some(action) = standalone {
+        if !address.ip().is_loopback() {
+            return Err(PairError::Remote { address });
+        }
+        if matches!(
+            crate::account::load_account(&data.join("ast_account.json"))?,
+            artisan_account::MachineAccount::Enrolled { .. }
+                | artisan_account::MachineAccount::Pending { .. }
+        ) {
+            return Err(PairError::Cloud);
+        }
+        if matches!(action, crate::Standalone::Verify) {
+            return Ok(());
+        }
+    }
+    let address = if address.ip().is_unspecified() {
         SocketAddr::from(([127, 0, 0, 1], address.port()))
     } else {
         address
-    })
-}
-
-pub(crate) fn invite() -> Result<(), PairError> {
-    let data = data()?;
+    };
     let invite =
         forge_http::invite_offline(&administer(&data)?).map_err(|source| PairError::Invite {
             data: data.clone(),
@@ -132,7 +152,6 @@ pub(crate) fn invite() -> Result<(), PairError> {
         })?;
     let fingerprint =
         tls::fingerprint_of(&invite.forge_certificate).map_err(PairError::Fingerprint)?;
-    let address = reachable_address()?;
     let value = serde_json::json!({
         "code": invite.code,
         "forge_certificate": invite.forge_certificate,

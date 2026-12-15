@@ -95,8 +95,9 @@ pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptVersionError,
     ReadDraftError, ReadSecretError, ReadSettingError, SavePromptError, SecretUpdate,
-    SetDefaultModelError, SetDraftError, SetMcpSecretError, SetModelConfigError,
-    SetModelGroupError, SetSecretError, SetSettingError, SetSkillEnabledError, SettingFailure,
+    SetDefaultAccessError, SetDefaultModelError, SetDraftError, SetMcpSecretError,
+    SetModelConfigError, SetModelGroupError, SetSecretError, SetSettingError, SetSkillEnabledError,
+    SettingFailure,
 };
 pub use source_index::SourceIndexError;
 pub use sources::{

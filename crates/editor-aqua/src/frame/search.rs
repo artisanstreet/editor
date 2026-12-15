@@ -39,6 +39,7 @@ pub(crate) fn bar(
     editor: Element,
     indicator: Element,
     emit: Rc<dyn Fn(Event)>,
+    local: bool,
 ) -> Element {
     Container::column()
         .style(Style::new().flex_shrink(0.0))
@@ -46,7 +47,7 @@ pub(crate) fn bar(
         .child(input_row(editor, indicator, Layout::Expanded))
         .child(
             Container::column()
-                .children(destinations(theme, emit, Layout::Expanded))
+                .children(destinations(theme, emit, Layout::Expanded, local))
                 .build(),
         )
         .build()
@@ -215,6 +216,7 @@ fn destinations(
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(Event)>,
     layout: Layout,
+    local: bool,
 ) -> impl Iterator<Item = Element> + '_ {
     [
         (Glyph::Pen, "New thread", Command::New),
@@ -223,6 +225,7 @@ fn destinations(
         (Glyph::Bars, "Usage", Command::Usage),
     ]
     .into_iter()
+    .filter(move |(_, _, command)| !local || !matches!(command, Command::Computers))
     .map(move |(glyph, label, command)| {
         let key = match (layout, glyph) {
             (Layout::Expanded, Glyph::Pen) => "artisan-sidebar-new-thread",
@@ -281,14 +284,14 @@ fn rail_button(action: HitArea, icon: Element) -> Element {
 }
 
 #[must_use]
-pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
+pub(crate) fn rail(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>, local: bool) -> Element {
     let search = Rc::clone(emit);
     let action = HitArea::new("artisan-sidebar-rail-search", theme, Role::Button, "Search")
         .on_activate(move || search(Event::Search(true)));
     Container::column()
         .spaced(Space::S8)
         .child(rail_button(action, search_glyph(theme)))
-        .children(destinations(theme, Rc::clone(emit), Layout::Rail))
+        .children(destinations(theme, Rc::clone(emit), Layout::Rail, local))
         .build()
 }
 

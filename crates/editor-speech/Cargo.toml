@@ -21,6 +21,8 @@ windows-registry = "0.6"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 artisan-paths.workspace = true
+transcribe-cpp = { version = "=0.6.0", default-features = false }
+crossbeam-channel.workspace = true
 fs2.workspace = true
 hex.workspace = true
 reqwest.workspace = true
@@ -37,6 +39,13 @@ workspace-hack = { version = "0.0.1", path = "../workspace-hack" }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 http = "=1.5.0"
 tokio = { workspace = true, features = ["rt", "macros"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+futures.workspace = true
+pulseaudio.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal.workspace = true
 
 [lints]
 workspace = true

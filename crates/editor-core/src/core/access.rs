@@ -10,7 +10,15 @@ use crate::core::config_file::{self, ReadConfigError};
 pub enum EntryGate {
     Restoring,
     SignedOut,
+    Local,
     Ready { account_id: String },
+}
+
+impl EntryGate {
+    #[must_use]
+    pub const fn open(&self) -> bool {
+        matches!(self, Self::Local | Self::Ready { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +58,7 @@ pub(crate) fn entry_gate(phase: &AccountPhase) -> EntryGate {
     }
 }
 
-fn onboarding_path(data_dir: &Path, base_url: &str, account_id: &str) -> PathBuf {
+pub(crate) fn onboarding_path(data_dir: &Path, base_url: &str, account_id: &str) -> PathBuf {
     use base64::Engine as _;
     let origin = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(base_url.as_bytes());
     data_dir

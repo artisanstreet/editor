@@ -412,6 +412,51 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "voice_enabled",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Bool,
+        default: "false",
+        label: "Voice",
+        description: "Transcribe speech on this computer.",
+        needs_approval: false,
+    },
+    SettingDecl {
+        key: "speech_model",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Options {
+            values: &[
+                "auto",
+                "cohere-transcribe-2.0-nano",
+                "parakeet-ultra",
+                "whisper-large-v3-turbo",
+            ],
+        },
+        default: "\"auto\"",
+        label: "Speech model",
+        description: "Which model to use for local transcription.",
+        needs_approval: false,
+    },
+    SettingDecl {
+        key: "microphone",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Text {
+            hint: "Input device on this computer",
+        },
+        default: "\"\"",
+        label: "Microphone",
+        description: "Use this input for speech on this computer.",
+        needs_approval: false,
+    },
+    SettingDecl {
+        key: "telemetry",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Bool,
+        default: "false",
+        label: "Telemetry",
+        description: "Share your Editor version and operating system with Artisan when your account syncs.",
+        needs_approval: false,
+    },
+    SettingDecl {
         key: "speech_language",
         owner: SettingOwner::Editor,
         kind: SettingKind::Text {

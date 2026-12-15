@@ -496,6 +496,19 @@ impl ForgeClient {
         .await
     }
 
+    pub async fn set_default_access(
+        &self,
+        engine: EngineId,
+        permissions: artisan_api::Permissions,
+    ) -> Result<artisan_api::EngineConfig, CallError> {
+        self.call(self.json(
+            reqwest::Method::PUT,
+            &format!("/engines/{engine}/default-access"),
+            &permissions,
+        ))
+        .await
+    }
+
     pub async fn set_setting(
         &self,
         key: &str,

@@ -16,8 +16,14 @@ use editor_ui::{
     theme::ArtisanTheme,
 };
 mod flags;
+#[cfg(not(target_arch = "wasm32"))]
+mod microphone;
+#[cfg(not(target_arch = "wasm32"))]
+pub use microphone::microphone_menu;
 
-use super::ui::{self, Ink};
+use super::ui;
+#[cfg(not(target_arch = "wasm32"))]
+use super::ui::Ink;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Signals {
@@ -34,7 +40,7 @@ pub(crate) struct SpeechCache {
 }
 
 impl SpeechCache {
-    fn language(&self, core: &Core) -> Option<Language> {
+    pub(super) fn language(&self, core: &Core) -> Option<Language> {
         core.settings()
             .get("speech_language")
             .and_then(serde_json::Value::as_str)
@@ -228,16 +234,19 @@ fn model_row(
     model: Model,
     tongue: Option<Language>,
     recommended: bool,
+    selected: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let name = ui::inline(8.0)
         .child(ui::label(theme, model.name))
         .children(recommended.then(|| ui::inset_tag(theme, "Recommended")))
         .build();
-    let mut text = ui::stack_gap(3.0)
+    let text = ui::stack_gap(3.0)
         .child(name)
         .child(detail(theme, model, tongue));
     let emit = Rc::clone(emit);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut text = text;
     #[cfg(not(target_arch = "wasm32"))]
     let (content, disabled) = {
         use super::downloads::Status;
@@ -247,13 +256,16 @@ fn model_row(
                 false,
             ),
             Status::Downloading(percent) => (Content::Label(format!("{percent}%")), true),
-            Status::Downloaded => (Content::Label("Downloaded".into()), true),
+            Status::Downloaded if selected => (Content::Label("Selected".into()), true),
+            Status::Downloaded => (Content::Label("Use model".into()), false),
             Status::Failed(message) => {
                 text = text.child(ui::typed(theme, ui::DESC, Ink::Danger, message));
                 (Content::IconLabel(Icon::Download, "Retry".into()), false)
             }
         }
     };
+    #[cfg(target_arch = "wasm32")]
+    let (_controller, _selected) = (controller, selected);
     #[cfg(target_arch = "wasm32")]
     let (content, disabled) = (
         Content::Icon(Icon::Download, format!("Download {}", model.name)),
@@ -279,7 +291,7 @@ fn model_row(
     ui::machine_row(None, text.build(), Some(button), true)
 }
 
-pub(super) fn page(
+pub(super) fn body(
     controller: &SettingsController,
     core: &Core,
     theme: &ArtisanTheme,
@@ -290,6 +302,10 @@ pub(super) fn page(
     let models = ranked(language, |model| controller.downloads.eligible(model));
     #[cfg(target_arch = "wasm32")]
     let models = ranked(language, |_| true);
+    #[cfg(not(target_arch = "wasm32"))]
+    let selected = super::microphone::selected(core, &controller.downloads);
+    #[cfg(target_arch = "wasm32")]
+    let selected = None;
     let mut rows = Vec::new();
     if models.is_empty() {
         rows.push(ui::row(
@@ -317,11 +333,47 @@ pub(super) fn page(
             model,
             language,
             recommended,
+            selected == Some(model),
             emit,
         ));
     }
-    ui::column()
-        .child(tongue(controller, core, theme, language, emit))
+    let content = ui::column().child(tongue(controller, core, theme, language, emit));
+    #[cfg(not(target_arch = "wasm32"))]
+    let content = content.child(microphone::panel(controller, core, theme, emit));
+    content
         .child(ui::section(theme, "Models", None, ui::card(theme, rows)))
         .build()
+}
+
+pub(super) fn page(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let content = body(controller, core, theme, emit);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let change = Rc::clone(emit);
+        let enabled = core
+            .settings()
+            .get("voice_enabled")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let toggle = editor_ui::switch::Switch::new("settings-voice", *theme, enabled, "Voice")
+            .on_change(move |enabled| change(ViewAction::SetVoice(enabled)))
+            .build();
+        let row = ui::row(
+            theme,
+            "Voice",
+            "Dictate messages on this computer.",
+            Some(toggle),
+        );
+        ui::column()
+            .child(ui::card(theme, vec![row]))
+            .child(content)
+            .build()
+    }
+    #[cfg(target_arch = "wasm32")]
+    content
 }

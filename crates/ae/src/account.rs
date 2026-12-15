@@ -262,7 +262,7 @@ fn account_path() -> Result<PathBuf, LocateError> {
     Ok(paths::data(App::Forge)?.join("ast_account.json"))
 }
 
-fn load_account(path: &Path) -> Result<Account, AccountFileError> {
+pub(crate) fn load_account(path: &Path) -> Result<Account, AccountFileError> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Account::Unkeyed),

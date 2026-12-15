@@ -213,6 +213,7 @@ pub(super) fn info_plist(version: &str) -> String {
          \t<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>\n\
          \t<key>LSMinimumSystemVersion</key><string>14.0</string>\n\
          \t<key>NSHighResolutionCapable</key><true/>\n\
+         \t<key>NSMicrophoneUsageDescription</key><string>Artisan Editor transcribes speech on this Mac when you test your microphone or dictate a message.</string>\n\
          \t<key>NSSupportsAutomaticGraphicsSwitching</key><true/>\n\
          </dict>\n</plist>\n",
         executable = escaped(&App::Editor.binary_name_on("macos")),

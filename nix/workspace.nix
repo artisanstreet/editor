@@ -155,6 +155,7 @@ let
           AQUA_DXC = "${pkgs.directx-shader-compiler}/bin/dxc";
           AQUA_FXC = "${shaderTools.fxc}/bin/aqua-fxc";
           CARGO_BUILD_TARGET = target;
+          TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_CCACHE=OFF -DCMAKE_STATIC_LIBRARY_PREFIX_C=lib -DCMAKE_STATIC_LIBRARY_PREFIX_CXX=lib";
           buildInputs = [
             windowsPkgs.windows.pthreads
             windowsPkgs.windows.mcfgthreads

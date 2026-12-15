@@ -68,6 +68,7 @@ impl RunAe for UnenrolledAe {
             .collect::<Vec<_>>()
             .as_slice()
         {
+            ["pair", "--local", "--standalone=verify"] => Ok(String::new()),
             ["account", .., "status", "--json"] => {
                 Ok(r#"{"enrolled":false,"status":"none"}"#.to_owned())
             }
@@ -132,6 +133,26 @@ pub fn open_signed_in(files: EditorFiles) -> Result<Core, OpenSignedInError> {
     let saved = files
         .hosts()
         .map_err(|source| OpenSignedInError::Open(OpenCoreError::Hosts(source)))?;
+    let mut core = open_core(files)?;
+    wait_for_forges(&mut core, &saved)?;
+    Ok(core)
+}
+
+#[cfg(all(windows, feature = "capture"))]
+pub(crate) fn open_local(
+    files: EditorFiles,
+    setup_complete: bool,
+) -> Result<Core, OpenSignedInError> {
+    let mut core = open_core(files)?;
+    if setup_complete {
+        core.account_mut().use_local();
+        core.account_mut().finish_setup();
+        core.drain_with(|_, _| {});
+    }
+    Ok(core)
+}
+
+fn open_core(files: EditorFiles) -> Result<Core, OpenSignedInError> {
     let services = Services::new(
         CORE_URL,
         Ae::new(UnenrolledAe),
@@ -139,7 +160,10 @@ pub fn open_signed_in(files: EditorFiles) -> Result<Core, OpenSignedInError> {
         Clock::system(),
         Wsl::new(NoWsl),
     );
-    let mut core = Core::with_services(files, services).map_err(OpenSignedInError::Open)?;
+    Core::with_services(files, services).map_err(OpenSignedInError::Open)
+}
+
+fn wait_for_forges(core: &mut Core, saved: &hosts::HostsFile) -> Result<(), OpenSignedInError> {
     let deadline = std::time::Instant::now() + CONNECT_WITHIN;
     loop {
         core.drain_with(|_, _| {});
@@ -150,7 +174,7 @@ pub fn open_signed_in(files: EditorFiles) -> Result<Core, OpenSignedInError> {
             .map(|config| config.id.clone())
             .collect();
         if waiting.is_empty() {
-            return Ok(core);
+            return Ok(());
         }
         if std::time::Instant::now() >= deadline {
             return Err(OpenSignedInError::Connect {
@@ -179,7 +203,11 @@ pub(crate) fn join_forge(
         .first()
         .map(|forge| forge.host.clone())
         .expect("invariant: a capture joins its main Forge first");
-    join_forges(files, account, forges)?;
+    if host == HostId::local() {
+        save_invites(files, forges)?;
+    } else {
+        join_forges(files, account, forges)?;
+    }
     Ok(host)
 }
 
@@ -188,6 +216,11 @@ pub fn join_forges(
     display_name: &str,
     invites: &[ForgeInvite],
 ) -> Result<(), JoinForgeError> {
+    save_invites(files, invites)?;
+    save_signed_in_account(files, display_name, invites)
+}
+
+fn save_invites(files: &EditorFiles, invites: &[ForgeInvite]) -> Result<(), JoinForgeError> {
     let identity = files
         .identity()
         .map_err(|source| JoinForgeError::Identity {
@@ -222,8 +255,7 @@ pub fn join_forges(
         .map_err(|source| JoinForgeError::SaveHosts {
             hosts: invites.iter().map(|invite| invite.host.clone()).collect(),
             source,
-        })?;
-    save_signed_in_account(files, display_name, invites)
+        })
 }
 
 fn save_signed_in_account(

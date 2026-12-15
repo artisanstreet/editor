@@ -98,6 +98,46 @@ async fn choosing_a_model_repairs_remembered_configs_that_are_not_an_object() {
 }
 
 #[tokio::test]
+async fn setup_changes_access_without_discarding_the_chosen_model_or_its_tuning() {
+    use artisan_api::{EngineId, Model, Permissions};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let model = Model {
+        id: "opus".to_owned(),
+        efforts: vec!["low".to_owned(), "high".to_owned()],
+        ..Model::default()
+    };
+    let mut config = store
+        .set_default_model(EngineId::Claude, model.clone())
+        .await
+        .unwrap();
+    config.effort = Some("high".to_owned());
+    store
+        .set_model_config(config.clone(), &model)
+        .await
+        .unwrap();
+    let fresh = store
+        .set_default_access(EngineId::Codex, Permissions::Auto)
+        .await
+        .unwrap();
+    assert_eq!(fresh.engine, EngineId::Codex);
+    assert_eq!(fresh.model, None);
+    config.permissions = Permissions::Full;
+    let restored = store
+        .set_default_access(EngineId::Claude, Permissions::Full)
+        .await
+        .unwrap();
+    assert_eq!(restored, config);
+    assert_eq!(
+        store
+            .set_default_model(EngineId::Claude, model)
+            .await
+            .unwrap(),
+        config
+    );
+}
+
+#[tokio::test]
 async fn choosing_a_model_uses_its_remembered_config_and_keeps_one_this_forge_cannot_read() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

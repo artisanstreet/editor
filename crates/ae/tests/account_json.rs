@@ -376,10 +376,39 @@ fn syncing_with_forge_stopped_reaches_core_instead_of_crashing() {
 }
 
 #[test]
+fn standalone_pairing_refuses_a_forge_listening_on_every_interface() {
+    for listen in ["0.0.0.0:47900", "[::]:47900"] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = forge_data_dir(dir.path());
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("config.json"),
+            serde_json::json!({ "listen": listen }).to_string(),
+        )
+        .unwrap();
+        for flag in ["--standalone=verify", "--standalone"] {
+            let output = run(dir.path(), &["pair", "--local", flag]).unwrap();
+            assert!(!output.status.success(), "{listen} {flag}");
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("loopback"));
+        }
+    }
+}
+
+#[test]
 fn pair_puts_this_machine_on_the_account_that_claims_its_code() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_owned();
     let fake = FakeCore::start().unwrap();
+
+    let verify = ["pair", "--local", "--standalone=verify"];
+    let before = run(&home, &verify).unwrap();
+    assert!(
+        before.status.success(),
+        "{}",
+        String::from_utf8_lossy(&before.stderr)
+    );
+    assert!(before.stdout.is_empty());
 
     let paired = run(
         &home,
@@ -401,6 +430,12 @@ fn pair_puts_this_machine_on_the_account_that_claims_its_code() {
     assert_eq!(bound["enrolled"], true);
     assert_eq!(bound["machine_id"], MACHINE_ID);
     assert_eq!(bound["account_id"], ACCOUNT_ID);
+    for args in [&verify, &["pair", "--local", "--standalone"]] {
+        let denied = run(&home, args).unwrap();
+        assert!(!denied.status.success());
+        assert!(denied.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("Artisan Cloud"));
+    }
 }
 
 #[test]

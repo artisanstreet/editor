@@ -39,6 +39,7 @@ operation_error!(ReadSettingError(StorageError), "read setting {key}", key: Stri
 operation_error!(SetSettingError(SettingFailure), "save setting {key}", key: String);
 operation_error!(BumpRevisionError(SettingFailure), "bump revision {key}", key: String);
 operation_error!(MutateMcpError(SettingFailure), "change the MCP servers");
+operation_error!(SetDefaultAccessError(SettingFailure), "set the default access for {engine}", engine: EngineId);
 operation_error!(SetDefaultModelError(SettingFailure), "make {model} the default {engine} model", engine: EngineId, model: String);
 operation_error!(SetModelConfigError(SettingFailure), "remember the config of {engine} model {model}", engine: EngineId, model: String);
 operation_error!(SetModelGroupError(WriteFailure), "remember {engine} model group {group}", engine: EngineId, group: String);
@@ -191,6 +192,42 @@ impl Store {
         })
         .await
         .map_err(|cause| MutateMcpError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn set_default_access(
+        &self,
+        engine: EngineId,
+        permissions: artisan_api::Permissions,
+    ) -> Result<artisan_api::EngineConfig, SetDefaultAccessError> {
+        self.write(move |tx| {
+            let current = read::setting(tx, "default_engine_config")?
+                .map(read::from_value::<artisan_api::EngineConfig>)
+                .transpose()?
+                .filter(|config| config.engine == engine);
+            let previous = read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?
+                .and_then(|configs| configs.get(engine.as_str()).cloned())
+                .map(read::from_value::<artisan_api::EngineConfig>)
+                .transpose()?
+                .filter(|config| config.engine == engine);
+            let mut config = current
+                .or(previous)
+                .unwrap_or_else(|| artisan_api::EngineConfig::new(engine));
+            if let Some(model) = &config.model
+                && let Some(saved) =
+                    artisan_api::saved_model_config(&tx.remembered_model_configs()?, engine, model)
+            {
+                config.clone_from(saved);
+            }
+            config.permissions = permissions;
+            tx.save_setting("default_engine_config".into(), read::to_value(&config)?)?;
+            tx.remember_model_config(&config)?;
+            Ok(config)
+        })
+        .await
+        .map_err(|cause| SetDefaultAccessError {
+            engine,
             cause: Box::new(cause),
         })
     }

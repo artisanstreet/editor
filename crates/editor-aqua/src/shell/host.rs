@@ -402,7 +402,12 @@ impl Shell {
         ShellUpdates {
             notifications,
             preferences_changed,
-            theme_transition,
+            theme_transition: theme_transition.or_else(|| {
+                self.entry
+                    .setup
+                    .take_reveal()
+                    .then(|| self.preferences.theme.is_dark())
+            }),
             settings_platform_effects,
             causes,
         }

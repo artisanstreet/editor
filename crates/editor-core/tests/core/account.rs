@@ -39,5 +39,8 @@ fn a_failed_sign_in_notice_is_not_carried_into_the_next_attempt() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "account/local.rs"]
+mod local;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "account/vault.rs"]
 mod vault;

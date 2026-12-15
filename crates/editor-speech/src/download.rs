@@ -118,8 +118,12 @@ impl Capacity {
     }
 }
 
+pub fn model_path(model: Model) -> Result<PathBuf, DownloadError> {
+    Ok(directory()?.join(model.file))
+}
+
 pub fn installed(model: Model) -> Result<bool, DownloadError> {
-    let path = directory()?.join(model.file);
+    let path = model_path(model)?;
     match std::fs::metadata(&path) {
         Ok(meta) => Ok(meta.is_file() && meta.len() == model.bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -149,6 +153,27 @@ pub fn target(model: ModelId, body: &[u8]) -> Result<reqwest::Url, DownloadError
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Source {
+    Artisan,
+    Publisher,
+}
+
+fn publisher(model: ModelId) -> reqwest::Url {
+    let url = match model {
+        ModelId::CohereNano => {
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf?download=true"
+        }
+        ModelId::ParakeetUltra => {
+            "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q8_0.gguf?download=true"
+        }
+        ModelId::WhisperLargeV3Turbo => {
+            "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/18ada752005f5fddef499256f9a458d0b37a203a/whisper-large-v3-turbo-Q8_0.gguf?download=true"
+        }
+    };
+    reqwest::Url::parse(url).expect("invariant: model publisher URLs are valid")
+}
+
 async fn resolve(client: &reqwest::Client, model: Model) -> Result<reqwest::Url, DownloadError> {
     let failure = |source: reqwest::Error| DownloadError::Referral {
         model: model.id,
@@ -175,6 +200,7 @@ async fn resolve(client: &reqwest::Client, model: Model) -> Result<reqwest::Url,
 
 pub async fn install<F: Future<Output = ()>>(
     model: Model,
+    source: Source,
     progress: impl FnMut(u64) -> F,
 ) -> Result<(), DownloadError> {
     let folder = directory()?;
@@ -205,7 +231,10 @@ pub async fn install<F: Future<Output = ()>>(
         .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(network)?;
-    let url = resolve(&client, model).await?;
+    let url = match source {
+        Source::Artisan => resolve(&client, model).await?,
+        Source::Publisher => publisher(model.id),
+    };
     let response = client
         .get(url)
         .send()

@@ -154,6 +154,12 @@ impl Surface {
         }
     }
 
+    pub(crate) fn begin_transition(&mut self, request: aqua_core::scene::HslSnapshotTransition) {
+        let settings = aqua::render::transition::Settings::encoded_source(request)
+            .expect("invariant: the Editor theme transition has a valid duration, band and tint");
+        self.lowering.begin_transition(settings);
+    }
+
     pub(crate) fn draw(
         &mut self,
         scene: &aqua::prelude::Scene,

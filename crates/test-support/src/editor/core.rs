@@ -204,6 +204,47 @@ impl StubbedHost {
         stubbed
     }
 
+    pub fn before_upgrade(state: artisan_api::State, routes: axum::Router) -> (Self, String) {
+        let directory = tempfile::tempdir().expect("create a Local account");
+        let files = EditorFiles {
+            dir: directory.path().to_owned(),
+        };
+        let forge = editor_core::runtime::runtime().block_on(StubForge::serve(state, routes));
+        let mut config = stub_host("studio", "Studio", &forge);
+        config.kind = HostKind::Local;
+        let (email, url, ae) = super::account::upgrade_account(&config.id.0);
+        let host = HostId::local();
+        files
+            .update_hosts(|hosts| {
+                hosts.hosts.push(HostConfig {
+                    id: host.clone(),
+                    ..config.clone()
+                });
+                hosts.hosts.push(config);
+            })
+            .expect("save this Forge under its local and enrolled identifiers");
+        let core = Core::with_services(
+            files,
+            Services::new(
+                url,
+                ae,
+                RelayRoute::Off,
+                Clock::system(),
+                Wsl::new(RecordedWsl),
+            ),
+        )
+        .expect("open the Editor before upgrading");
+        (
+            Self {
+                core,
+                forge,
+                host,
+                directory,
+            },
+            email,
+        )
+    }
+
     pub fn start_on_this_computer(
         state: artisan_api::State,
         routes: axum::Router,

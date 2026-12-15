@@ -36,6 +36,13 @@ impl RootViews {
             width: crate::measure::narrow(window.inner_size.width),
             height: crate::measure::narrow(window.inner_size.height),
         };
+        if shell.entry.setup.speech() {
+            let app_media = Self::app_media(shell, window);
+            shell
+                .entry
+                .controller
+                .prepare_voice_language(&shell.core, &app_media.image_assets);
+        }
         if let Some(entry) = shell
             .entry
             .view(&shell.core, &theme, &shell.titlebar, window)
@@ -422,7 +429,13 @@ impl RootViews {
             Some((tree, strip)) => (Some(tree), strip),
             None => (None, Vec::new()),
         };
-        let (search, tree, overlay) = self.search_parts(workspace, &theme, tree, now);
+        let (search, tree, overlay) = self.search_parts(
+            workspace,
+            &theme,
+            tree,
+            shell.core.account().is_local(),
+            now,
+        );
         let panel_height = crate::frame::overview::panel_height(viewport.height, window.zoom);
         workspace
             .prepare_terminal_dialog(ui, &theme, panel_height, self.ui_now)

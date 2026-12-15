@@ -73,6 +73,10 @@ impl ComposerOwner {
             (events, composer.images_landed_for_waiting_send())
         };
         let mut effects = self.drain_answers(core);
+        #[cfg(not(target_arch = "wasm32"))]
+        let voice_changed = self.drain_voice(core, &mut effects);
+        #[cfg(target_arch = "wasm32")]
+        let voice_changed = false;
         if landed {
             effects.extend(
                 self.dispatch_with_change(core, ComposerAction::Send, None)
@@ -91,7 +95,8 @@ impl ComposerOwner {
         }
         let edited_here = self.controller.borrow().editor.borrow().paint_revision() != revision;
         let visible = ComposerVisible::capture(&self.controller.borrow());
-        let changed = edited_here || !self.last_visible.borrow().same_chrome(&visible);
+        let changed =
+            voice_changed || edited_here || !self.last_visible.borrow().same_chrome(&visible);
         *self.last_visible.borrow_mut() = visible;
         ComposerDrain {
             events,

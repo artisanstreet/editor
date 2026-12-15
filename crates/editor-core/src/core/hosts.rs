@@ -16,6 +16,13 @@ use std::path::PathBuf;
 #[serde(transparent)]
 pub struct HostId(pub String);
 
+impl HostId {
+    #[must_use]
+    pub fn local() -> Self {
+        Self("local-forge".to_owned())
+    }
+}
+
 impl std::fmt::Display for HostId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -86,6 +93,13 @@ impl HostConfig {
 }
 
 #[must_use]
+pub(crate) fn on_device(address: &str) -> bool {
+    address
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|addr| addr.ip().is_loopback())
+}
+
+#[must_use]
 pub fn is_loopback(address: &str) -> bool {
     match url::Url::parse(&format!("https://{address}")) {
         Ok(url) => match url.host() {
@@ -131,6 +145,25 @@ pub enum IdentityError {
 }
 
 impl EditorFiles {
+    pub(crate) fn has_forge_activity(&self) -> bool {
+        use artisan_paths::App;
+        let Some(root) = self.dir.parent().and_then(std::path::Path::parent) else {
+            return false;
+        };
+        if self.dir != App::Editor.dir_under(root).join("data") {
+            return false;
+        }
+        let forge = App::Forge.dir_under(root).join("data");
+        forge.join("ast_account.json").is_file()
+            || artisan_api::EngineId::ALL.into_iter().any(|engine| {
+                forge
+                    .join("engines")
+                    .join(engine.as_str())
+                    .join("current")
+                    .is_file()
+            })
+    }
+
     pub fn default_location() -> Result<Self, DataDirError> {
         let dir = match std::env::var_os("ARTISAN_EDITOR_DATA") {
             Some(dir) => PathBuf::from(dir),
@@ -251,6 +284,8 @@ impl EditorFiles {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, thiserror::Error)]
 pub enum PairThisMachineError {
+    #[error("the invitation for {host} is not on this computer")]
+    OffDevice { host: HostId },
     #[error("ask `ae pair --local` for an invite to {host}")]
     Invite {
         host: HostId,
@@ -366,18 +401,27 @@ pub(crate) async fn pair_this_machine(
     id: HostId,
     name: String,
 ) -> Result<HostConfig, PairThisMachineError> {
-    let printed =
-        ae.run(&["pair", "--local"])
-            .await
-            .map_err(|source| PairThisMachineError::Invite {
-                host: id.clone(),
-                source,
-            })?;
+    let standalone = id == HostId::local();
+    let args: &[&str] = if standalone {
+        &["pair", "--local", "--standalone"]
+    } else {
+        &["pair", "--local"]
+    };
+    let printed = ae
+        .run(args)
+        .await
+        .map_err(|source| PairThisMachineError::Invite {
+            host: id.clone(),
+            source,
+        })?;
     let invite: Invite =
         serde_json::from_str(&printed).map_err(|source| PairThisMachineError::ReadInvite {
             host: id.clone(),
             source,
         })?;
+    if standalone && !on_device(&invite.address) {
+        return Err(PairThisMachineError::OffDevice { host: id });
+    }
     let fingerprint =
         artisan_api::tls::fingerprint_of(&invite.forge_certificate).map_err(|source| {
             PairThisMachineError::Certificate {

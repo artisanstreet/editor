@@ -1,4 +1,7 @@
 mod enrollment;
+mod fleet;
+mod local;
+use local::LocalAccount;
 pub mod management;
 use artisan_account::network::settings::Outcome;
 use management::Management;
@@ -174,6 +177,8 @@ const fn relay_on_by_default() -> bool {
 #[derive(Serialize, Deserialize)]
 struct AccountFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    local: Option<LocalAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     base_url: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     #[serde(default, skip_serializing)]
@@ -200,6 +205,7 @@ pub(crate) struct MachineKeyChanged {
 impl Default for AccountFile {
     fn default() -> Self {
         Self {
+            local: None,
             base_url: None,
             #[cfg(not(target_arch = "wasm32"))]
             session_token: None,
@@ -228,6 +234,11 @@ enum SignInStatus {
 }
 
 enum Message {
+    Fleet(
+        u64,
+        Option<artisan_account::network::fleet::Update>,
+        Result<artisan_account::network::fleet::Fleet, NetworkError>,
+    ),
     Requested(
         u64,
         String,
@@ -268,6 +279,8 @@ impl Drop for AccountEvents {
 }
 
 pub struct Account {
+    local: Option<LocalAccount>,
+    replica: fleet::Replica,
     files: EditorFiles,
     services: Services,
     http: CoreSessionClient,
@@ -342,6 +355,15 @@ fn redirect_problem() -> Option<String> {
     }
 }
 
+impl AccountFile {
+    fn load(files: &EditorFiles) -> (Self, Option<RestoreError>) {
+        match config_file::read(&files.dir.join("account.json")) {
+            Ok(stored) => (stored, None),
+            Err(error) => (Self::default(), Some(RestoreError::Account(error))),
+        }
+    }
+}
+
 impl Account {
     pub(crate) fn new(
         files: EditorFiles,
@@ -350,11 +372,7 @@ impl Account {
         order: AdmissionOrder,
         effects: crate::core::store::Effects,
     ) -> Self {
-        let (stored, unreadable) =
-            match config_file::read::<AccountFile>(&files.dir.join("account.json")) {
-                Ok(stored) => (stored, None),
-                Err(error) => (AccountFile::default(), Some(RestoreError::Account(error))),
-            };
+        let (stored, unreadable) = AccountFile::load(&files);
         #[cfg(not(target_arch = "wasm32"))]
         let configured = services
             .core_url
@@ -374,7 +392,9 @@ impl Account {
             "invariant: a rustls client with fixed settings and bundled roots always builds",
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let (stored, session, unreadable) = {
+        let (stored, session, unreadable) = if stored.local.is_some_and(LocalAccount::standalone) {
+            (stored, None, unreadable)
+        } else {
             let mut stored = stored;
             match services.vault.restore(&files.dir, &base_url, &mut stored) {
                 Ok(session) => (stored, session, unreadable),
@@ -409,6 +429,8 @@ impl Account {
         #[cfg(target_arch = "wasm32")]
         let browser_session_pending = !matches!(phase, AccountPhase::Error { .. });
         let mut this = Self {
+            local: stored.local,
+            replica: fleet::Replica::default(),
             files,
             services,
             http,
@@ -476,7 +498,11 @@ impl Account {
             .map_or_default(|profile| access::live_machines(profile).cloned().collect())
     }
     pub(crate) fn entry_gate(&self) -> EntryGate {
-        access::entry_gate(&self.phase)
+        if self.is_local() {
+            EntryGate::Local
+        } else {
+            access::entry_gate(&self.phase)
+        }
     }
     pub const fn last_error(&self) -> Option<&crate::core::Problem> {
         self.last_error.as_ref()
@@ -554,6 +580,7 @@ impl Account {
         config_file::write(
             &self.files.dir.join("account.json"),
             &AccountFile {
+                local: self.local,
                 base_url: Some(self.base_url.clone()),
                 #[cfg(not(target_arch = "wasm32"))]
                 session_token: None,
@@ -566,6 +593,7 @@ impl Account {
         )
     }
     fn load_onboarding(&mut self) {
+        self.reset_fleet();
         let Some(id) = self.profile().map(|p| p.account_id.clone()) else {
             self.onboarding = None;
             return;
@@ -596,7 +624,18 @@ impl Account {
         }
         self.management.close();
         self.session = None;
+        if let Some(LocalAccount::Upgrading { marketplace }) = self.local {
+            self.local = match self.binding {
+                Some(AeBinding::Enrolled { .. }) => None,
+                None
+                | Some(AeBinding::Unenrolled | AeBinding::Pending | AeBinding::Claimed { .. }) => {
+                    Some(LocalAccount::Active { marketplace })
+                }
+            };
+        }
+        self.binding = None;
         self.phase = AccountPhase::SignedOut;
+        self.reset_fleet();
         self.onboarding = None;
         self.relay_quota = None;
         self.sign_in = None;
@@ -910,6 +949,9 @@ impl Account {
         })));
     }
     pub fn enroll_this_forge(&mut self) {
+        self.enroll_named(None);
+    }
+    pub fn enroll_named(&mut self, label: Option<String>) {
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -925,7 +967,10 @@ impl Account {
         self.last_error = None;
         self.forge = Some(AbortOnDropHandle::new(runtime().spawn(async move {
             let result = async {
-                let mut args = vec!["account", "--core_url", &core_url, "enroll", "--json"];
+                let mut args = vec!["account", "--core", &core_url, "enroll", "--json"];
+                if let Some(label) = label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    args.extend(["--label", label]);
+                }
                 if replace {
                     args.push("--replace");
                 }
@@ -1022,6 +1067,10 @@ impl Account {
     }
     fn apply(&mut self, message: Message) -> Option<tokio::sync::oneshot::Sender<()>> {
         match message {
+            Message::Fleet(generation, sent, result) => {
+                self.received_fleet(generation, sent, result);
+                None
+            }
             Message::Requested(generation, email, result, applied)
                 if generation == self.sign_generation =>
             {

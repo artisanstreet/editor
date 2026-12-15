@@ -170,6 +170,7 @@ pub(crate) fn router(app: App) -> Router {
         )
         .route("/mcp/sign-out", post(crate::extensions::mcp_sign_out))
         .route("/engines/{engine}/default-model", put(set_default_model))
+        .route("/engines/{engine}/default-access", put(set_default_access))
         .route("/engines/{engine}/model-config", put(set_model_config))
         .route("/engines/{engine}/model-groups", put(set_model_group))
         .route("/drafts/{scope}", get(draft).put(set_draft))
@@ -671,6 +672,7 @@ route_errors! {
     ReadProject(forge_store::ReadProjectError) => internal,
     ReadThread(forge_store::ReadThreadError) => internal,
     RemoveProject(forge_store::RemoveProjectError) => internal,
+    SetDefaultAccess(forge_store::SetDefaultAccessError) => |error| wire::setting(&error.cause),
     SetDefaultModel(forge_store::SetDefaultModelError) => |error| wire::setting(&error.cause),
     SetDraft(forge_store::SetDraftError) => |error| wire::draft(&error.scope, &error.cause),
     SetModelConfig(forge_store::SetModelConfigError) => |error| wire::setting(&error.cause),
@@ -1544,6 +1546,19 @@ async fn mutate_mcp(
     let hub = app.hub.clone();
     app.tasks.spawn(async move { hub.mcp().check_auth().await });
     Ok(Json(servers))
+}
+
+async fn set_default_access(
+    AppState(app): AppState<App>,
+    Path(engine): Path<EngineId>,
+    Json(permissions): Json<artisan_api::Permissions>,
+) -> Result<Json<artisan_api::EngineConfig>> {
+    Ok(Json(
+        app.hub
+            .store()
+            .set_default_access(engine, permissions)
+            .await?,
+    ))
 }
 
 async fn set_default_model(

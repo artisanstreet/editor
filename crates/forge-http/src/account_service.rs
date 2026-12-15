@@ -83,6 +83,11 @@ pub(crate) async fn run(
         shutdown.clone(),
         CONFIG_SYNC_INTERVAL,
     ));
+    tasks.spawn(crate::fleet::run(
+        identity.clone(),
+        app.hub.clone(),
+        shutdown.clone(),
+    ));
     spawn_direct(&identity, &app, &shutdown, &tasks).await;
     let Some(url) = relay_url() else {
         tracing::info!("AST_RELAY_URL is empty; the Relay connector stays off");

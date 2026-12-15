@@ -1,0 +1,87 @@
+use super::{
+    CoreMachineClient, Fleet, Hub, MachineCredential, McpMutation, McpServer, PROMPT, reconcile,
+};
+use artisan_account::network::fleet::{DEFAULT_ENGINE, Preferences};
+use artisan_api::{EngineConfig, EngineId};
+use serde_json::json;
+use test_support::http::StubServer;
+
+#[tokio::test]
+async fn restoring_a_fleet_keeps_this_forges_private_servers_and_existing_prompt_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().to_owned(),
+    );
+    let local = McpServer {
+        name: "docs".into(),
+        command: "local-docs".into(),
+        ..McpServer::default()
+    };
+    hub.mcp()
+        .mutate(McpMutation::Upsert {
+            previous: None,
+            server: local.clone(),
+        })
+        .await
+        .unwrap();
+    let public = McpServer {
+        name: "issues".into(),
+        url: Some("https://example.org/mcp".into()),
+        ..McpServer::default()
+    };
+    let mut preferences = Preferences::default();
+    let mut engine = EngineConfig::new(EngineId::Codex);
+    engine.model = Some("preferred".into());
+    preferences.record(DEFAULT_ENGINE, &json!(engine));
+    preferences.record(PROMPT, &json!("Run the local tests."));
+    preferences.remember_servers(&[
+        public.clone(),
+        McpServer {
+            name: local.name.clone(),
+            ..public.clone()
+        },
+    ]);
+    preferences.complete_setup();
+    let (publisher, reader) = tokio::sync::watch::channel(Fleet {
+        revision: 1,
+        preferences,
+    });
+    let server = StubServer::serve(axum::Router::new().route(
+        "/v1/config/fleet",
+        axum::routing::get(move || async move { axum::Json(reader.borrow().clone()) }),
+    ))
+    .await;
+    let client = CoreMachineClient::new(
+        server.url(),
+        MachineCredential::new("account".into(), "second".into(), [19; 32]),
+    )
+    .unwrap();
+    let mut revision = None;
+    reconcile(&hub, &client, &mut revision).await;
+    let store = hub.store();
+    assert_eq!(
+        store.setting(DEFAULT_ENGINE).await.unwrap(),
+        Some(json!(engine))
+    );
+    let prompt = hub.extensions().global_prompt().await.unwrap();
+    assert_eq!(prompt.text, "Run the local tests.");
+    let servers = store.setting("mcp_servers").await.unwrap().unwrap();
+    let servers: Vec<McpServer> = serde_json::from_value(servers).unwrap();
+    assert!(servers.contains(&local));
+    assert!(servers.contains(&public));
+
+    publisher.send_modify(|fleet| {
+        fleet.revision += 1;
+        fleet
+            .preferences
+            .change_server(&McpMutation::Remove { previous: public });
+    });
+    reconcile(&hub, &client, &mut revision).await;
+    assert_eq!(
+        store.setting("mcp_servers").await.unwrap(),
+        Some(json!([local]))
+    );
+    assert_eq!(store.prompt_version().await.unwrap(), prompt.version);
+}

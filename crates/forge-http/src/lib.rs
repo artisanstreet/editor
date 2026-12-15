@@ -7,6 +7,7 @@ mod desktop;
 pub mod endpoints;
 mod events;
 mod extensions;
+mod fleet;
 mod folders;
 #[cfg(unix)]
 mod forwarded;
