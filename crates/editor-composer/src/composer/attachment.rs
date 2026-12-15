@@ -99,6 +99,7 @@ pub enum UploadImageError {
 
 impl Source {
     fn read(&self) -> Result<Vec<u8>, ReadImageError> {
+        use image::ImageEncoder as _;
         use std::io::Read as _;
         let bytes = match self {
             Self::Bytes(bytes) => bytes.clone(),
@@ -106,7 +107,6 @@ impl Source {
                 if let Some(bytes) = image.encoded() {
                     return Ok(bytes.to_vec());
                 }
-                use image::ImageEncoder as _;
                 let extent = |source| ReadImageError::ClipboardExtent {
                     width: image.width(),
                     height: image.height(),
