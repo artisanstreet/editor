@@ -572,7 +572,7 @@ impl TranscriptObservations {
             } else if view.viewport.gap.is_some()
                 && viewport.distance_from_end < OVERSCAN_PIXELS
                 && (movement == Some(ReaderMove::Later)
-                    || (!earlier && closed_work_at_end(conversation, view, viewport)))
+                    || (!earlier && should_restore_reply(conversation, view, viewport)))
             {
                 conversation.viewport(core, crate::conversation::viewport::Input::BottomReached);
             } else if (earlier || buffer) && !has_stored_prefix(conversation) {
@@ -996,7 +996,7 @@ fn has_stored_prefix(conversation: &Conversation) -> bool {
     })
 }
 
-fn closed_work_at_end(
+fn should_restore_reply(
     conversation: &Conversation,
     view: &ThreadView,
     viewport: CollectionViewport,
@@ -1007,6 +1007,7 @@ fn closed_work_at_end(
             conversation.rows.last().map(|(row, _)| row.semantic()),
             Some(Row::Work { run: Some(run), .. } | Row::WorkHeader(run))
                 if view.work_open.get(run) == Some(&false)
+                    && conversation.runs.get(run).is_some_and(|turn| turn.phase.answered())
         )
 }
 
