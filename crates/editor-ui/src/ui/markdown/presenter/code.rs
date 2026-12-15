@@ -24,7 +24,7 @@ pub(super) fn code_card(
         document,
         sources,
         services.copy_enabled.then(|| Rc::clone(&services.copy)),
-        body.on_color.cloned(),
+        body.on_color,
     );
     Ok(if let Some(note) = note {
         ui::Container::column()
