@@ -1643,3 +1643,95 @@ fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
         }
     }
 }
+
+#[test]
+fn background_terminal_opens_from_the_overview_and_shows_the_requested_command_output() {
+    use artisan_api::{InspectorSummary, InspectorTerminal, ItemKind, Output, Status, ToolKind};
+    use axum::{Json, Router, routing::get};
+    use editor_aqua::core::{EditorFiles, runtime::runtime};
+    use editor_aqua::shell::application::ShellApplication;
+    use test_support::editor::forge::{StubForge, empty_state};
+    use test_support::editor::ui::{click, painted_texts};
+    use test_support::wait::{LIVENESS, wait_until};
+
+    let routes = Router::new()
+        .route(
+            "/threads/watch/inspector",
+            get(|| async {
+                Json(InspectorSummary {
+                    terminals: vec![InspectorTerminal {
+                        id: ItemId::from("build"),
+                        command: "watch build".into(),
+                        cwd: None,
+                        status: Status::Running,
+                        background: true,
+                        watch: true,
+                    }],
+                    ..InspectorSummary::default()
+                })
+            }),
+        )
+        .route(
+            "/items/build",
+            get(|| async {
+                Json(item(
+                    "build",
+                    "watch",
+                    1,
+                    ItemKind::Tool {
+                        tool: ToolKind::Shell {
+                            command: "watch build".into(),
+                            cwd: None,
+                            background: true,
+                            watch: true,
+                        },
+                        title: None,
+                        output: Some(Output::from_text("All checks passed")),
+                        exit_code: Some(0),
+                        approval: None,
+                    },
+                ))
+            }),
+        );
+    let forge = runtime().block_on(StubForge::serve(empty_state(), routes));
+    let mut opened = ThreadShell::open_stubbed(&forge, "host", "watch", Motion::Reduced);
+    opened.workspace().conversation_mut().landing = None;
+    wait_until("the background command to be listed", LIVENESS, || {
+        opened.shell.core.drain_with(|_, _| {});
+        opened
+            .shell
+            .core
+            .host(&opened.host.id)
+            .and_then(|host| host.thread_summary(&opened.thread))
+            .is_some_and(|state| state.value.is_some())
+    });
+    let window = wide(&mut opened, 1800.0);
+    let mut runtime = headless(window.clone());
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.shell = opened.shell;
+    let ui = app.ui.ui_mut();
+    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+    app.mounted = true;
+    click(ui, "artisan-overview-shell-build");
+    wait_until(
+        "the selected terminal's output in Overview",
+        LIVENESS,
+        || {
+            runtime.dispatch_wake(&mut app, window.id);
+            runtime.draw_ready(&mut app, runtime.clock());
+            let ui = app.ui.ui_mut();
+            ui.build_frame().unwrap();
+            painted_texts(ui)
+                .iter()
+                .any(|text| text == "All checks passed")
+        },
+    );
+}

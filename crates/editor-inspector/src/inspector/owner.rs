@@ -241,12 +241,6 @@ pub enum BuildInspectorError {
     Checklist(#[source] SelectionSourceError),
 }
 
-#[derive(Debug)]
-pub struct InspectorElements {
-    pub panel: aqua_ui::element::Element,
-    pub terminal: Option<aqua_ui::element::Element>,
-}
-
 fn present_step(step: &artisan_api::PlanStep, index: u64) -> editor_sources::CollectionPreview {
     editor_sources::CollectionPreview {
         label: match &step.text {
@@ -265,20 +259,18 @@ fn present_step(step: &artisan_api::PlanStep, index: u64) -> editor_sources::Col
 
 impl InspectorOwner {
     #[expect(
-        clippy::too_many_arguments,
         clippy::too_many_lines,
         reason = "one inspector build from core state, viewport, motion and the action sink"
     )]
-    pub fn build(
+    pub fn build_panel(
         &self,
         core: &Core,
         ui: &mut UiApp,
         theme: &editor_ui::theme::ArtisanTheme,
         viewport_height: f32,
         reduced_motion: bool,
-        now: aqua::Instant,
         action: &Rc<dyn Fn(OwnerAction)>,
-    ) -> Result<InspectorElements, BuildInspectorError> {
+    ) -> Result<aqua_ui::element::Element, BuildInspectorError> {
         let source = if let Some(content) = &self.inspector.source {
             let callback = Rc::clone(action);
             let identity = content.identity();
@@ -381,7 +373,7 @@ impl InspectorOwner {
                 action: event,
             });
         });
-        let panel = super::inspector_view(
+        Ok(super::inspector_view(
             core,
             &self.inspector,
             theme,
@@ -390,8 +382,18 @@ impl InspectorOwner {
             reduced_motion,
             Rc::clone(&self.pulse_starts),
             &on_inspector,
-        );
-        let (opened, command, output) = {
+        ))
+    }
+
+    pub fn build_terminal(
+        &self,
+        ui: &mut UiApp,
+        theme: &editor_ui::theme::ArtisanTheme,
+        viewport_height: f32,
+        now: aqua::Instant,
+        action: &Rc<dyn Fn(OwnerAction)>,
+    ) -> Result<Option<aqua_ui::element::Element>, BuildInspectorError> {
+        let (command, output) = {
             let terminal = self.terminal.borrow();
             if let Some(job) = &terminal.job {
                 let command = if let Some(content) = &job.command_source {
@@ -436,34 +438,31 @@ impl InspectorOwner {
                     self.output.release(ui);
                     None
                 };
-                (true, command, output)
+                (command, output)
             } else {
                 self.command.release(ui);
                 self.output.release(ui);
-                (false, None, None)
+                return Ok(None);
             }
         };
-        let terminal = opened.then(|| {
-            let callback = Rc::clone(action);
-            let generation = self.terminal.borrow().generation();
-            let on_terminal: Rc<dyn Fn(super::TerminalAction)> = Rc::new(move |event| {
-                callback(OwnerAction::Terminal {
-                    generation,
-                    action: event,
-                });
+        let callback = Rc::clone(action);
+        let generation = self.terminal.borrow().generation();
+        let on_terminal: Rc<dyn Fn(super::TerminalAction)> = Rc::new(move |event| {
+            callback(OwnerAction::Terminal {
+                generation,
+                action: event,
             });
-            super::terminal_view(
-                Rc::clone(&self.terminal),
-                theme,
-                viewport_height,
-                self.terminal_hovered,
-                self.copied_until.is_some_and(|deadline| now < deadline),
-                command,
-                output,
-                &on_terminal,
-            )
         });
-        Ok(InspectorElements { panel, terminal })
+        Ok(Some(super::terminal_view(
+            Rc::clone(&self.terminal),
+            theme,
+            viewport_height,
+            self.terminal_hovered,
+            self.copied_until.is_some_and(|deadline| now < deadline),
+            command,
+            output,
+            &on_terminal,
+        )))
     }
 }
 
