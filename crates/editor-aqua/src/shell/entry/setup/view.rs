@@ -172,9 +172,10 @@ impl Entry {
         )
         .aria_label(format!("Continue with {title}"));
         let rows = [
-            ("Run engines locally", true),
-            ("Sign in from anywhere", cloud),
+            (Icon::Terminal, "Run engines locally", true),
+            (Icon::World, "Sign in from anywhere", cloud),
             (
+                Icon::Refresh,
                 if compact {
                     "Sync settings"
                 } else {
@@ -183,6 +184,7 @@ impl Entry {
                 cloud,
             ),
             (
+                Icon::Laptop,
                 if compact {
                     "Automatic PC setup"
                 } else {
@@ -191,6 +193,7 @@ impl Entry {
                 cloud,
             ),
             (
+                Icon::Plug,
                 if compact {
                     "ADR relay"
                 } else {
@@ -200,16 +203,18 @@ impl Entry {
             ),
         ];
         let list = ui::stack(if compact { Space::S12 } else { Space::S20 })
-            .children(rows.map(|(label, available)| {
-                let (icon, state) = if available {
-                    (Icon::Check, "Included")
-                } else {
-                    (Icon::Close, "Unavailable")
-                };
-                ui::inline(Space::S8.px())
-                    .child(glyph(icon, 16.0, carve.ink_dim).aria_label(state))
+            .children(rows.map(|(icon, label, available)| {
+                let row = ui::inline(Space::S8.px())
+                    .child(glyph(icon, 16.0, carve.ink_dim).aria_hidden())
                     .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, label))
-                    .build()
+                    .build();
+                if available {
+                    row
+                } else {
+                    row.style(Style::new().opacity(0.0))
+                        .aria_hidden()
+                        .exclude_from_hit_testing()
+                }
             }))
             .build();
         let header = card::header(AlignItems::START, vec![identity]);
@@ -401,12 +406,11 @@ impl Entry {
             .children(choice.then(|| {
                 let (_, height) = crate::frame::view::wordmark_size();
                 let band = height + crate::frame::view::WORDMARK_INK_RISE;
-                let title = heading(
-                    theme,
-                    "How do you want to use Artisan?",
-                    "Choose where your workspace lives.",
-                    true,
-                );
+                let title = TextRole::Heading
+                    .text(theme, "How do you want to use Artisan Editor?")
+                    .wrap(true)
+                    .build()
+                    .role(aqua_core::Role::Heading(1));
                 let header = Container::column().style(
                     Style::new()
                         .align(AlignItems::CENTER)
