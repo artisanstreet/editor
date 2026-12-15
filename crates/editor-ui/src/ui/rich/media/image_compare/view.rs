@@ -18,6 +18,7 @@ use crate::ui::media::{
 };
 
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
+const DIVIDER_REACH: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Side {
@@ -47,13 +48,21 @@ pub enum Action {
     Press(Point),
     Move { at: Point, bounds: Size },
     Release,
+    Cancel,
     Key { key: Key, shift: bool },
     Split(f32),
     Retry(Side),
 }
 
+pub(crate) struct ComparisonLayout {
+    pub frame: Size,
+    pub image: aqua_core::Rect,
+    pub zoomed: bool,
+}
+
 #[derive(Clone)]
 struct Interaction {
+    zoomed: bool,
     split: f32,
     before: String,
     after: String,
@@ -318,7 +327,7 @@ impl CompareState {
                     return false;
                 }
                 let dx = position.mul_add(-bounds.w, start.x);
-                let offset = if dx.abs() <= 20.0 { dx } else { 0.0 };
+                let offset = if dx.abs() <= DIVIDER_REACH { dx } else { 0.0 };
                 self.gesture = Gesture::Dragging { offset };
                 offset
             }
@@ -335,6 +344,7 @@ impl CompareState {
                 ..
             } => true,
             Action::Key { .. }
+            | Action::Cancel
             | Action::Hover(_)
             | Action::Move { .. }
             | Action::Press(_)
@@ -397,7 +407,7 @@ impl CompareState {
                 false
             }
             Action::Move { at, bounds } => self.drag(at, bounds),
-            Action::Release => {
+            Action::Release | Action::Cancel => {
                 matches!(std::mem::take(&mut self.gesture), Gesture::Dragging { .. })
             }
             Action::Split(split) => self.set_position(split),
@@ -433,7 +443,24 @@ impl CompareState {
             return Err("Image comparison needs its measured content width.");
         }
         let (_, max_width) = frame_size(&self.images, model.hint);
-        let view = self.slider(model, theme, id, available_width.min(max_width), emit);
+        let width = available_width.min(max_width);
+        let height = width / self.aspect(model);
+        let view = self.slider(
+            theme,
+            id,
+            ComparisonLayout {
+                frame: Size::new(width, height),
+                image: aqua_core::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: width,
+                    h: height,
+                },
+                zoomed: false,
+            },
+            model,
+            emit,
+        );
         Ok(Container::column()
             .width(Length::Pct(100.0))
             .style(Style::new().align(AlignItems::CENTER))
@@ -443,56 +470,73 @@ impl CompareState {
 
     pub(crate) fn slider(
         &self,
-        model: &ImageCompare,
         theme: &crate::ui::theme::ArtisanTheme,
         id: &str,
-        width: f32,
+        layout: ComparisonLayout,
+        model: &ImageCompare,
         emit: Rc<dyn Fn(Action)>,
     ) -> aqua_ui::element::Element {
         use aqua_ui::{element::Container, style::Style};
-        let aspect = self.aspect(model);
-        let height = width / aspect;
+        let Size {
+            w: width,
+            h: height,
+        } = layout.frame;
+        let image = layout.image;
         let position = self.position.get();
         let interaction = Interaction {
+            zoomed: layout.zoomed,
             split: position,
             before: model.before.label_or("Before"),
             after: model.after.label_or("After"),
             emit,
         };
-        let mut layers = vec![
+        let pane = |side, left: f32, span| {
             Container::new()
-                .width(width * (1.0 - position))
+                .width(span)
                 .height(height)
                 .clip(true)
-                .style(Style::new().absolute_at(Some(width * position), Some(0.0), None, None))
+                .style(Style::new().absolute_at(Some(left), Some(0.0), None, None))
                 .child(
                     Container::new()
-                        .width(width)
-                        .height(height)
+                        .width(image.w)
+                        .height(image.h)
                         .style(Style::new().absolute_at(
-                            Some(-width * position),
-                            Some(0.0),
+                            Some(image.x - left),
+                            Some(image.y),
                             None,
                             None,
                         ))
-                        .child(self.layer(Side::After, theme, id, width, height, &interaction.emit))
+                        .child(self.layer(side, theme, id, image.w, image.h, &interaction.emit))
                         .build(),
                 )
-                .build(),
-            Container::new()
-                .width(width * position)
-                .height(height)
-                .clip(true)
-                .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
-                .child(self.layer(Side::Before, theme, id, width, height, &interaction.emit))
-                .build(),
+                .build()
+        };
+        let split = width * position;
+        let mut layers = vec![
+            pane(Side::After, split, width - split),
+            pane(Side::Before, 0.0, split),
         ];
         layers.push(self.demand.probe(&self.wake));
         layers.push(crate::ui::kit::Divider::comparison(
             position * width,
             self.highlighted(),
         ));
-        frame(theme, width, aspect, layers, interaction).with_key(format!("{id}-frame"))
+        if layout.zoomed {
+            layers.push(
+                Container::new()
+                    .width(2.0 * DIVIDER_REACH)
+                    .height(height)
+                    .style(Style::new().absolute_at(
+                        Some(split - DIVIDER_REACH),
+                        Some(0.0),
+                        None,
+                        None,
+                    ))
+                    .build()
+                    .cursor(aqua_core::CursorIcon::ColResize),
+            );
+        }
+        frame(theme, width, height, layers, interaction).with_key(format!("{id}-frame"))
     }
 }
 
@@ -645,18 +689,19 @@ fn image_layer(
 fn frame(
     theme: &crate::ui::theme::ArtisanTheme,
     width: f32,
-    aspect: f32,
+    height: f32,
     layers: Vec<aqua_ui::element::Element>,
     interaction: Interaction,
 ) -> aqua_ui::element::Element {
     use aqua_ui::input::EventPhase;
-    let root = crate::ui::media_frame::MediaFrame::bordered(theme, width, width / aspect, layers);
+    let root = crate::ui::media_frame::MediaFrame::bordered(theme, width, height, layers);
     let root = described(root, &interaction);
     let emit = interaction.emit;
     let hover = Rc::clone(&emit);
     let press = Rc::clone(&emit);
     let drag = Rc::clone(&emit);
     let release = Rc::clone(&emit);
+    let cancel = Rc::clone(&emit);
     let finish = Rc::clone(&emit);
     let request = Rc::clone(&emit);
     let activate = Rc::clone(&emit);
@@ -688,7 +733,11 @@ fn frame(
         });
     })
     .focusable(true)
-    .cursor(aqua_core::CursorIcon::ColResize)
+    .cursor(if interaction.zoomed {
+        aqua_core::CursorIcon::Grab
+    } else {
+        aqua_core::CursorIcon::ColResize
+    })
     .on_hover_change(move |over| hover(Action::Hover(over)))
     .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
         if !matches!(
@@ -700,6 +749,11 @@ fn frame(
         let Some(position) = event.local_position else {
             return InputResponse::default();
         };
+        if interaction.zoomed
+            && (position.x - interaction.split * event.bounds.w).abs() > DIVIDER_REACH
+        {
+            return InputResponse::default();
+        }
         press(Action::Press(position));
         InputResponse {
             focus: FocusRequest::Focus,
@@ -732,10 +786,14 @@ fn frame(
         }
         release(Action::Release);
         InputResponse {
-            stop_propagation: true,
+            stop_propagation: !interaction.zoomed,
             pointer_capture: CaptureRequest::Release,
             ..InputResponse::default()
         }
+    })
+    .on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
+        cancel(Action::Cancel);
+        InputResponse::default()
     })
     .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
         let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
