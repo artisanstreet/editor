@@ -1,26 +1,20 @@
 use super::{ArtisanTheme, Element, Frame, MediaServices, Playback, Rc, Transport, Video};
 use crate::ui::{
-    carved::{
-        Carve,
-        face::{Face, Outline},
-    },
     kit::{
         Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, IconSize,
         Media as MediaKind, Space, Spaced, Surface, TextRole, Underlay, concentric,
     },
     media::{
         preview::{Effect, OpenPreview, Subject},
+        speaker::{Speaker, gradient},
         timeline::{Timeline, elapsed, length},
+        volume::Output,
     },
-    progress,
-    theme::{Oklch, Opacity, ThemeMode},
+    theme::{Opacity, ThemeMode},
 };
-use aqua_core::{
-    BackgroundPaint, BackgroundStop, CornerRadii, CursorIcon, DisplayItem, GradientColorSpace,
-    Rect, Role,
-};
+use aqua_core::{BackgroundPaint, CursorIcon, Role};
 use aqua_ui::{
-    element::{Canvas, Container, Media, ui},
+    element::{Container, Media, ui},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -33,81 +27,6 @@ fn centered() -> Style {
     Style::new()
         .align(aqua_ui::AlignItems::CENTER)
         .justify(aqua_ui::JustifyContent::CENTER)
-}
-
-fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
-    BackgroundPaint::LinearGradient {
-        angle,
-        color_space: GradientColorSpace::Oklab,
-        stops: [
-            BackgroundStop {
-                percentage: 0.0,
-                color: from.to_reference_paint(),
-            },
-            BackgroundStop {
-                percentage: 1.0,
-                color: to.to_reference_paint(),
-            },
-        ],
-    }
-}
-
-const VOLUME_FILL: f32 = 4.0;
-
-pub(super) fn volume_track(theme: &ArtisanTheme, share: f32, reach: f32) -> Container {
-    let palette = *theme;
-    let thickness = 2.0_f32.mul_add(progress::INSET, VOLUME_FILL);
-    let edge = (reach - thickness) / 2.0;
-    let end = Some(-progress::INSET);
-    let well = progress::track_style(&Carve::of(theme), theme.colors.black, thickness)
-        .absolute_at(Some(edge), end, None, end)
-        .width(Length::Px(thickness));
-    Container::new()
-        .child(
-            Container::new()
-                .style(well)
-                .build()
-                .exclude_from_hit_testing(),
-        )
-        .child(
-            Canvas::new()
-                .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-                .on_paint(move |bounds| paint_volume(&palette, bounds, share))
-                .build()
-                .exclude_from_hit_testing(),
-        )
-}
-
-fn paint_volume(theme: &ArtisanTheme, bounds: Rect, share: f32) -> Vec<DisplayItem> {
-    let x = bounds.center().x;
-    let h = bounds.h * share;
-    let top = bounds.bottom() - h;
-    let thumb = Rect {
-        x: x - 8.0,
-        y: top - 8.0,
-        w: 16.0,
-        h: 16.0,
-    };
-    let radius = 5.0;
-    let mut items = vec![
-        DisplayItem::BackgroundPaint {
-            bounds: Rect {
-                x: x - VOLUME_FILL / 2.0,
-                y: top,
-                w: VOLUME_FILL,
-                h,
-            },
-            corners: CornerRadii::uniform(VOLUME_FILL / 2.0),
-            background: gradient(0.0, theme.colors.link_gradient),
-        },
-        Face::pill(radius).item(thumb),
-    ];
-    items.extend(
-        Outline::of(theme)
-            .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
-            .item(thumb, radius),
-    );
-    items
 }
 
 fn shade(theme: &ArtisanTheme, height: f32) -> Element {
@@ -425,7 +344,22 @@ impl Video {
         }
         let buttons = row
             .child(Container::new().style(Style::new().flex_grow(1.0)).build())
-            .child(self.speaker(theme, height))
+            .child({
+                let active = Rc::clone(&self.active);
+                Speaker {
+                    key: self.key.clone(),
+                    name: self.name.clone(),
+                    state: self.session.borrow().speaker.clone(),
+                    output: Output::Video,
+                    invalidate: Rc::clone(&self.invalidate),
+                    adjust: Rc::new(move |level| {
+                        if let Some(session) = active.borrow().upgrade() {
+                            session.borrow().audio.set_volume(level);
+                        }
+                    }),
+                }
+                .view(theme, (height - 112.0).clamp(24.0, Speaker::RAIL))
+            })
             .child(expand)
             .build();
         let inset = Space::S12.px();

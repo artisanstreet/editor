@@ -1,12 +1,11 @@
 mod decoder;
-mod speaker;
 mod view;
-mod volume;
-use volume::Volume;
 
 use super::demand::{PreviewDemand, Visibility};
 use super::source::{MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
+use super::speaker::SpeakerState;
 use super::timeline::{Drag, Seek};
+use super::volume::Output;
 use crate::ui::markdown::presenter::MediaServices;
 use crate::ui::theme::ArtisanTheme;
 use aqua::images::{DecodedImage, ImageAssets, VideoSurface};
@@ -212,8 +211,7 @@ struct Session {
     wake: aqua::mailbox::Wake,
     audio: editor_audio::Player,
     decode: Decode,
-    volume_drag: Option<Volume>,
-    volume_anchor: Option<String>,
+    speaker: SpeakerState,
     playback: Playback,
 }
 
@@ -231,7 +229,7 @@ impl Session {
                     Transport::Paused | Transport::Poster => frame.position,
                     Transport::Ended => Duration::ZERO,
                 };
-                self.volume_anchor = None;
+                self.speaker.close();
                 self.playback = Playback::Dormant(Poster {
                     aspect: frame.clip.aspect(),
                     position,
@@ -371,7 +369,7 @@ impl Session {
             self.audio.pause();
             return;
         };
-        self.audio.set_volume(Volume::current().percent());
+        self.audio.set_volume(Output::Video.current().percent());
         let snapshot = self.audio.snapshot();
 
         match snapshot.state {
@@ -469,7 +467,7 @@ impl Session {
                 if let Some(last) = last {
                     self.display(last);
                 }
-                self.volume_anchor = None;
+                self.speaker.close();
                 if let Playback::Ready(frame) = &mut self.playback {
                     frame.transport = Transport::Ended;
                 }
@@ -594,8 +592,7 @@ impl Videos {
                 wake: Arc::clone(&media.wake),
                 audio: editor_audio::Player::new(),
                 decode,
-                volume_drag: None,
-                volume_anchor: None,
+                speaker: SpeakerState::default(),
                 playback: Playback::Consent,
             };
             if !session.fetcher.waits_for_consent(&session.source) {

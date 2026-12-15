@@ -131,6 +131,7 @@ pub(crate) fn rotating(
         let period_ms = u32::try_from(period.as_millis())
             .expect("invariant: the spin period fits in u32 milliseconds");
         let before = Canvas::new()
+            .scroll_stable()
             .style(edge())
             .on_paint(move |bounds| {
                 vec![DisplayItem::PushSpin(Spin {
@@ -141,6 +142,7 @@ pub(crate) fn rotating(
             .build()
             .exclude_from_hit_testing();
         let after = Canvas::new()
+            .scroll_stable()
             .style(edge())
             .on_paint(|_| vec![DisplayItem::PopSpin])
             .build()

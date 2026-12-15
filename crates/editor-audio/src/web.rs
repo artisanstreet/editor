@@ -44,9 +44,18 @@ impl fmt::Debug for Player {
     }
 }
 
+struct Gain(f32);
+
+impl Default for Gain {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     sequence: u64,
+    gain: Gain,
     context: Option<AudioContext>,
     phase: Phase,
 }
@@ -77,6 +86,7 @@ enum Playback {
 
 struct Playing {
     node: AudioBufferSourceNode,
+    gain: web_sys::GainNode,
     started: f64,
     offset: Duration,
 }
@@ -124,6 +134,7 @@ fn start(
     context: &AudioContext,
     buffer: &AudioBuffer,
     offset: Duration,
+    level: f32,
 ) -> Result<Playback, AudioError> {
     if offset >= duration(buffer) {
         return Ok(Playback::Ended);
@@ -133,12 +144,16 @@ fn start(
     };
     let node = context.create_buffer_source().map_err(failure)?;
     node.set_buffer(Some(buffer));
-    node.connect_with_audio_node(context.destination().as_ref())
+    let gain = context.create_gain().map_err(failure)?;
+    gain.gain().set_value(level);
+    node.connect_with_audio_node(&gain).map_err(failure)?;
+    gain.connect_with_audio_node(context.destination().as_ref())
         .map_err(failure)?;
     node.start_with_when_and_grain_offset(0.0, offset.as_secs_f64())
         .map_err(failure)?;
     Ok(Playback::Playing(Playing {
         node,
+        gain,
         started: context.current_time(),
         offset,
     }))
@@ -245,6 +260,17 @@ impl Player {
         Self::default()
     }
 
+    pub fn set_volume(&self, percent: u8) {
+        let mut state = self.inner.borrow_mut();
+        let level = f32::from(percent.min(100)) / 100.0;
+        state.gain = Gain(level);
+        if let Phase::Ready(track) = &state.phase
+            && let Playback::Playing(playing) = &track.playback
+        {
+            playing.gain.gain().set_value(level);
+        }
+    }
+
     pub fn play_bytes_at(&self, track: &Path, bytes: Arc<[u8]>, position: Duration) {
         let mut state = self.inner.borrow_mut();
         state.sequence = state.sequence.wrapping_add(1);
@@ -279,7 +305,7 @@ impl Player {
             }
             match decoded.and_then(|buffer| {
                 let position = crate::play_offset(position, Some(duration(&buffer)));
-                start(&context, &buffer, position).map(|playback| Track {
+                start(&context, &buffer, position, state.gain.0).map(|playback| Track {
                     path,
                     buffer,
                     playback,
@@ -352,7 +378,7 @@ fn restart(mut state: RefMut<'_, Inner>, at: Duration) {
             .context
             .as_ref()
             .expect("invariant: playback owns an audio context");
-        match start(context, &track.buffer, at) {
+        match start(context, &track.buffer, at, inner.gain.0) {
             Ok(playback) => track.playback = playback,
             Err(error) => inner.failed(error),
         }
