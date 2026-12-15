@@ -1700,7 +1700,7 @@ fn a_failed_send_keeps_both_a_long_prompt_and_the_follow_up_typed_meanwhile() {
         }
         composer.sync(&core);
 
-        let prompt = "p".repeat(64 * 1024 - 8);
+        let prompt = "p".repeat(128 * 1024);
         composer.config = Some(artisan_api::EngineConfig::new(artisan_api::EngineId::Codex));
         composer.editor.borrow_mut().set_text(&prompt);
         composer.edited();

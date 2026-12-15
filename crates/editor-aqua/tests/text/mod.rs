@@ -76,17 +76,15 @@ fn prompt_prioritizes_file_paste_and_list_keys() {
 }
 
 #[test]
-fn limit_rejects_whole_edit_and_truncates_programmatic_text_at_utf8_boundary() {
+fn editing_and_restoring_large_text_keeps_the_complete_utf8_input() {
     let mut editor = Editor::new(&"a".repeat(65535), Mode::SingleLine);
-    assert_eq!(
-        editor.replace_input(None, "é", None),
-        EditOutcome::LimitReached
-    );
-    assert_eq!(editor.text().len(), 65535);
-    assert!(editor.limit_notice());
-    editor.set_text(&format!("{}é", "x".repeat(65535)));
-    assert_eq!(editor.text().len(), 65535);
-    assert!(editor.limit_notice());
+    assert_eq!(editor.replace_input(None, "é", None), EditOutcome::Changed);
+    assert_eq!(editor.text().len(), 65537);
+    assert!(!editor.limit_notice());
+    let text = format!("{}é", "x".repeat(65535));
+    editor.set_text(&text);
+    assert_eq!(editor.text(), text);
+    assert!(!editor.limit_notice());
 }
 
 #[test]
@@ -518,12 +516,48 @@ fn undo_restores_the_active_end_of_a_backward_selection() {
 }
 
 #[test]
-fn oversized_text_is_cut_on_a_grapheme_boundary() {
-    let text = format!("ab{}", "e\u{301}".repeat(30_000));
-    let editor = Editor::new(&text, Mode::Document);
-    assert!(editor.limit_notice());
-    assert!(editor.text().len() <= 64 * 1024);
+fn large_drafts_keep_graphemes_and_undo_only_the_changed_ranges() {
+    let text = format!("ab{}", "e\u{301}".repeat(400_000));
+    let mut editor = Editor::new(&text, Mode::Prompt);
+    assert_eq!(editor.text(), text);
+    editor.set_selection(0..2, true);
+    assert_eq!(editor.replace_input(None, "🦀", None), EditOutcome::Changed);
+    editor.replace_input(None, "a", None);
+    editor.replace_input(None, "b", None);
+    assert!(editor.undo());
+    assert!(editor.text().starts_with("🦀e"));
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert_eq!(editor.selection(), 0..2);
+    assert!(editor.selection_reversed());
+    assert!(editor.redo());
+    assert!(editor.text().starts_with("🦀e"));
+    assert!(editor.redo());
+    assert!(editor.text().starts_with("🦀ab"));
+    editor.select_all();
+    editor.replace_input(None, "short", None);
+    assert!(editor.undo());
     assert!(editor.text().ends_with("e\u{301}"));
+    assert!(editor.redo());
+    assert_eq!(editor.text(), "short");
+}
+
+#[test]
+fn undo_after_adjacent_native_edits_preserves_composition_offsets() {
+    let mut editor = Editor::new("ab", Mode::Prompt);
+    editor.replace_input(None, "候", Some(1..1));
+    editor.replace_utf16(0..1, "word");
+    editor.replace_utf16(6..6, "!");
+    editor.replace_input(None, "候補", None);
+    assert_eq!(editor.text(), "wordb候補!");
+    for expected in ["wordb!", "wordb", "ab"] {
+        assert!(editor.undo());
+        assert_eq!(editor.text(), expected);
+    }
+    for expected in ["wordb", "wordb!", "wordb候補!"] {
+        assert!(editor.redo());
+        assert_eq!(editor.text(), expected);
+    }
 }
 
 fn key(named: aqua_core::NamedKey, modifiers: aqua_core::Modifiers) -> aqua_core::InputEvent {

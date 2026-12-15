@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use aqua_ui::input::{ClipboardPaste, PasteImage};
 
-const MAX_BYTES: usize = 64 * 1024;
 const UNDO_LIMIT: usize = 64;
 const HISTORY_BYTES: usize = 1024 * 1024;
 
@@ -69,17 +68,11 @@ pub type Tokenizer = Rc<dyn Fn(&str) -> Vec<TokenRange>>;
 pub type StyledTokenizer = Rc<dyn Fn(&str) -> Vec<StyledToken>>;
 
 #[derive(Clone, Debug)]
-struct Snapshot {
+struct Edit {
+    range: Range<usize>,
     text: String,
     selection: Range<usize>,
     reversed: bool,
-}
-
-#[derive(Clone, Debug)]
-struct Composition {
-    marked: Range<usize>,
-    replaced: Range<usize>,
-    before: Snapshot,
 }
 
 #[derive(Clone, Copy)]
@@ -99,11 +92,11 @@ pub struct Editor {
     selection: Range<usize>,
     reversed: bool,
     anchor: Option<usize>,
-    composition: Option<Composition>,
+    composition: Option<Edit>,
     disabled: bool,
     limit_notice: bool,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
     typing_group_end: Option<usize>,
     tokenizer: Option<StyledTokenizer>,
     token_cache: RefCell<Option<Vec<StyledToken>>>,
@@ -121,11 +114,11 @@ impl std::fmt::Debug for Editor {
 
 impl Editor {
     pub fn new(text: &str, mode: Mode) -> Self {
-        let limit_notice = text.len() > MAX_BYTES;
-        let mut text = grapheme_prefix(text, MAX_BYTES).to_owned();
-        if mode == Mode::SingleLine {
-            text = text.replace(['\r', '\n', '\t'], " ");
-        }
+        let text = if mode == Mode::SingleLine {
+            text.replace(['\r', '\n', '\t'], " ")
+        } else {
+            text.to_owned()
+        };
         let end = text.len();
         Self {
             text,
@@ -136,7 +129,7 @@ impl Editor {
             anchor: None,
             composition: None,
             disabled: false,
-            limit_notice,
+            limit_notice: false,
             undo: Vec::new(),
             redo: Vec::new(),
             typing_group_end: None,
@@ -179,7 +172,7 @@ impl Editor {
     pub fn marked_range(&self) -> Option<Range<usize>> {
         self.composition
             .as_ref()
-            .map(|composition| composition.marked.clone())
+            .map(|composition| composition.range.clone())
     }
     pub fn limit_notice(&self) -> bool {
         self.limit_notice
@@ -270,8 +263,8 @@ impl Editor {
         } else {
             text
         };
-        self.limit_notice = text.len() > MAX_BYTES;
-        grapheme_prefix(text, MAX_BYTES).clone_into(&mut self.text);
+        self.limit_notice = false;
+        text.clone_into(&mut self.text);
         self.paint_revision = self.paint_revision.wrapping_add(1);
         *self.token_cache.get_mut() = None;
         let end = self.text.len();
@@ -436,15 +429,13 @@ impl Editor {
             } else {
                 replacement
             };
-        let retained = self.text.len().saturating_sub(range.len());
-        if replacement.len() > MAX_BYTES.saturating_sub(retained) {
-            self.limit_notice = true;
-            return EditOutcome::LimitReached;
-        }
-        self.limit_notice = false;
         if range.start > range.end || self.text.get(range.clone()).is_none() {
             return EditOutcome::Unchanged;
         }
+        if !self.reserve_edit(range.len(), replacement.len()) {
+            return EditOutcome::LimitReached;
+        }
+        let committing = marked_selection.is_none();
         let selected = match marked_selection {
             Some(selected) => match utf16_range_to_utf8(replacement, selected) {
                 Some(range) => Some(range),
@@ -460,35 +451,32 @@ impl Editor {
             && selected.is_none()
             && single
             && !replacement.contains(char::is_whitespace);
-        let composition = self.composition.take();
-        let committed = match (&selected, composition) {
-            (Some(_), Some(composition)) => {
-                self.composition = Some(Composition {
-                    marked: range.start..replacement_end,
-                    ..composition
-                });
-                None
+        if self
+            .composition
+            .as_ref()
+            .is_some_and(|edit| edit.range != range)
+        {
+            self.finish_composition();
+        }
+        let composing = selected.is_some() || self.composition.is_some();
+        if composing {
+            let mut edit = self
+                .composition
+                .take()
+                .unwrap_or_else(|| self.inverse(&range, replacement.len()));
+            edit.range.end = replacement_end;
+            self.composition = Some(edit);
+        } else if changed {
+            if typing
+                && self.typing_group_end == Some(range.start)
+                && let Some(edit) = self.undo.last_mut()
+                && edit.range.end == range.start
+            {
+                edit.range.end = replacement_end;
+            } else {
+                self.record(self.inverse(&range, replacement.len()));
             }
-            (Some(_), None) => {
-                self.composition = Some(Composition {
-                    marked: range.start..replacement_end,
-                    replaced: range.clone(),
-                    before: self.snapshot(),
-                });
-                None
-            }
-            (None, Some(composition)) => Some(composition.before),
-            (None, None) => {
-                if changed && !(typing && self.typing_group_end == Some(range.start)) {
-                    self.undo.push(self.snapshot());
-                    self.redo.clear();
-                    self.bound_history();
-                } else if changed {
-                    self.redo.clear();
-                }
-                None
-            }
-        };
+        }
         self.text.replace_range(range.clone(), replacement);
         self.paint_revision = self.paint_revision.wrapping_add(1);
         *self.token_cache.get_mut() = None;
@@ -505,8 +493,8 @@ impl Editor {
             }
         }
         self.reversed = false;
-        if let Some(before) = committed {
-            self.record_composition(before);
+        if composing && committing {
+            self.finish_composition();
         }
         if changed {
             EditOutcome::Changed
@@ -514,32 +502,35 @@ impl Editor {
             EditOutcome::Unchanged
         }
     }
-    fn record_composition(&mut self, before: Snapshot) {
-        if before.text != self.text {
-            self.undo.push(before);
-            self.redo.clear();
-            self.bound_history();
-        }
+    fn reserve_edit(&mut self, removed: usize, added: usize) -> bool {
+        self.limit_notice = match self.text.try_reserve(added.saturating_sub(removed)) {
+            Ok(()) => false,
+            Err(error) => {
+                tracing::warn!(removed, added, %error, "reserve space for text input");
+                true
+            }
+        };
+        !self.limit_notice
+    }
+    fn record(&mut self, edit: Edit) {
+        self.undo.push(edit);
+        self.redo.clear();
+        self.bound_history();
     }
     fn finish_composition(&mut self) {
-        if let Some(composition) = self.composition.take() {
-            self.record_composition(composition.before);
+        if let Some(edit) = self.composition.take() {
+            self.typing_group_end = None;
+            if self.source_slice(edit.range.clone()) != edit.text {
+                self.record(edit);
+            }
         }
     }
     pub fn cancel_composition(&mut self) -> EditOutcome {
-        let Some(composition) = self.composition.take() else {
+        let Some(edit) = self.composition.take() else {
             return EditOutcome::Unchanged;
         };
-        let changed = composition.before.text != self.text;
-        self.text = composition.before.text;
-        self.selection = composition.before.selection;
-        self.reversed = composition.before.reversed;
-        self.paint_revision = self.paint_revision.wrapping_add(1);
-        *self.token_cache.get_mut() = None;
-        self.anchor = None;
-        self.drag_origin = None;
-        self.typing_group_end = None;
-        self.vertical_goal_column = None;
+        let changed = self.source_slice(edit.range.clone()) != edit.text;
+        self.restore(edit);
         if changed {
             EditOutcome::Changed
         } else {
@@ -553,25 +544,20 @@ impl Editor {
         let Some(range) = utf16_range_to_utf8(&self.text, range) else {
             return EditOutcome::Unchanged;
         };
-        let Some(composition) = self.composition.clone() else {
+        let Some(composition) = self.composition.as_ref() else {
             self.typing_group_end = None;
             self.vertical_goal_column = None;
             return self.replace_range(range, text, None);
         };
-        if range.end > composition.marked.start && range.start < composition.marked.end {
+        if range.end > composition.range.start && range.start < composition.range.end {
             self.finish_composition();
             self.typing_group_end = None;
             self.vertical_goal_column = None;
             return self.replace_range(range, text, None);
         }
-        self.replace_beside_composition(composition, range, text)
+        self.replace_beside_composition(range, text)
     }
-    fn replace_beside_composition(
-        &mut self,
-        composition: Composition,
-        range: Range<usize>,
-        text: &str,
-    ) -> EditOutcome {
+    fn replace_beside_composition(&mut self, range: Range<usize>, text: &str) -> EditOutcome {
         let normalized;
         let text = if self.mode == Mode::SingleLine && text.contains(['\r', '\n', '\t']) {
             normalized = text.replace(['\r', '\n', '\t'], " ");
@@ -579,49 +565,52 @@ impl Editor {
         } else {
             text
         };
-        if text.len() > MAX_BYTES.saturating_sub(self.text.len().saturating_sub(range.len())) {
-            self.limit_notice = true;
+        if !self.reserve_edit(range.len(), text.len()) {
             return EditOutcome::LimitReached;
         }
-        let Composition {
-            marked,
-            replaced,
-            mut before,
-        } = composition;
-        let side = if range.end <= marked.start {
+        let mut edit = self
+            .composition
+            .take()
+            .expect("invariant: an adjacent edit has an active composition");
+        let side = if range.end <= edit.range.start {
             Side::Before
         } else {
             Side::After
         };
-        let before_range = match side {
+        let unmarked = match side {
             Side::Before => range.clone(),
             Side::After => {
-                range.start - marked.end + replaced.end..range.end - marked.end + replaced.end
+                let original_end = edit.range.start + edit.text.len();
+                range.start - edit.range.end + original_end
+                    ..range.end - edit.range.end + original_end
             }
         };
         let delta = |at: usize, edited: &Range<usize>| {
             if at >= edited.end {
                 at - edited.len() + text.len()
+            } else if at > edited.start {
+                edited.start + text.len()
             } else {
                 at
             }
         };
-        let shifted = |span: Range<usize>, edited: &Range<usize>| match side {
-            Side::Before => delta(span.start, edited)..delta(span.end, edited),
-            Side::After => span,
-        };
-        before.text.replace_range(before_range.clone(), text);
-        before.selection = delta(before.selection.start, &before_range)
-            ..delta(before.selection.end, &before_range);
-        let replaced = shifted(replaced, &before_range);
         let changed = self.text.get(range.clone()) != Some(text);
+        if changed {
+            self.record(Edit {
+                range: unmarked.start..unmarked.start + text.len(),
+                text: self.source_slice(range.clone()).to_owned(),
+                selection: edit.selection.clone(),
+                reversed: edit.reversed,
+            });
+        }
+        edit.selection =
+            delta(edit.selection.start, &unmarked)..delta(edit.selection.end, &unmarked);
+        if matches!(side, Side::Before) {
+            edit.range = delta(edit.range.start, &range)..delta(edit.range.end, &range);
+        }
         self.text.replace_range(range.clone(), text);
         self.selection = delta(self.selection.start, &range)..delta(self.selection.end, &range);
-        self.composition = Some(Composition {
-            marked: shifted(marked, &range),
-            replaced,
-            before,
-        });
+        self.composition = Some(edit);
         self.paint_revision = self.paint_revision.wrapping_add(1);
         *self.token_cache.get_mut() = None;
         if changed {
@@ -1014,7 +1003,8 @@ impl Editor {
         let Some(snapshot) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(self.snapshot());
+        self.redo
+            .push(self.inverse(&snapshot.range, snapshot.text.len()));
         self.bound_history();
         self.restore(snapshot);
         true
@@ -1026,20 +1016,23 @@ impl Editor {
         let Some(snapshot) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(self.snapshot());
+        self.undo
+            .push(self.inverse(&snapshot.range, snapshot.text.len()));
         self.bound_history();
         self.restore(snapshot);
         true
     }
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            text: self.text.clone(),
+    fn inverse(&self, range: &Range<usize>, replacement_len: usize) -> Edit {
+        Edit {
+            range: range.start..range.start + replacement_len,
+            text: self.source_slice(range.clone()).to_owned(),
             selection: self.selection.clone(),
             reversed: self.reversed,
         }
     }
-    fn restore(&mut self, snapshot: Snapshot) {
-        self.text = snapshot.text;
+    fn restore(&mut self, snapshot: Edit) {
+        self.text.replace_range(snapshot.range, &snapshot.text);
+        self.limit_notice = false;
         self.paint_revision = self.paint_revision.wrapping_add(1);
         *self.token_cache.get_mut() = None;
         self.selection = snapshot.selection;
@@ -1056,7 +1049,9 @@ impl Editor {
             .chain(&self.redo)
             .map(|snapshot| snapshot.text.len())
             .sum();
-        while self.undo.len() + self.redo.len() > UNDO_LIMIT || bytes > HISTORY_BYTES {
+        while self.undo.len() + self.redo.len() > UNDO_LIMIT
+            || (self.undo.len() + self.redo.len() > 1 && bytes > HISTORY_BYTES)
+        {
             let removed = if !self.undo.is_empty() {
                 self.undo.remove(0)
             } else if !self.redo.is_empty() {
