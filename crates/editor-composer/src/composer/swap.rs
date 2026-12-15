@@ -13,7 +13,6 @@ use editor_ui::motion::MotionCurve;
 use editor_ui::theme::Oklch;
 
 use super::view::{Primary, primary_icon};
-use editor_assets::AssetId;
 
 const DURATION: Duration = Duration::from_millis(250);
 const SEND_FEEDBACK: Duration = Duration::from_millis(330);
@@ -160,7 +159,7 @@ impl Faces {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn voice_glyph(faces: Faces, icon: AssetId) -> Element {
+pub(crate) fn voice_glyph(faces: Faces, icon: editor_assets::AssetId) -> Element {
     let edge = EDGE.px();
     let layer = |ink: Oklch, opacity: f32, key: &'static str| {
         Container::new()

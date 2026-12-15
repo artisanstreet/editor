@@ -21,7 +21,9 @@ mod microphone;
 #[cfg(not(target_arch = "wasm32"))]
 pub use microphone::microphone_menu;
 
-use super::ui::{self, Ink};
+use super::ui;
+#[cfg(not(target_arch = "wasm32"))]
+use super::ui::Ink;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Signals {

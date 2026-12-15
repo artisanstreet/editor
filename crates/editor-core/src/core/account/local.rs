@@ -1,4 +1,6 @@
-use super::{Account, AccountFile, AccountPhase, EditorFiles, config_file};
+use super::{Account, AccountPhase};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{AccountFile, EditorFiles, config_file};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
