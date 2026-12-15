@@ -36,6 +36,12 @@ pub enum CallFailure {
     Answer(#[source] ResponseError),
     #[error("read Forge's answer")]
     Read(#[source] ReadBodyError),
+    #[error("reserve memory for the resource at byte {offset}")]
+    ReserveResource {
+        offset: u64,
+        #[source]
+        source: std::collections::TryReserveError,
+    },
     #[error("decode Forge's answer")]
     Decode(#[source] serde_json::Error),
     #[error("Forge's answer is inconsistent: {check}")]
@@ -316,7 +322,9 @@ impl CallFailure {
                 ForgeFault::Unresponsive
             }
             Self::Reach(_) | Self::Task(_) => ForgeFault::Unreachable,
-            Self::Read(ReadBodyError::TooLarge { .. }) => ForgeFault::TooLarge,
+            Self::Read(ReadBodyError::TooLarge { .. }) | Self::ReserveResource { .. } => {
+                ForgeFault::TooLarge
+            }
             Self::Read(ReadBodyError::Chunk(_)) | Self::Decode(_) | Self::Inconsistent { .. } => {
                 ForgeFault::Unreadable
             }
@@ -342,6 +350,7 @@ impl CallFailure {
             Self::Build(_)
             | Self::Reach(_)
             | Self::Read(_)
+            | Self::ReserveResource { .. }
             | Self::Decode(_)
             | Self::Inconsistent { .. }
             | Self::Incompatible { .. }

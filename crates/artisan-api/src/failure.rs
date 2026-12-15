@@ -283,7 +283,9 @@ pub enum ResourceFailure {
     OtherDistribution { path: String, distribution: String },
     #[error("Forge's host has no home folder; give a full path.")]
     NoHome,
-    #[error("{path} isn't a regular file of at most 128 MiB.")]
+    #[error("{path} changed while Forge was reading it.")]
+    FileChanged { path: String },
+    #[error("{path} isn't a regular file.")]
     NotAFile { path: String },
     #[error("{path} is outside the thread's folder.")]
     Outside { path: String },
@@ -517,6 +519,7 @@ impl AuthFailure {
 impl ResourceFailure {
     const fn code(&self) -> ErrorCode {
         match self {
+            Self::FileChanged { .. } => ErrorCode::Conflict,
             Self::ContentNotFound { .. }
             | Self::BlobNotFound { .. }
             | Self::FileNotFound { .. } => ErrorCode::NotFound,
