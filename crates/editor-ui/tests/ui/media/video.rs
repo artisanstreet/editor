@@ -144,7 +144,7 @@ fn video_with_previews(duration: Duration, wake: aqua::mailbox::Wake) -> Video {
             let job = Job::new(wake, |_| std::future::pending());
             job.updates.show(DecodedFrame {
                 clip: Arc::clone(clip),
-                data: vec![255; 8],
+                data: Arc::from([255; 8]),
                 position,
                 mode,
             });
