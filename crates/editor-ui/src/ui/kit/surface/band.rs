@@ -29,6 +29,18 @@ pub struct Sides {
     pub left: f32,
 }
 
+impl Sides {
+    #[must_use]
+    pub fn apply_padding(self, style: Style) -> Style {
+        style.padding_insets(Insets {
+            left: self.left,
+            right: self.right,
+            top: self.top,
+            bottom: self.bottom,
+        })
+    }
+}
+
 impl Band {
     #[must_use]
     pub const fn of(first: bool, last: bool) -> Self {
@@ -185,15 +197,11 @@ impl Band {
         Container::column()
             .width(Length::Pct(100.0))
             .style(
-                Style::new()
-                    .corners(self.corners(CARD.radius_px()))
-                    .background_paint(BackgroundPaint::Solid(surfaces.bg.to_reference_paint()))
-                    .padding_insets(Insets {
-                        left: padding.left,
-                        right: padding.right,
-                        top: padding.top,
-                        bottom: padding.bottom,
-                    }),
+                padding.apply_padding(
+                    Style::new()
+                        .corners(self.corners(CARD.radius_px()))
+                        .background_paint(BackgroundPaint::Solid(surfaces.bg.to_reference_paint())),
+                ),
             )
             .children(rule)
             .child(row)
