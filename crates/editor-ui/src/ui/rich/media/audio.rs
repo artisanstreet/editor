@@ -8,7 +8,7 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "Spec")]
 pub(crate) struct AudioBlock {
-    tracks: Vec<Track>,
+    tracks: std::sync::Arc<[Track]>,
 }
 impl AudioBlock {
     pub(crate) fn linked(tracks: impl Iterator<Item = (MediaSource, String)>) -> Self {
@@ -24,9 +24,9 @@ impl AudioBlock {
     }
 
     pub(crate) fn resident_bytes(&self) -> usize {
-        use crate::ui::rich::kit::{retained_optional, retained_vec};
+        use crate::ui::rich::kit::retained_optional;
         size_of::<Self>()
-            + retained_vec(&self.tracks)
+            + size_of_val(self.tracks.as_ref())
             + self
                 .tracks
                 .iter()
@@ -106,12 +106,11 @@ impl TryFrom<Spec> for AudioBlock {
                 .map(|transcript| transcript.trim().to_owned())
                 .filter(|transcript| !transcript.is_empty());
         }
-        if tracks.len() > 16 {
-            return Err("audio preview supports at most 16 tracks".into());
-        }
         if tracks.is_empty() {
             return Err("audio needs a `src` or `tracks`".to_owned());
         }
-        Ok(Self { tracks })
+        Ok(Self {
+            tracks: tracks.into(),
+        })
     }
 }

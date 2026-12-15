@@ -118,8 +118,22 @@ enum Disclosure {
     Closed,
     Open,
 }
+enum Slot {
+    Inline(Rc<Row>),
+    Virtual(std::rc::Weak<Row>),
+}
+
+impl Slot {
+    fn row(&self) -> Option<Rc<Row>> {
+        match self {
+            Self::Inline(row) => Some(Rc::clone(row)),
+            Self::Virtual(row) => row.upgrade(),
+        }
+    }
+}
+
 struct State {
-    rows: HashMap<(String, usize), Rc<Row>>,
+    rows: HashMap<(String, usize), Slot>,
     wake: aqua::mailbox::Mailbox<()>,
 }
 #[derive(Clone)]
@@ -146,18 +160,25 @@ impl AudioState {
         self.0
             .borrow_mut()
             .rows
-            .retain(|(block, index), _| block != id || *index < count);
+            .retain(|(block, index), slot| (block != id || *index < count) && slot.row().is_some());
     }
-    fn row(&self, id: &str, index: usize, path: Option<PathBuf>) -> Rc<Row> {
+    fn row(&self, id: &str, index: usize, path: Option<PathBuf>, windowed: bool) -> Rc<Row> {
         let mut state = self.0.borrow_mut();
         let key = (id.to_owned(), index);
-        if let Some(row) = state.rows.get(&key)
+        if let Some(slot) = state.rows.get(&key)
+            && matches!(slot, Slot::Virtual(_)) == windowed
+            && let Some(row) = slot.row()
             && row.path == path
         {
-            return Rc::clone(row);
+            return row;
         }
         let row = Rc::new(Row::new(path));
-        state.rows.insert(key, Rc::clone(&row));
+        let slot = if windowed {
+            Slot::Virtual(Rc::downgrade(&row))
+        } else {
+            Slot::Inline(Rc::clone(&row))
+        };
+        state.rows.insert(key, slot);
         row
     }
 }
@@ -393,26 +414,47 @@ impl AudioBlock {
         state: &AudioState,
         invalidate: &Rc<dyn Fn()>,
     ) -> Element {
-        state.retain_rows(id, self.tracks.len());
-        let tracks = self.tracks.iter().enumerate().map(|(index, track)| {
-            let key = format!("{id}-track-{index}");
+        let count = self.tracks.len();
+        state.retain_rows(id, count);
+        let windowed = count > 6;
+        let tracks = Arc::clone(&self.tracks);
+        let block = id.to_owned();
+        let state = state.clone();
+        let theme = *theme;
+        let media = media.clone();
+        let invalidate = Rc::clone(invalidate);
+        let height = theme.typography.size(100.0);
+        let render = move |index: usize| {
+            let track = &tracks[index];
+            let key = format!("{block}-track-{index}");
             let path = track_path(&track.src, Some(&media.fetcher), &key);
             TrackView {
                 id: key,
                 name: track.shown_name(),
-                row: state.row(id, index, path),
+                row: state.row(&block, index, path, windowed),
                 wake: crate::ui::media::wake_on(&state.0.borrow().wake),
                 track,
-                theme,
-                media,
-                invalidate,
+                theme: &theme,
+                media: &media,
+                invalidate: &invalidate,
             }
             .view()
-        });
+        };
+        if windowed {
+            return aqua_ui::collection::List::new()
+                .items(0..count)
+                .key(|index| *index)
+                .virtualize()
+                .estimated_row_height(Length::Px(height))
+                .style(full_width().height(Length::Px(height * 4.0)))
+                .row(move |index| render(*index))
+                .build()
+                .with_key(format!("{id}-tracks"));
+        }
         ui::Container::column()
             .style(full_width())
             .spaced(Space::S8)
-            .children(tracks)
+            .children((0..count).map(render))
             .build()
     }
 }
@@ -535,10 +577,15 @@ impl TrackView<'_> {
                 Rc::clone(self.invalidate),
             )
         });
+        let row = Rc::clone(&self.row);
+        let wake = Arc::clone(&self.wake);
+        let probe = crate::ui::media_frame::preview_probe(move |visible| {
+            row.active.demand.update(visible, &wake);
+        });
         ui::Container::column()
             .style(full_width())
             .spaced(Space::S8)
-            .child(self.row.active.demand.observe(Arc::clone(&self.wake)))
+            .child(probe)
             .child(player)
             .children(transcript)
             .build()

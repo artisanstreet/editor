@@ -28,21 +28,23 @@ impl PreviewDemand {
         self.observe(super::wake_on(mailbox))
     }
 
+    pub(crate) fn update(&self, visible: bool, wake: &aqua::mailbox::Wake) {
+        let changed = match (visible, self.0.get()) {
+            (true, _) => self.request(),
+            (false, Visibility::Visible) => {
+                self.0.set(Visibility::Leaving);
+                true
+            }
+            (false, Visibility::Hidden | Visibility::Leaving) => false,
+        };
+        if changed {
+            wake();
+        }
+    }
+
     pub(crate) fn observe(&self, wake: aqua::mailbox::Wake) -> aqua_ui::element::Element {
         let demand = self.clone();
-        crate::ui::media_frame::preview_probe(move |visible| {
-            let changed = match (visible, demand.0.get()) {
-                (true, _) => demand.request(),
-                (false, Visibility::Visible) => {
-                    demand.0.set(Visibility::Leaving);
-                    true
-                }
-                (false, Visibility::Hidden | Visibility::Leaving) => false,
-            };
-            if changed {
-                wake();
-            }
-        })
+        crate::ui::media_frame::preview_probe(move |visible| demand.update(visible, &wake))
     }
 }
 
