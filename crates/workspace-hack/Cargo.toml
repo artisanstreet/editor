@@ -205,6 +205,7 @@ rustix = { version = "1", features = ["event", "fs", "mm", "pipe", "process", "s
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs"] }
 subtle = { version = "2", default-features = false, features = ["std"] }
+sys-locale = { version = "0.3", default-features = false, features = ["js"] }
 sysinfo = { version = "0.31" }
 tower = { version = "0.5", default-features = false, features = ["make", "retry", "timeout"] }
 tower-http = { version = "0.6", default-features = false, features = ["compression-zstd", "decompression-zstd", "follow-redirect"] }

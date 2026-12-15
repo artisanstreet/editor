@@ -9505,6 +9505,7 @@ dependencies = [
  "syn 2.0.119",
  "syn 3.0.4",
  "sync_wrapper",
+ "sys-locale",
  "sysinfo",
  "tinystr",
  "tokio",
