@@ -254,7 +254,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.engine_action(core, engine, command);
         }
         ViewAction::Manage(action) => {
-            controller.management.act(core, action);
+            let wake = controller.wake_mailbox().sender();
+            controller.management.act(core, action, wake);
             return true;
         }
         ViewAction::AccountRequestLink => controller.sign_in.request_link(core),

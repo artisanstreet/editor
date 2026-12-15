@@ -946,7 +946,7 @@ impl SettingsController {
 
     pub fn drain(&mut self, core: &mut Core) -> bool {
         let completions = self.completion.drain();
-        let changed = !completions.is_empty();
+        let changed = self.management.drain_picture() || !completions.is_empty();
         #[cfg(not(target_arch = "wasm32"))]
         let changed = self.downloads.drain() || changed;
         self.setting_writes

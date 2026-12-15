@@ -3,15 +3,99 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{DynamicImage, RgbaImage, imageops::FilterType};
 use qrcodegen::{QrCode, QrCodeEcc};
 
-pub(super) struct Picture {
-    image: DynamicImage,
-    x: i32,
-    y: i32,
-    zoom: i32,
+const EDGE: u32 = 256;
+const BASE_ZOOM: u32 = 10;
+const MAX_ZOOM: u32 = 5 * BASE_ZOOM;
+
+pub struct Picture {
+    image: RgbaImage,
+    x: u32,
+    y: u32,
+    zoom: u32,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Picture")
+            .field("dimensions", &self.image.dimensions())
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .field("zoom", &self.zoom)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+pub(super) enum Selection {
+    #[default]
+    Empty,
+    #[cfg(not(target_arch = "wasm32"))]
+    Preparing {
+        result: Box<editor_core::delivery::Delivery<Result<Picture, Problem>>>,
+        _task: editor_core::runtime::AbortOnDropHandle<()>,
+    },
+    Ready(Picture),
+}
+
+impl Selection {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load(path: std::path::PathBuf, wake: aqua::mailbox::Sender<()>) -> Self {
+        use editor_core::{delivery::Delivery, runtime};
+        let result = Box::new(Delivery::with_wake(std::num::NonZeroUsize::MIN, wake));
+        let sender = result.sender();
+        let task = runtime::runtime().spawn(async move {
+            let read = runtime::spawn_blocking(move || {
+                let file = std::fs::File::open(&path)
+                    .map_err(|error| Problem::caused_by("Couldn’t open the picture.", &error))?;
+                Picture::read(std::io::BufReader::new(file))
+                    .map_err(|error| Problem::caused_by("Couldn’t read the picture.", &error))
+            });
+            let picture = match runtime::AbortOnDropHandle::new(read).await {
+                Ok(result) => result,
+                Err(error) => Err(Problem::caused_by("Couldn’t prepare your picture.", &error)),
+            };
+            sender.offer(picture).await;
+        });
+        Self::Preparing {
+            result,
+            _task: runtime::AbortOnDropHandle::new(task),
+        }
+    }
+
+    pub(super) fn chosen(&self) -> Option<&Picture> {
+        match self {
+            Self::Ready(picture) => Some(picture),
+            Self::Empty => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Preparing { .. } => None,
+        }
+    }
+
+    fn completed(&mut self) -> Option<Result<Picture, Problem>> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Preparing { result, .. } => result.drain_one(),
+            Self::Empty | Self::Ready(_) => None,
+        }
+    }
+}
+
+impl Form {
+    pub(in crate::settings) fn drain_picture(&mut self) -> bool {
+        match self.picture.completed() {
+            None => return false,
+            Some(Ok(picture)) => self.picture = Selection::Ready(picture),
+            Some(Err(problem)) => {
+                self.reset();
+                self.error = Some(problem);
+            }
+        }
+        true
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn choose() -> Result<Option<Picture>, Problem> {
+pub(super) fn choose(wake: aqua::mailbox::Sender<()>) -> Result<Option<Selection>, Problem> {
     use aqua::prelude::{DialogRequest, FileFilter};
     let Some(path) = DialogRequest::open_file()
         .title("Choose a profile picture")
@@ -23,49 +107,96 @@ pub(super) fn choose() -> Result<Option<Picture>, Problem> {
     else {
         return Ok(None);
     };
-    let mut input = image::ImageReader::open(path)
-        .and_then(image::ImageReader::with_guessed_format)
-        .map_err(|source| Problem::caused_by("Couldn’t open the picture.", &source))?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    input.limits(limits);
-    let image = input.decode().map_err(|source| {
-        Problem::caused_by("Choose a smaller JPEG, PNG or WebP image.", &source)
-    })?;
-    Ok(Some(Picture {
-        image,
-        x: 50,
-        y: 50,
-        zoom: 10,
-    }))
+    Ok(Some(Selection::load(path, wake)))
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn choose() -> Result<Option<Picture>, Problem> {
+pub(super) fn choose(_wake: aqua::mailbox::Sender<()>) -> Result<Option<Selection>, Problem> {
     Err(Problem::new("Choose a picture in the desktop Editor."))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, thiserror::Error)]
+pub enum ReadPictureError {
+    #[error("identify the picture format")]
+    Header(#[source] std::io::Error),
+    #[error("choose a JPEG, PNG or WebP image")]
+    Format,
+    #[error("read the picture dimensions")]
+    Dimensions(#[source] image::ImageError),
+    #[error("return to the beginning of the picture")]
+    Rewind(#[source] std::io::Error),
+    #[error("prepare the {width}×{height} picture for cropping")]
+    Decode {
+        width: u32,
+        height: u32,
+        #[source]
+        source: aqua_media::decode::MediaError,
+    },
+}
+
 impl Picture {
-    pub(super) fn adjust(&mut self, x: i32, y: i32, zoom: i32) {
-        self.x = (self.x + x).clamp(0, 100);
-        self.y = (self.y + y).clamp(0, 100);
-        self.zoom = (self.zoom + zoom).clamp(10, 50);
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read(
+        mut input: impl std::io::BufRead + std::io::Seek,
+    ) -> Result<Self, ReadPictureError> {
+        use aqua_media::decode::{Detail, StillFormat, still::decode_still_reader};
+        let reader = image::ImageReader::new(&mut input)
+            .with_guessed_format()
+            .map_err(ReadPictureError::Header)?;
+        let format = match reader.format() {
+            Some(image::ImageFormat::Png) => StillFormat::Png,
+            Some(image::ImageFormat::Jpeg) => StillFormat::Jpeg,
+            Some(image::ImageFormat::WebP) => StillFormat::WebP,
+            _ => return Err(ReadPictureError::Format),
+        };
+        let (width, height) = reader
+            .into_dimensions()
+            .map_err(ReadPictureError::Dimensions)?;
+        input.rewind().map_err(ReadPictureError::Rewind)?;
+        let side = width
+            .max(height)
+            .saturating_mul(EDGE * (MAX_ZOOM / BASE_ZOOM))
+            .div_ceil(width.min(height).max(1));
+        let detail = Detail::at_most(side);
+        let pixels = decode_still_reader(
+            input,
+            format,
+            detail,
+            u64::from(detail.long_side()).pow(2) * 4,
+        )
+        .map_err(|source| ReadPictureError::Decode {
+            width,
+            height,
+            source,
+        })?
+        .image;
+        let image = RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.into_pixels())
+            .expect("invariant: decoded picture pixels match the fitted dimensions");
+        Ok(Self {
+            image,
+            x: 50,
+            y: 50,
+            zoom: BASE_ZOOM,
+        })
+    }
+
+    pub fn adjust(&mut self, x: i32, y: i32, zoom: i32) {
+        self.x = self.x.saturating_add_signed(x).min(100);
+        self.y = self.y.saturating_add_signed(y).min(100);
+        self.zoom = self
+            .zoom
+            .saturating_add_signed(zoom)
+            .clamp(BASE_ZOOM, MAX_ZOOM);
     }
 
     fn crop(&self) -> RgbaImage {
-        let (width, height) = (self.image.width(), self.image.height());
-        let positive =
-            |value| u32::try_from(value).expect("invariant: crop percentages are nonnegative");
-        let edge = (width.min(height) * 10 / positive(self.zoom)).max(1);
-        let x = (width - edge) * positive(self.x) / 100;
-        let y = (height - edge) * positive(self.y) / 100;
-        let mut pixels = self
-            .image
-            .crop_imm(x, y, edge, edge)
-            .resize_exact(256, 256, FilterType::Triangle)
-            .to_rgba8();
+        let (width, height) = self.image.dimensions();
+        let edge = (width.min(height) * BASE_ZOOM / self.zoom).max(1);
+        let x = (width - edge) * self.x / 100;
+        let y = (height - edge) * self.y / 100;
+        let square = image::imageops::crop_imm(&self.image, x, y, edge, edge);
+        let mut pixels = image::imageops::resize(&*square, EDGE, EDGE, FilterType::Triangle);
         for pixel in pixels.pixels_mut() {
             let alpha = u16::from(pixel[3]);
             for channel in &mut pixel.0[..3] {
@@ -78,7 +209,7 @@ impl Picture {
         pixels
     }
 
-    pub(super) fn encode(&self) -> Result<String, Problem> {
+    pub fn encode(&self) -> Result<String, Problem> {
         let mut buffer = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buffer, 86)
             .encode_image(&DynamicImage::ImageRgba8(self.crop()).to_rgb8())
@@ -116,7 +247,10 @@ impl super::super::controller::SettingsController {
         if form.preview.is_some() || form.error.is_some() {
             return;
         }
-        let source = match (&form.picture, core.account().management().enrollment()) {
+        let source = match (
+            form.picture.chosen(),
+            core.account().management().enrollment(),
+        ) {
             (Some(picture), _) => Ok(picture.crop()),
             (None, Some(setup)) => qr(&setup.otpauth_url),
             (None, None) => return,
