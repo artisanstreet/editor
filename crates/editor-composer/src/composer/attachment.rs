@@ -316,9 +316,9 @@ pub struct Attachments {
     pub(crate) notice: Option<editor_core::Problem>,
     next: u64,
     client: ForgeClient,
-    delivery: Delivery<Completion>,
     conversions: Arc<tokio::sync::Semaphore>,
     previews: Arc<tokio::sync::Semaphore>,
+    delivery: Delivery<Completion>,
 }
 
 impl Attachments {
