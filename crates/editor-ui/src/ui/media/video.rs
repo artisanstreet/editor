@@ -6,6 +6,7 @@ use volume::Volume;
 
 use super::demand::{PreviewDemand, Visibility};
 use super::source::{MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
+use super::timeline::{Drag, Seek};
 use crate::ui::markdown::presenter::MediaServices;
 use crate::ui::theme::ArtisanTheme;
 use aqua::images::{DecodedImage, ImageAssets, VideoSurface};
@@ -16,6 +17,7 @@ use editor_core::runtime::{AbortOnDropHandle, runtime};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    path::Path,
     rc::{Rc, Weak},
     sync::{Arc, Mutex},
     time::Duration,
@@ -140,12 +142,65 @@ struct Frame {
     transport: Transport,
 }
 
+struct Preview {
+    target: Duration,
+    job: Job,
+}
+
 enum Transport {
     Poster,
     Playing(Job),
     Seeking(Job),
+    Scrubbing {
+        drag: Drag,
+        preview: Option<Preview>,
+    },
     Paused,
     Ended,
+}
+
+impl Frame {
+    fn drag(&self) -> Option<Drag> {
+        match self.transport {
+            Transport::Scrubbing { drag, .. } => Some(drag),
+            Transport::Playing(_)
+            | Transport::Paused
+            | Transport::Poster
+            | Transport::Seeking(_)
+            | Transport::Ended => None,
+        }
+    }
+
+    fn settle_preview(&mut self, target: Duration) -> bool {
+        let Transport::Scrubbing { drag, preview } = &mut self.transport else {
+            return false;
+        };
+        let next = match preview.take() {
+            Some(pending) if pending.target == target => Transport::Seeking(pending.job),
+            None if drag.position == target => Transport::Paused,
+            Some(_) | None => return false,
+        };
+        self.position = target;
+        self.transport = next;
+        true
+    }
+
+    fn position(&self) -> Duration {
+        self.drag().map_or(self.position, |drag| drag.position)
+    }
+
+    fn playing(&self) -> bool {
+        matches!(self.transport, Transport::Playing(_))
+            || self.drag().is_some_and(|drag| drag.resume)
+    }
+}
+
+type Decode = fn(&Arc<Clip>, &aqua::mailbox::Wake, Duration, Mode) -> Job;
+
+fn decode(clip: &Arc<Clip>, wake: &aqua::mailbox::Wake, position: Duration, mode: Mode) -> Job {
+    Job::new(wake, |sender| {
+        decoder::decode(Arc::clone(clip), position, mode, sender)
+    })
 }
 
 struct Session {
@@ -156,6 +211,7 @@ struct Session {
     assets: ImageAssets,
     wake: aqua::mailbox::Wake,
     audio: editor_audio::Player,
+    decode: Decode,
     volume_drag: Option<Volume>,
     volume_anchor: Option<String>,
     playback: Playback,
@@ -200,15 +256,60 @@ impl Session {
         );
     }
 
+    fn drag(&self) -> Option<Drag> {
+        match &self.playback {
+            Playback::Ready(frame) => frame.drag(),
+            Playback::Consent | Playback::Loading(_) | Playback::Failed(_) => None,
+        }
+    }
+
+    fn scrub(&mut self, seek: Seek) {
+        let Playback::Ready(frame) = &mut self.playback else {
+            return;
+        };
+        match seek {
+            Seek::Preview(drag) => {
+                if let Transport::Scrubbing {
+                    drag: current,
+                    preview: Some(_),
+                } = &mut frame.transport
+                {
+                    *current = drag;
+                    return;
+                }
+                self.audio.pause();
+                let preview = (drag.position != frame.position()
+                    || matches!(frame.transport, Transport::Seeking(_)))
+                .then(|| Preview {
+                    target: drag.position,
+                    job: (self.decode)(&frame.clip, &self.wake, drag.position, Mode::Seek),
+                });
+                frame.transport = Transport::Scrubbing { drag, preview };
+            }
+            Seek::Commit(target) => {
+                let play = frame.playing() && Some(target) != frame.clip.duration;
+                if !play && frame.settle_preview(target) {
+                    return;
+                }
+                self.seek(target, play);
+            }
+            Seek::Cancel => {
+                if let Some(drag) = frame.drag() {
+                    let origin = frame.position;
+                    self.seek(origin, drag.resume);
+                }
+            }
+        }
+    }
+
     fn seek(&mut self, position: Duration, play: bool) {
         let Playback::Ready(frame) = &mut self.playback else {
             return;
         };
         self.audio.pause();
         let mode = if play { Mode::Play } else { Mode::Seek };
-        let job = Job::new(&self.wake, |sender| {
-            decoder::decode(Arc::clone(&frame.clip), position, mode, sender)
-        });
+        let job = (self.decode)(&frame.clip, &self.wake, position, mode);
+        frame.position = position;
         frame.transport = if play {
             Transport::Playing(job)
         } else {
@@ -229,11 +330,16 @@ impl Session {
                     self.audio.pause();
                     frame.transport = Transport::Paused;
                 }
+                Transport::Scrubbing { ref mut drag, .. } => {
+                    drag.resume = !drag.resume;
+                }
                 Transport::Paused
                 | Transport::Poster
                 | Transport::Seeking(_)
                 | Transport::Ended => {
-                    let start = if matches!(frame.transport, Transport::Ended) {
+                    let start = if matches!(frame.transport, Transport::Ended)
+                        || frame.clip.duration == Some(frame.position)
+                    {
                         Duration::ZERO
                     } else {
                         frame.position
@@ -244,28 +350,37 @@ impl Session {
         }
     }
 
-    fn sync_audio(&self) {
+    fn playing_audio(&self) -> Option<(&Path, Duration)> {
         let Playback::Ready(frame) = &self.playback else {
+            return None;
+        };
+        if !matches!(frame.transport, Transport::Playing(_)) {
+            return None;
+        }
+        let path = frame.clip.audio.as_ref()?.path_at(frame.position)?;
+        Some((path, frame.position))
+    }
+
+    fn sync_audio(&self) {
+        let Some((path, position)) = self.playing_audio() else {
             self.audio.pause();
             return;
         };
-        if !matches!(frame.transport, Transport::Playing(_)) {
-            self.audio.pause();
-            return;
-        }
         self.audio.set_volume(Volume::current().percent());
         let snapshot = self.audio.snapshot();
 
         match snapshot.state {
-            PlaybackState::Idle => self.audio.play(frame.clip.file.path()),
+            PlaybackState::Idle => self.audio.play_at(path, position),
             PlaybackState::Playing
-                if snapshot.position.abs_diff(frame.position) > Duration::from_millis(180) =>
+                if snapshot.position.abs_diff(position) > Duration::from_millis(180) =>
             {
-                self.audio.seek(frame.position);
+                self.audio.seek(position);
             }
             PlaybackState::Paused | PlaybackState::Ended => {
-                self.audio.seek(frame.position);
-                self.audio.resume();
+                if snapshot.duration.is_none_or(|end| position < end) {
+                    self.audio.seek(position);
+                    self.audio.resume();
+                }
             }
             PlaybackState::Playing | PlaybackState::Loading | PlaybackState::Failed(_) => {}
         }
@@ -310,9 +425,16 @@ impl Session {
                     self.playback = Playback::Failed("Couldn’t display this video");
                     return;
                 }
-                frame.position = position;
-                if mode == Mode::Seek {
-                    frame.transport = Transport::Paused;
+                if let Transport::Scrubbing { drag, preview } = &mut frame.transport {
+                    *preview = (position != drag.position).then(|| Preview {
+                        target: drag.position,
+                        job: (self.decode)(&frame.clip, &self.wake, drag.position, Mode::Seek),
+                    });
+                } else {
+                    frame.position = position;
+                    if matches!(frame.transport, Transport::Seeking(_)) {
+                        frame.transport = Transport::Paused;
+                    }
                 }
             }
         }
@@ -322,7 +444,13 @@ impl Session {
         let job = match &mut self.playback {
             Playback::Loading(job, _)
             | Playback::Ready(Frame {
-                transport: Transport::Playing(job) | Transport::Seeking(job),
+                transport:
+                    Transport::Playing(job)
+                    | Transport::Seeking(job)
+                    | Transport::Scrubbing {
+                        preview: Some(Preview { job, .. }),
+                        ..
+                    },
                 ..
             }) => job,
             Playback::Dormant(_) | Playback::Ready(_) | Playback::Consent | Playback::Failed(_) => {
@@ -392,11 +520,8 @@ impl Video {
         if let Some(previous) = self.active.borrow().upgrade()
             && !Rc::ptr_eq(&previous, &self.session)
             && matches!(
-                previous.borrow().playback,
-                Playback::Ready(Frame {
-                    transport: Transport::Playing(_),
-                    ..
-                })
+                &previous.borrow().playback,
+                Playback::Ready(frame) if frame.playing()
             )
         {
             previous.borrow_mut().toggle();
@@ -463,6 +588,7 @@ impl Videos {
                 assets: media.image_assets.clone(),
                 wake: Arc::clone(&media.wake),
                 audio: editor_audio::Player::new(),
+                decode,
                 volume_drag: None,
                 volume_anchor: None,
                 playback: Playback::Consent,

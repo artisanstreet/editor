@@ -1,6 +1,4 @@
-use super::{
-    ArtisanTheme, Duration, Element, Frame, MediaServices, Playback, Rc, Transport, Video,
-};
+use super::{ArtisanTheme, Element, Frame, MediaServices, Playback, Rc, Transport, Video};
 use crate::ui::{
     carved::{
         Carve,
@@ -10,18 +8,20 @@ use crate::ui::{
         Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, IconSize,
         Media as MediaKind, Space, Spaced, Surface, TextRole, Underlay, concentric,
     },
-    media::preview::{Effect, OpenPreview, Subject},
+    media::{
+        preview::{Effect, OpenPreview, Subject},
+        timeline::{Timeline, elapsed, length},
+    },
     progress,
     theme::{Oklch, Opacity, ThemeMode},
 };
 use aqua_core::{
     BackgroundPaint, BackgroundStop, CornerRadii, CursorIcon, DisplayItem, GradientColorSpace,
-    InputEvent, Key, NamedKey, NumericRangeSemantics, PointerButton, Rect, Role,
+    Rect, Role,
 };
 use aqua_ui::{
     element::{Canvas, Container, Media, ui},
-    input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedInput},
-    style::{Axis, Length, Style},
+    style::{Length, Style},
 };
 use editor_assets::AssetId;
 
@@ -33,17 +33,6 @@ fn centered() -> Style {
     Style::new()
         .align(aqua_ui::AlignItems::CENTER)
         .justify(aqua_ui::JustifyContent::CENTER)
-}
-
-fn length(time: Duration) -> String {
-    clock(
-        time.as_secs()
-            .saturating_add(u64::from(time.subsec_nanos() != 0)),
-    )
-}
-
-fn clock(seconds: u64) -> String {
-    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
@@ -64,118 +53,60 @@ fn gradient(angle: f32, [from, to]: [Oklch; 2]) -> BackgroundPaint {
 }
 
 const VOLUME_FILL: f32 = 4.0;
-const TIMELINE_HEIGHT: f32 = 6.0;
 
-pub(super) fn track(theme: &ArtisanTheme, axis: Axis, share: f32, reach: f32) -> Container {
+pub(super) fn volume_track(theme: &ArtisanTheme, share: f32, reach: f32) -> Container {
     let palette = *theme;
-    let track = match axis {
-        Axis::Row => {
-            let edge = (reach - TIMELINE_HEIGHT) / 2.0;
-            let radius = TIMELINE_HEIGHT / 2.0;
-            let glass = theme.colors.white;
-            let rail = Container::new()
-                .style(Style::new().absolute_at(Some(0.0), Some(edge), Some(0.0), Some(edge)))
-                .child(
-                    Canvas::new()
-                        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-                        .on_paint(move |bounds| {
-                            let corners = CornerRadii::uniform(radius);
-                            vec![
-                                DisplayItem::BackdropBlurRounded {
-                                    bounds,
-                                    radius: 8.0,
-                                    corners,
-                                },
-                                DisplayItem::BackgroundPaint {
-                                    bounds,
-                                    corners,
-                                    background: gradient(
-                                        180.0,
-                                        [
-                                            glass.at(Opacity::EngineEdge),
-                                            glass.at(Opacity::ProgressTrack),
-                                        ],
-                                    ),
-                                },
-                            ]
-                        })
-                        .build(),
-                )
-                .children((share > 0.0).then(|| {
-                    progress::horizontal_fill(theme.colors.link_gradient, share * 100.0, radius)
-                }))
+    let thickness = 2.0_f32.mul_add(progress::INSET, VOLUME_FILL);
+    let edge = (reach - thickness) / 2.0;
+    let end = Some(-progress::INSET);
+    let well = progress::track_style(&Carve::of(theme), theme.colors.black, thickness)
+        .absolute_at(Some(edge), end, None, end)
+        .width(Length::Px(thickness));
+    Container::new()
+        .child(
+            Container::new()
+                .style(well)
                 .build()
-                .exclude_from_hit_testing();
-            Container::new().child(rail)
-        }
-        Axis::Column => {
-            let thickness = 2.0_f32.mul_add(progress::INSET, VOLUME_FILL);
-            let edge = (reach - thickness) / 2.0;
-            let end = Some(-progress::INSET);
-            let well = progress::track_style(&Carve::of(theme), theme.colors.black, thickness)
-                .absolute_at(Some(edge), end, None, end)
-                .width(Length::Px(thickness));
-            Container::new().child(
-                Container::new()
-                    .style(well)
-                    .build()
-                    .exclude_from_hit_testing(),
-            )
-        }
-    };
-    track.child(
-        Canvas::new()
-            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-            .on_paint(move |bounds| paint_fill(&palette, bounds, axis, share))
-            .build()
-            .exclude_from_hit_testing(),
-    )
+                .exclude_from_hit_testing(),
+        )
+        .child(
+            Canvas::new()
+                .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+                .on_paint(move |bounds| paint_volume(&palette, bounds, share))
+                .build()
+                .exclude_from_hit_testing(),
+        )
 }
 
-fn paint_fill(theme: &ArtisanTheme, bounds: Rect, axis: Axis, share: f32) -> Vec<DisplayItem> {
-    let x = bounds.x + bounds.w / 2.0;
-    let y = bounds.y + bounds.h / 2.0;
-    let mut items = Vec::with_capacity(3);
-    let (cx, cy) = match axis {
-        Axis::Row => (bounds.w.mul_add(share, bounds.x), y),
-        Axis::Column => {
-            let h = bounds.h * share;
-            let top = bounds.bottom() - h;
-            items.push(DisplayItem::BackgroundPaint {
-                bounds: Rect {
-                    x: x - VOLUME_FILL / 2.0,
-                    y: top,
-                    w: VOLUME_FILL,
-                    h,
-                },
-                corners: CornerRadii::uniform(VOLUME_FILL / 2.0),
-                background: gradient(0.0, theme.colors.link_gradient),
-            });
-            (x, top)
-        }
-    };
+fn paint_volume(theme: &ArtisanTheme, bounds: Rect, share: f32) -> Vec<DisplayItem> {
+    let x = bounds.center().x;
+    let h = bounds.h * share;
+    let top = bounds.bottom() - h;
     let thumb = Rect {
-        x: cx - 8.0,
-        y: cy - 8.0,
+        x: x - 8.0,
+        y: top - 8.0,
         w: 16.0,
         h: 16.0,
     };
     let radius = 5.0;
-    match axis {
-        Axis::Row => items.push(DisplayItem::BackgroundPaint {
-            bounds: thumb,
-            corners: CornerRadii::uniform(radius),
-            background: BackgroundPaint::Solid(theme.colors.white.to_reference_paint()),
-        }),
-        Axis::Column => {
-            items.push(Face::pill(radius).item(thumb));
-            items.extend(
-                Outline::of(theme)
-                    .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
-                    .item(thumb, radius),
-            );
-        }
-    }
+    let mut items = vec![
+        DisplayItem::BackgroundPaint {
+            bounds: Rect {
+                x: x - VOLUME_FILL / 2.0,
+                y: top,
+                w: VOLUME_FILL,
+                h,
+            },
+            corners: CornerRadii::uniform(VOLUME_FILL / 2.0),
+            background: gradient(0.0, theme.colors.link_gradient),
+        },
+        Face::pill(radius).item(thumb),
+    ];
+    items.extend(
+        Outline::of(theme)
+            .with_rim(theme.colors.link_gradient[1].at(Opacity::ToneIcon))
+            .item(thumb, radius),
+    );
     items
 }
 
@@ -335,7 +266,7 @@ impl Video {
                     .build()
             }
             Playback::Ready(frame) => {
-                let playing = matches!(frame.transport, Transport::Playing(_));
+                let playing = frame.playing();
                 let poster = matches!(frame.transport, Transport::Poster | Transport::Ended);
                 let action = if playing {
                     "Pause"
@@ -451,7 +382,7 @@ impl Video {
         frame: &Frame,
         expand: Element,
     ) -> Element {
-        let playing = matches!(frame.transport, Transport::Playing(_));
+        let playing = frame.playing();
         let action = if playing { "Pause" } else { "Play" };
         let video = self.clone();
         let toggle: Rc<dyn Fn()> = Rc::new(move || video.toggle());
@@ -476,7 +407,7 @@ impl Video {
         if width >= 184.0 {
             row = row.child(
                 TextRole::LabelStrong
-                    .text(theme, clock(frame.position.as_secs()))
+                    .text(theme, elapsed(frame.position(), frame.clip.duration))
                     .wrap(false)
                     .build(),
             );
@@ -505,97 +436,29 @@ impl Video {
             Some(INSET),
         ));
         if let Some(duration) = frame.clip.duration {
+            let session = Rc::clone(&self.session);
+            let video = self.clone();
+            let timeline = Timeline {
+                position: frame.position(),
+                duration,
+                playing,
+            };
             controls = controls.child(
                 Container::row()
                     .width(Length::Pct(100.0))
-                    .child(Container::new().width(INSET).build())
-                    .child(self.timeline(theme, frame, playing, duration))
-                    .child(Container::new().width(INSET).build())
+                    .child(timeline.view(
+                        theme,
+                        format!("{}-timeline", self.key),
+                        &self.name,
+                        move || session.borrow().drag(),
+                        move |seek| {
+                            video.session.borrow_mut().scrub(seek);
+                            (video.invalidate)();
+                        },
+                    ))
                     .build(),
             );
         }
         controls.child(buttons).build()
-    }
-
-    fn timeline(
-        &self,
-        theme: &ArtisanTheme,
-        frame: &Frame,
-        playing: bool,
-        duration: Duration,
-    ) -> Element {
-        let share = (frame.position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
-        let session = Rc::clone(&self.session);
-        let invalidate = Rc::clone(&self.invalidate);
-        let position = frame.position;
-        let seek = Rc::new(move |target: Duration| {
-            let target = target.min(duration.saturating_sub(Duration::from_millis(100)));
-            session.borrow_mut().seek(target, playing);
-            invalidate();
-        });
-        let keyboard = Rc::clone(&seek);
-        let step = Duration::from_secs(5);
-        let reach = Space::S20.px();
-        track(theme, Axis::Row, share, reach)
-            .height(reach)
-            .style(Style::new().flex_grow(1.0))
-            .build()
-            .with_key(format!("{}-timeline", self.key))
-            .cursor(CursorIcon::Pointer)
-            .role(Role::Slider)
-            .aria_label(format!("Seek {}", self.name))
-            .aria_range(NumericRangeSemantics {
-                min: 0.0,
-                max: duration.as_secs_f64(),
-                value: position.as_secs_f64(),
-                step: step.as_secs_f64(),
-            })
-            .focusable(true)
-            .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
-                    return InputResponse::default();
-                };
-                let target = match key.key {
-                    Key::Named(NamedKey::Left | NamedKey::Down) => position.saturating_sub(step),
-                    Key::Named(NamedKey::Right | NamedKey::Up) => position.saturating_add(step),
-                    Key::Named(NamedKey::Home) => Duration::ZERO,
-                    Key::Named(NamedKey::End) => duration,
-                    Key::Char(_) | Key::Named(_) => return InputResponse::default(),
-                };
-                keyboard(target);
-                InputResponse {
-                    stop_propagation: true,
-                    ..InputResponse::handled()
-                }
-            })
-            .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
-                if matches!(
-                    &event.input,
-                    RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
-                ) {
-                    return InputResponse {
-                        pointer_capture: CaptureRequest::Capture,
-                        stop_propagation: true,
-                        ..InputResponse::default()
-                    };
-                }
-                InputResponse::default()
-            })
-            .on_input(InputKind::PointerUp, EventPhase::Bubble, move |event| {
-                if let RoutedInput::Native(InputEvent::PointerUp(pointer, PointerButton::Primary)) =
-                    &event.input
-                {
-                    let fraction = ((pointer.position.x - event.bounds.x)
-                        / event.bounds.w.max(1.0))
-                    .clamp(0.0, 1.0);
-                    seek(duration.mul_f32(fraction));
-                    return InputResponse {
-                        pointer_capture: CaptureRequest::Release,
-                        stop_propagation: true,
-                        ..InputResponse::default()
-                    };
-                }
-                InputResponse::default()
-            })
     }
 }

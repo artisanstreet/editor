@@ -1,4 +1,4 @@
-use super::{ArtisanTheme, Element, Video, Volume, view::track};
+use super::{ArtisanTheme, Element, Video, Volume, view::volume_track};
 use crate::ui::{
     asset::svg_glyph,
     kit::{Finish, IconButton, IconButtonSize, Space, Surface},
@@ -11,7 +11,7 @@ use aqua_core::{
 use aqua_ui::{
     element::Container,
     input::{CaptureRequest, EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput},
-    style::{Axis, Length, Style},
+    style::{Length, Style},
 };
 use editor_assets::AssetId;
 
@@ -162,7 +162,7 @@ impl Video {
     fn volume(&self, theme: &ArtisanTheme, height: f32) -> Element {
         let level = Volume::current().percent();
         let reach = Space::S32.px();
-        let mut slider = track(theme, Axis::Column, f32::from(level) / 100.0, reach)
+        let mut slider = volume_track(theme, f32::from(level) / 100.0, reach)
             .width(reach)
             .height(height)
             .build()

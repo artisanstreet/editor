@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn phone_recordings_fit_the_player_in_display_orientation() {
-    let data = br#"{"streams":[{"width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}],"format":{"duration":"2.875"}}"#;
+    let data = br#"{"streams":[{"codec_type":"audio","duration":"2.5"},{"codec_type":"video","width":1920,"height":1080,"side_data_list":[{"rotation":-90}]}],"format":{"duration":"2.875"}}"#;
     let clip = metadata(data, NamedTempFile::new().unwrap()).unwrap();
     assert_eq!((clip.width, clip.height), (720, 1280));
     assert_eq!(clip.duration, Some(Duration::from_millis(2875)));
@@ -12,8 +12,9 @@ fn phone_recordings_fit_the_player_in_display_orientation() {
 fn invalid_streams_never_reach_frame_allocation_or_seeking() {
     for data in [
         r#"{"streams":[],"format":{}}"#,
-        r#"{"streams":[{"width":0,"height":600}],"format":{}}"#,
-        r#"{"streams":[{"width":800,"height":600}],"format":{"duration":"NaN"}}"#,
+        r#"{"streams":[{"codec_type":"audio"}],"format":{}}"#,
+        r#"{"streams":[{"codec_type":"video","width":0,"height":600}],"format":{}}"#,
+        r#"{"streams":[{"codec_type":"video","width":800,"height":600}],"format":{"duration":"NaN"}}"#,
     ] {
         assert!(
             matches!(
@@ -28,10 +29,64 @@ fn invalid_streams_never_reach_frame_allocation_or_seeking() {
 fn pixel_clip() -> Arc<Clip> {
     Arc::new(Clip {
         file: NamedTempFile::new().unwrap(),
+        audio: None,
         width: 1,
         height: 1,
         duration: Some(Duration::from_secs(8)),
     })
+}
+
+#[tokio::test]
+#[ignore = "requires FFmpeg with the color source and raw AVI encoder"]
+async fn a_seek_past_the_last_picture_keeps_that_picture_until_the_end() {
+    use super::super::Pending;
+    let file = NamedTempFile::new().unwrap();
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=16x16:r=2:d=1,negate=enable='gte(n,1)'",
+            "-c:v",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-threads",
+            "1",
+            "-f",
+            "avi",
+        ])
+        .arg(file.path())
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    let end = Duration::from_millis(1_250);
+    let clip = Arc::new(Clip {
+        file,
+        audio: None,
+        width: 16,
+        height: 16,
+        duration: Some(end),
+    });
+    let frames = Arc::new(Frames {
+        pending: std::sync::Mutex::default(),
+        wake: Arc::new(|| {}),
+    });
+    for (position, rgba) in [(Duration::ZERO, [0, 0, 0, 255]), (end, [255; 4])] {
+        decode(Arc::clone(&clip), position, Mode::Seek, Arc::clone(&frames))
+            .await
+            .unwrap();
+        let Pending::Frame(frame) = frames.take() else {
+            panic!("the video lost its picture at {position:?}")
+        };
+        assert_eq!(frame.position, position);
+        assert_eq!(frame.data[..4], rgba);
+    }
 }
 
 #[tokio::test(start_paused = true)]
