@@ -81,6 +81,66 @@ async fn an_image_a_reply_shows_outlives_its_file_and_later_versions() {
     ));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gallery_keeps_late_images_and_large_files_after_the_originals_are_removed() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    let fixture = fixture(Arc::new(|_, io| {
+        Box::pin(async move {
+            let links = (0..34)
+                .map(|i| format!("![frame {i}](shots/{i}.png)"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            io.emit(reply("gallery", &links)).await;
+            Outcome::done()
+        })
+    }))
+    .await;
+    let shots = fixture.dir.path().join("shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    for i in 0..33 {
+        std::fs::write(shots.join(format!("{i}.png")), format!("image {i}")).unwrap();
+    }
+    let offset = artisan_api::TUNNEL_BODY_MAX_BYTES as u64;
+    {
+        let mut large = std::fs::File::create(shots.join("33.png")).unwrap();
+        large.seek(SeekFrom::Start(offset)).unwrap();
+        large.write_all(b"end of the last image").unwrap();
+    }
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("show gallery"))
+        .await
+        .unwrap();
+    fixture.settled().await;
+    let item = fixture.by_native("gallery").await.id;
+    std::fs::remove_dir_all(&shots).unwrap();
+    let frame = |i: usize| Written {
+        path: format!("shots/{i}.png"),
+        from_home: false,
+    };
+    assert_eq!(kept(&fixture, &item, &frame(32)).await, b"image 32");
+    let thread = fixture
+        .hub
+        .store()
+        .thread(&fixture.thread_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = fixture
+        .hub
+        .resource_range(&thread, Some(&item), &frame(33), offset)
+        .await
+        .unwrap();
+    assert_eq!(page.bytes, b"end of the last image");
+    assert!(matches!(
+        fixture
+            .hub
+            .resource_range(&thread, None, &frame(33), offset)
+            .await,
+        Err(ResourceError::Missing)
+    ));
+}
+
 async fn reply_naming_a_missing_plot(fixture: &Fixture) -> (artisan_api::Thread, ItemId, Written) {
     fixture
         .hub

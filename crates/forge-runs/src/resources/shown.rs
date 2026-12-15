@@ -3,7 +3,7 @@ use artisan_api::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{Read as _, Seek as _, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 enum Access {
     Scoped,
@@ -17,6 +17,11 @@ pub(super) struct Shown {
 }
 
 impl Shown {
+    pub(super) fn kept(path: &Path) -> Result<Self, ResourceError> {
+        let file = super::open_kept(path).map_err(|error| io_failure(path, error))?;
+        Ok(Self::scoped(file, path.to_owned()))
+    }
+
     pub(super) fn scoped(file: File, path: PathBuf) -> Self {
         Self {
             file,
@@ -83,6 +88,44 @@ impl Shown {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn capture(&mut self, target: &Path) -> Result<(), ResourceError> {
+        let version = self.version()?;
+        self.check_media()?;
+        let failed = |source| ResourceError::Snapshot {
+            path: self.path.clone(),
+            target: target.to_owned(),
+            source,
+        };
+        self.file
+            .rewind()
+            .map_err(|error| io_failure(&self.path, error))?;
+        let pending =
+            forge_store::PendingSnapshot::copy(target, (&mut self.file).take(version.size))
+                .map_err(failed)?;
+        if pending.bytes() != version.size || self.version()? != version {
+            return Err(ResourceError::Changed {
+                path: self.path.clone(),
+                start: 0,
+            });
+        }
+        pending.commit().map_err(failed)?;
+        Ok(())
+    }
+
+    pub(super) fn keep_at_view(mut self, target: &Path) -> Result<Self, ResourceError> {
+        match self.capture(target) {
+            Ok(()) => Self::kept(target),
+            Err(error @ ResourceError::Snapshot { .. }) => {
+                tracing::warn!(path = %self.path.display(), "resource not kept: {}", diagnostics::chain(&error));
+                self.file
+                    .rewind()
+                    .map_err(|error| io_failure(&self.path, error))?;
+                Ok(self)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn range(mut self, start: u64) -> Result<ResourceRange, ResourceError> {

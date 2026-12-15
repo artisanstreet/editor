@@ -1,7 +1,7 @@
 use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ProjectId, ThreadId,
 };
-use forge_store::{MAX_RESOURCE_SNAPSHOT_BYTES, Store, keep_resource_snapshot};
+use forge_store::{PendingSnapshot, Store, keep_resource_snapshot};
 
 async fn thread(store: &Store, folder: &std::path::Path) -> ThreadId {
     let project = store
@@ -45,10 +45,13 @@ async fn snapshots_are_kept_per_item_and_path_and_the_first_capture_wins() {
     assert_ne!(shot, target(&first, "shots/latest.png", true));
     assert_ne!(shot, target(&first, "shots/other.png", false));
 
-    let oversized = vec![0; MAX_RESOURCE_SNAPSHOT_BYTES + 1];
     let large = target(&first, "huge.tiff", false);
-    assert!(!keep_resource_snapshot(&large, &oversized).unwrap());
+    let staged = PendingSnapshot::copy(&large, &b"partial"[..]).unwrap();
     assert!(!large.exists());
+    drop(staged);
+    assert!(!large.exists());
+    assert!(keep_resource_snapshot(&large, b"complete").unwrap());
+    assert_eq!(std::fs::read(&large).unwrap(), b"complete");
 
     let unsafe_item = ItemId("../../outside".to_owned());
     assert_eq!(

@@ -717,9 +717,11 @@ impl ResourceError {
                 }
                 | RootError::Resolve { .. } => Failure::Internal,
             },
-            Self::Read { .. } | Self::Open { .. } | Self::Task { .. } | Self::KeptAtView(_) => {
-                Failure::Internal
-            }
+            Self::Read { .. }
+            | Self::Open { .. }
+            | Self::Task { .. }
+            | Self::KeptAtView(_)
+            | Self::Snapshot { .. } => Failure::Internal,
         }
     }
 }
