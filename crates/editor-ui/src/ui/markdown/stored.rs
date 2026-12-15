@@ -9,7 +9,7 @@ const PAGES_PER_SOURCE: usize = 8;
 const MAX_CACHED_PAGES: usize = 24;
 const IDLE_LEAVES: usize = 48;
 const MAX_PENDING_JOBS: usize = 48;
-pub(crate) const PREPARED_BYTES: usize = 4 * 1024 * 1024;
+const PREPARED_BYTES: usize = 4 * 1024 * 1024;
 const QUEUE_DEPTH: usize = 8;
 
 fn validate_page(

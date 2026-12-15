@@ -209,3 +209,21 @@ kind = "inherent_method"
 level = "expect"
 target = "cfg(windows)"
 reason = "only the Unix pooled-continue test in forge_runs refreshes usage, so the Windows run cannot see the use"
+
+[[override]]
+lint = "hawk::unnecessary_restricted_visibility"
+crate = "artisan_folders"
+item = "catalog::Catalog::insert"
+kind = "inherent_method"
+level = "expect"
+target = "cfg(not(windows))"
+reason = "The Windows Explorer picker inserts remote children as each directory loads."
+
+[[override]]
+lint = "hawk::unnecessary_restricted_visibility"
+crate = "artisan_folders"
+item = "desktop::run"
+kind = "function"
+level = "expect"
+target = "cfg(not(windows))"
+reason = "The Windows Explorer picker runs its projected directory dialog through this function."

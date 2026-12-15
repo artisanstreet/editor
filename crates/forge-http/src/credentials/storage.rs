@@ -121,7 +121,7 @@ impl Storage {
         }))
     }
 
-    pub(super) fn finish_removal(&self, slot: &Slot) -> Result<(), StoreError> {
+    fn finish_removal(&self, slot: &Slot) -> Result<(), StoreError> {
         remove(self.path(slot, "remove"))
     }
 }
