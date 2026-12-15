@@ -20,6 +20,14 @@ mod pages;
 
 const FULL_CARD_WIDTH: f32 = 310.0;
 
+fn account_heading_offset(roomy: bool, height: f32) -> f32 {
+    if roomy {
+        Space::S24.px() + ((height - 760.0) / 5.0).clamp(0.0, 64.0)
+    } else {
+        0.0
+    }
+}
+
 fn heading(theme: &ArtisanTheme, title: &str, subtitle: &str, centered: bool) -> Element {
     ui::stack(Space::S6)
         .style(Style::new().align(if centered {
@@ -374,12 +382,13 @@ impl Entry {
         theme: &ArtisanTheme,
         titlebar: Element,
         width: f32,
+        height: f32,
     ) -> Element {
         let choice = matches!(self.setup.page, Page::Choice);
         let max_width = if choice { 656.0 } else { 788.0 };
         let width = (width - 64.0).clamp(280.0, max_width);
         let roomy = (width - Space::S16.px()) / 2.0 >= FULL_CARD_WIDTH;
-        let header_offset = if roomy { Space::S24.px() } else { 0.0 };
+        let header_offset = account_heading_offset(roomy, height);
         let body = match self.setup.page {
             Page::Welcome => self.welcome(theme),
             Page::Choice => self.comparison(theme, width),

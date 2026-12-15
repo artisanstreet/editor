@@ -196,6 +196,7 @@ impl Entry {
                 theme,
                 titlebar.entry(theme, window),
                 crate::measure::narrow(window.inner_size.width),
+                crate::measure::narrow(window.inner_size.height),
             )
         })
     }
