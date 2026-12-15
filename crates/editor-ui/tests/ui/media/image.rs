@@ -166,7 +166,7 @@ fn discarded_generation_cannot_replace_new_cached_result() {
     let Load::Start(old) =
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 1, Arc::clone(&wake))
+            .load::<ImageLoader>(fetcher.owner(), &key, 1, Arc::clone(&wake))
     else {
         panic!("first ticket")
     };
@@ -174,16 +174,16 @@ fn discarded_generation_cannot_replace_new_cached_result() {
     let Load::Start(new) =
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 2, Arc::clone(&wake))
+            .load::<ImageLoader>(fetcher.owner(), &key, 2, Arc::clone(&wake))
     else {
         panic!("new ticket")
     };
-    assert!(!old.publish(Err(ImageError::Cancelled), 0, drop));
-    assert!(new.publish(Err(ImageError::Load(MediaLoadError::Invalid)), 0, drop));
+    assert!(!old.publish(Err(ImageError::Cancelled), drop));
+    assert!(new.publish(Err(ImageError::Load(MediaLoadError::Invalid)), drop));
     assert!(matches!(
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 3, wake),
+            .load::<ImageLoader>(fetcher.owner(), &key, 3, wake),
         Load::Ready(Err(ImageError::Load(MediaLoadError::Invalid)))
     ));
 }
@@ -211,7 +211,7 @@ fn dropping_last_loader_cancels_its_pending_entry() {
     assert!(matches!(
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 2, wake),
+            .load::<ImageLoader>(fetcher.owner(), &key, 2, wake),
         Load::Start(_)
     ));
 }
@@ -252,7 +252,7 @@ fn stale_job_cleanup_does_not_cancel_replacement_generation() {
     assert!(matches!(
         fetcher
             .resources()
-            .load::<ImageLoader>(fetcher.owner(), &key, 1, 3, wake),
+            .load::<ImageLoader>(fetcher.owner(), &key, 3, wake),
         Load::Pending
     ));
     assert_eq!(replacement.state.borrow().jobs.len(), 1);
@@ -269,26 +269,26 @@ fn url_cache_entries_are_scoped_to_item_revision() {
     let wake: aqua::mailbox::Wake = Arc::new(|| {});
     let Load::Start(first_ticket) =
         base.resources()
-            .load::<ImageLoader>(first.owner(), &first_key, 1, 1, Arc::clone(&wake))
+            .load::<ImageLoader>(first.owner(), &first_key, 1, Arc::clone(&wake))
     else {
         panic!("first revision")
     };
-    assert!(first_ticket.publish(Err(ImageError::Load(MediaLoadError::Invalid)), 0, drop));
+    assert!(first_ticket.publish(Err(ImageError::Load(MediaLoadError::Invalid)), drop));
     let Load::Start(second_ticket) =
         base.resources()
-            .load::<ImageLoader>(second.owner(), &second_key, 1, 2, Arc::clone(&wake))
+            .load::<ImageLoader>(second.owner(), &second_key, 2, Arc::clone(&wake))
     else {
         panic!("second revision must load")
     };
-    assert!(second_ticket.publish(Err(ImageError::Cancelled), 0, drop));
+    assert!(second_ticket.publish(Err(ImageError::Cancelled), drop));
     assert!(matches!(
         base.resources()
-            .load::<ImageLoader>(first.owner(), &first_key, 1, 3, Arc::clone(&wake)),
+            .load::<ImageLoader>(first.owner(), &first_key, 3, Arc::clone(&wake)),
         Load::Ready(Err(ImageError::Load(MediaLoadError::Invalid)))
     ));
     assert!(matches!(
         base.resources()
-            .load::<ImageLoader>(second.owner(), &second_key, 1, 4, wake),
+            .load::<ImageLoader>(second.owner(), &second_key, 4, wake),
         Load::Ready(Err(ImageError::Cancelled))
     ));
 }
@@ -439,8 +439,8 @@ fn a_second_visible_still_uses_less_detail_when_the_pair_would_overflow() {
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     let bytes: Arc<[u8]> = png.into_inner().into();
-    let fetches = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&fetches);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&requests);
     let fetcher = MediaFetcher::new("test", move |_| {
         count.fetch_add(1, Ordering::SeqCst);
         let bytes = Arc::clone(&bytes);
@@ -482,7 +482,7 @@ fn a_second_visible_still_uses_less_detail_when_the_pair_would_overflow() {
     );
     assert_eq!(first.dimensions, second.dimensions);
     assert!(assets.stats().decoded_bytes <= budget.decoded_bytes);
-    assert_eq!(fetches.load(Ordering::SeqCst), 2);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -505,9 +505,9 @@ fn every_visible_animation_survives_cache_pressure_and_releases_with_its_last_vi
     gif[8..10].copy_from_slice(&392_u16.to_le_bytes());
     let bytes: Arc<[u8]> = gif.into();
     let count = Arc::new(AtomicUsize::new(0));
-    let fetches = Arc::clone(&count);
+    let requests = Arc::clone(&count);
     let fetcher = MediaFetcher::new("test", move |_| {
-        fetches.fetch_add(1, Ordering::SeqCst);
+        requests.fetch_add(1, Ordering::SeqCst);
         let bytes = Arc::clone(&bytes);
         Box::pin(async move { Ok(bytes) })
     })

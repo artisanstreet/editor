@@ -87,7 +87,7 @@ impl<L: ResourceLoader, T: Send + 'static> Loads<L, T> {
             abort.abort();
         }
     }
-    pub(crate) fn drain(&self, mut finish: impl FnMut(T) -> (L::Output, usize)) -> bool {
+    pub(crate) fn drain(&self, mut finish: impl FnMut(T) -> L::Output) -> bool {
         self.mailbox.borrow_mut().drain();
         let completions = self.state.borrow_mut().delivery.drain();
         let mut changed = false;
@@ -99,8 +99,8 @@ impl<L: ResourceLoader, T: Send + 'static> Loads<L, T> {
                 job.abort.abort();
                 continue;
             }
-            let (output, size) = finish(completion.value);
-            job.ticket.publish(output, size, drop);
+            let output = finish(completion.value);
+            job.ticket.publish(output, drop);
             changed = true;
         }
         self.discard_stale();
