@@ -24,6 +24,4 @@ pub(crate) use terminal::terminal_view;
 pub(crate) use view::inspector_view;
 pub use view::{AgentCard, InspectorAction, agent_card, render_agent_card};
 
-pub use owner::{
-    BuildInspectorError, InspectorElements, InspectorOwner, OwnerAction, SourceIds, SourceTarget,
-};
+pub use owner::{BuildInspectorError, InspectorOwner, OwnerAction, SourceIds, SourceTarget};
