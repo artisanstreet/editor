@@ -41,8 +41,7 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
         wake: Arc::clone(&wake),
         audio: editor_audio::Player::new(),
         decode,
-        volume_drag: None,
-        volume_anchor: None,
+        speaker: SpeakerState::default(),
         playback: Playback::Loading(frame_job(Mode::Poster, Duration::ZERO), Poster::default()),
     };
     wait_for("video poster", LIVENESS, || session.drain().then_some(()));
@@ -151,8 +150,7 @@ fn video_with_previews(duration: Duration, wake: aqua::mailbox::Wake) -> Video {
             });
             job
         },
-        volume_drag: None,
-        volume_anchor: None,
+        speaker: SpeakerState::default(),
         playback: Playback::Ready(frame),
     };
     Video {
@@ -209,8 +207,7 @@ fn a_seek_into_the_sound_after_the_last_picture_starts_at_the_playhead() {
         wake: Arc::new(|| {}),
         audio: editor_audio::Player::new(),
         decode,
-        volume_drag: None,
-        volume_anchor: None,
+        speaker: SpeakerState::default(),
         playback: Playback::Consent,
     };
     let next = |session: &mut Session| {

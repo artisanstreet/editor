@@ -8,7 +8,9 @@ use crate::ui::media::demand::{ActivePreview, Visibility};
 use crate::ui::media::{
     audio::{AudioLoadError, Label, Preview},
     source::{MediaFetcher, MediaLoadError, MediaSource, Parsed},
+    speaker::{Speaker, SpeakerState},
     timeline::{self, Drag, Seek, Timeline},
+    volume::Output,
 };
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::PointerButton;
@@ -46,6 +48,7 @@ struct Row {
     timer: RefCell<Option<AbortOnDropHandle<()>>>,
     preview: RefCell<Option<Preview>>,
     rotation: Cell<vinyl::Rotation>,
+    speaker: SpeakerState,
 }
 
 impl Row {
@@ -60,6 +63,7 @@ impl Row {
             timer: RefCell::new(None),
             preview: RefCell::new(None),
             rotation: Cell::default(),
+            speaker: SpeakerState::default(),
         }
     }
 
@@ -445,6 +449,7 @@ impl TrackView<'_> {
             Visibility::Hidden => None,
             Visibility::Leaving => {
                 self.row.preview.borrow_mut().take();
+                self.row.speaker.close();
 
                 None
             }
@@ -607,6 +612,7 @@ impl TrackView<'_> {
                 Shown::Playing { .. } | Shown::Loading => player.pause(),
                 Shown::Paused { .. } | Shown::Ended { .. } => player.resume(),
                 Shown::Idle | Shown::Cued { .. } | Shown::Failed(_) => {
+                    player.set_volume(Output::Audio.current().percent());
                     player.play_bytes_at(&target, Arc::clone(&bytes), row.cue.take());
                 }
             }
@@ -644,12 +650,25 @@ impl TrackView<'_> {
             None => timeline::unavailable(theme),
         };
         controls = controls.child(bar);
-        if self.media.width >= 240.0
+        if self.media.width >= 288.0
             && let Some(time) = shown.time(self.compact())
         {
             controls = controls.child(time_label(theme, time));
         }
-        controls.build()
+        let player = self.media.player.clone();
+        controls
+            .child(
+                Speaker {
+                    key: self.id.clone(),
+                    name: self.name.clone(),
+                    state: self.row.speaker.clone(),
+                    output: Output::Audio,
+                    invalidate: Rc::clone(self.invalidate),
+                    adjust: Rc::new(move |level| player.set_volume(level)),
+                }
+                .view(theme, Speaker::RAIL),
+            )
+            .build()
     }
 }
 
