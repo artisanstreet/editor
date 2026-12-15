@@ -477,9 +477,8 @@ struct TrackView<'a> {
 }
 
 impl TrackView<'_> {
-    fn view(&self) -> Element {
-        let theme = self.theme;
-        let audio = match self.row.active.poll(|| {
+    fn recording(&self) -> Option<Result<Arc<[u8]>, AudioLoadError>> {
+        match self.row.active.poll(|| {
             self.media
                 .audio_assets
                 .lease(Some(&self.media.fetcher), self.row.waiter)
@@ -497,8 +496,12 @@ impl TrackView<'_> {
                 self.row.waiter,
                 Arc::clone(&self.wake),
             ),
-        };
-        let (controls, art, playing) = match audio {
+        }
+    }
+
+    fn view(&self) -> Element {
+        let theme = self.theme;
+        let (controls, art, playing) = match self.recording() {
             Some(Ok(bytes)) => {
                 let path = self
                     .row
