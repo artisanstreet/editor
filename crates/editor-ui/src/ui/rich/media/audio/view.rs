@@ -1,27 +1,20 @@
 use super::{AudioBlock, Track, vinyl};
-use crate::ui::carved::face::Outline;
-use crate::ui::chrome::card::vertical;
-use crate::ui::kit::control::focus_ring;
 use crate::ui::kit::{
     Button, ButtonSize, ButtonTone, Finish, IconButton, IconButtonSize, ProblemNotice, Space,
-    Spaced, TextRole, Underlay, surface::rimmed,
+    Spaced, TextRole,
 };
 use crate::ui::markdown::presenter::MediaServices;
 use crate::ui::media::{
     audio::{AudioLoadError, Label, Preview},
     source::{MediaFetcher, MediaLoadError, MediaSource, Parsed},
+    timeline::{self, Drag, Seek, Timeline},
 };
-use crate::ui::theme::{ArtisanTheme, Opacity, ThemeMode};
-use aqua_core::{
-    BackgroundPaint, CornerRadii, DisplayItem, InputEvent, Key, NamedKey, NumericRangeSemantics,
-    PointerButton, Rect, Role,
-};
+use crate::ui::theme::ArtisanTheme;
+use aqua_core::PointerButton;
 use aqua_text::{FontFamily, overflow::OverflowMode};
-use aqua_ui::controls::{Control, SliderControl, SliderRange};
 use aqua_ui::element::{Element, ui};
-use aqua_ui::input::{EventPhase, FocusRequest, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
-use aqua_ui::tree::{AccessibilityRequest, ActivationSource};
+use aqua_ui::tree::ActivationSource;
 use editor_assets::AssetId;
 use editor_audio::{PlaybackState, Snapshot};
 use editor_core::{
@@ -40,13 +33,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
-const SEEK_STEP: Duration = Duration::from_secs(5);
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
 
 struct Row {
     waiter: u64,
     path: Option<PathBuf>,
     cue: Cell<Duration>,
+    drag: Cell<Option<Drag>>,
     transcript: Cell<Disclosure>,
     timer: RefCell<Option<AbortOnDropHandle<()>>>,
     preview: RefCell<Option<Preview>>,
@@ -59,10 +52,43 @@ impl Row {
             waiter: NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
             path,
             cue: Cell::new(Duration::ZERO),
+            drag: Cell::new(None),
             transcript: Cell::new(Disclosure::Closed),
             timer: RefCell::new(None),
             preview: RefCell::new(None),
             rotation: Cell::default(),
+        }
+    }
+
+    fn seek(&self, player: &editor_audio::Player, seek: Seek) {
+        match seek {
+            Seek::Preview(drag) => {
+                if self.drag.replace(Some(drag)).is_none()
+                    && drag.resume
+                    && player.snapshot().track == self.path
+                {
+                    player.pause();
+                }
+            }
+            Seek::Commit(at) => {
+                let resume = self.drag.take().is_some_and(|drag| drag.resume);
+                let current = player.snapshot();
+                if current.track == self.path {
+                    player.seek(at);
+                    if resume && current.duration.is_none_or(|length| at < length) {
+                        player.resume();
+                    }
+                } else {
+                    self.cue.set(at);
+                }
+            }
+            Seek::Cancel => {
+                if self.drag.take().is_some_and(|drag| drag.resume)
+                    && player.snapshot().track == self.path
+                {
+                    player.resume();
+                }
+            }
         }
     }
 
@@ -206,37 +232,41 @@ impl Shown {
         match self {
             Self::Loading => Some("Loading…".to_owned()),
             Self::Idle | Self::Failed(_) => None,
-            Self::Ended { duration } => Some(clock(*duration)),
             Self::Cued { position, duration } if compact && position.is_zero() => {
-                Some(clock(*duration))
+                Some(timeline::length(*duration))
             }
-            Self::Cued { .. } | Self::Playing { .. } | Self::Paused { .. } => {
-                let position = clock(self.position());
-                Some(match self.duration().filter(|_| !compact) {
-                    Some(duration) => format!("{position} / {}", clock(duration)),
-                    None => position,
+            Self::Cued { .. } | Self::Playing { .. } | Self::Paused { .. } | Self::Ended { .. } => {
+                let duration = self.duration();
+                let position = timeline::elapsed(self.position(), duration);
+                let Some(total) = duration.map(timeline::length) else {
+                    return Some(position);
+                };
+                let width = total.len();
+                Some(if compact {
+                    format!("{position:>width$}")
+                } else {
+                    format!("{position:>width$} / {total}")
                 })
             }
         }
     }
 
-    fn progress(&self) -> f32 {
-        match self.duration() {
-            Some(duration) if !duration.is_zero() => {
-                (self.position().as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
-            }
-            _ => 0.0,
-        }
+    fn timeline(&self) -> Option<Timeline> {
+        Some(Timeline {
+            position: self.position(),
+            duration: self.duration().filter(|length| !length.is_zero())?,
+            playing: matches!(self, Self::Playing { .. }),
+        })
     }
-}
 
-fn clock(time: Duration) -> String {
-    let seconds = time.as_secs();
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
+    fn preview(self, drag: Option<Drag>) -> Self {
+        match (drag, self.duration()) {
+            (Some(drag), Some(duration)) => Self::Paused {
+                position: drag.position,
+                duration: Some(duration),
+            },
+            _ => self,
+        }
     }
 }
 
@@ -278,47 +308,6 @@ fn track_path(source: &MediaSource, fetcher: Option<&MediaFetcher>, id: &str) ->
         Parsed::Invalid => None,
     }
 }
-type Seek = Rc<dyn Fn(Duration)>;
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SeekCommand {
-    Back,
-    Forward,
-    Start,
-    End,
-    To(f64),
-}
-impl SeekCommand {
-    fn of_key(key: Key) -> Option<Self> {
-        match key {
-            Key::Named(NamedKey::Left | NamedKey::Down) => Some(Self::Back),
-            Key::Named(NamedKey::Right | NamedKey::Up) => Some(Self::Forward),
-            Key::Named(NamedKey::Home) => Some(Self::Start),
-            Key::Named(NamedKey::End) => Some(Self::End),
-            Key::Char(_) | Key::Named(_) => None,
-        }
-    }
-    fn of_request(request: AccessibilityRequest) -> Option<Self> {
-        match request {
-            AccessibilityRequest::SetValue(seconds) => Some(Self::To(seconds)),
-            AccessibilityRequest::Increment => Some(Self::Forward),
-            AccessibilityRequest::Decrement => Some(Self::Back),
-            AccessibilityRequest::ShowContextMenu => None,
-        }
-    }
-    fn target(self, position: Duration, duration: Duration) -> Duration {
-        match self {
-            Self::Back => position.saturating_sub(SEEK_STEP),
-            Self::Forward => position.saturating_add(SEEK_STEP).min(duration),
-            Self::Start => Duration::ZERO,
-            Self::End => duration,
-            Self::To(seconds) => {
-                Duration::try_from_secs_f64(seconds.clamp(0.0, duration.as_secs_f64()))
-                    .unwrap_or(Duration::ZERO)
-            }
-        }
-    }
-}
-
 fn play_button(
     row_id: &str,
     theme: &ArtisanTheme,
@@ -334,7 +323,7 @@ fn play_button(
     let size = IconButtonSize::Md;
     IconButton::new(
         format!("{row_id}-button"),
-        *theme, icon, format!("{action} {name}"), size, Finish::Floating(Underlay::Card),
+        *theme, icon, format!("{action} {name}"), size, Finish::Plain,
     )
     .nested(size.edge() / 2.0, 0.0)
     .on_activate(move |event| {
@@ -401,11 +390,6 @@ impl AudioBlock {
         state: &AudioState,
         invalidate: &Rc<dyn Fn()>,
     ) -> Element {
-        let theme = ArtisanTheme {
-            typography: theme.typography,
-            interaction: theme.interaction,
-            ..*ArtisanTheme::for_mode_and_contrast(ThemeMode::Dark, theme.colors.contrast)
-        };
         state.retain_rows(id, self.tracks.len());
         let tracks = self.tracks.iter().enumerate().map(|(index, track)| {
             let key = format!("{id}-track-{index}");
@@ -416,11 +400,11 @@ impl AudioBlock {
                 row: state.row(id, index, path),
                 wake: crate::ui::media::wake_on(&state.0.borrow().wake),
                 track,
-                theme: &theme,
+                theme,
                 media,
                 invalidate,
             }
-            .card()
+            .view()
         });
         ui::Container::column()
             .style(full_width())
@@ -448,7 +432,7 @@ struct TrackView<'a> {
 }
 
 impl TrackView<'_> {
-    fn card(&self) -> Element {
+    fn view(&self) -> Element {
         let theme = self.theme;
         let audio = self.media.audio_assets.request(
             Some(&self.media.fetcher),
@@ -472,7 +456,9 @@ impl TrackView<'_> {
                         Preview::start(Arc::clone(&bytes), Arc::clone(&self.wake))
                     })
                     .label(&self.media.image_assets, self.row.waiter);
-                let shown = Shown::of(&self.media.player.snapshot(), path).cued(&self.row, &label);
+                let shown = Shown::of(&self.media.player.snapshot(), path)
+                    .cued(&self.row, &label)
+                    .preview(self.row.drag.get());
                 let playing = matches!(shown, Shown::Playing { .. });
                 self.row.tick(
                     playing || matches!(shown, Shown::Loading),
@@ -534,13 +520,12 @@ impl TrackView<'_> {
                 Rc::clone(self.invalidate),
             )
         });
-        let body = ui::Container::column()
+        ui::Container::column()
             .style(full_width())
             .spaced(Space::S8)
             .child(player)
             .children(transcript)
-            .build();
-        rimmed(theme, theme.colors.text_muted, spacing, body).style(full_width())
+            .build()
     }
 
     fn compact(&self) -> bool {
@@ -623,19 +608,26 @@ impl TrackView<'_> {
             let problem = Problem::detailed("Couldn't play audio.", detail.clone());
             return controls.child(self.notice(&problem, false)).build();
         }
-        let player = self.media.player.clone();
-        let target = path.to_owned();
-        let row = Rc::clone(&self.row);
-        let redraw = Rc::clone(self.invalidate);
-        let seek = Rc::new(move |at| {
-            if player.snapshot().track.as_deref() == Some(&target) {
-                player.seek(at);
-            } else {
-                row.cue.set(at);
+        let bar = match shown.timeline() {
+            Some(timeline) => {
+                let player = self.media.player.clone();
+                let drag = Rc::clone(&self.row);
+                let row = Rc::clone(&self.row);
+                let redraw = Rc::clone(self.invalidate);
+                timeline.view(
+                    theme,
+                    format!("{}-line", self.id),
+                    &self.name,
+                    move || drag.drag.get(),
+                    move |seek| {
+                        row.seek(&player, seek);
+                        redraw();
+                    },
+                )
             }
-            redraw();
-        });
-        controls = controls.child(progress_line(&self.id, theme, shown, &self.name, seek));
+            None => timeline::unavailable(theme),
+        };
+        controls = controls.child(bar);
         if self.media.width >= 240.0
             && let Some(time) = shown.time(self.compact())
         {
@@ -643,141 +635,6 @@ impl TrackView<'_> {
         }
         controls.build()
     }
-}
-
-fn progress_line(id: &str, theme: &ArtisanTheme, shown: &Shown, name: &str, seek: Seek) -> Element {
-    let progress = shown.progress();
-    let background = theme
-        .colors
-        .text
-        .at(Opacity::ProgressTrack)
-        .to_reference_paint();
-    let fill = vertical(theme.colors.action_top, theme.colors.action_bottom);
-    let thumb = vertical(theme.colors.white, theme.colors.text_muted);
-    let outline = Outline::of(theme);
-    let line = ui::Canvas::new()
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .on_paint(move |bounds| {
-            let track = Rect {
-                x: bounds.x,
-                y: bounds.center().y - 2.5,
-                w: bounds.w,
-                h: 5.0,
-            };
-            let width = bounds.w * progress;
-            let grip = Rect {
-                x: bounds.x + width - 5.0,
-                y: bounds.center().y - 5.0,
-                w: 10.0,
-                h: 10.0,
-            };
-            let mut items = vec![DisplayItem::BackgroundPaint {
-                bounds: track,
-                corners: CornerRadii::uniform(2.5),
-                background: BackgroundPaint::Solid(background),
-            }];
-            if width > 0.0 {
-                items.push(DisplayItem::BackgroundPaint {
-                    bounds: Rect { w: width, ..track },
-                    corners: CornerRadii::uniform(2.5),
-                    background: fill,
-                });
-            }
-            items.push(DisplayItem::BackgroundPaint {
-                bounds: grip,
-                corners: CornerRadii::uniform(5.0),
-                background: thumb,
-            });
-            items.extend(outline.item(grip, 5.0));
-            items
-        })
-        .build()
-        .exclude_from_hit_testing();
-    let bar = ui::Container::new()
-        .style(
-            Style::new()
-                .flex_grow(1.0)
-                .min_width(Length::Px(0.0))
-                .height(Length::Px(28.0)),
-        )
-        .child(line);
-    match shown.duration() {
-        Some(length) if !length.is_zero() => {
-            seekable(bar, theme, name, shown.position(), length, seek)
-        }
-        _ => bar.build(),
-    }
-    .with_key(format!("{id}-line"))
-}
-
-fn seekable(
-    bar: ui::Container,
-    theme: &ArtisanTheme,
-    name: &str,
-    position: Duration,
-    length: Duration,
-    seek: Seek,
-) -> Element {
-    let key_seek = Rc::clone(&seek);
-    let pointer_seek = Rc::clone(&seek);
-    let pointer = ui::Container::new()
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .control(Control::Slider(SliderControl {
-            range: SliderRange::new(0.0, length.as_secs_f64(), 0.001),
-            value: position.as_secs_f64(),
-            on_change: Some(Rc::new(move |seconds| {
-                pointer_seek(SeekCommand::To(seconds).target(position, length));
-            })),
-        }))
-        .build()
-        .focusable(false)
-        .aria_hidden()
-        .cursor(aqua_core::CursorIcon::Pointer);
-    bar.child(pointer)
-        .build()
-        .role(Role::Slider)
-        .aria_label(format!("Seek {name}"))
-        .aria_range(NumericRangeSemantics {
-            min: 0.0,
-            max: length.as_secs_f64(),
-            value: position.as_secs_f64(),
-            step: SEEK_STEP.as_secs_f64(),
-        })
-        .aria_value(format!("{} of {}", clock(position), clock(length)))
-        .focusable(true)
-        .focus_visible_style(focus_ring(theme))
-        .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-            let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
-                return InputResponse::default();
-            };
-            let Some(command) = SeekCommand::of_key(key.key) else {
-                return InputResponse::default();
-            };
-            key_seek(command.target(position, length));
-
-            InputResponse {
-                stop_propagation: true,
-                ..InputResponse::handled()
-            }
-        })
-        .on_accessibility_request(move |request| {
-            if let Some(command) = SeekCommand::of_request(request) {
-                seek(command.target(position, length));
-            }
-        })
-        .on_input(InputKind::PointerDown, EventPhase::Bubble, |event| {
-            if matches!(
-                &event.input,
-                RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Primary))
-            ) {
-                return InputResponse {
-                    stop_propagation: true,
-                    focus: FocusRequest::Focus,
-                    ..InputResponse::default()
-                };
-            }
-            InputResponse::default()
-        })
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 use super::*;
 use crate::ui::media::source::MediaFailure;
-use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, NumericRangeSemantics, Role};
 use aqua_text::{SharedFonts, SharedRuns};
+use aqua_ui::tree::AccessibilityRequest;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -209,15 +210,20 @@ fn the_play_button_is_named_and_toggles_from_keyboard_and_assistive_tech() {
 fn the_progress_line_is_a_slider_that_keyboard_and_assistive_tech_seek() {
     let seeks = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seeks);
-    let mut app = mounted(progress_line(
-        "row",
+    let timeline = Timeline {
+        position: Duration::from_secs(20),
+        duration: Duration::from_secs(60),
+        playing: false,
+    };
+    let mut app = mounted(timeline.view(
         &ArtisanTheme::resolved(),
-        &Shown::Paused {
-            position: Duration::from_secs(20),
-            duration: Some(Duration::from_secs(60)),
-        },
+        "row-line".to_owned(),
         "intro.ogg",
-        Rc::new(move |to| sink.borrow_mut().push(to)),
+        || None,
+        move |seek| match seek {
+            Seek::Commit(to) => sink.borrow_mut().push(to),
+            Seek::Preview(_) | Seek::Cancel => panic!("keyboard seeks commit immediately"),
+        },
     ));
     let slider = node(&app, Role::Slider, "Seek intro.ogg");
     assert!(slider.focusable);
@@ -243,6 +249,7 @@ fn the_progress_line_is_a_slider_that_keyboard_and_assistive_tech_seek() {
     for request in [
         AccessibilityRequest::SetValue(42.0),
         AccessibilityRequest::SetValue(600.0),
+        AccessibilityRequest::SetValue(f64::NAN),
         AccessibilityRequest::Increment,
         AccessibilityRequest::Decrement,
     ] {
@@ -265,56 +272,159 @@ fn the_progress_line_is_a_slider_that_keyboard_and_assistive_tech_seek() {
 }
 
 #[test]
-fn scrubbing_survives_a_progress_refresh_and_stops_on_release() {
-    let seeks = Rc::new(RefCell::new(Vec::new()));
+fn dragging_a_cued_track_previews_without_playing_and_can_be_cancelled_or_released_outside() {
+    use test_support::wait::{LIVENESS, wait_for};
+    let media = media_services(
+        MediaFetcher::new("forge", |_| {
+            Box::pin(async { Ok(test_support::audio::wav(1, 8_000, &vec![0; 8_000 * 28]).into()) })
+        })
+        .owned_by(&[3], 1),
+    );
+    let state = AudioState::default();
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    let block = AudioBlock::linked(std::iter::once((
+        "clip.wav".to_owned().into(),
+        "Clip".into(),
+    )));
     let render = || {
-        let sink = Rc::clone(&seeks);
-        ui::Container::row()
-            .width(480.0)
-            .padding(20.0)
-            .child(progress_line(
-                "clip",
-                &ArtisanTheme::resolved(),
-                &Shown::Playing {
-                    position: Duration::from_secs(5),
-                    duration: Some(Duration::from_secs(28)),
-                },
-                "clip.wav",
-                Rc::new(move |at| sink.borrow_mut().push(at)),
-            ))
-            .build()
+        media.audio_assets.drain();
+        block.view(
+            "clip",
+            &ArtisanTheme::resolved(),
+            &media,
+            &state,
+            &invalidate,
+        )
     };
-    let mut app = mounted(render());
-    let bar = node(&app, Role::Slider, "Seek clip.wav").bounds.unwrap();
-    let pointer = |share: f32, buttons| aqua_core::PointerEvent {
+    let mut app = wait_for("the track to finish loading", LIVENESS, || {
+        let app = mounted(render());
+        app.tree()
+            .emit_semantics()
+            .iter()
+            .any(|n| n.role == Role::Slider)
+            .then_some(app)
+    });
+    let slider = |app: &aqua::UiApp| node(app, Role::Slider, "Seek Clip");
+    let bar = slider(&app).bounds.unwrap();
+    let pointer = |x, y, buttons| aqua_core::PointerEvent {
         contact: 0,
         kind: aqua_core::PointerKind::Mouse,
-        position: aqua_core::Point::new(bar.w.mul_add(share, bar.x), bar.center().y),
+        position: aqua_core::Point::new(x, y),
         buttons,
     };
-    app.handle_input(&InputEvent::PointerMove(pointer(0.75, 0)));
-    app.handle_input(&InputEvent::PointerDown(
-        pointer(0.75, 1),
+    let update = |app: &mut aqua::UiApp, event| {
+        app.handle_input(&event);
+        app.refresh(vec![render()]).unwrap();
+        app.build_frame().unwrap();
+        slider(app).numeric_range.unwrap().value
+    };
+    let press = InputEvent::PointerDown(
+        pointer(bar.center().x, bar.center().y, 1),
         PointerButton::Primary,
-    ));
-    app.refresh(vec![render()]).unwrap();
-    app.build_frame().unwrap();
-    app.handle_input(&InputEvent::PointerMove(pointer(0.25, 1)));
-    app.handle_input(&InputEvent::PointerMove(pointer(-0.025, 1)));
-    app.handle_input(&InputEvent::PointerUp(
-        pointer(-0.025, 0),
-        PointerButton::Primary,
-    ));
-    app.handle_input(&InputEvent::PointerMove(pointer(0.5, 1)));
-    assert_eq!(
-        *seeks.borrow(),
-        [
-            Duration::from_secs(21),
-            Duration::from_secs(7),
-            Duration::ZERO
-        ],
-        "the drag must follow the seek bar at {bar:?}"
     );
+    let past_end = InputEvent::PointerMove(pointer(bar.right() + 15.0, bar.y - 30.0, 1));
+    let before_start = InputEvent::PointerMove(pointer(bar.x - 15.0, bar.bottom() + 30.0, 1));
+    assert_eq!(update(&mut app, press.clone()), 14.0);
+    assert_eq!(update(&mut app, past_end.clone()), 28.0);
+    assert!(said(&app).iter().any(|text| text == "0:28 / 0:28"));
+    assert_eq!(
+        update(&mut app, InputEvent::PointerCancel { contact: 0 }),
+        0.0
+    );
+    assert_eq!(update(&mut app, press.clone()), 14.0);
+    let escape = KeyEvent {
+        key: Key::Named(NamedKey::Escape),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    };
+    assert_eq!(update(&mut app, InputEvent::KeyDown(escape)), 0.0);
+    assert_eq!(update(&mut app, InputEvent::KeyUp(escape)), 0.0);
+    let release = InputEvent::PointerUp(
+        pointer(bar.center().x, bar.center().y, 0),
+        PointerButton::Primary,
+    );
+    assert_eq!(update(&mut app, release), 0.0);
+    assert_eq!(update(&mut app, press.clone()), 14.0);
+    assert_eq!(update(&mut app, InputEvent::Focused(false)), 0.0);
+    assert_eq!(update(&mut app, InputEvent::Focused(true)), 0.0);
+    assert_eq!(update(&mut app, press), 14.0);
+    assert_eq!(update(&mut app, before_start.clone()), 0.0);
+    assert_eq!(update(&mut app, past_end), 28.0);
+    let up = InputEvent::PointerUp(
+        pointer(bar.center().x, bar.y - 30.0, 0),
+        PointerButton::Primary,
+    );
+    assert_eq!(update(&mut app, up), 14.0);
+    assert_eq!(update(&mut app, before_start), 14.0);
+    let grip = bar.center().x + 5.0;
+    let grab = InputEvent::PointerDown(pointer(grip, bar.center().y, 1), PointerButton::Primary);
+    assert_eq!(update(&mut app, grab), 14.0);
+    let release = InputEvent::PointerUp(pointer(grip, bar.y - 40.0, 0), PointerButton::Primary);
+    assert_eq!(update(&mut app, release), 14.0);
+    assert_eq!(media.player.snapshot().state, PlaybackState::Idle);
+}
+
+#[test]
+fn dragging_back_from_the_end_moves_immediately_as_the_time_readout_changes() {
+    use aqua_core::{Point, PointerEvent, PointerKind};
+    let media = media_services(MediaFetcher::new("forge", |_| {
+        unreachable!("already loaded")
+    }));
+    let block = AudioBlock::linked(std::iter::once((
+        "clip.wav".to_owned().into(),
+        "Clip".into(),
+    )));
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    let path = Path::new("clip.wav");
+    let track = TrackView {
+        id: "clip".to_owned(),
+        name: "Clip".to_owned(),
+        row: Rc::new(Row::new(Some(path.to_owned()))),
+        wake: Arc::clone(&media.wake),
+        track: &block.tracks[0],
+        theme: &ArtisanTheme::resolved(),
+        media: &media,
+        invalidate: &invalidate,
+    };
+    let render = || {
+        let shown = Shown::Ended {
+            duration: Duration::from_secs(610),
+        }
+        .preview(track.row.drag.get());
+        track.controls(path, Arc::from([]), &shown)
+    };
+    let fonts = SharedFonts::new();
+    crate::ui::fonts::register_bundled_fonts(&fonts);
+    let mut app = aqua::UiApp::new(fonts, SharedRuns::new());
+    app.mount(|_| render()).unwrap();
+    app.set_viewport(600.0, 200.0, 1.0);
+    app.build_frame().unwrap();
+    let slider = |app: &aqua::UiApp| node(app, Role::Slider, "Seek Clip");
+    let bar = slider(&app).bounds.unwrap();
+    let pointer = |offset| PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(bar.right() - 2.0 - offset, bar.center().y),
+        buttons: 1,
+    };
+    let update = |app: &mut aqua::UiApp, event| {
+        app.handle_input(&event);
+        app.refresh(vec![render()]).unwrap();
+        app.build_frame().unwrap();
+        slider(app).numeric_range.unwrap().value
+    };
+    let mut previous = update(
+        &mut app,
+        InputEvent::PointerDown(pointer(0.0), PointerButton::Primary),
+    );
+    for offset in [12.0, 13.0, 14.0] {
+        let current = update(&mut app, InputEvent::PointerMove(pointer(offset)));
+        assert!(
+            current < previous,
+            "a leftward drag must always move the playhead back"
+        );
+        previous = current;
+    }
 }
 
 #[test]
@@ -371,7 +481,10 @@ fn snapshot(state: PlaybackState) -> Snapshot {
 
 fn shown(snapshot: &Snapshot, track: &str) -> (Shown, f32, Option<String>) {
     let shown = Shown::of(snapshot, Path::new(track));
-    let (progress, time) = (shown.progress(), shown.time(false));
+    let (progress, time) = (
+        shown.timeline().map_or(0.0, Timeline::share),
+        shown.time(false),
+    );
     (shown, progress, time)
 }
 
@@ -420,7 +533,7 @@ fn loading_ended_and_missing_duration_keep_source_time_semantics() {
                 duration: Duration::from_secs(3725),
             },
             1.0,
-            Some("1:02:05".into())
+            Some("1:02:05 / 1:02:05".into())
         )
     );
     value.state = PlaybackState::Paused;

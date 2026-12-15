@@ -190,13 +190,40 @@ pub(super) async fn decode(
     mode: Mode,
     frames: Arc<Frames>,
 ) -> Result<(), Error> {
+    let mut origin = read_frames(&clip, start, mode, &frames).await?;
+    if mode == Mode::Play && !start.is_zero() && origin.is_none() {
+        origin = read_frames(&clip, start, Mode::Seek, &frames).await?;
+    }
+    let origin = origin.ok_or(Error::Invalid)?;
+    if mode == Mode::Play {
+        if let Some(duration) = clip.duration {
+            wait_until(origin, duration.saturating_sub(start)).await?;
+        }
+        frames.finish();
+    }
+    Ok(())
+}
+
+async fn read_frames(
+    clip: &Arc<Clip>,
+    start: Duration,
+    mode: Mode,
+    frames: &Frames,
+) -> Result<Option<Instant>, Error> {
     let mut cmd = command("ffmpeg", &clip.file)?;
     if !start.is_zero() {
         cmd.arg("-ss").arg(start.as_secs_f64().to_string());
     }
     let scale = format!("scale={}:{}", clip.width, clip.height);
+    let filter = if mode == Mode::Seek && !start.is_zero() {
+        cmd.arg("-noaccurate_seek");
+        let tail = start.as_secs_f64() + 1.0;
+        format!("tpad=stop_mode=clone:stop_duration={tail},trim=start=0,{scale}")
+    } else {
+        scale
+    };
     cmd.args([
-        "-nostdin", "-i", "fd:", "-map", "0:v:0", "-an", "-vf", &scale,
+        "-nostdin", "-i", "fd:", "-map", "0:v:0", "-an", "-vf", &filter,
     ]);
     if mode != Mode::Play {
         cmd.args(["-frames:v", "1"]);
@@ -231,7 +258,7 @@ pub(super) async fn decode(
         .take()
         .expect("invariant: video decoder has piped timestamps");
     let origin = present(
-        &clip,
+        clip,
         start,
         mode,
         output,
@@ -245,14 +272,7 @@ pub(super) async fn decode(
     if !status.success() {
         return Err(Error::Decode(status));
     }
-    let origin = origin.ok_or(Error::Invalid)?;
-    if mode == Mode::Play {
-        if let Some(duration) = clip.duration {
-            wait_until(origin, duration.saturating_sub(start)).await?;
-        }
-        frames.finish();
-    }
-    Ok(())
+    Ok(origin)
 }
 
 async fn wait_until(origin: Instant, offset: Duration) -> Result<(), Error> {

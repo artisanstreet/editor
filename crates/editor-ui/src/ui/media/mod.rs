@@ -6,6 +6,7 @@ pub mod model;
 pub mod preview;
 pub mod resource_cache;
 pub mod source;
+pub(crate) mod timeline;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod video;
 mod wake;

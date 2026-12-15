@@ -50,8 +50,12 @@ impl Player {
     }
 
     pub fn play(&self, path: &Path) {
+        self.play_at(path, Duration::ZERO);
+    }
+
+    pub fn play_at(&self, path: &Path, position: Duration) {
         let path = path.to_path_buf();
-        self.start(path.clone(), Duration::ZERO, move || {
+        self.start(path.clone(), position, move || {
             decode::StreamDecoder::open(&path)
         });
     }

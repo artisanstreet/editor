@@ -34,6 +34,58 @@ fn pixel_clip() -> Arc<Clip> {
     })
 }
 
+#[tokio::test]
+#[ignore = "requires FFmpeg with the color source and raw AVI encoder"]
+async fn a_seek_past_the_last_picture_keeps_that_picture_until_the_end() {
+    use super::super::Pending;
+    let file = NamedTempFile::new().unwrap();
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=16x16:r=2:d=1,negate=enable='gte(n,1)'",
+            "-c:v",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-threads",
+            "1",
+            "-f",
+            "avi",
+        ])
+        .arg(file.path())
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    let end = Duration::from_millis(1_250);
+    let clip = Arc::new(Clip {
+        file,
+        width: 16,
+        height: 16,
+        duration: Some(end),
+    });
+    let frames = Arc::new(Frames {
+        pending: std::sync::Mutex::default(),
+        wake: Arc::new(|| {}),
+    });
+    for (position, rgba) in [(Duration::ZERO, [0, 0, 0, 255]), (end, [255; 4])] {
+        decode(Arc::clone(&clip), position, Mode::Seek, Arc::clone(&frames))
+            .await
+            .unwrap();
+        let Pending::Frame(frame) = frames.take() else {
+            panic!("the video lost its picture at {position:?}")
+        };
+        assert_eq!(frame.position, position);
+        assert_eq!(frame.data[..4], rgba);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_seek_preserves_fast_frames_and_variable_gaps_on_the_source_clock() {
     let clip = pixel_clip();
