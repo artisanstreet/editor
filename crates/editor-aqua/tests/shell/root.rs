@@ -1357,7 +1357,7 @@ fn jumping_to_a_reply_keeps_gliding_when_the_first_sample_has_no_damage() {
 }
 
 #[test]
-fn a_wheel_notch_keeps_requesting_frames_even_if_the_first_frame_is_unchanged() {
+fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentation() {
     use aqua::Application;
     use aqua::prelude::InputEvent;
     use aqua_core::{Point, ScrollDelta};
@@ -1397,32 +1397,35 @@ fn a_wheel_notch_keeps_requesting_frames_even_if_the_first_frame_is_unchanged() 
         },
     };
     let frame = aqua::Instant::from_nanos(5_000_000_000);
+    let input = frame + Duration::from_micros(100);
     assert_eq!(
-        app.views.pre_input(&mut app.shell, ui, &notch, frame),
+        app.views.pre_input(&mut app.shell, ui, &notch, input),
         Some(true)
     );
     aqua::run_headless_externals(&mut app, &window, frame);
+    app.build_scene(&window, frame);
+    let first = (offset(app.ui.ui()) - start).abs();
+    assert!(first >= 1.0, "the input frame did not visibly scroll");
+    aqua::run_headless_externals(&mut app, &window, frame);
     let next = app.build_scene(&window, frame);
-    test_support::assert_near!(offset(app.ui.ui()), start);
+    test_support::assert_near!((offset(app.ui.ui()) - start).abs(), first);
     assert!(
         next.is_some_and(|at| at <= frame),
-        "a motionless sample must schedule the next frame"
+        "a repeated sample must schedule the next frame"
     );
     let step = frame + Duration::from_millis(16);
     aqua::run_headless_externals(&mut app, &window, step);
     app.build_scene(&window, step);
-    let first = (offset(app.ui.ui()) - start).abs();
-    let later = frame + Duration::from_secs(1);
-    for at in [later, later + Duration::from_millis(16)] {
-        aqua::run_headless_externals(&mut app, &window, at);
-        app.build_scene(&window, at);
-    }
+    let middle = (offset(app.ui.ui()) - start).abs();
+    let paused = input + Duration::from_millis(150);
+    aqua::run_headless_externals(&mut app, &window, paused);
+    app.build_scene(&window, paused);
     let distance = (offset(app.ui.ui()) - start).abs();
     assert!(
-        first > 0.0 && first < distance,
-        "the wheel must glide through an intermediate position"
+        first < middle && middle < distance,
+        "the wheel must glide through intermediate positions"
     );
-    assert!(!app.views.glide_active());
+    assert!(!app.views.glide_active(), "the page is still catching up");
 }
 
 #[test]

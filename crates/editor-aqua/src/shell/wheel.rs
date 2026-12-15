@@ -265,10 +265,8 @@ impl WheelGlides {
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let glide = self.glide(surface);
         match WheelInput::classify(delta.y) {
-            Some(WheelInput::Notch(distance) | WheelInput::Precise(distance))
-                if !reduced && delta.x == 0.0 =>
-            {
-                glide.push_down(metrics.offset, distance, metrics.max, now);
+            Some(input) if !reduced && delta.x == 0.0 => {
+                glide.push_down(metrics.offset, input, metrics.max, now);
                 Some(surface)
             }
             _ => {

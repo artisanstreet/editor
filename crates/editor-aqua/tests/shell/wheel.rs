@@ -121,22 +121,37 @@ fn a_notch_down_from_a_scrolled_position_moves_toward_the_tail_without_reenterin
 }
 
 #[test]
-fn a_precise_wheel_gesture_glides_like_a_notch() {
+fn a_precise_scroll_tracks_the_gesture_and_stops_with_it() {
     let mut app = transcript();
     let mut glides = WheelGlides::default();
     let start = Instant::ZERO;
     assert!(enter_tail(&mut app));
     app.build_frame().unwrap();
     pause_tail(&mut app);
-    let precise = InputEvent::Scroll {
-        at: Point::new(50.0, 50.0),
-        delta: ScrollDelta { x: 0.0, y: -7.5 },
-    };
-    assert_eq!(
-        glides.offer(&app, &precise, start),
-        Some(Surface::Transcript)
+    let initial = offset(&app);
+    let mut now = start;
+    for _ in 0..16 {
+        let previous = offset(&app);
+        let precise = InputEvent::Scroll {
+            at: Point::new(50.0, 50.0),
+            delta: ScrollDelta { x: 0.0, y: -7.5 },
+        };
+        glides.offer(&app, &precise, now);
+        glides.advance(&mut app, now);
+        app.build_frame().unwrap();
+        assert!(offset(&app) < previous, "the gesture stalled");
+        now += Duration::from_millis(8);
+    }
+    let target = initial - 120.0;
+    let behind = offset(&app) - target;
+    assert!(
+        behind > 0.0 && behind < 15.0,
+        "the glide trailed the gesture by {behind} pixels"
     );
-    assert!(glides.active());
+    glides.advance(&mut app, now + Duration::from_millis(50));
+    app.build_frame().unwrap();
+    test_support::assert_near!(offset(&app), target);
+    assert!(!glides.active());
 }
 
 #[test]
@@ -178,6 +193,29 @@ fn model_list(scroll: f32) -> aqua_ui::element::Element {
         .child(rows.build())
         .build()
         .with_key(editor_aqua::shell::wheel::MODEL_MENU)
+}
+
+#[test]
+fn a_fast_wheel_run_keeps_up_with_the_notches_in_a_menu() {
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.set_viewport(200.0, 192.0, 1.0);
+    app.mount(|_| model_list(0.0)).unwrap();
+    app.build_frame().unwrap();
+    let mut glides = WheelGlides::default();
+    let mut now = Instant::ZERO;
+    for _ in 0..8 {
+        glides.offer(&app, &notch(1.0), now);
+        glides.advance(&mut app, now);
+        app.build_frame().unwrap();
+        now += Duration::from_millis(16);
+    }
+    let released = offset(&app);
+    glide_to_rest(&mut app, &mut glides, now);
+    let rested = offset(&app);
+    assert!(
+        released >= rested * 0.75 && released < rested,
+        "more than two notches left to scroll at release: {released} of {rested}"
+    );
 }
 
 #[test]
