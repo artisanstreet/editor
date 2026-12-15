@@ -194,3 +194,45 @@ fn galleries_replay_in_order_without_crossing_explanations_or_other_media() {
         "Details"
     );
 }
+
+#[test]
+fn streaming_records_preserves_table_continuations_galleries_and_list_context() {
+    let source = "# Notes\n\n![one](a.png)\n\n![two](b.png)\n\n| Device | Count |\n|---|---|\n| α | 1 |\n| β | 2 |\n\n- [x] Sent [report][link]\n- Second\n  - child\n\n[link]: https://example.com\n";
+    let full = MarkdownIndex::build(source).unwrap();
+    let mut records = Vec::new();
+    MarkdownIndex::visit_records(
+        source,
+        |record| {
+            records.push(serde_json::to_value(record).unwrap());
+            Ok(())
+        },
+        std::convert::identity,
+    )
+    .unwrap();
+    assert_eq!(records.len(), full.leaves().len());
+    for (i, record) in records.into_iter().enumerate() {
+        assert_eq!(
+            record,
+            serde_json::to_value(full.record(i).unwrap()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_dense_report_can_be_extended_and_replayed_at_its_tail() {
+    let mut text = "## Entry\n\n**Status** checked.\n\n".repeat(18_000);
+    let initial = MarkdownIndex::build(&text).unwrap();
+    text.push_str("Final result &amp; notes.\n");
+    let (index, kept) = initial.append(&text).unwrap();
+    assert!(kept > 0);
+    let final_row = index.record(36_000).unwrap();
+    let range = final_row.leaf.source_range();
+    let events = final_row
+        .replay(range.start, text.get(range).unwrap())
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|(event, _)| matches!(event, Event::Text(value) if value.contains("notes")))
+    );
+}
