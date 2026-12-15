@@ -89,3 +89,49 @@ fn a_refresh_keeps_the_outline_forge_says_has_not_changed_and_takes_a_new_one() 
         ["Fix the build", "Now the tests"]
     );
 }
+
+#[test]
+fn a_large_outline_is_shown_and_survives_a_refresh_that_omits_it() {
+    let mut stubbed = StubbedHost::start(empty_state(), axum::Router::new());
+    stubbed.host_mut().observe_thread(Some(thread()));
+    let mut outline: Vec<_> = (1..=1024)
+        .map(|position| OutlineEntry {
+            id: ItemId(format!("message-{position}")),
+            position,
+            label: "a".repeat(16 * 1024),
+        })
+        .collect();
+    outline.push(entry(1025, "Build complete"));
+    stubbed.take("GET", PATH).respond(InspectorSummary {
+        revision: 0,
+        outline,
+        outline_revision: 1,
+        ..InspectorSummary::default()
+    });
+    let received = |core: &Core, host: &HostId, revision| {
+        core.host(host)
+            .and_then(|host| host.thread_summary(&thread()))
+            .and_then(|view| view.value.as_ref())
+            .is_some_and(|value| {
+                value.revision == revision
+                    && value
+                        .outline
+                        .last()
+                        .is_some_and(|entry| entry.label == "Build complete")
+            })
+    };
+    stubbed.settle("the entire outline is available", |core, host| {
+        received(core, host, 0)
+    });
+    let revision = touch(&stubbed);
+    let refresh = stubbed.take("GET", PATH);
+    assert_eq!(refresh.query(), Some("outline=1"));
+    refresh.respond(InspectorSummary {
+        revision,
+        outline_revision: 1,
+        ..InspectorSummary::default()
+    });
+    stubbed.settle("the refreshed inspector keeps its outline", |core, host| {
+        received(core, host, revision)
+    });
+}
