@@ -652,7 +652,7 @@ pub(crate) fn migrate(conn: &Stamped<'_>, collections: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
+fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
     if value.len() as u64 > MAX_SOURCE_BYTES {
         return Err(ContentError::TextTooLarge {
             bytes: value.len() as u64,

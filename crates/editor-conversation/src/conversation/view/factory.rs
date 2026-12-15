@@ -18,7 +18,6 @@ mod bubbles;
 mod builder;
 mod failure;
 pub(super) use failure::approval_card;
-pub use failure::compact_notice;
 mod fingerprint;
 mod lifecycle;
 mod prose;

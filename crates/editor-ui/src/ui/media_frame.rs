@@ -580,7 +580,7 @@ pub(crate) fn preview_probe(observe: impl Fn(bool) + 'static) -> Element {
         .exclude_from_hit_testing()
 }
 
-pub(crate) fn visibility_probe(observe: impl Fn(bool) + 'static) -> Element {
+fn visibility_probe(observe: impl Fn(bool) + 'static) -> Element {
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_observe(move |tree, node| {
