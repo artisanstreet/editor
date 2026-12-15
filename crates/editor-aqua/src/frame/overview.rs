@@ -2,6 +2,7 @@ use crate::core::Core;
 use crate::inspector::{AgentCard, Inspector, InspectorAction, agent_card, render_agent_card};
 use crate::shell::context_meter::ContextReading;
 use crate::ui::hint_card::{Phrase, hint_card};
+use crate::ui::kit::surface::band::Band;
 use crate::ui::kit::{Divider, IconSize, Inset, Row, RowItem, Space, Spaced, Surface, TextRole};
 use crate::ui::scroll_edge::{Edge, ScrollEdges};
 use crate::ui::theme::{ArtisanTheme, Oklch};
@@ -306,7 +307,7 @@ pub(crate) fn with_warning(
     panel: Option<Element>,
     warning: Element,
 ) -> (Element, Option<Element>) {
-    let stack = |content: Element, width, bottom| {
+    let stack = |content: Element, width, band: Band| {
         Container::column()
             .width(width)
             .height(Length::Pct(100.0))
@@ -314,12 +315,8 @@ pub(crate) fn with_warning(
             .child(
                 Container::column()
                     .style(
-                        Style::new()
-                            .flex_shrink(0.0)
-                            .padding_insets(aqua_core::Insets {
-                                bottom,
-                                ..aqua_core::Insets::uniform(Inset::Frame.px())
-                            }),
+                        band.inset(Inset::Frame.px())
+                            .apply_padding(Style::new().flex_shrink(0.0)),
                     )
                     .child(warning)
                     .build(),
@@ -328,8 +325,11 @@ pub(crate) fn with_warning(
             .build()
     };
     match panel {
-        Some(panel) => (center, Some(stack(panel, Length::Px(OUTER_WIDTH), 0.0))),
-        None => (stack(center, Length::Pct(100.0), Inset::Frame.px()), None),
+        Some(panel) => (
+            center,
+            Some(stack(panel, Length::Px(OUTER_WIDTH), Band::First)),
+        ),
+        None => (stack(center, Length::Pct(100.0), Band::Only), None),
     }
 }
 
