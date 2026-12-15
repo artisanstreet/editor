@@ -11,9 +11,13 @@ fn content_zooms(ui: &UiApp, at: aqua_core::Point) -> bool {
         tree.get(*node).and_then(|record| record.parent)
     })
     .any(|node| {
-        tree.get(node)
-            .and_then(|record| record.debug_selector.as_deref())
-            == Some(crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT)
+        matches!(
+            tree.get(node)
+                .and_then(|record| record.debug_selector.as_deref()),
+            Some(
+                crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT | crate::ui::preferences::WHEEL_ZOOM
+            )
+        )
     })
 }
 
@@ -56,7 +60,7 @@ impl RootViews {
                 viewport.distance_from_start <= 0.5
             }
         });
-        if edge.is_some() && !crate::shell::wheel::targets_transcript(ui, at, delta_y) {
+        if !crate::shell::wheel::targets_transcript(ui, at, delta_y) {
             return;
         }
         self.scroll.smooth_scroll.cancel();

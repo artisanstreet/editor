@@ -21,6 +21,7 @@ pub struct ApplyWindowError {
 }
 
 pub const ZOOMS_ITS_OWN_CONTENT: &str = "zooms-its-own-content";
+pub const WHEEL_ZOOM: &str = "wheel-zoom";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Zoom {

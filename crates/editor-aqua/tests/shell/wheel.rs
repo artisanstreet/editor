@@ -249,3 +249,41 @@ fn repainting_a_keyed_loader_advances_it_without_touching_its_ancestors() {
     assert!(paints.get() > before, "the loader paints its next frame");
     assert!(!editor_aqua::shell::wheel::repaint(&mut app, "missing"));
 }
+
+#[test]
+fn wheel_zoom_keeps_the_surrounding_transcript_still() {
+    use aqua_ui::element::{Container, Scroll};
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.set_viewport(200.0, 200.0, 1.0);
+    app.mount(|_| {
+        let diagram = Container::new()
+            .height(100.0)
+            .width(200.0)
+            .build()
+            .debug_selector(editor_aqua::ui::preferences::WHEEL_ZOOM);
+        Scroll::new()
+            .height(200.0)
+            .width(200.0)
+            .child(
+                Container::column()
+                    .height(600.0)
+                    .style(aqua_ui::style::Style::new().flex_shrink(0.0))
+                    .child(diagram)
+                    .build(),
+            )
+            .build()
+            .with_key("conversation-transcript")
+    })
+    .unwrap();
+    app.build_frame().unwrap();
+    let mut glides = WheelGlides::default();
+    assert_eq!(glides.offer(&app, &notch(1.0), Instant::ZERO), None);
+    let outside = InputEvent::Scroll {
+        at: Point::new(50.0, 150.0),
+        delta: ScrollDelta { x: 0.0, y: 16.0 },
+    };
+    assert_eq!(
+        glides.offer(&app, &outside, Instant::ZERO),
+        Some(Surface::Transcript)
+    );
+}

@@ -1,8 +1,8 @@
 use super::super::visual::{BodyContext, BodyTone, LeafKind, Sources, interactive_leaf, raw_leaf};
-use super::super::{Block, CodeFence};
+use super::super::{Block, DiagramSvg};
 use super::{
-    BodyServices, CodeServices, MarkdownPresenter, PreparationProof, PresenterError,
-    RenderedMarkdown, RetainedRich, RichCall, SelectionPlace, fence_key,
+    BodyServices, MarkdownPresenter, PreparationProof, PresenterError, RenderedMarkdown,
+    RetainedRich, RichCall, SelectionPlace, fence_key,
 };
 use crate::ui::kit::TextRole;
 use crate::ui::rich::charts::{self};
@@ -207,10 +207,9 @@ impl MarkdownPresenter {
         &self,
         id: &str,
         index: usize,
-        fence: &CodeFence,
+        diagram: &Arc<DiagramSvg>,
         theme: &ArtisanTheme,
         invalidate: &Rc<dyn Fn()>,
-        code: Option<&CodeServices>,
     ) -> Element {
         let block_id = format!("{id}-diagram-{index}");
         let state = Rc::clone(
@@ -223,26 +222,7 @@ impl MarkdownPresenter {
                     ))
                 }),
         );
-        let content = fence.diagram.as_ref().map_or_else(
-            || ui::Container::new().build(),
-            |diagram| {
-                super::super::diagram::view::view(theme, &block_id, diagram, &state, invalidate)
-            },
-        );
-        let copy = code
-            .filter(|services| services.copy_enabled)
-            .map(|services| {
-                let source = fence.source.strip_suffix('\n').unwrap_or(&fence.source);
-                (
-                    (services.copy)(&format!("{block_id}-copy"), source),
-                    if source.contains('\n') {
-                        crate::ui::rich::code::card::CopyPlacement::TopRight
-                    } else {
-                        crate::ui::rich::code::card::CopyPlacement::CenterRight
-                    },
-                )
-            });
-        crate::ui::rich::code::card::render(theme, content, copy, true)
+        super::super::diagram::view::view(theme, &block_id, diagram, &state, invalidate)
     }
 
     pub(super) fn render_rich(
