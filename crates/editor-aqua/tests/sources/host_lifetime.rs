@@ -302,7 +302,7 @@ fn copying_a_large_stored_source_delivers_every_range_and_the_final_partial_line
                     start: query.offset,
                     end: end as u64,
                     total: body.len() as u64,
-                    text: body[start..end].to_owned(),
+                    text: body.get(start..end).unwrap().to_owned(),
                 })
             }
         }),
