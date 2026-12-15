@@ -1018,34 +1018,44 @@ fn stop_restores_stored_text_and_later_messages_in_queue_order() {
 }
 
 #[test]
-fn stop_keeps_a_cancelled_message_as_a_follow_up_when_the_draft_is_full_of_images() {
-    use artisan_api::BlobHash;
-    let (mut forge, mut sessions, _directory) = chat_host();
-    let mut composer = super::Composer::new(&forge.core, &mut sessions, chat_target(&forge));
-    load_chat_draft(&mut forge, &mut composer);
-    stopped_run(&mut forge);
-    let attachments = composer.attachments.as_mut().unwrap();
-    let original = BlobHash("a".repeat(64));
-    for _ in 0..8 {
-        attachments.restore(original.clone());
+fn stop_only_parks_a_cancelled_image_when_it_would_overflow_the_message() {
+    use artisan_api::{BlobHash, MAX_MESSAGE_IMAGES};
+    for count in [8, MAX_MESSAGE_IMAGES] {
+        let (mut forge, mut sessions, _directory) = chat_host();
+        let mut composer = super::Composer::new(&forge.core, &mut sessions, chat_target(&forge));
+        load_chat_draft(&mut forge, &mut composer);
+        stopped_run(&mut forge);
+        let attachments = composer.attachments.as_mut().unwrap();
+        let original = BlobHash("a".repeat(64));
+        for _ in 0..count {
+            attachments.restore(original.clone());
+        }
+        let host = forge.core.host(&forge.host).unwrap();
+        assert!(composer.stop(host).is_some());
+        let image = BlobHash("b".repeat(64));
+        let queued = cancelled_user_item(
+            "queued-image",
+            STOPPED_RUN_CUTOFF + 1,
+            "Review this image",
+            vec![image.clone()],
+        );
+        assert!(composer.reclaim_cancelled_item(host, &queued));
+        let body = composer.draft_body();
+        if count < MAX_MESSAGE_IMAGES {
+            let mut expected = vec![original; count];
+            expected.push(image);
+            assert_eq!(body.images, expected);
+            assert_eq!(body.text, "Review this image");
+            assert!(body.follow_ups.is_empty());
+            continue;
+        }
+        assert_eq!(body.images, vec![original; count]);
+        let [follow_up] = body.follow_ups.as_slice() else {
+            panic!("expected the cancelled message to be kept as a follow-up");
+        };
+        assert_eq!(follow_up.text, "Review this image");
+        assert_eq!(follow_up.images, [image]);
     }
-    let host = forge.core.host(&forge.host).unwrap();
-    assert!(composer.stop(host).is_some());
-    let image = BlobHash("b".repeat(64));
-    let queued = cancelled_user_item(
-        "queued-image",
-        STOPPED_RUN_CUTOFF + 1,
-        "Review this image",
-        vec![image.clone()],
-    );
-    assert!(composer.reclaim_cancelled_item(host, &queued));
-    let body = composer.draft_body();
-    assert_eq!(body.images, vec![original; 8]);
-    let [follow_up] = body.follow_ups.as_slice() else {
-        panic!("expected the cancelled message to be kept as a follow-up");
-    };
-    assert_eq!(follow_up.text, "Review this image");
-    assert_eq!(follow_up.images, [image]);
 }
 
 fn chat_shell(
