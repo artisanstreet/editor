@@ -1765,6 +1765,9 @@ fn fitted_remembered_config(host: &HostData, mut config: EngineConfig) -> Option
     {
         return None;
     }
+    if config.model.is_none() {
+        config.model = recommended_model(status);
+    }
     if let Some(id) = &config.model
         && !status.models.is_empty()
     {
@@ -1789,15 +1792,19 @@ fn default_config(host: &HostData) -> Option<EngineConfig> {
             .find(|status| matches!(status.install, artisan_api::InstallState::Installed { .. }))?;
         return Some(EngineConfig::new(status.engine));
     };
-    let model = status
+    let mut config = EngineConfig::new(status.engine);
+    config.model = recommended_model(status);
+    config.effort = None;
+    Some(config)
+}
+
+fn recommended_model(status: &artisan_api::EngineStatus) -> Option<String> {
+    status
         .default_model
         .as_ref()
         .and_then(|id| status.models.iter().find(|model| &model.id == id))
-        .or_else(|| status.models.first());
-    let mut config = EngineConfig::new(status.engine);
-    config.model = model.map(|model| model.id.clone());
-    config.effort = None;
-    Some(config)
+        .or_else(|| status.models.first())
+        .map(|model| model.id.clone())
 }
 
 fn turn_problem(

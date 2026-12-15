@@ -1042,6 +1042,30 @@ fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
 }
 
 #[test]
+fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setup() {
+    let mut projects = ProjectsHost::with_projects(0);
+    let mut status = antigravity_with_two_models();
+    status.default_model = Some("gemini-4-argon".into());
+    let mut config = artisan_api::EngineConfig::new(status.engine);
+    config.permissions = artisan_api::Permissions::Full;
+    let host = projects.core.host_mut(&projects.id).unwrap();
+    host.engines.insert(status.engine, status);
+    host.settings.replace(
+        std::iter::once((
+            "default_engine_config".to_owned(),
+            serde_json::to_value(config).unwrap(),
+        ))
+        .collect(),
+        1,
+    );
+    let owner = draft_owner(&projects);
+    let host = projects.core.host(&projects.id).unwrap();
+    let selected = owner.controller.borrow().effective_config(host).unwrap();
+    assert_eq!(selected.model.as_deref(), Some("gemini-4-argon"));
+    assert_eq!(selected.permissions, artisan_api::Permissions::Full);
+}
+
+#[test]
 fn scrolling_a_draft_with_images_shades_the_card_past_the_send_button() {
     use editor_ui::scroll_edge::keyed;
 
