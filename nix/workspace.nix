@@ -132,10 +132,7 @@ let
         "-C target-cpu=x86-64-v3"
         "-C target-feature=+crt-static"
         "-C split-debuginfo=off"
-        "-C link-arg=-l:libstdc++.a"
-        "-C link-arg=-l:libgcc_eh.a"
-        "-C link-arg=-l:libgcc.a"
-        "-C link-arg=-l:libmcfgthread.a"
+        "-C link-arg=-Wl,--start-group,-l:libstdc++.a,-l:libgcc_eh.a,-l:libgcc.a,-l:libmcfgthread.a,-lmsvcrt,-lmingwex,--end-group"
         "-C link-arg=-lntdll"
         "-C link-arg=-lkernel32"
       ];
