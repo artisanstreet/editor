@@ -4,7 +4,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 version.workspace = true
-description = "Browser use: agents drive the user's own Chromium browser through the Artisan extension, served to every engine through Forge's gateway."
+description = "Browser use: agents drive the user's own Chromium browser through Artisan Editor for Browsers, served to every engine through Forge's gateway."
 
 [lib]
 doctest = false

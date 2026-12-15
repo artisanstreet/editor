@@ -263,7 +263,7 @@ async fn introduce(
     let admission = match first {
         Introduction::OtherProtocol => Admission::Refused(
             Refusal::Outdated,
-            "This extension speaks another protocol than this Forge. Update the Artisan extension.",
+            "This extension speaks another protocol than this Forge. Update Artisan Editor for Browsers.",
         ),
         Introduction::Unreadable => Admission::Refused(Refusal::Malformed, INTRODUCE_FIRST),
         Introduction::Pair(request) => broker

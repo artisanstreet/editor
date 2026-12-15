@@ -125,15 +125,15 @@ pub(crate) enum AdmitError {
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
     #[error(
-        "No browser is paired. Ask the user to install the Artisan extension and pair it in the Artisan Editor: Settings → Extensions → Browser."
+        "No browser is paired. Ask the user to install Artisan Editor for Browsers and pair it in Settings → Browser."
     )]
     NonePaired,
     #[error(
-        "The paired browser isn't connected. Ask the user to open it; the Artisan extension connects by itself."
+        "The paired browser isn't connected. Ask the user to open it; the extension connects by itself."
     )]
     Offline,
     #[error(
-        "{name}, the browser that holds this thread's tabs, isn't connected. Ask the user to open it; the Artisan extension connects by itself. If they no longer use it, they can remove it in Settings → Extensions → Browser and this thread moves to another browser."
+        "{name}, the browser that holds this thread's tabs, isn't connected. Ask the user to open it; the extension connects by itself. If they no longer use it, they can remove it in Settings → Browser and this thread moves to another browser."
     )]
     Away { browser: BrowserId, name: String },
     #[error(

@@ -18,6 +18,7 @@ const windows_listed = () =>
 beforeAll(() => {
   Object.assign(globalThis, {
     chrome: {
+      runtime: { getManifest: () => ({ name: "Test extension" }) },
       storage: {
         session: { set: saved, get: async () => ({}), remove: async () => undefined },
         local: { set: async () => undefined, get: async () => ({}), remove: async () => undefined },

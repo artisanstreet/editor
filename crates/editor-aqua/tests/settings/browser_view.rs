@@ -168,11 +168,9 @@ fn pairing_a_browser_shows_a_copyable_code_until_the_browser_appears_in_the_list
         .cloned()
         .collect();
     assert_eq!(characters, CODE);
-    assert!(
-        texts.iter().any(
-            |text| text.starts_with("Enter this code in the Artisan extension. It expires at ")
-        )
-    );
+    assert!(texts.iter().any(|text| {
+        text.starts_with("Enter this code in Artisan Editor for Browsers. It expires at ")
+    }));
     for shown in ["Add a browser", "192.168.1.20:47901"] {
         assert!(texts.iter().any(|text| text == shown), "{shown}: {texts:?}");
     }

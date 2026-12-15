@@ -35,7 +35,7 @@ const show = (status: Status, paired: boolean) => {
       Connected: () => ({
         state: "Connected",
         title: "This browser is paired",
-        detail: "Click the Artisan extension to share the current tab or take it back.",
+        detail: "Click the toolbar icon to share the current tab or take it back.",
       }),
       Offline: ({ problem, retry_at }) => ({
         state: "Offline",

@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Artisan",
+  "name": "Artisan Editor for Browsers",
   "description": "Connect your browser to Artisan so agents can read pages and take actions in your tabs.",
   "version": "0.1.0",
   "minimum_chrome_version": "125",
@@ -11,7 +11,7 @@
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "Artisan · Click to let agents use this tab",
+    "default_title": "Artisan Editor for Browsers · Click to let agents use this tab",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png"

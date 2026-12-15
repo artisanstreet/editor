@@ -93,7 +93,7 @@ class FakeForge {
     const frame = JSON.parse(text) as Frame;
     if (frame["type"] === "ping") this.send({ type: "pong" });
     if ((frame["type"] === "hello" || frame["type"] === "pair") && this.outdated) {
-      this.send_clear({ type: "refused", reason: "outdated", message: "Update the Artisan extension." });
+      this.send_clear({ type: "refused", reason: "outdated", message: "Update Artisan Editor for Browsers." });
     }
     if (frame["type"] === "pair" && this.drop_pairs) socket.close();
     if (frame["type"] === "hello" && this.refuse && !this.outdated) {
@@ -559,7 +559,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   forge.outdated = true;
   forge.socket?.close();
   await forge.next((frame) => frame["type"] === "hello");
-  await saw_status("Update the Artisan extension.");
+  await saw_status("Update Artisan Editor for Browsers.");
   forge.outdated = false;
   await options.click("summary");
   await options.click("#address-form button");

@@ -35,7 +35,7 @@ const host_style = [
 const settles_per_frame = 8;
 
 const install_card = (
-  options: CardOptions & { readonly styles: string; readonly font: string; readonly host_style: string; readonly settles_per_frame: number },
+  options: CardOptions & { readonly name: string; readonly styles: string; readonly font: string; readonly host_style: string; readonly settles_per_frame: number },
 ) => {
   const world = globalThis as CardWorld;
   world.artisan_card_remove?.();
@@ -57,7 +57,7 @@ const install_card = (
   title.textContent = "Your turn";
   const brand = document.createElement("span");
   brand.className = "meta";
-  brand.textContent = "Artisan";
+  brand.textContent = options.name;
   head.append(title, brand);
   const message = document.createElement("div");
   message.className = "message";
@@ -207,7 +207,7 @@ const install_card = (
 const font = spline_sans.slice(spline_sans.indexOf(",") + 1);
 
 export const card_source = (options: CardOptions) => {
-  const settings = { ...options, styles: card_styles, font, host_style, settles_per_frame };
+  const settings = { ...options, name: chrome.runtime.getManifest().name, styles: card_styles, font, host_style, settles_per_frame };
   return `window === window.top && (${install_card.toString()})(${JSON.stringify(settings)});`;
 };
 

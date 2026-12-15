@@ -258,7 +258,7 @@ pub(crate) fn section(
         rows.push(ui::row(
             theme,
             "No browsers paired yet",
-            "Open the Artisan extension in your browser, then choose Add new here.",
+            "Open Artisan Editor for Browsers, then choose Add new here.",
             None,
         ));
     }

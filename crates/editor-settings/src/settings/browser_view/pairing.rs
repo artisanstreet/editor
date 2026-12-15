@@ -136,8 +136,10 @@ fn code_block(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     let instruction = match editor_ui::local_time::time(code.expires_at) {
-        Some(time) => format!("Enter this code in the Artisan extension. It expires at {time}."),
-        None => "Enter this code in the Artisan extension.".to_owned(),
+        Some(time) => {
+            format!("Enter this code in Artisan Editor for Browsers. It expires at {time}.")
+        }
+        None => "Enter this code in Artisan Editor for Browsers.".to_owned(),
     };
     let mut content = ui::stack_gap(14.0)
         .child(ui::desc(theme, instruction))
