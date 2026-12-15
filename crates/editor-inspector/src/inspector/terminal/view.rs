@@ -67,9 +67,11 @@ impl CollectionSource for Rows {
             return Container::new().height(line_height(&theme)).build();
         };
         let font = TYPE.style(&theme);
-        let mut row = Container::new()
-            .width(Length::Pct(100.0))
-            .style(Style::new().min_height(Length::Px(line_height(&theme))));
+        let mut row = Container::column().width(Length::Pct(100.0)).style(
+            Style::new()
+                .min_height(Length::Px(line_height(&theme)))
+                .flex_shrink(0.0),
+        );
         match self.layout.row(index) {
             Some(Row::Command(index)) => {
                 let prompt = shell_prompt(job.cwd.as_deref());
@@ -100,7 +102,7 @@ impl CollectionSource for Rows {
                     );
                 }
                 spans.push(StyledSpan::new(format!("{rest}{command}"), font));
-                row = row.child(TYPE.text(&theme, "").spans(spans).build());
+                row = row.child(TYPE.text(&theme, "").spans(spans).wrap(true).build());
             }
             Some(Row::Missing) => {
                 row = row.child(
@@ -109,7 +111,7 @@ impl CollectionSource for Rows {
                         if job.unverified {
                             "Live output only; Forge supplied no final snapshot."
                         } else {
-                            "Earlier output is not kept; showing the newest."
+                            "The command cleared earlier output."
                         },
                     )
                     .hsl_color(theme.colors.text_muted.to_reference_text_color())
@@ -125,7 +127,7 @@ impl CollectionSource for Rows {
                         [fg.hue_degrees, fg.saturation, fg.lightness, fg.alpha],
                         [0.0, 0.0, 0.0, 0.0],
                     );
-                    row = row.child(TYPE.text(&theme, "").spans(spans).build());
+                    row = row.child(TYPE.text(&theme, "").spans(spans).wrap(true).build());
                 }
             }
             Some(Row::Status) => {
