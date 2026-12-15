@@ -1644,57 +1644,60 @@ fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
     }
 }
 
-#[test]
-fn background_terminal_opens_from_the_overview_and_shows_the_requested_command_output() {
+fn watch_build_routes(output: &str) -> axum::Router {
     use artisan_api::{InspectorSummary, InspectorTerminal, ItemKind, Output, Status, ToolKind};
     use axum::{Json, Router, routing::get};
+
+    let listing = InspectorSummary {
+        terminals: vec![InspectorTerminal {
+            id: ItemId::from("build"),
+            command: "watch build".into(),
+            cwd: None,
+            status: Status::Running,
+            background: true,
+            watch: true,
+        }],
+        ..InspectorSummary::default()
+    };
+    let result = ItemKind::Tool {
+        tool: ToolKind::Shell {
+            command: "watch build".into(),
+            cwd: None,
+            background: true,
+            watch: true,
+        },
+        title: None,
+        output: Some(Output::from_text(output)),
+        exit_code: Some(0),
+        approval: None,
+    };
+    let job = item("build", "watch", 1, result);
+    Router::new()
+        .route("/threads/watch/inspector", get(async move || Json(listing)))
+        .route("/items/build", get(async move || Json(job)))
+}
+
+#[test]
+fn background_terminal_opens_from_the_overview_and_shows_the_requested_command_output() {
     use editor_aqua::core::{EditorFiles, runtime::runtime};
     use editor_aqua::shell::application::ShellApplication;
     use test_support::editor::forge::{StubForge, empty_state};
     use test_support::editor::ui::{click, painted_texts};
     use test_support::wait::{LIVENESS, wait_until};
 
-    let routes = Router::new()
-        .route(
-            "/threads/watch/inspector",
-            get(|| async {
-                Json(InspectorSummary {
-                    terminals: vec![InspectorTerminal {
-                        id: ItemId::from("build"),
-                        command: "watch build".into(),
-                        cwd: None,
-                        status: Status::Running,
-                        background: true,
-                        watch: true,
-                    }],
-                    ..InspectorSummary::default()
-                })
-            }),
-        )
-        .route(
-            "/items/build",
-            get(|| async {
-                Json(item(
-                    "build",
-                    "watch",
-                    1,
-                    ItemKind::Tool {
-                        tool: ToolKind::Shell {
-                            command: "watch build".into(),
-                            cwd: None,
-                            background: true,
-                            watch: true,
-                        },
-                        title: None,
-                        output: Some(Output::from_text("All checks passed")),
-                        exit_code: Some(0),
-                        approval: None,
-                    },
-                ))
-            }),
-        );
+    let dots = ".".repeat(4500);
+    let routes = watch_build_routes(&format!(
+        "\x1b[32mCompiling\x1b[0m  {dots}\nAll checks passed"
+    ));
     let forge = runtime().block_on(StubForge::serve(empty_state(), routes));
     let mut opened = ThreadShell::open_stubbed(&forge, "host", "watch", Motion::Reduced);
+    opened.resources.ui = aqua::UiApp::from_runtime(
+        opened
+            .resources
+            .ui
+            .into_runtime()
+            .with_color_profile(aqua_core::ColorProfile::EncodedSrgb),
+    );
     opened.workspace().conversation_mut().landing = None;
     wait_until("the background command to be listed", LIVENESS, || {
         opened.shell.core.drain_with(|_, _| {});
@@ -1733,5 +1736,28 @@ fn background_terminal_opens_from_the_overview_and_shows_the_requested_command_o
                 .iter()
                 .any(|text| text == "All checks passed")
         },
+    );
+    let ui = app.ui.ui();
+    let bounds = |words: &str| {
+        ui.tree()
+            .traverse()
+            .into_iter()
+            .find_map(|node| {
+                let aqua_ui::tree::NodeKind::Text(text) = &ui.tree().get(node)?.kind else {
+                    return None;
+                };
+                (text.text() == words).then(|| ui.tree().visual_rect(node).unwrap())
+            })
+            .unwrap()
+    };
+    let long = bounds(&format!("Compiling  {dots}"));
+    let result = bounds("All checks passed");
+    assert!(
+        long.h > result.h,
+        "long output must wrap: {long:?} before {result:?}"
+    );
+    assert!(
+        result.y >= long.bottom() - 1.0,
+        "the result {result:?} overlaps the wrapped output {long:?}"
     );
 }
