@@ -96,24 +96,22 @@ impl Store {
 
     async fn persist_index(
         &self,
-        prepared: source_index::PreparedIndex,
+        mut prepared: source_index::PreparedIndex,
         permit: Arc<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<bool, SourceIndexError> {
-        let prepared = Arc::new(prepared);
         for batch in 0..prepared.batches() {
-            let staging = Arc::clone(&prepared);
             let staged = self
-                .write(move |tx| source_index::stage(tx, &staging, batch))
+                .write(move |tx| source_index::stage(tx, prepared, batch))
                 .await?;
             match staged {
-                source_index::Staging::Staged => {}
+                source_index::Staging::Staged(next) => prepared = next,
                 source_index::Staging::Published => return Ok(true),
                 source_index::Staging::Gone => return Ok(false),
             }
         }
         self.write(move |tx| {
             let _permit = permit;
-            source_index::publish(&tx.stamped(), &prepared)
+            source_index::publish(&tx.stamped(), prepared)
         })
         .await
         .map(|published| published.is_some())

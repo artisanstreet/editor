@@ -6,7 +6,7 @@ use artisan_api::{
     SourceIndexRange, SourceLeafDescriptor, TextContent,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-pub const MAX_INDEX_BYTES: usize = 32 * 1024 * 1024;
+mod spool;
 
 type Result<T, E = SourceIndexError> = std::result::Result<T, E>;
 
@@ -30,13 +30,27 @@ pub enum SourceIndexError {
         #[source]
         source: artisan_markdown_index::BuildIndexError,
     },
-    #[error("the Markdown index of source {source_id} has no record for leaf {ordinal}")]
-    MissingRecord {
+    #[error("write the pending index of source {source_id} at leaf {ordinal}")]
+    WriteIndex {
         source_id: ContentId,
-        ordinal: usize,
+        ordinal: u64,
+        #[source]
+        source: std::io::Error,
     },
-    #[error("the serialized index of source {source_id} exceeds 32 MiB")]
-    MetadataTooLarge { source_id: ContentId },
+    #[error("read the pending index of source {source_id} at leaf {ordinal}")]
+    ReadIndex {
+        source_id: ContentId,
+        ordinal: u64,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("read the metadata for source {source_id} at byte {offset}")]
+    ReadMetadata {
+        source_id: ContentId,
+        offset: u64,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("the derived index of source {source_id} would own itself")]
     SelfOwned { source_id: ContentId },
     #[error("the stored topology of source {source_id} has a gap")]
@@ -94,8 +108,7 @@ fn header(
 pub(crate) struct PreparedIndex {
     source: ContentRef,
     format: SourceIndexFormat,
-    metadata: String,
-    leaves: Vec<SourceLeafDescriptor>,
+    data: Box<spool::Records>,
 }
 
 pub(crate) enum Prepared {
@@ -131,81 +144,40 @@ pub(crate) fn prepare(
             source_id: id.clone(),
         });
     }
-    let index = match format {
-        SourceIndexFormat::Markdown => Some(
-            artisan_markdown_index::MarkdownIndex::build(&text).map_err(|source| {
-                SourceIndexError::Markdown {
-                    source_id: id.clone(),
-                    source,
-                }
-            })?,
-        ),
-        SourceIndexFormat::Literal => None,
-    };
-    let mut literal_start = Some(0);
-    let literal_ranges = std::iter::from_fn(|| {
-        let start = literal_start?;
-        let (_, rest) = text.split_at(start);
-        if let Some(relative_end) = rest.find('\n') {
-            let end = start + relative_end + 1;
-            literal_start = Some(end);
-            Some(start..end)
-        } else {
-            literal_start = None;
-            Some(start..text.len())
-        }
-    });
-    let records: Box<dyn Iterator<Item = Result<artisan_markdown_index::LeafRecord>> + '_> =
-        if let Some(index) = &index {
-            Box::new((0..index.leaves().len()).map(|ordinal| {
-                index
-                    .record(ordinal)
-                    .ok_or_else(|| SourceIndexError::MissingRecord {
-                        source_id: id.clone(),
-                        ordinal,
-                    })
-            }))
-        } else {
-            Box::new(
-                literal_ranges.map(|range| Ok(artisan_markdown_index::LeafRecord::literal(range))),
-            )
-        };
-    let mut metadata = String::new();
-    let mut leaves = Vec::new();
-    for (ordinal, record) in records.enumerate() {
-        let record = record?;
-        let json = crate::read::to_body(&record)?;
-        if metadata.len().saturating_add(json.len() + 1) > MAX_INDEX_BYTES {
-            return Err(SourceIndexError::MetadataTooLarge {
+    let mut writer = spool::Writer::new(id);
+    match format {
+        SourceIndexFormat::Markdown => artisan_markdown_index::MarkdownIndex::visit_records(
+            &text,
+            |record| writer.append(&record),
+            |source| SourceIndexError::Markdown {
                 source_id: id.clone(),
-            });
+                source,
+            },
+        )?,
+        SourceIndexFormat::Literal => {
+            let mut start = 0;
+            for end in text
+                .match_indices('\n')
+                .map(|(i, _)| i + 1)
+                .chain([text.len()])
+            {
+                writer.append(&artisan_markdown_index::LeafRecord::literal(start..end))?;
+                start = end;
+            }
         }
-        let range = record.leaf.source_range();
-        let start = metadata.len() as u64;
-        metadata.push_str(&json);
-        let end = metadata.len() as u64;
-        metadata.push('\n');
-        leaves.push(SourceLeafDescriptor {
-            ordinal: ordinal as u64,
-            source_start: range.start as u64,
-            source_end: range.end as u64,
-            metadata_start: start,
-            metadata_end: end,
-        });
     }
     Ok(Prepared::Built(PreparedIndex {
         source,
         format,
-        metadata,
-        leaves,
+        data: Box::new(writer.finish()?),
     }))
 }
-const LEAVES_PER_WRITE: usize = 2048;
+const LEAVES_PER_WRITE: u64 = 2048;
 
 pub(crate) enum Staging {
     Published,
     Gone,
-    Staged,
+    Staged(PreparedIndex),
 }
 
 fn source_present(conn: &Connection, source: &ContentRef) -> Result<bool> {
@@ -218,7 +190,7 @@ fn source_present(conn: &Connection, source: &ContentRef) -> Result<bool> {
         .at("sources/present.sql")?)
 }
 
-pub(crate) fn stage(conn: &Connection, prepared: &PreparedIndex, batch: usize) -> Result<Staging> {
+pub(crate) fn stage(conn: &Connection, mut prepared: PreparedIndex, batch: u64) -> Result<Staging> {
     if header(conn, &prepared.source.id, prepared.format)?.is_some() {
         return Ok(Staging::Published);
     }
@@ -228,12 +200,9 @@ pub(crate) fn stage(conn: &Connection, prepared: &PreparedIndex, batch: usize) -
     let mut insert = conn
         .prepare_cached(include_str!("sql/sources/stage_leaf.sql"))
         .at("sources/stage_leaf.sql")?;
-    for leaf in prepared
-        .leaves
-        .iter()
-        .skip(batch * LEAVES_PER_WRITE)
-        .take(LEAVES_PER_WRITE)
-    {
+    let start = batch * LEAVES_PER_WRITE;
+    for ordinal in start..(start + LEAVES_PER_WRITE).min(prepared.data.count()) {
+        let leaf = prepared.data.next_leaf(&prepared.source.id, ordinal)?;
         insert
             .execute(params![
                 prepared.source.id.as_str(),
@@ -247,19 +216,19 @@ pub(crate) fn stage(conn: &Connection, prepared: &PreparedIndex, batch: usize) -
             ])
             .at("sources/stage_leaf.sql")?;
     }
-    Ok(Staging::Staged)
+    Ok(Staging::Staged(prepared))
 }
 
 impl PreparedIndex {
     #[must_use]
-    pub(crate) fn batches(&self) -> usize {
-        self.leaves.len().div_ceil(LEAVES_PER_WRITE)
+    pub(crate) fn batches(&self) -> u64 {
+        self.data.count().div_ceil(LEAVES_PER_WRITE)
     }
 }
 
 pub(crate) fn publish(
     conn: &crate::content::Stamped<'_>,
-    prepared: &PreparedIndex,
+    mut prepared: PreparedIndex,
 ) -> Result<Option<SourceIndexHeader>> {
     if let Some(existing) = header(conn, &prepared.source.id, prepared.format)? {
         return Ok(Some(existing));
@@ -267,7 +236,8 @@ pub(crate) fn publish(
     if !source_present(conn, &prepared.source)? {
         return Ok(None);
     }
-    let metadata_ref = crate::content::store_source(conn, &prepared.metadata)?;
+    let count = prepared.data.count();
+    let metadata_ref = prepared.data.publish(conn, &prepared.source.id)?;
     if metadata_ref.id == prepared.source.id {
         return Err(SourceIndexError::SelfOwned {
             source_id: prepared.source.id.clone(),
@@ -284,7 +254,7 @@ pub(crate) fn publish(
             prepared.source.id.as_str(),
             cache_version(prepared.format),
             metadata_ref.id.as_str(),
-            prepared.leaves.len() as u64,
+            count,
             prepared.format.as_str()
         ],
     )

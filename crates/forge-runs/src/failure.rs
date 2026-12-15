@@ -433,12 +433,11 @@ pub fn source_index(error: &SourceIndexError) -> Failure {
                 detail: diagnostics::chain(source),
             })
         }
-        SourceIndexError::MetadataTooLarge { .. } => {
-            over_limit(Limited::SourceIndex, wide(forge_store::MAX_INDEX_BYTES))
-        }
         SourceIndexError::Content(content) => self::content(content),
         SourceIndexError::IdentityMismatch { .. }
-        | SourceIndexError::MissingRecord { .. }
+        | SourceIndexError::ReadIndex { .. }
+        | SourceIndexError::WriteIndex { .. }
+        | SourceIndexError::ReadMetadata { .. }
         | SourceIndexError::SelfOwned { .. }
         | SourceIndexError::TopologyGap { .. }
         | SourceIndexError::TopologyOrdinals { .. }

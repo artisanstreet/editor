@@ -28,15 +28,8 @@ pub const PARSE_OPTIONS: pulldown_cmark::Options =
 mod build;
 mod gallery;
 
-const SOURCE_BYTES: usize = 64 * 1024 * 1024;
-const INDEX_BYTES: usize = 16 * 1024 * 1024;
-
 #[derive(Debug, thiserror::Error)]
 pub enum BuildIndexError {
-    #[error("Markdown source of {bytes} bytes exceeds the 64 MiB indexing admission limit")]
-    SourceTooLarge { bytes: usize },
-    #[error("Markdown index exceeds its 16 MiB memory limit")]
-    IndexTooLarge,
     #[error("Markdown nesting exceeds 96 tags")]
     NestingTooDeep,
 }
@@ -192,6 +185,14 @@ impl MarkdownIndex {
         build::build(source)
     }
 
+    pub fn visit_records<E>(
+        source: &str,
+        mut write: impl FnMut(LeafRecord) -> Result<(), E>,
+        invalid: impl FnOnce(BuildIndexError) -> E,
+    ) -> Result<(), E> {
+        build::visit_records(source, &mut write, invalid)
+    }
+
     pub fn append(self, source: &str) -> Result<(Self, usize), BuildIndexError> {
         let Some(previous) = source
             .get(..self.source_bytes)
@@ -213,7 +214,7 @@ impl MarkdownIndex {
             {
                 continue;
             }
-            return Ok((self.merge(kept, boundary, suffix, source.len())?, kept));
+            return Ok((self.merge(kept, boundary, suffix, source.len()), kept));
         }
         Ok((Self::build(source)?, 0))
     }
@@ -229,13 +230,7 @@ impl MarkdownIndex {
         loose(self).is_some_and(|before| loose(suffix) == Some(before))
     }
 
-    fn merge(
-        mut self,
-        kept: usize,
-        boundary: usize,
-        suffix: Self,
-        source_bytes: usize,
-    ) -> Result<Self, BuildIndexError> {
+    fn merge(mut self, kept: usize, boundary: usize, suffix: Self, source_bytes: usize) -> Self {
         self.leaves.truncate(kept);
         let mut pool: std::collections::HashMap<LeafContext, usize> = self
             .contexts
@@ -270,10 +265,7 @@ impl MarkdownIndex {
             }
         }
         self.source_bytes = source_bytes;
-        if self.resident_bytes() > INDEX_BYTES {
-            return Err(BuildIndexError::IndexTooLarge);
-        }
-        Ok(self)
+        self
     }
 
     fn resume_points(&self, previous: &str) -> Vec<(usize, usize, Resume)> {

@@ -98,7 +98,7 @@ pub use settings::{
     SetDefaultModelError, SetDraftError, SetMcpSecretError, SetModelConfigError,
     SetModelGroupError, SetSecretError, SetSettingError, SetSkillEnabledError, SettingFailure,
 };
-pub use source_index::{MAX_INDEX_BYTES, SourceIndexError};
+pub use source_index::SourceIndexError;
 pub use sources::{
     CollectContentError, CollectionRangeError, ContentRangeError, ResolveTextError,
     SourceIndexPageError,
