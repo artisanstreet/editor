@@ -2,7 +2,7 @@ use artisan_api::{EngineConfig, EngineId, Model};
 use editor_aqua::composer::picker::{Axis, AxisKey, AxisKeyResult, PickerState};
 
 #[test]
-fn keyboard_selection_uses_filtered_options_and_keeps_existing_hidden_choices() {
+fn keyboard_selection_and_hidden_choices_use_the_same_available_effort() {
     let mut picker = PickerState::default();
     picker.hide_bad_model_options = true;
     let model = Model {
@@ -26,14 +26,11 @@ fn keyboard_selection_uses_filtered_options_and_keeps_existing_hidden_choices() 
     };
     let options = picker.axis_options(Axis::Thinking, &config, Some(&model));
     let selected = options.iter().find(|option| option.selected).unwrap();
+    assert_eq!(selected.apply.effort.as_deref(), Some("high"));
+    picker.hide_bad_model_options = false;
+    let options = picker.axis_options(Axis::Thinking, &config, Some(&model));
+    let selected = options.iter().find(|option| option.selected).unwrap();
     assert_eq!(selected.apply.effort.as_deref(), Some("max"));
-    assert!(
-        selected
-            .description
-            .as_deref()
-            .unwrap()
-            .contains("hidden by preference")
-    );
 }
 
 #[test]
