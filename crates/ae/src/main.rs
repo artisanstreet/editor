@@ -107,6 +107,8 @@ enum Command {
             help = "Print a one-time direct invite `{code, forge_certificate, forge_fingerprint, expires_at, address}` for the Editor on this machine"
         )]
         local: bool,
+        #[arg(long, hide = true, requires = "local", num_args = 0..=1, require_equals = true, default_missing_value = "invite")]
+        standalone: Option<Standalone>,
     },
     #[command(about = "List the devices paired with Forge, or unpair one")]
     Devices {
@@ -129,6 +131,12 @@ enum Command {
         about = "Let Editors on your private networks reach Forge directly instead of through ADR (Windows asks first)"
     )]
     Firewall,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Standalone {
+    Invite,
+    Verify,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -306,7 +314,10 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
             | Command::Engine { .. }
             | Command::Account(_)
             | Command::Devices { .. }
-            | Command::Pair { .. }
+            | Command::Pair {
+                standalone: None,
+                ..
+            }
     );
     let ran: Result<(), AeError> = match cli.command {
         Command::Maintain => Ok(install::automatic::check()?),
@@ -324,13 +335,18 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
         }
         Command::Open { path } => Ok(editor::open(path.as_deref())?),
         Command::Forge { command } => Ok(forge_service(&command)?),
-        Command::Pair { local: true, .. } => Ok(forge::invite()?),
+        Command::Pair {
+            local: true,
+            standalone,
+            ..
+        } => Ok(forge::invite(standalone)?),
         Command::Pair {
             label,
             yes,
             replace,
             core,
             local: false,
+            ..
         } => Ok(account::pair(
             core.as_deref(),
             label.as_deref(),

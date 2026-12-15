@@ -381,6 +381,15 @@ fn pair_puts_this_machine_on_the_account_that_claims_its_code() {
     let home = dir.path().to_owned();
     let fake = FakeCore::start().unwrap();
 
+    let verify = ["pair", "--local", "--standalone=verify"];
+    let before = run(&home, &verify).unwrap();
+    assert!(
+        before.status.success(),
+        "{}",
+        String::from_utf8_lossy(&before.stderr)
+    );
+    assert!(before.stdout.is_empty());
+
     let paired = run(
         &home,
         &["pair", "--core", &fake.url, "--yes", "--label", "desk"],
@@ -401,6 +410,12 @@ fn pair_puts_this_machine_on_the_account_that_claims_its_code() {
     assert_eq!(bound["enrolled"], true);
     assert_eq!(bound["machine_id"], MACHINE_ID);
     assert_eq!(bound["account_id"], ACCOUNT_ID);
+    for args in [&verify, &["pair", "--local", "--standalone"]] {
+        let denied = run(&home, args).unwrap();
+        assert!(!denied.status.success());
+        assert!(denied.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("Artisan Cloud"));
+    }
 }
 
 #[test]
