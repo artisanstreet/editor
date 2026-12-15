@@ -193,6 +193,7 @@ def info_plist(version):
         "LSApplicationCategoryType": "public.app-category.developer-tools",
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,
+        "NSMicrophoneUsageDescription": "Artisan Editor transcribes speech on this Mac when you test your microphone or dictate a message.",
         "NSSupportsAutomaticGraphicsSwitching": True,
     })
 

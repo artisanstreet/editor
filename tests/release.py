@@ -240,6 +240,7 @@ class Release(unittest.TestCase):
                 self.assertEqual(program.mode & 0o777, 0o755)
                 self.assertEqual(tar.extractfile(program).read(), b"mac fixture editor")
                 info = release.plistlib.loads(tar.extractfile("Artisan Editor.app/Contents/Info.plist").read())
+            self.assertTrue(info["NSMicrophoneUsageDescription"].strip())
             self.assertEqual(info["CFBundleExecutable"], "artisan-editor")
             self.assertEqual(info["CFBundleIdentifier"], "com.artisanstreet.editor")
             self.assertEqual(info["CFBundleShortVersionString"], "1.2.4")
