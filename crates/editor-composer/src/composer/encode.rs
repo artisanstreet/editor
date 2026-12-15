@@ -104,7 +104,13 @@ pub fn clipboard(bytes: &[u8]) -> Result<aqua_ui::input::PasteImage, EncodeError
 }
 
 pub fn placeholder(bytes: &[u8]) -> Result<image::RgbaImage, EncodeError> {
-    pixels(bytes, 144)
+    let preview = pixels(bytes, 144)?;
+    if preview.width().max(preview.height()) < 144 {
+        return Ok(DynamicImage::ImageRgba8(preview)
+            .thumbnail(144, 144)
+            .into_rgba8());
+    }
+    Ok(preview)
 }
 
 fn without_opaque_alpha(image: DynamicImage) -> DynamicImage {
