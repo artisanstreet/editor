@@ -1,19 +1,25 @@
-use std::rc::Rc;
+mod pairing;
 
-use aqua_ui::{element::Element, style::Length};
+pub use pairing::PairingDialog;
+use std::{collections::HashMap, rc::Rc};
+
+use aqua_core::ImageRef;
+use aqua_ui::element::{Element, Media};
 use artisan_api::{
-    BrowserConnection, BrowserPairCode, Browsers, ListenProblem, PairedBrowser, Timestamp,
+    BrowserConnection, BrowserIcon, BrowserId, Browsers, ListenProblem, PairedBrowser, Timestamp,
 };
 
 use super::{
-    controller::Gear,
+    controller::{Gear, SettingsController},
     ui::{self, Ink},
     view::ViewAction,
 };
-use editor_core::{BrowserPairing, BrowserRemoval, ForgeLocation, HostData, Problem};
+use editor_core::{
+    BrowserRemoval, Core, ForgeLocation, HostData, Problem, Screen, SettingsPage, SettingsSection,
+};
 use editor_ui::{
     carved::{
-        Carve, Type,
+        Carve,
         glyph::{Icon, glyph},
     },
     kit::ButtonTone,
@@ -21,95 +27,66 @@ use editor_ui::{
 };
 
 const EXTENSION_URL: &str = "https://github.com/artisanstreet/editor/tree/master/extension";
-const DEFAULT_ADDRESS: &str = "127.0.0.1:47901";
-const CODE: Type = Type::mono(24.0, 30.0, 500);
+const ADD: &str = "settings-browser-pair";
 
-fn pair_button(
-    theme: &ArtisanTheme,
-    host: &HostData,
-    pairing: &BrowserPairing,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let (label, tone, busy) = match pairing {
-        BrowserPairing::Idle | BrowserPairing::Failed(_) => {
-            ("Pair a browser", ButtonTone::Primary, false)
+fn browser_host(core: &Core) -> Option<&HostData> {
+    if matches!(
+        core.screen(),
+        Screen::Settings(
+            SettingsPage::Extensions | SettingsPage::Section(SettingsSection::Browser)
+        )
+    ) {
+        core.active_host()
+    } else {
+        None
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Icons(HashMap<BrowserId, (BrowserIcon, ImageRef)>);
+
+impl SettingsController {
+    pub fn prepare_browser_icons(&mut self, core: &Core, assets: &aqua::images::ImageAssets) {
+        let Some(browsers) = browser_host(core).and_then(HostData::browsers) else {
+            self.browser_icons.0.clear();
+            return;
+        };
+        let icons = &mut self.browser_icons.0;
+        let paired = browsers.paired();
+        icons.retain(|id, (icon, _)| {
+            paired
+                .iter()
+                .any(|browser| browser.id == *id && browser.icon.as_ref() == Some(icon))
+        });
+        for browser in paired {
+            let Some(icon) = &browser.icon else {
+                continue;
+            };
+            if icons.contains_key(&browser.id) {
+                continue;
+            }
+            let decoded = aqua::images::DecodedImage::from_rgba(
+                BrowserIcon::EDGE,
+                BrowserIcon::EDGE,
+                icon.rgba().to_vec(),
+            )
+            .expect("invariant: browser icons have fixed RGBA dimensions");
+            match assets.insert(decoded) {
+                Ok(image) => {
+                    icons.insert(browser.id.clone(), (icon.clone(), image.into()));
+                }
+                Err(error) => {
+                    tracing::warn!(error = %diagnostics::chain(&error), "could not display the browser icon");
+                }
+            }
         }
-        BrowserPairing::Requesting => ("Pairing…", ButtonTone::Neutral, true),
-        BrowserPairing::Showing(_) => ("New code", ButtonTone::Quiet, false),
-    };
-    let send = Rc::clone(emit);
-    let instance = host.instance();
-    let reachable = host.forge_location() == ForgeLocation::ThisComputer
-        && matches!(
-            host.browsers(),
-            Some(Browsers::Listening { .. } | Browsers::Starting { .. })
-        );
-    ui::button(
-        theme,
-        "settings-browser-pair",
-        label,
-        tone,
-        busy || !host.is_live() || !reachable,
-        move || send(ViewAction::PairBrowser(instance)),
-    )
-}
-
-fn expires_in(code: &BrowserPairCode, now: Timestamp) -> String {
-    let minutes = (code.expires_at.saturating_sub(now).max(0) + 59_999) / 60_000;
-    match minutes {
-        0 => "It has expired; get a new code.".to_owned(),
-        1 => "It expires in a minute.".to_owned(),
-        _ => format!(
-            "It expires in {} minutes.",
-            editor_ui::locale::integer(minutes)
-        ),
     }
 }
 
-fn code_block(
-    theme: &ArtisanTheme,
-    code: &BrowserPairCode,
-    now: Timestamp,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let mut code_row =
-        ui::inline(14.0).child(ui::typed(theme, CODE, Ink::Plain, code.code.clone()));
-    if !cfg!(target_arch = "wasm32") {
-        let copy = Rc::clone(emit);
-        let text = code.code.clone();
-        code_row = code_row.child(ui::button(
-            theme,
-            "settings-browser-copy-code",
-            "Copy code",
-            ButtonTone::Quiet,
-            false,
-            move || copy(ViewAction::CopyText(text.clone())),
-        ));
-    }
-    let mut content = vec![
-        code_row.build(),
-        ui::desc(
-            theme,
-            format!(
-                "Enter this code in the Artisan extension. {}",
-                expires_in(code, now)
-            ),
-        ),
-    ];
-    if code.address != DEFAULT_ADDRESS {
-        content.push(
-            ui::inline(5.0)
-                .child(ui::typed(
-                    theme,
-                    ui::DESC,
-                    Ink::Muted,
-                    "If the extension asks for an address, use",
-                ))
-                .child(ui::code_pill(theme, &code.address))
-                .build(),
-        );
-    }
-    ui::form_block(theme, content)
+fn can_pair(host: &HostData) -> bool {
+    host.is_live()
+        && host.forge_location() == ForgeLocation::ThisComputer
+        && matches!(host.browsers(), Some(Browsers::Listening { .. }))
 }
 
 fn listen_problem(address: &str, problem: &ListenProblem) -> Problem {
@@ -174,52 +151,6 @@ fn readiness(theme: &ArtisanTheme, host: &HostData) -> Option<Element> {
     }
 }
 
-fn setup(
-    theme: &ArtisanTheme,
-    host: &HostData,
-    pairing: &BrowserPairing,
-    now: Timestamp,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
-    let open = Rc::clone(emit);
-    let pair_copy = match host.forge_location() {
-        ForgeLocation::ThisComputer => {
-            "Pairing gives the extension its own key for this Forge. Use a browser on this computer."
-        }
-        ForgeLocation::AnotherComputer => "Pairing gives the extension its own key for this Forge.",
-    };
-    let mut rows = vec![
-        ui::row(
-            theme,
-            "Install the Artisan extension",
-            "In Helium, Chrome, Edge, Brave or another Chromium browser. Until it's in the Chrome Web Store, build the extension folder with pnpm build and load its dist folder unpacked.",
-            Some(ui::button(
-                theme,
-                "settings-browser-get-extension",
-                "Get the extension",
-                ButtonTone::Neutral,
-                false,
-                move || open(ViewAction::OpenUrl(EXTENSION_URL.to_owned())),
-            )),
-        ),
-        ui::row(
-            theme,
-            "Pair the extension",
-            pair_copy,
-            Some(pair_button(theme, host, pairing, emit)),
-        ),
-    ];
-    match pairing {
-        BrowserPairing::Showing(code) => rows.push(code_block(theme, code, now, emit)),
-        BrowserPairing::Failed(problem) => rows.push(ui::block(
-            ui::problem(theme, "settings-browser-pair-error", problem).build(),
-        )),
-        BrowserPairing::Idle | BrowserPairing::Requesting => {}
-    }
-    rows.extend(readiness(theme, host));
-    ui::card(theme, rows)
-}
-
 fn last_seen(at: Timestamp, now: Timestamp) -> String {
     let minutes = (now.saturating_sub(at) / 60_000).max(0);
     if minutes < 1 {
@@ -237,19 +168,23 @@ fn last_seen(at: Timestamp, now: Timestamp) -> String {
 
 fn connection(browser: &PairedBrowser, now: Timestamp) -> String {
     match &browser.connection {
-        BrowserConnection::Connected { product, .. } => format!("Connected · {product}"),
+        BrowserConnection::Connected { .. } => "Connected".to_owned(),
         BrowserConnection::Offline { last_seen: at } => last_seen(*at, now),
     }
 }
 
 fn browser_row(
+    icons: &Icons,
     theme: &ArtisanTheme,
     host: &HostData,
     browser: &PairedBrowser,
     now: Timestamp,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
-    let carve = Carve::of(theme);
+    let mark = match icons.0.get(&browser.id) {
+        Some((_, image)) => Media::new(image.clone()).width(24.0).height(24.0).build(),
+        None => glyph(Icon::World, 20.0, Carve::of(theme).ink_dim),
+    };
     let removal = host.browser_removal(&browser.id);
     let control = match &removal {
         BrowserRemoval::Removing => ui::button(
@@ -274,8 +209,12 @@ fn browser_row(
     };
     let status = connection(browser, now);
     let mut rows = vec![ui::machine_row(
-        Some(ui::tile(glyph(Icon::World, 20.0, carve.ink_dim))),
-        ui::titled(theme, ui::label(theme, browser.name.clone()), Some(&status)),
+        Some(ui::tile(mark)),
+        ui::titled(
+            theme,
+            ui::typed(theme, ui::LABEL, Ink::Plain, browser.name.clone()),
+            Some(&status),
+        ),
         Some(ui::actions().child(control).build()),
         true,
     )];
@@ -293,36 +232,56 @@ fn browser_row(
 }
 
 pub(crate) fn section(
+    controller: &SettingsController,
     host: &HostData,
     theme: &ArtisanTheme,
     now: Timestamp,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
-    let pairing = host.browser_pairing();
-    let explanation = ui::desc(
+    let instance = host.instance();
+    let send = Rc::clone(emit);
+    let add = ui::button(
         theme,
-        "Agents use your own browser — your logins and tabs — through the Artisan extension. Their tabs open in the background, in a group named after the thread.",
+        ADD,
+        "Add new",
+        ButtonTone::Primary,
+        !can_pair(host),
+        move || {
+            send(ViewAction::PairBrowser(instance));
+        },
     );
-    let setup = ui::stack_gap(12.0)
-        .width(Length::Pct(100.0))
-        .child(explanation)
-        .child(setup(theme, host, &pairing, now, emit))
-        .build();
     let paired = host.browsers().map_or(&[][..], Browsers::paired);
     let mut rows: Vec<Element> = paired
         .iter()
-        .flat_map(|browser| browser_row(theme, host, browser, now, emit))
+        .flat_map(|browser| browser_row(&controller.browser_icons, theme, host, browser, now, emit))
         .collect();
     if rows.is_empty() {
-        rows.push(ui::row(theme, "No browsers paired yet", "", None));
-    }
-    ui::column()
-        .child(ui::section(theme, "Browser", None, setup))
-        .child(ui::section(
+        let open = Rc::clone(emit);
+        rows.push(ui::row(
             theme,
-            "Paired Browsers",
-            None,
-            ui::card(theme, rows),
-        ))
-        .build()
+            "No browsers paired yet",
+            "Run pnpm install and pnpm build in the extension folder. In your browser’s extensions, choose Load unpacked and select dist.",
+            Some(ui::button(
+                theme,
+                "settings-browser-get-extension",
+                "Extension source",
+                ButtonTone::Neutral,
+                false,
+                move || open(ViewAction::OpenUrl(EXTENSION_URL.to_owned())),
+            )),
+        ));
+    }
+    rows.extend(readiness(theme, host));
+    ui::section(
+        theme,
+        "Paired browsers",
+        Some(add),
+        ui::stack_gap(12.0)
+            .child(ui::card(theme, rows))
+            .child(ui::desc(
+                theme,
+                "Agents use your browser’s logins and open background tabs grouped by thread.",
+            ))
+            .build(),
+    )
 }

@@ -20,6 +20,7 @@ enum Pairing {
         known: BTreeSet<BrowserId>,
         _expiry: AbortOnDropHandle<()>,
     },
+    Expired,
     Failed(Problem),
 }
 
@@ -62,6 +63,7 @@ pub enum BrowserPairing {
     Idle,
     Requesting,
     Showing(BrowserPairCode),
+    Expired,
     Failed(Problem),
 }
 
@@ -108,8 +110,9 @@ impl HostData {
             Pairing::Idle => BrowserPairing::Idle,
             Pairing::Requesting { .. } => BrowserPairing::Requesting,
             Pairing::Showing { code, .. } if code.expires_at <= self.clock.timestamp() => {
-                BrowserPairing::Idle
+                BrowserPairing::Expired
             }
+            Pairing::Expired => BrowserPairing::Expired,
             Pairing::Showing { code, .. } => BrowserPairing::Showing(code.clone()),
             Pairing::Failed(problem) => BrowserPairing::Failed(problem.clone()),
         }
@@ -121,6 +124,13 @@ impl HostData {
             None => BrowserRemoval::Idle,
             Some(Removal::Pending { .. }) => BrowserRemoval::Removing,
             Some(Removal::Failed(problem)) => BrowserRemoval::Failed(problem.clone()),
+        }
+    }
+
+    pub fn dismiss_browser_pairing(&mut self) {
+        if !matches!(self.browsers.pairing, Pairing::Idle) {
+            self.browsers.pairing = Pairing::Idle;
+            self.pending_events.push(HostEvent::Changed);
         }
     }
 
@@ -236,7 +246,7 @@ impl HostData {
         {
             return false;
         }
-        self.browsers.pairing = Pairing::Idle;
+        self.browsers.pairing = Pairing::Expired;
         true
     }
 

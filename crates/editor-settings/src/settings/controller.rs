@@ -102,6 +102,7 @@ pub struct SettingsController {
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub speech_select: Rc<RefCell<editor_ui::select::SelectState<editor_speech::Language>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
+    pub(crate) browser_icons: super::browser_view::Icons,
     pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
@@ -160,6 +161,7 @@ impl Default for SettingsController {
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
+            browser_icons: super::browser_view::Icons::default(),
             artwork_thumbnails: HashMap::new(),
             artwork_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),

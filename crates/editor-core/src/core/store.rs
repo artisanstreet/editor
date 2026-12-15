@@ -631,6 +631,13 @@ impl Core {
             .or_else(|| self.hosts().next().map(|(_, host)| host))
     }
     fn show(&mut self, screen: Screen) -> Screen {
+        if matches!(self.screen, Screen::Settings(_))
+            && self.screen != screen
+            && let Some(id) = self.active_host().map(|host| host.id.clone())
+            && let Some(host) = self.hosts.get_mut(&id)
+        {
+            host.dismiss_browser_pairing();
+        }
         if let Screen::Thread { host, .. } | Screen::NewThread { host, .. } = &screen {
             self.workspace_host = Some(host.clone());
             if self.hosts_file.last.as_ref() != Some(host) {

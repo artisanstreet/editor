@@ -457,6 +457,41 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
     Surface::Callout(tone).build(theme, vec![words])
 }
 
+pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
+    const DIGIT: Type = Type::mono(20.0, 24.0, 500);
+    let carve = Carve::of(theme);
+    let cells = code.chars().map(|character| {
+        let text = DIGIT.text(theme, carve.ink, character.to_string()).build();
+        let cell = Container::new().height(44.0);
+        if character == '-' {
+            cell.width(12.0)
+                .style(
+                    Style::new()
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER),
+                )
+                .child(text)
+                .build()
+        } else {
+            cell.width(38.0)
+                .style(
+                    editor_ui::carved::well::sunken(&carve, RADIUS_MD)
+                        .min_width(Length::Px(0.0))
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::CENTER),
+                )
+                .child(text)
+                .child(outline_layer(&carve, RADIUS_MD))
+                .build()
+        }
+    });
+    inline(4.0)
+        .style(Style::new().justify(JustifyContent::CENTER))
+        .children(cells)
+        .build()
+        .aria_label(format!("Pairing code {code}"))
+}
+
 pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
     let carve = Carve::of(theme);
     Container::new()

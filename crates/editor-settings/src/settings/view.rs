@@ -1,3 +1,4 @@
+pub use super::browser_view::PairingDialog;
 pub use super::speech_view::speech_menu;
 use std::rc::Rc;
 
@@ -89,6 +90,7 @@ pub enum ViewAction {
     McpCancelSignIn(String),
     McpSignOut(String),
     PairBrowser(editor_core::HostInstance),
+    DismissBrowserPairing(editor_core::HostInstance),
     RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
     DownloadSpeech(editor_speech::ModelId),
     OpenUrl(String),
@@ -341,6 +343,13 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                 && let Some(host) = core.host_mut_if_instance(&id, instance)
             {
                 host.pair_browser();
+            }
+        }
+        ViewAction::DismissBrowserPairing(instance) => {
+            if let Some(id) = core.active_host().map(|host| host.id.clone())
+                && let Some(host) = core.host_mut_if_instance(&id, instance)
+            {
+                host.dismiss_browser_pairing();
             }
         }
         ViewAction::RemoveBrowser(instance, browser) => {
@@ -624,6 +633,7 @@ pub fn build_with_account(
                 content = content
                     .child(skills_section(controller, host, theme, &emit))
                     .child(super::browser_view::section(
+                        controller,
                         host,
                         theme,
                         core.clock().timestamp(),
@@ -640,7 +650,7 @@ pub fn build_with_account(
         (SettingsPage::Extensions, Some(host))
             if page == SettingsPage::Section(SettingsSection::Browser) =>
         {
-            super::browser_view::section(host, theme, core.clock().timestamp(), &emit)
+            super::browser_view::section(controller, host, theme, core.clock().timestamp(), &emit)
         }
         (SettingsPage::Engine(engine), Some(host)) => {
             super::engine_view::page(controller, host, engine, page, theme, &emit)
