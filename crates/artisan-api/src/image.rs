@@ -1,5 +1,7 @@
 use std::fmt;
 
+pub const MAX_MESSAGE_IMAGES: usize = 128;
+
 const BUCKETS: [u32; 8] = [128, 256, 384, 512, 768, 1024, 1536, 2048];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
