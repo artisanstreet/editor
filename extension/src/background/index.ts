@@ -1,8 +1,8 @@
-import { Cause, Effect, Either, Match, Option, Schema, pipe } from "effect";
+import { Cause, Effect, Match, Option, Schema, pipe } from "effect";
 import { CdpEvent, publish } from "../cdp/events.ts";
 import { connection_loop, kick, request_pairing } from "../connection/client.ts";
 import { Done, Rejected, Request } from "../connection/messages.ts";
-import { StorageError, drop_any_pending_pair, load_settings, save_address, socket_url } from "../connection/settings.ts";
+import { StorageError, drop_any_pending_pair, pairing_request } from "../connection/settings.ts";
 import { publish_status, Unpaired } from "../connection/status.ts";
 import { lock_for } from "../calls/tab-calls.ts";
 import { CallError } from "../protocol/call-error.ts";
@@ -93,12 +93,15 @@ const handle_request = (raw: unknown) =>
     onSome: (request) =>
       Match.value(request).pipe(
         Match.tagsExhaustive({
-          Pair: (pair) =>
-            pipe(
-              request_pairing(pair),
-              Effect.as(Done.make({})),
-              Effect.catchAll((error) => Effect.succeed(Rejected.make({ message: error.message }))),
-            ),
+          Pair: ({ code }) =>
+            Option.match(pairing_request(code), {
+              onNone: () => Effect.succeed(Rejected.make({ message: "Enter the full code shown in Artisan Editor." })),
+              onSome: (pair) => pipe(
+                request_pairing(pair),
+                Effect.as(Done.make({})),
+                Effect.catchAll((error) => Effect.succeed(Rejected.make({ message: error.message }))),
+              ),
+            }),
           Unpair: () =>
             pipe(
               every_step<CallError | StorageError, never>([end_pairing, drop_any_pending_pair]),
@@ -107,20 +110,7 @@ const handle_request = (raw: unknown) =>
               Effect.as(Done.make({})),
               Effect.catchAll((error) => Effect.succeed(Rejected.make({ message: error.message }))),
             ),
-          SetAddress: ({ address }) =>
-            Either.match(socket_url(address), {
-              onLeft: (problem) => Effect.succeed(Rejected.make({ message: problem })),
-              onRight: () =>
-                pipe(
-                  load_settings,
-                  Effect.flatMap((current) => (current.address === address ? Effect.void : end_pairing)),
-                  Effect.zipRight(drop_any_pending_pair),
-                  Effect.zipRight(save_address(address)),
-                  Effect.ensuring(kick),
-                  Effect.as(Done.make({})),
-                  Effect.catchAll((error) => Effect.succeed(Rejected.make({ message: error.message }))),
-                ),
-            }),
+          Retry: () => Effect.as(kick, Done.make({})),
         }),
       ),
   });

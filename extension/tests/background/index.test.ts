@@ -281,10 +281,7 @@ afterAll(async () => {
 });
 
 test("an agent pairs, browses, acts, is held to its guardrails and hands a step to the user", async () => {
-  await options.click("summary");
-  await options.fill("#address", `127.0.0.1:${forge.port}`);
-  await options.click("#address-form button");
-  await options.locator("#address").waitFor({ state: "hidden" });
+  const suffix = [15, 10, 5, 0].map((shift) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[(forge.port >> shift) & 31]).join("");
   await options.evaluate(() => chrome.storage.local.set({ name: "Old custom name" }));
   await options.fill("#code", "abcd-efg0");
   expect(await options.isDisabled("#connect")).toBe(true);
@@ -296,12 +293,12 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   await options.press("#code", "H");
   expect(await options.inputValue("#code")).toBe("ABCDEFGH");
   await options.fill("#code", "ZZ");
-  await options.evaluate(() => {
+  await options.evaluate((suffix) => {
     const clipboard_data = new DataTransfer();
-    clipboard_data.setData("text/plain", "abcd-efgh");
+    clipboard_data.setData("text/plain", `abcd-efgh-${suffix}`);
     document.querySelector("#code")?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard_data, cancelable: true }));
-  });
-  expect(await options.inputValue("#code")).toBe("ABCDEFGH");
+  }, suffix);
+  expect(await options.inputValue("#code")).toBe(`ABCDEFGH${suffix}`);
   await options.click("#pair-form button");
 
   const tricked = await forge.next((frame) => frame["type"] === "pair");
@@ -310,7 +307,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   expect(tricked["replaces"]).toBeUndefined();
   expect(forge.origins.at(-1)).toMatch(/^chrome-extension:\/\//);
   await forge.answer_pair(tricked, "abcd-efgh", "brw_impostor", false);
-  await saw_status("trusted it with nothing");
+  await saw_status("Couldn’t verify Artisan Editor");
   expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBeUndefined();
 
   const pair = await forge.next((frame) => frame["type"] === "pair");
@@ -524,18 +521,16 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   });
   expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBe("brw_test");
   forge.refuse = false;
-  await options.click("summary");
-  await options.click("#address-form button");
+  await options.click("#retry");
   await forge.next((frame) => frame["type"] === "prove");
   await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
     timeout: within_ms,
     polling: 100,
   });
 
-  const address = `127.0.0.1:${forge.port}`;
   await options.evaluate(
     (request) => chrome.runtime.sendMessage(request),
-    { ...Pair.make({ code: "wxyz-2345", address }), name: "Test Chromium" },
+    { ...Pair.make({ code: `wxyz-2345-${suffix}` }), name: "Test Chromium" },
   );
   const repair = await forge.next((frame) => frame["type"] === "pair");
   expect(repair).toMatchObject({ replaces: "brw_test", name: "" });
@@ -548,7 +543,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   expect(context.pages().some((page) => page.url() === `${site}/form.html?peek`)).toBe(true);
 
   forge.drop_pairs = true;
-  await options.evaluate((request) => chrome.runtime.sendMessage(request), Pair.make({ code: "kmnp-qrst", address }));
+  await options.evaluate((request) => chrome.runtime.sendMessage(request), Pair.make({ code: `kmnp-qrst-${suffix}` }));
   await forge.next((frame) => frame["type"] === "pair");
   await forge.next((frame) => frame["type"] === "pair");
   await forge.next((frame) => frame["type"] === "pair");
@@ -561,8 +556,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   await forge.next((frame) => frame["type"] === "hello");
   await saw_status("Update Artisan Editor for Browsers.");
   forge.outdated = false;
-  await options.click("summary");
-  await options.click("#address-form button");
+  await options.click("#retry");
   await forge.next((frame) => frame["type"] === "prove");
   await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
     timeout: within_ms,

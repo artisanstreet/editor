@@ -9,7 +9,21 @@ use editor_ui::{
 };
 use std::rc::Rc;
 
-const DEFAULT_ADDRESS: &str = "127.0.0.1:47901";
+fn pairing_code(code: &BrowserPairCode) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let Ok(address) = code.address.parse::<std::net::SocketAddr>() else {
+        return code.code.clone();
+    };
+    if address.is_ipv4() && address.port() == 47901 {
+        return code.code.clone();
+    }
+    let route = u32::from(address.port()) | (u32::from(address.is_ipv6()) << 16);
+    let suffix: String = [15, 10, 5, 0]
+        .map(|shift| char::from(ALPHABET[((route >> shift) & 31) as usize]))
+        .into_iter()
+        .collect();
+    format!("{}-{suffix}", code.code)
+}
 
 #[derive(Default, Debug)]
 pub struct PairingDialog {
@@ -85,7 +99,7 @@ fn content(
     let body = match &pairing {
         BrowserPairing::Idle => return None,
         BrowserPairing::Requesting => return Some(ui::desc(theme, "Getting a pairing code…")),
-        BrowserPairing::Showing(code) => code_block(theme, code, emit),
+        BrowserPairing::Showing(code) => code_block(theme, code),
         BrowserPairing::Expired => {
             ui::desc(theme, "This code has expired. Get a new code to continue.")
         }
@@ -118,7 +132,7 @@ fn content(
             "Copy code",
             ButtonTone::Primary,
             false,
-            move || copy(ViewAction::CopyText(code.code.clone())),
+            move || copy(ViewAction::CopyText(pairing_code(&code))),
         ));
     }
     Some(
@@ -130,37 +144,15 @@ fn content(
     )
 }
 
-fn code_block(
-    theme: &ArtisanTheme,
-    code: &BrowserPairCode,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Element {
+fn code_block(theme: &ArtisanTheme, code: &BrowserPairCode) -> Element {
     let instruction = match editor_ui::local_time::time(code.expires_at) {
         Some(time) => {
             format!("Enter this code in Artisan Editor for Browsers. It expires at {time}.")
         }
         None => "Enter this code in Artisan Editor for Browsers.".to_owned(),
     };
-    let mut content = ui::stack_gap(14.0)
+    ui::stack_gap(14.0)
         .child(ui::desc(theme, instruction))
-        .child(ui::otp(theme, &code.code));
-    if code.address != DEFAULT_ADDRESS {
-        let mut address = ui::inline(8.0)
-            .child(ui::desc(theme, "Forge address"))
-            .child(ui::code_pill(theme, &code.address));
-        if !cfg!(target_arch = "wasm32") {
-            let copy = Rc::clone(emit);
-            let value = code.address.clone();
-            address = address.child(ui::button(
-                theme,
-                "settings-browser-copy-address",
-                "Copy address",
-                ButtonTone::Quiet,
-                false,
-                move || copy(ViewAction::CopyText(value.clone())),
-            ));
-        }
-        content = content.child(address.build());
-    }
-    content.build()
+        .child(ui::otp(theme, &pairing_code(code)))
+        .build()
 }
