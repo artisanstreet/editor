@@ -65,16 +65,16 @@ pub struct PreviewImage {
 
 impl PreviewImage {
     fn new(handle: ImageHandle, dimensions: (u32, u32)) -> Self {
+        let surface = ImageSurface::for_preview(Some(&handle));
         Self {
-            surface: ImageSurface::for_preview(Some(&handle)),
             handle,
+            surface,
             dimensions,
         }
     }
 }
 
 impl ResourceLoader for ImageLoader {
-    const VIEW_BOUND: bool = true;
     type Source = Owned<ImageKey>;
     type Output = Result<PreviewImage, ImageError>;
 }
@@ -151,7 +151,7 @@ struct Job {
 
 impl Job {
     fn publish(self, result: Result<PreviewImage, ImageError>) {
-        self.ticket.publish(result, 0, drop);
+        self.ticket.publish(result, drop);
     }
 }
 
@@ -244,17 +244,10 @@ impl Images {
     ) -> Option<Result<PreviewImage, ImageError>> {
         self.discard_stale();
         let key = cache_key(fetcher, source, part, size);
-        let source_bytes = match source.parsed() {
-            Parsed::Data(payload) => payload.bytes.len(),
-            Parsed::Url(_) | Parsed::File { .. } | Parsed::Invalid => source.raw().len(),
-        };
-        match fetcher.resources().load::<ImageLoader>(
-            fetcher.owner(),
-            &key,
-            source_bytes,
-            waiter,
-            wake,
-        ) {
+        match fetcher
+            .resources()
+            .load::<ImageLoader>(fetcher.owner(), &key, waiter, wake)
+        {
             Load::Ready(result) => Some(result),
             Load::Pending => {
                 let mut state = self.state.borrow_mut();
@@ -388,7 +381,7 @@ impl Images {
             };
             match image.status() {
                 ImageStatus::Ready { width, height } => {
-                    job.publish(Ok(PreviewImage::new(image, (width, height))))
+                    job.publish(Ok(PreviewImage::new(image, (width, height))));
                 }
                 ImageStatus::Failed(ImageAssetError::OverBudget) => self.reduce(job, encoded),
                 ImageStatus::Failed(error) => job.publish(Err(ImageError::Asset(error))),

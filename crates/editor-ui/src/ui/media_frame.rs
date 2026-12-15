@@ -569,7 +569,7 @@ pub(crate) fn preview_probe(observe: impl Fn(bool) + 'static) -> Element {
                 viewport = parent;
             }
             let mut clip = tree.observe_clip(viewport);
-            clip.y -= clip.h * 0.5;
+            clip.y = clip.h.mul_add(-0.5, clip.y);
             clip.h *= 2.0;
             observe(
                 tree.visual_rect(node)

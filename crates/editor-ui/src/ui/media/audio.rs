@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 struct Loader;
 impl ResourceLoader for Loader {
-    const VIEW_BOUND: bool = true;
     type Source = Owned<Parsed>;
     type Output = Result<Arc<[u8]>, MediaLoadError>;
 }
@@ -81,7 +80,7 @@ impl AudioAssets {
         let key = Self::key(fetcher, source, part);
         let cache = self.loads.cache(fetcher);
         let membership = fetcher.map_or_else(|| Arc::<[u64]>::from([]), |f| Arc::clone(f.owner()));
-        match cache.load::<Loader>(&membership, &key, source.raw().len(), waiter, wake) {
+        match cache.load::<Loader>(&membership, &key, waiter, wake) {
             Load::Ready(result) => Some(result.map_err(AudioLoadError::from)),
             Load::Pending => None,
             Load::Start(ticket) => {
@@ -113,10 +112,7 @@ impl AudioAssets {
         self.loads.cache(fetcher).forget::<Loader>(&key);
     }
     pub fn drain(&self) -> bool {
-        self.loads.drain(|result| {
-            let retained = result.as_ref().map_or(0, |loaded| loaded.bytes.len());
-            (result.map(|loaded| loaded.bytes), retained)
-        })
+        self.loads.drain(|result| result.map(|loaded| loaded.bytes))
     }
 }
 
