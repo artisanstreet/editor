@@ -82,3 +82,24 @@ fn engines_launch_with_their_own_memory_off_and_other_codex_features_kept() {
     assert_eq!(config["features"]["memories"].as_bool(), Some(false));
     assert_eq!(config["features"]["image_generation"].as_bool(), Some(true));
 }
+
+#[test]
+fn codex_suppresses_unstable_feature_warnings_unless_explicitly_enabled() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(".codex/config.toml");
+    for (base, suppress) in [
+        (None, true),
+        (Some("[features]\ncode_mode = true\n"), true),
+        (Some("suppress_unstable_features_warning = false\n"), false),
+    ] {
+        if let Some(base) = base {
+            fs::write(&path, base).unwrap();
+        }
+        launch(EngineId::Codex, root.path(), &[]).unwrap();
+        let config: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            config["suppress_unstable_features_warning"].as_bool(),
+            Some(suppress)
+        );
+    }
+}

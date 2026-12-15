@@ -671,6 +671,9 @@ fn launch(engine: EngineId, home: &Path, servers: &[McpServer]) -> Result<Launch
                 entries.insert(server.name.clone(), codex_server(server).into());
             }
             config.insert("mcp_servers".into(), entries.into());
+            config
+                .entry("suppress_unstable_features_warning")
+                .or_insert(true.into());
             without_codex_memories(&mut config);
             let text =
                 toml::to_string_pretty(&config).map_err(|source| LaunchError::EncodeToml {
