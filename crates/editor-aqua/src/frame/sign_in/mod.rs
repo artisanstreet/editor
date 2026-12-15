@@ -186,6 +186,9 @@ impl SignIn {
     }
 
     pub(crate) fn measure(&mut self, sizes: Sizes, now: Instant, reduced: bool) -> bool {
+        if sizes.email_page <= 0.0 && sizes.code_page <= 0.0 {
+            return false;
+        }
         let close = |a: f32, b: f32| (a - b).abs() < 0.5;
         if self.sizes.is_some_and(|known| {
             close(known.email_page, sizes.email_page)
@@ -241,3 +244,7 @@ impl SignIn {
         moving
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/frame/sign_in/measurement.rs"]
+mod tests;

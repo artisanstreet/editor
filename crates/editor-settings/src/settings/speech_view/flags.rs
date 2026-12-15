@@ -77,6 +77,14 @@ impl SettingsController {
         ) {
             return;
         }
+        self.prepare_voice_language(core, assets);
+    }
+
+    pub fn prepare_voice_language(
+        &mut self,
+        core: &editor_core::Core,
+        assets: &aqua::images::ImageAssets,
+    ) {
         let Some(language) = self.speech.language(core) else {
             self.speech.banner = None;
             return;

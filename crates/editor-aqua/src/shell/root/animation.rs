@@ -229,13 +229,9 @@ impl RootViews {
         if disclosing || row_motion || text_motion {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
-        let signing_in = matches!(
-            shell.core.entry_gate(),
-            crate::core::EntryGate::Restoring | crate::core::EntryGate::SignedOut
-        );
-        let signing = shell.entry.setup.tick(ctx.now().as_secs_f64(), reduced)
-            | (signing_in && shell.entry.sign_in.tick(now))
-            | std::mem::take(&mut self.sign_in_dirty);
+        let signing_in = shell.entry.setup.signing_in();
+        let signing =
+            (signing_in && shell.entry.sign_in.tick(now)) | std::mem::take(&mut self.sign_in_dirty);
         let imprinted = self.poll_imprint(shell, ctx, window);
         if signing_in && shell.entry.sign_in.animating() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);

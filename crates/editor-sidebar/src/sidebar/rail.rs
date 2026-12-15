@@ -227,21 +227,9 @@ fn sized_icon(glyph: Glyph, progress: Option<f32>, color: Hsla, edge: f32) -> El
     .build()
 }
 
-pub(crate) fn build(
-    sidebar: &super::controller::Sidebar,
-    core: &editor_core::Core,
-    theme: &editor_ui::theme::ArtisanTheme,
-    now: Instant,
-    emit: &std::rc::Rc<dyn Fn(super::view::ViewAction)>,
-) -> Element {
-    use super::view::ViewAction;
-    use aqua_core::Role;
-    use aqua_ui::{AlignItems, JustifyContent};
+fn destinations(screen: &editor_core::Screen) -> [(Glyph, &'static str, &'static str, bool); 4] {
     use editor_core::Screen;
-    use editor_ui::kit::{HitArea, Hover, IconButtonSize, Radius, Space, Spaced, live};
-
-    let screen = sidebar.screen(core);
-    let items = [
+    [
         (
             Glyph::Pen,
             "sidebar-new-thread",
@@ -266,12 +254,31 @@ pub(crate) fn build(
             "Usage",
             matches!(screen, Screen::Usage),
         ),
-    ];
+    ]
+}
+
+pub(crate) fn build(
+    sidebar: &super::controller::Sidebar,
+    core: &editor_core::Core,
+    theme: &editor_ui::theme::ArtisanTheme,
+    now: Instant,
+    emit: &std::rc::Rc<dyn Fn(super::view::ViewAction)>,
+) -> Element {
+    use super::view::ViewAction;
+    use aqua_core::Role;
+    use aqua_ui::{AlignItems, JustifyContent};
+    use editor_core::Screen;
+    use editor_ui::kit::{HitArea, Hover, IconButtonSize, Radius, Space, Spaced, live};
+
+    let items = destinations(sidebar.screen(core));
     let edge = IconButtonSize::Md.edge();
     let mut destinations = Container::column()
         .spaced(Space::S4)
         .style(Style::new().align(AlignItems::CENTER));
     for (glyph, id, label, selected) in items {
+        if core.account().is_local() && matches!(glyph, Glyph::Laptop) {
+            continue;
+        }
         let action = std::rc::Rc::clone(emit);
         let hover = std::rc::Rc::clone(emit);
         let color = if selected {

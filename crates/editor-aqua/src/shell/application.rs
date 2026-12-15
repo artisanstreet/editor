@@ -184,6 +184,7 @@ pub struct ShellApplication<V> {
     pub initial: Option<ShellUpdates>,
     pub mounted: bool,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub microphone_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub speech_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
@@ -195,6 +196,8 @@ pub struct ShellApplication<V> {
     pub gear_anchor: Option<String>,
     pub usage_deadline: Option<Instant>,
     pub fit_launch: bool,
+    #[cfg(feature = "capture")]
+    pub(crate) captured_transition: Option<aqua_core::scene::HslSnapshotTransition>,
     #[cfg(feature = "capture")]
     pub render_tap: Option<std::rc::Rc<std::cell::RefCell<Vec<aqua_protocol::RenderCommand>>>>,
     #[cfg(target_arch = "wasm32")]
@@ -447,6 +450,7 @@ impl<V: SectionViews> ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.speech_popup,
+            &mut self.microphone_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
@@ -575,6 +579,7 @@ impl<V: SectionViews> ShellApplication<V> {
             initial: Some(initial),
             mounted: false,
             font_popup: None,
+            microphone_popup: None,
             speech_popup: None,
             streaming_popup: None,
             artwork_popup: None,
@@ -586,6 +591,8 @@ impl<V: SectionViews> ShellApplication<V> {
             gear_anchor: None,
             usage_deadline: None,
             fit_launch: false,
+            #[cfg(feature = "capture")]
+            captured_transition: None,
             #[cfg(feature = "capture")]
             render_tap: None,
             #[cfg(target_arch = "wasm32")]
@@ -688,6 +695,10 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(dark) = updates.theme_transition {
             let reduced = self.ui.ui().host().motion().reduced_motion()
                 == aqua_ui::motion::ReducedMotion::Reduce;
+            #[cfg(feature = "capture")]
+            if self.render_tap.is_some() && !reduced {
+                self.captured_transition = Some(theme_shimmer(dark));
+            }
             begin_theme_transition(ctx, id, dark, reduced);
         }
         if updates.preferences_changed {
@@ -936,6 +947,7 @@ impl<V: SectionViews> ShellApplication<V> {
 
     fn close_settings_popups(&mut self) {
         close_popup(self.ui.ui_mut(), &mut self.font_popup);
+        close_popup(self.ui.ui_mut(), &mut self.microphone_popup);
         close_popup(self.ui.ui_mut(), &mut self.speech_popup);
         close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
         close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
@@ -952,73 +964,71 @@ impl<V: SectionViews> ShellApplication<V> {
             self.close_settings_popups();
             return;
         };
-        let settings_open = matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
-        let font_open = settings_open && workspace.settings.font_select.borrow().is_open();
-        let speech_open = matches!(
-            self.shell.core.screen(),
-            crate::core::Screen::Settings(editor_core::SettingsPage::Speech)
-        ) && workspace.settings.speech_select.borrow().is_open();
-        let streaming_open =
-            settings_open && workspace.settings.streaming_select.borrow().is_open();
-        let zoom_open = settings_open && workspace.settings.zoom_select.borrow().is_open();
-        let subagent_open = settings_open && workspace.settings.subagent_select.borrow().is_open();
-        let retention_open =
-            settings_open && workspace.settings.retention_select.borrow().is_open();
+        let setup = self.shell.entry.setup.visible();
+        let settings = if setup {
+            &self.shell.entry.controller
+        } else {
+            &workspace.settings
+        };
+        let emit = || {
+            if setup {
+                self.shell.entry.emit()
+            } else {
+                workspace.settings_emit()
+            }
+        };
+        let settings_open =
+            setup || matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
+        let font_open = settings_open && settings.font_select.borrow().is_open();
+        let speech_visible = self.shell.entry.setup.speech()
+            || matches!(
+                self.shell.core.screen(),
+                crate::core::Screen::Settings(editor_core::SettingsPage::Speech)
+            );
+        let speech_open = speech_visible && settings.speech_select.borrow().is_open();
+        let streaming_open = settings_open && settings.streaming_select.borrow().is_open();
+        let zoom_open = settings_open && settings.zoom_select.borrow().is_open();
+        let subagent_open = settings_open && settings.subagent_select.borrow().is_open();
+        let retention_open = settings_open && settings.retention_select.borrow().is_open();
         let theme = self.shell.preferences.theme();
         let font = font_open.then(|| {
-            crate::settings::view::font_menu(
-                &workspace.settings,
-                &self.shell.core,
-                &theme,
-                workspace.settings_emit(),
-            )
-            .into_parts()
-        });
-        let speech = speech_open.then(|| {
-            crate::settings::view::speech_menu(
-                &workspace.settings,
-                &self.shell.core,
-                &theme,
-                workspace.settings_emit(),
-            )
-        });
-        let streaming = streaming_open.then(|| {
-            crate::settings::view::streaming_menu(
-                &workspace.settings,
-                &self.shell.core,
-                &theme,
-                workspace.settings_emit(),
-            )
-            .into_parts()
-        });
-        let zoom = zoom_open.then(|| {
-            crate::settings::view::zoom_menu(
-                &workspace.settings,
-                &self.shell.core,
-                &theme,
-                workspace.settings_emit(),
-            )
-            .into_parts()
-        });
-        let host = self.shell.core.active_host();
-        let settings = &workspace.settings;
-        let subagent = host.filter(|_| subagent_open).map(|host| {
-            crate::settings::view::subagent_menu(settings, host, &theme, workspace.settings_emit())
+            crate::settings::view::font_menu(settings, &self.shell.core, &theme, emit())
                 .into_parts()
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let microphone = (speech_visible && settings.microphone_open()).then(|| {
+            crate::settings::view::microphone_menu(settings, &self.shell.core, &theme, emit())
+        });
+        #[cfg(target_arch = "wasm32")]
+        let microphone = None;
+        let speech = speech_open.then(|| {
+            crate::settings::view::speech_menu(settings, &self.shell.core, &theme, emit())
+        });
+        let streaming = streaming_open.then(|| {
+            crate::settings::view::streaming_menu(settings, &self.shell.core, &theme, emit())
+                .into_parts()
+        });
+        let zoom = zoom_open.then(|| {
+            crate::settings::view::zoom_menu(settings, &self.shell.core, &theme, emit())
+                .into_parts()
+        });
+        let host = self.shell.core.active_host();
+        let subagent = host.filter(|_| subagent_open).map(|host| {
+            crate::settings::view::subagent_menu(settings, host, &theme, emit()).into_parts()
+        });
         let retention = host.filter(|_| retention_open).map(|host| {
-            crate::settings::archive_view::retention_menu(
-                settings,
-                host,
-                &theme,
-                workspace.settings_emit(),
-            )
-            .into_parts()
+            crate::settings::archive_view::retention_menu(settings, host, &theme, emit())
+                .into_parts()
         });
         let ui = self.ui.ui_mut();
         for (popup, key, content) in [
             (&mut self.font_popup, "settings-font-set", font),
             (&mut self.speech_popup, "settings-speech-language", speech),
+            (
+                &mut self.microphone_popup,
+                "settings-microphone",
+                microphone,
+            ),
             (
                 &mut self.streaming_popup,
                 "settings-streaming-mode",
@@ -1538,6 +1548,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         for popup in [
             &mut self.font_popup,
             &mut self.speech_popup,
+            &mut self.microphone_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
             &mut self.zoom_popup,
@@ -1927,6 +1938,15 @@ pub(crate) fn begin_theme_transition(
     if reduced {
         return;
     }
+    let transition = theme_shimmer(dark);
+    if let Err(error) = ctx.request_window(
+        aqua::prelude::WindowRequest::BeginHslSnapshotTransition(id, transition),
+    ) {
+        tracing::warn!(%error, "could not start theme transition");
+    }
+}
+
+fn theme_shimmer(dark: bool) -> aqua_core::scene::HslSnapshotTransition {
     let mode = if dark {
         crate::ui::theme::ThemeMode::Dark
     } else {
@@ -1937,15 +1957,10 @@ pub(crate) fn begin_theme_transition(
         .link
         .fade(0.45)
         .to_reference_text_color();
-    let transition = aqua_core::scene::HslSnapshotTransition {
+    aqua_core::scene::HslSnapshotTransition {
         duration: std::time::Duration::from_millis(700),
         band: 0.18,
         shimmer,
-    };
-    if let Err(error) = ctx.request_window(
-        aqua::prelude::WindowRequest::BeginHslSnapshotTransition(id, transition),
-    ) {
-        tracing::warn!(%error, "could not start theme transition");
     }
 }
 

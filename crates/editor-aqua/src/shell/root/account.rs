@@ -13,10 +13,7 @@ impl RootViews {
         window: AquaWindowId,
     ) {
         use crate::frame::sign_in::{CODE_FEEDBACK, CODE_PAGE, EMAIL_FEEDBACK, EMAIL_PAGE, Sizes};
-        if !matches!(
-            shell.core.entry_gate(),
-            crate::core::EntryGate::Restoring | crate::core::EntryGate::SignedOut
-        ) {
+        if !shell.entry.setup.signing_in() {
             return;
         }
         let reduced = Self::reduced(ui);
@@ -97,17 +94,28 @@ impl RootViews {
         &self,
         shell: &Shell,
     ) -> Option<crate::ui::chrome::account::Account> {
-        let crate::core::AccountPhase::Authenticated { profile, .. } = shell.core.account().phase()
-        else {
-            return None;
+        use crate::ui::chrome::account::Identity;
+        let (identity, avatar) = if shell.core.account().is_local() {
+            (
+                Identity::Local {
+                    computer: "This computer".to_owned(),
+                },
+                None,
+            )
+        } else {
+            let profile = shell.core.account().profile()?;
+            (
+                Identity::of(
+                    &profile.display_name,
+                    &profile.email,
+                    profile.username.as_deref(),
+                ),
+                self.sidebar_views.avatar.image(),
+            )
         };
         Some(crate::ui::chrome::account::Account {
-            identity: crate::ui::chrome::account::Identity::of(
-                &profile.display_name,
-                &profile.email,
-                profile.username.as_deref(),
-            ),
-            avatar: self.sidebar_views.avatar.image(),
+            identity,
+            avatar,
             limits: crate::ui::chrome::limits::account_view(
                 shell
                     .core

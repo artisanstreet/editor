@@ -52,7 +52,20 @@ impl HostCompletion {
                         values.record("global_prompt", &Value::String(prompt.text.clone()));
                     });
             }
+            Completion::Installed(engine, _, Ok(())) => {
+                if core.host(&self.host).is_some_and(|host| {
+                    artisan_api::switch_decl(engine.enabled_setting())
+                        .switch(host.setting(engine.enabled_setting()))
+                        .on()
+                }) {
+                    core.account_mut()
+                        .publish_host_preferences(machine, |values| {
+                            values.record(engine.enabled_setting(), &Value::Bool(true));
+                        });
+                }
+            }
             Completion::Archive(..)
+            | Completion::Installed(_, _, Err(_))
             | Completion::Engine(..)
             | Completion::McpSignOut(..)
             | Completion::Setting(_, Err(_))
@@ -71,6 +84,7 @@ enum Completion {
     Archive(ArchiveRequest, Result<(), Problem>),
     Mcp(Box<MutationRequest>, Result<(), Problem>),
     Engine(EngineRequest, Result<(), Problem>),
+    Installed(EngineId, EngineRequest, Result<(), Problem>),
     Prompt(PromptRequest, Result<GlobalPrompt, Problem>),
     McpSignOut(String, Result<(), Problem>),
     Skill {
@@ -113,6 +127,8 @@ pub(crate) enum Menu {
     Version,
     Font,
     Speech,
+    #[cfg(not(target_arch = "wasm32"))]
+    Microphone,
     Streaming,
     Artwork,
     Subagents,
@@ -140,6 +156,8 @@ pub struct SettingsController {
     pub subagent_select: Rc<RefCell<editor_ui::select::SelectState<artisan_api::SubagentLimit>>>,
     pub retention_select: Rc<RefCell<editor_ui::select::SelectState<Option<u32>>>>,
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) microphone: super::microphone::Microphone,
     pub speech_select: Rc<RefCell<editor_ui::select::SelectState<editor_speech::Language>>>,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
@@ -194,6 +212,8 @@ impl Default for SettingsController {
             font_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
+            #[cfg(not(target_arch = "wasm32"))]
+            microphone: super::microphone::Microphone::new(completion.mailbox().sender()),
             speech_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
@@ -272,6 +292,12 @@ impl SettingsController {
                 .advance_edges(ui, theme, reduced, now),
             Menu::Streaming => self
                 .streaming_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            #[cfg(not(target_arch = "wasm32"))]
+            Menu::Microphone => self
+                .microphone
+                .select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
             Menu::Speech => self
@@ -361,9 +387,7 @@ impl SettingsController {
     pub fn sync(&mut self, core: &mut Core) {
         self.management.sync(core);
         #[cfg(not(target_arch = "wasm32"))]
-        if !matches!(core.screen(), Screen::Settings(SettingsPage::Speech)) {
-            self.downloads.invalidate();
-        }
+        self.sync_speech(core);
         self.sync_instance(core);
         let host = core.active_host().map(|host| host.id.clone());
         let host_name = host.as_ref().map(|host| host.0.clone());
@@ -494,6 +518,14 @@ impl SettingsController {
     }
 
     pub fn core_event(&mut self, core: &mut Core, event: &editor_core::CoreEvent) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(
+            event,
+            editor_core::CoreEvent::SettingsChanged | editor_core::CoreEvent::AccessChanged
+        ) && core.account().setup_complete()
+        {
+            self.restore_speech(core);
+        }
         if matches!(event, editor_core::CoreEvent::SettingsChanged)
             && let editor_core::SettingsSave::Failed(failure) = core.settings_save()
         {
@@ -923,7 +955,11 @@ impl SettingsController {
                         .offer(HostCompletion {
                             host: id,
                             instance,
-                            result: Completion::Engine(request, result),
+                            result: if matches!(action, EngineCommand::Install {}) {
+                                Completion::Installed(engine, request, result)
+                            } else {
+                                Completion::Engine(request, result)
+                            },
                         })
                         .await;
                 },
@@ -997,7 +1033,7 @@ impl SettingsController {
         let completions = self.completion.drain();
         let changed = !completions.is_empty();
         #[cfg(not(target_arch = "wasm32"))]
-        let changed = self.downloads.drain() || changed;
+        let changed = self.downloads.drain() | self.drain_voice(core) | changed;
         self.setting_writes
             .retain_instances(|id, instance| core.host_if_instance(id, instance).is_some());
         for completion in completions {
@@ -1062,7 +1098,7 @@ impl SettingsController {
                         }
                     }
                 }
-                Completion::Engine(request, result) => {
+                Completion::Installed(_, request, result) | Completion::Engine(request, result) => {
                     self.engines.complete(&request, result.err());
                 }
                 Completion::Prompt(request, result) => {

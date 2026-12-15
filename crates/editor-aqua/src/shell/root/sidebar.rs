@@ -195,11 +195,12 @@ impl RootViews {
         workspace: &crate::shell::workspace::Workspace,
         theme: &crate::ui::theme::ArtisanTheme,
         tree: Option<Element>,
+        local: bool,
         now: web_time::Instant,
     ) -> (Option<Element>, Option<Element>, Element) {
         let search = tree
             .is_some()
-            .then(|| self.search_bar(workspace, theme, now));
+            .then(|| self.search_bar(workspace, theme, local, now));
         let ((search, tree), (bar, results)) = if self.sidebar_views.sidebar.searching() {
             ((None, None), (search, tree))
         } else {
@@ -222,6 +223,7 @@ impl RootViews {
         &self,
         workspace: &crate::shell::workspace::Workspace,
         theme: &crate::ui::theme::ArtisanTheme,
+        local: bool,
         now: web_time::Instant,
     ) -> Element {
         let popout = self.sidebar_views.sidebar.searching();
@@ -239,7 +241,13 @@ impl RootViews {
         if popout {
             crate::frame::search::popout_input(editor, indicator)
         } else {
-            crate::frame::search::bar(theme, editor, indicator, self.sidebar_views.sidebar.emit())
+            crate::frame::search::bar(
+                theme,
+                editor,
+                indicator,
+                self.sidebar_views.sidebar.emit(),
+                local,
+            )
         }
     }
 
@@ -300,6 +308,12 @@ impl RootViews {
         crate::frame::view::Sidebar {
             width: self.sidebar_views.sidebar.width(now),
             open: self.sidebar_views.sidebar.open(),
+            local: account.is_some_and(|a| {
+                matches!(
+                    a.identity,
+                    crate::ui::chrome::account::Identity::Local { .. }
+                )
+            }),
             wordmark: self.sidebar_views.sidebar.wordmark(now),
             emit: self.sidebar_views.sidebar.emit(),
             footer: account.map(|account| {

@@ -38,6 +38,8 @@ const ESTIMATED_ROW_HEIGHT: f32 = 256.0;
 
 #[derive(Clone, Debug)]
 pub enum ViewAction {
+    AllowMarketplace,
+    LeaveMarketplace,
     SearchChanged,
     FocusSearch,
     PromptHover(bool),
@@ -58,6 +60,17 @@ pub fn dispatch(
 ) -> bool {
     let before = controller.view_snapshot(core);
     match action {
+        ViewAction::AllowMarketplace => {
+            core.account_mut().allow_marketplace(true);
+            controller.sync(core);
+            return true;
+        }
+        ViewAction::LeaveMarketplace => {
+            core.go_back();
+            if core.screen() == &Screen::Marketplace {
+                core.navigate(Screen::Home);
+            }
+        }
         ViewAction::SearchChanged => controller.edited(core),
         ViewAction::FocusSearch => controller.page.focus_search = true,
         ViewAction::PromptHover(hovered) => controller.prompt_hovered = hovered,
@@ -138,6 +151,9 @@ pub fn build(
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
+    if !core.account().marketplace_allowed() {
+        return permission(theme, &emit, core.account().last_error());
+    }
     let theme = *theme;
     let page = &controller.page;
     let notices = Notices::of(controller, core.active_host());
@@ -223,6 +239,54 @@ pub fn build(
         .height(Length::Pct(100.0))
         .padded(Space::S24)
         .child(list)
+        .build()
+}
+
+fn permission(
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+    error: Option<&Problem>,
+) -> Element {
+    let accept = Rc::clone(emit);
+    let back = Rc::clone(emit);
+    let buttons = Container::new()
+        .spaced(Space::S8)
+        .child(
+            Button::text("marketplace-back", *theme, ButtonTone::Neutral, "Go back")
+                .on_activate(move |_| back(ViewAction::LeaveMarketplace))
+                .build(),
+        )
+        .child(
+            Button::text(
+                "marketplace-continue",
+                *theme,
+                ButtonTone::Primary,
+                "Continue",
+            )
+            .on_activate(move |_| accept(ViewAction::AllowMarketplace))
+            .build(),
+        )
+        .build();
+    let content = Container::column()
+        .width(Length::Pct(100.0))
+        .style(Style::new().max_width(Length::Px(468.0)))
+        .spaced(Space::S16)
+        .child(TextRole::Heading.text(theme, "Connect to Marketplace?").build())
+        .child(muted(theme, TextRole::Label, "Continuing allows Marketplace to contact Artisan and external catalogs. Searches go to skills.sh and downloads can come from GitHub. No Artisan account is attached.".to_owned()))
+        .child(muted(theme, TextRole::Label, "You can turn this off in Settings under Account.".to_owned()))
+        .children(error.map(|problem| ProblemNotice::new("marketplace-permission-error", *theme, problem).build()))
+        .child(buttons)
+        .build();
+    Container::column()
+        .width(Length::Pct(100.0))
+        .height(Length::Pct(100.0))
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER),
+        )
+        .padded(Space::S24)
+        .child(content)
         .build()
 }
 

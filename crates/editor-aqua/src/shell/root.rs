@@ -296,7 +296,13 @@ impl SectionViews for RootViews {
                     &self.tree_emit(workspace),
                 )
             });
-        let (search, tree, overlay) = self.search_parts(workspace, &theme, tree, now);
+        let (search, tree, overlay) = self.search_parts(
+            workspace,
+            &theme,
+            tree,
+            shell.core.account().is_local(),
+            now,
+        );
         let account = self.account_snapshot(shell);
         let element = crate::frame::view::sidebar_view(
             &theme,

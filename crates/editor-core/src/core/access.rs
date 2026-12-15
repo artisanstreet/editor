@@ -10,7 +10,15 @@ use crate::core::config_file::{self, ReadConfigError};
 pub enum EntryGate {
     Restoring,
     SignedOut,
+    Local,
     Ready { account_id: String },
+}
+
+impl EntryGate {
+    #[must_use]
+    pub const fn open(&self) -> bool {
+        matches!(self, Self::Local | Self::Ready { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

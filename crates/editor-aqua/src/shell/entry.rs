@@ -7,11 +7,13 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 pub struct Entry {
     pub(crate) setup: setup::Setup,
-    workspace: Option<(String, Workspace)>,
+    workspace: Option<(EntryGate, Workspace)>,
+    #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+    updates: Option<crate::core::runtime::AbortOnDropHandle<()>>,
     held_drafts: Option<crate::composer::persistence::HeldDrafts>,
     failure: Option<crate::core::Problem>,
     landed: bool,
-    controller: crate::settings::controller::SettingsController,
+    pub(crate) controller: crate::settings::controller::SettingsController,
     actions: Rc<RefCell<VecDeque<crate::settings::view::ViewAction>>>,
     selections: crate::shell::selection::SelectionAllocator,
     pub(crate) sign_in: crate::frame::sign_in::SignIn,
@@ -36,6 +38,8 @@ impl Entry {
         Self {
             setup: setup::Setup::default(),
             workspace: None,
+            #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+            updates: None,
             held_drafts: None,
             failure,
             landed: false,
@@ -46,7 +50,7 @@ impl Entry {
         }
     }
 
-    fn emit(&self) -> Rc<dyn Fn(crate::settings::view::ViewAction)> {
+    pub(crate) fn emit(&self) -> Rc<dyn Fn(crate::settings::view::ViewAction)> {
         let actions = Rc::clone(&self.actions);
         Rc::new(move |action| actions.borrow_mut().push_back(action))
     }
@@ -62,10 +66,15 @@ impl Entry {
         let mut effects = Vec::new();
         let mut changed = self.setup_actions(core);
         for action in std::mem::take(&mut *self.actions.borrow_mut()) {
+            if matches!(action, crate::settings::view::ViewAction::SetTheme(_)) {
+                self.setup.theme_changed();
+            }
             effects.extend(crate::shell::workspace::SettingsPlatformEffect::of(&action));
             changed |= crate::settings::view::dispatch(&mut self.controller, core, action);
         }
-        changed |= self.dispatch_sign_in(core, &mut effects);
+        if matches!(self.setup.page, setup::Page::SignIn | setup::Page::Start) {
+            changed |= self.dispatch_sign_in(core, &mut effects);
+        }
         (effects, changed)
     }
 
@@ -178,19 +187,17 @@ impl Entry {
         titlebar: &crate::shell::titlebar::Titlebar,
         window: &aqua::prelude::ObservedWindowState,
     ) -> Option<aqua_ui::element::Element> {
-        match core.entry_gate() {
-            EntryGate::Ready { .. } => self.setup.visible().then(|| {
-                self.setup_screen(
-                    core,
-                    theme,
-                    titlebar.entry(theme, window),
-                    crate::measure::narrow(window.inner_size.width),
-                )
-            }),
-            EntryGate::Restoring | EntryGate::SignedOut => {
-                Some(self.sign_in_screen(core, theme, titlebar, window))
-            }
+        if self.setup.page == setup::Page::SignIn {
+            return Some(self.sign_in_screen(core, theme, titlebar, window));
         }
+        self.setup.visible().then(|| {
+            self.setup_screen(
+                core,
+                theme,
+                titlebar.entry(theme, window),
+                crate::measure::narrow(window.inner_size.width),
+            )
+        })
     }
 
     fn sign_in_screen(
@@ -205,7 +212,12 @@ impl Entry {
             Mode,
             mount::{EditorController, EditorEvent},
         };
-        let view = model::view_of(core.account().phase(), self.sign_in.problem);
+        let phase = if self.setup.previewing() {
+            &AccountPhase::SignedOut
+        } else {
+            core.account().phase()
+        };
+        let view = model::view_of(phase, self.sign_in.problem);
         let emit = self.sign_in.emit();
         let settings = self.emit();
         let editor = |state, key: &'static str, placeholder: &str, submit: Event| {
@@ -255,6 +267,7 @@ impl Entry {
                 emit,
             },
         );
+        let card = self.sign_in_navigation(core, theme, card);
         card::screen(theme, titlebar.entry(theme, window), card)
     }
 
@@ -271,7 +284,10 @@ impl Entry {
 
     #[cfg(feature = "qualification")]
     pub(crate) fn qualification_account(&self) -> Option<&str> {
-        self.workspace.as_ref().map(|(account, _)| account.as_str())
+        self.workspace.as_ref().and_then(|(gate, _)| match gate {
+            EntryGate::Ready { account_id } => Some(account_id.as_str()),
+            EntryGate::Local | EntryGate::Restoring | EntryGate::SignedOut => None,
+        })
     }
 
     pub(crate) fn show_display_rate(
@@ -291,23 +307,41 @@ impl Entry {
     }
 
     pub fn sync(&mut self, core: &Core) -> Option<NotificationEffects> {
-        let ready = match core.entry_gate() {
-            EntryGate::Ready { account_id } => Some(account_id.clone()),
-            EntryGate::Restoring | EntryGate::SignedOut => None,
-        };
-        if self.workspace.as_ref().map(|(account, _)| account) == ready.as_ref() {
+        let ready = core.entry_gate().open().then(|| core.entry_gate().clone());
+        if self.workspace.as_ref().map(|(account, _)| account) == ready.as_ref()
+            && self.setup.page != setup::Page::Start
+        {
+            if self.setup.page == setup::Page::Workspace && !self.setup.previewing() {
+                let denied = core.account().is_local()
+                    && core.active_host().is_none()
+                    && core.account().last_error().is_some();
+                let changed = !cfg!(any(target_arch = "wasm32", feature = "test-support"))
+                    && matches!(ready, Some(EntryGate::Ready { .. }))
+                    && !core.account().setup_complete();
+                if denied || changed {
+                    self.setup = setup::Setup::begin(core);
+                    self.setup.page = setup::Page::Computer;
+                }
+            }
             return None;
         }
+        #[cfg(not(any(target_arch = "wasm32", feature = "test-support")))]
+        {
+            self.updates = core.account().profile().map(|_| {
+                crate::core::runtime::AbortOnDropHandle::new(
+                    crate::core::runtime::runtime()
+                        .spawn(artisan_updates::watch(artisan_paths::App::Editor)),
+                )
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.controller.leave_speech();
         let retired = self.workspace.take().map(|(_, mut workspace)| {
             let (effects, held) = workspace.retire();
             self.held_drafts = Some(held);
             effects
         });
-        self.setup = if ready.is_some() {
-            setup::Setup::begin(core)
-        } else {
-            setup::Setup::default()
-        };
+        self.setup = setup::Setup::begin(core);
         self.landed = false;
         let mounted = ready.map(|account| {
             let (mut workspace, effects) =
@@ -366,18 +400,12 @@ impl Entry {
         window_active: bool,
         ui: &mut aqua::UiApp,
     ) -> Option<NotificationEffects> {
-        if matches!(
-            self.setup.page,
-            setup::Page::Account(artisan_api::EngineId::Codex)
-        ) {
+        if self.setup.page == setup::Page::Engines {
             self.controller.setup_event(core, event);
-        } else {
+        } else if self.setup.visible() {
             self.controller.core_event(core, event);
         }
-        let ready = match core.entry_gate() {
-            EntryGate::Ready { account_id } => Some(account_id),
-            EntryGate::Restoring | EntryGate::SignedOut => None,
-        };
+        let ready = core.entry_gate().open().then_some(core.entry_gate());
         if self.workspace.as_ref().map(|(account, _)| account) != ready
             && let Some((_, workspace)) = &mut self.workspace
         {

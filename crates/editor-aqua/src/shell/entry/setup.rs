@@ -1,181 +1,305 @@
-use super::{Core, Entry, Screen};
-use crate::core::{HostId, account::LocalForge};
+use super::{Core, Entry, EntryGate, Screen};
+use crate::core::{HostId, LocalForge, Problem};
 use crate::ui::text::{Editor, Mode};
-use artisan_account::network::fleet::{DEFAULT_ENGINE, EXTRA, PROMPT, Preferences};
-use artisan_api::{EngineCommand, EngineConfig, EngineId, InstallState, Permissions, SettingOwner};
+use artisan_api::{EngineCommand, EngineId, InstallState, Permissions, ProjectId, SettingOwner};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
-mod sweep;
+mod save;
 mod view;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     #[default]
-    Workspace,
+    Start,
+    Welcome,
+    Choice,
+    SignIn,
     Computer,
+    Restore,
     Engines,
+    Features,
+    Speech,
+    ComputerUse,
     Defaults,
-    Provision,
-    Account(EngineId),
     Project,
-    Reveal,
+    Saving,
+    Workspace,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Feature {
+    Voice,
+    Notifications,
+    Suggestions,
+    Resume,
+    ComputerUse,
+    Telemetry,
+}
+
+impl Feature {
+    const ALL: [Self; 6] = [
+        Self::Voice,
+        Self::Notifications,
+        Self::Suggestions,
+        Self::Resume,
+        Self::ComputerUse,
+        Self::Telemetry,
+    ];
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Voice => "voice_enabled",
+            Self::Notifications => "notifications",
+            Self::Suggestions => "suggestions",
+            Self::Resume => "continue_after_restart",
+            Self::ComputerUse => "computer_use",
+            Self::Telemetry => "telemetry",
+        }
+    }
+
+    fn read(self, core: &Core) -> bool {
+        let decl = artisan_api::switch_decl(self.key());
+        let value = match decl.owner {
+            SettingOwner::Editor => core.settings().get(decl.key),
+            SettingOwner::Forge => core.active_host().and_then(|host| host.setting(decl.key)),
+        };
+        decl.switch(value).on()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+enum Destination {
+    #[default]
+    Workspace,
+    Folder,
+    Project(ProjectId),
+}
+
+#[derive(Clone, Debug)]
 enum Action {
+    Local,
+    Back,
+    Next,
     Pair,
+    #[cfg(not(target_arch = "wasm32"))]
+    ConfirmVoice(Option<crate::settings::view::VoiceSetup>),
+    DeclineComputerUse,
     Refresh,
-    Toggle(EngineId),
     Prefer(EngineId),
     Permissions(Permissions),
-    Show(Page),
     Install(EngineId),
-    Publish,
-    Open(bool),
+    Enable(EngineId),
+    Feature(Feature, bool),
+    Open(Destination),
+    Retry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Enrollment {
+    #[default]
+    Waiting,
+    Claiming,
+    Confirming,
+}
+
+impl Enrollment {
+    fn automatic(self, forge: &LocalForge) -> bool {
+        matches!(
+            (self, forge),
+            (Self::Waiting, LocalForge::Unenrolled) | (Self::Claiming, LocalForge::Claimed { .. })
+        )
+    }
 }
 
 pub(crate) struct Setup {
     pub(super) page: Page,
     preview_returning: Option<bool>,
-    action: Rc<Cell<Option<Action>>>,
-    name: Rc<RefCell<Editor>>,
+    action: Rc<RefCell<Option<Action>>>,
     instructions: Rc<RefCell<Editor>>,
     selected: BTreeSet<EngineId>,
     preferred: Option<EngineId>,
     permissions: Permissions,
-    start: Option<f64>,
-    progress: f32,
-    #[cfg(feature = "capture")]
-    pub(crate) film_time: Option<f64>,
+    features: BTreeMap<Feature, bool>,
+    returning: bool,
+    enrollment: Enrollment,
+    loading_problem: Option<Problem>,
+    save: save::Progress,
+    reveal: Cell<bool>,
 }
 
 impl Default for Setup {
     fn default() -> Self {
         Self {
-            page: Page::Workspace,
+            page: Page::Start,
             preview_returning: None,
             action: Rc::default(),
-            name: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
             instructions: Rc::new(RefCell::new(Editor::new("", Mode::Prompt))),
             selected: BTreeSet::new(),
             preferred: None,
             permissions: Permissions::Auto,
-            start: None,
-            progress: 0.0,
-            #[cfg(feature = "capture")]
-            film_time: None,
+            features: BTreeMap::new(),
+            returning: false,
+            enrollment: Enrollment::Waiting,
+            loading_problem: None,
+            save: save::Progress::Idle,
+            reveal: Cell::new(false),
         }
     }
 }
 
 impl Setup {
     pub(super) fn begin(core: &Core) -> Self {
-        let mut setup = Self::default();
-        if !cfg!(any(target_arch = "wasm32", feature = "qualification"))
-            && !core.account().setup_complete()
-        {
-            setup.name.borrow_mut().set_text(core.device_name());
-            setup.page = Page::Computer;
-        }
-        setup
-    }
-
-    pub(super) fn visible(&self) -> bool {
-        !matches!(self.page, Page::Workspace | Page::Reveal)
-    }
-
-    fn preferences(&self, core: &Core) -> Preferences {
-        let mut values = Preferences::default();
-        for decl in artisan_api::SETTINGS {
-            let value = match decl.owner {
-                SettingOwner::Editor => core.settings().get(decl.key),
-                SettingOwner::Forge => core.active_host().and_then(|host| host.setting(decl.key)),
-            };
-            if decl.key != "dark_mode" {
-                values.record(
-                    decl.key,
-                    &value.cloned().unwrap_or_else(|| decl.default_value()),
-                );
+        let page = match core.entry_gate() {
+            EntryGate::Restoring => Page::SignIn,
+            EntryGate::SignedOut
+                if cfg!(any(target_arch = "wasm32", feature = "qualification"))
+                    || core.account().upgrading()
+                    || !matches!(core.account().phase(), crate::core::AccountPhase::SignedOut) =>
+            {
+                Page::SignIn
             }
-        }
-        values.record(
-            "theme",
-            &core.settings().preferences().theme.as_str().into(),
-        );
-        if let Some(host) = core.active_host() {
-            if let Some(catalog) = host.skill_catalog() {
-                values.remember_skills(catalog);
+            EntryGate::SignedOut => Page::Welcome,
+            EntryGate::Ready { .. } | EntryGate::Local
+                if (cfg!(any(target_arch = "wasm32", feature = "test-support"))
+                    && !core.account().is_local()
+                    && !core.account().upgrading())
+                    || core.account().setup_complete() =>
+            {
+                Page::Workspace
             }
-            if let Ok(servers) = host.mcp_servers() {
-                values.remember_servers(servers);
-            }
+            EntryGate::Local | EntryGate::Ready { .. } => Page::Computer,
+        };
+        Self {
+            page,
+            returning: core.previous_activity(),
+            ..Self::default()
         }
-        for key in EXTRA {
-            if let Some(value) = core.active_host().and_then(|host| host.setting(key)) {
-                values.record(key, value);
-            }
-        }
-        for engine in EngineId::ALL {
-            values.record(
-                engine.enabled_setting(),
-                &self.selected.contains(&engine).into(),
-            );
-        }
-        if let Some(engine) = self.preferred {
-            let mut config = core
-                .active_host()
-                .and_then(|h| h.settings.default_engine_config())
-                .filter(|c| c.engine == engine)
-                .cloned()
-                .unwrap_or_else(|| EngineConfig::new(engine));
-            config.permissions = self.permissions;
-            values.record(
-                DEFAULT_ENGINE,
-                &serde_json::to_value(config).expect("invariant: engine configuration serializes"),
-            );
-        }
-        let instructions = self.instructions.borrow().text().to_owned();
-        if !instructions.trim().is_empty() {
-            values.record(PROMPT, &instructions.into());
-        }
-        values
     }
 
-    pub(crate) fn tick(&mut self, now: f64, reduced: bool) -> bool {
-        if self.page != Page::Reveal {
-            return false;
-        }
-        #[cfg(feature = "capture")]
-        let now = self.film_time.unwrap_or(now);
-        let start = *self.start.get_or_insert(now);
-        self.progress = (crate::measure::narrow((now - start).max(0.0)) / 1.18).min(1.0);
-        if self.progress >= 1.0 || reduced {
-            self.page = Page::Workspace;
-        }
-        true
+    #[cfg(all(windows, feature = "capture"))]
+    pub(crate) fn start_here(&mut self) {
+        *self = Self {
+            page: Page::Welcome,
+            ..Self::default()
+        };
     }
 
-    pub(crate) fn revealing(&self) -> bool {
-        self.page == Page::Reveal
+    pub(crate) fn visible(&self) -> bool {
+        !matches!(self.page, Page::Start | Page::Workspace)
     }
 
-    #[cfg(feature = "capture")]
+    pub(super) fn previewing(&self) -> bool {
+        self.preview_returning.is_some()
+    }
+
+    pub(crate) fn signing_in(&self) -> bool {
+        self.page == Page::SignIn
+    }
+
+    pub(crate) fn speech(&self) -> bool {
+        self.page == Page::Speech
+    }
+
+    pub(super) fn theme_changed(&self) {
+        self.reveal.set(true);
+    }
+
+    pub(crate) fn take_reveal(&self) -> bool {
+        self.reveal.take()
+    }
+
+    fn feature(&self, core: &Core, feature: Feature) -> bool {
+        self.features
+            .get(&feature)
+            .copied()
+            .unwrap_or_else(|| feature.read(core))
+    }
+
+    fn previous(&self, core: &Core) -> Page {
+        match self.page {
+            Page::Choice => Page::Welcome,
+            Page::SignIn => Page::Choice,
+            Page::Features => Page::Engines,
+            Page::Defaults if self.feature(core, Feature::ComputerUse) => Page::ComputerUse,
+            Page::ComputerUse | Page::Defaults if self.feature(core, Feature::Voice) => {
+                Page::Speech
+            }
+            Page::Speech | Page::ComputerUse | Page::Defaults => Page::Features,
+            Page::Project => Page::Defaults,
+            Page::Saving => Page::Project,
+            Page::Engines
+            | Page::Computer
+            | Page::Restore
+            | Page::Welcome
+            | Page::Workspace
+            | Page::Start => self.page,
+        }
+    }
+
+    fn next(&self, core: &Core) -> Page {
+        match self.page {
+            Page::Welcome => Page::Choice,
+            Page::Choice => Page::SignIn,
+            Page::Engines => Page::Features,
+            Page::Features if self.feature(core, Feature::Voice) => Page::Speech,
+            Page::Features | Page::Speech if self.feature(core, Feature::ComputerUse) => {
+                Page::ComputerUse
+            }
+            Page::Features | Page::Speech | Page::ComputerUse => Page::Defaults,
+            Page::Defaults => Page::Project,
+            Page::Start
+            | Page::SignIn
+            | Page::Computer
+            | Page::Restore
+            | Page::Saving
+            | Page::Project
+            | Page::Workspace => self.page,
+        }
+    }
+
+    #[cfg(all(windows, feature = "capture"))]
     pub(crate) fn preview(&mut self, page: Page, returning: bool) {
         self.preview_returning = Some(returning);
+        self.returning = returning;
         self.page = page;
-        self.name.borrow_mut().set_text("Studio");
-        self.selected = BTreeSet::from([EngineId::Claude, EngineId::Codex, EngineId::OpenCode]);
+        self.selected = BTreeSet::from([EngineId::Claude, EngineId::Codex]);
         self.preferred = Some(EngineId::Codex);
+        if matches!(page, Page::Speech | Page::Defaults | Page::Project) {
+            self.features.insert(Feature::Voice, true);
+        }
+        if page == Page::ComputerUse {
+            self.features.insert(Feature::ComputerUse, true);
+        }
     }
 }
 
 impl Entry {
+    fn show_setup(&mut self, core: &mut Core, page: Page) {
+        if self.setup.speech() && page != Page::Speech {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.controller.leave_speech();
+        }
+        self.setup.page = page;
+        if page == Page::Speech {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.controller.enter_speech();
+        }
+        if page == Page::Engines {
+            self.controller.sync(core);
+            for engine in EngineId::ALL {
+                self.controller.engines.prepare(engine);
+            }
+        }
+    }
+
     fn install_selected(&mut self, core: &mut Core, engine: EngineId) {
         use crate::settings::view::{ViewAction, dispatch};
+        self.setup.selected.insert(engine);
+        self.setup.preferred.get_or_insert(engine);
         dispatch(
             &mut self.controller,
             core,
@@ -183,176 +307,342 @@ impl Entry {
         );
     }
 
+    fn pair(&mut self, core: &mut Core) {
+        if self.setup.loading_problem.take().is_some() {
+            let local = if core.account().is_local() {
+                Some(HostId::local())
+            } else if let LocalForge::Enrolled { machine_id } = core.account().local_forge() {
+                Some(HostId(machine_id))
+            } else {
+                None
+            };
+            if let Some(host) = local.and_then(|id| core.host_mut(&id)) {
+                if host.prompt_load().error.is_some() {
+                    host.load_prompt(true);
+                }
+                if host.catalog_load().error.is_some() {
+                    host.load_skill_catalog(true);
+                }
+            }
+        }
+        if core.account().is_local() {
+            core.connect_machine(&HostId::local().0);
+            return;
+        }
+        match core.account().local_forge() {
+            LocalForge::Unenrolled | LocalForge::Revoked { .. } => {
+                self.setup.enrollment = Enrollment::Claiming;
+                let name = core.device_name().to_owned();
+                core.account_mut().enroll_named(Some(name));
+            }
+            LocalForge::Claimed { .. } => {
+                self.setup.enrollment = Enrollment::Confirming;
+                core.account_mut().confirm_forge();
+            }
+            LocalForge::Unknown | LocalForge::Pending => core.account_mut().refresh_local_forge(),
+            LocalForge::Enrolled { machine_id } => core.connect_machine(&machine_id),
+            LocalForge::OtherAccount => core.account_mut().sign_out(),
+        }
+    }
+
     pub(super) fn local_setup(&mut self, core: &mut Core) -> bool {
-        if self.setup.page != Page::Computer || self.setup.preview_returning.is_some() {
+        if self.setup.preview_returning.is_some() {
             return false;
         }
-        let LocalForge::Enrolled { machine_id } = core.account().local_forge() else {
-            return false;
-        };
-        let Some(fleet) = core.account().fleet() else {
-            return false;
-        };
-        let id = HostId(machine_id);
-        let Some(host) = core.host(&id).filter(|h| h.is_live()) else {
-            return false;
-        };
-        let existing = fleet.revision > 0;
-        if !existing && host.skill_catalog().is_none() && host.catalog_load().error.is_none() {
-            core.host_mut(&id)
-                .expect("invariant: enrolled host is live")
-                .load_skill_catalog(false);
+        match self.setup.page {
+            Page::Saving => self.poll_save(core),
+            Page::Restore => self.restore_ready(core),
+            Page::Computer => self.prepare_computer(core),
+            Page::Start
+            | Page::Workspace
+            | Page::SignIn
+            | Page::Welcome
+            | Page::Choice
+            | Page::Engines
+            | Page::Features
+            | Page::Speech
+            | Page::ComputerUse
+            | Page::Defaults
+            | Page::Project => false,
+        }
+    }
+
+    fn prepare_computer(&mut self, core: &mut Core) -> bool {
+        if core.account().is_local() {
+            if core.account().setup_complete() {
+                if core
+                    .active_host()
+                    .is_some_and(crate::core::HostData::is_live)
+                {
+                    self.show_setup(core, Page::Workspace);
+                    return true;
+                }
+                return false;
+            }
+            return self.read_workspace(core, HostId::local(), false);
+        }
+        if core.account().pairing() {
             return false;
         }
-        if !existing && host.global_prompt.is_none() && host.prompt_load().error.is_none() {
-            core.host_mut(&id)
-                .expect("invariant: enrolled host is live")
-                .load_prompt(false);
+        let forge = core.account().local_forge();
+        if self.setup.enrollment.automatic(&forge)
+            && core.account().last_error().is_none()
+            && matches!(
+                core.account().phase(),
+                crate::core::AccountPhase::Authenticated { verified: true, .. }
+            )
+        {
+            self.pair(core);
+            return true;
+        }
+        match forge {
+            LocalForge::Enrolled { machine_id } => {
+                let Some(fleet) = core.account().fleet() else {
+                    return false;
+                };
+                self.read_workspace(core, HostId(machine_id), fleet.preferences.setup_complete())
+            }
+            LocalForge::Unknown
+            | LocalForge::Claimed { .. }
+            | LocalForge::Unenrolled
+            | LocalForge::Pending
+            | LocalForge::Revoked { .. }
+            | LocalForge::OtherAccount => false,
+        }
+    }
+
+    fn read_workspace(&mut self, core: &mut Core, id: HostId, restore: bool) -> bool {
+        let Some(host) = core.host(&id).filter(|host| host.is_live()) else {
+            return false;
+        };
+        let need_skills = !restore && !core.account().is_local() && host.skill_catalog().is_none();
+        let need_prompt = !restore && host.global_prompt.is_none();
+        if let Some(error) = host
+            .prompt_load()
+            .error
+            .as_ref()
+            .filter(|_| need_prompt)
+            .or_else(|| host.catalog_load().error.as_ref().filter(|_| need_skills))
+        {
+            let first = self.setup.loading_problem.is_none();
+            self.setup.loading_problem = Some(error.clone());
+            return first;
+        }
+        if need_skills || need_prompt {
+            let host = core
+                .host_mut(&id)
+                .expect("invariant: the local Forge is live");
+            if need_skills {
+                host.load_skill_catalog(false);
+            }
+            if need_prompt {
+                host.load_prompt(false);
+            }
             return false;
         }
         let installed: BTreeSet<_> = EngineId::ALL
             .into_iter()
-            .filter(|e| {
-                host.engines
-                    .get(e)
-                    .is_some_and(|status| matches!(status.install, InstallState::Installed { .. }))
+            .filter(|engine| {
+                host.engines.get(engine).is_some_and(|s| {
+                    matches!(
+                        s.install,
+                        InstallState::Installed { .. }
+                            | InstallState::Downloading { .. }
+                            | InstallState::Verifying { .. }
+                    )
+                })
             })
             .collect();
-        let selected: BTreeSet<_> = if existing {
-            EngineId::ALL
-                .into_iter()
-                .filter(|&e| fleet.preferences.selected(e))
-                .collect()
-        } else {
-            installed.clone()
-        };
-        let prior = host.settings.default_engine_config().cloned();
-        let previous = host
-            .global_prompt
-            .as_ref()
-            .map(|prompt| prompt.text.clone());
-        if core.active_host().is_none_or(|h| h.id != id) {
+        self.setup.selected = installed
+            .iter()
+            .copied()
+            .filter(|engine| {
+                artisan_api::switch_decl(engine.enabled_setting())
+                    .switch(host.setting(engine.enabled_setting()))
+                    .on()
+            })
+            .collect();
+        let prior = host.settings.default_engine_config();
+        self.setup.preferred = prior
+            .map(|config| config.engine)
+            .filter(|engine| self.setup.selected.contains(engine))
+            .or_else(|| self.setup.selected.first().copied());
+        if let Some(config) = prior {
+            self.setup.permissions = config.permissions;
+        }
+        if let Some(prompt) = &host.global_prompt {
+            self.setup.instructions.borrow_mut().set_text(&prompt.text);
+        }
+        if core.active_host().is_none_or(|host| host.id != id) {
             core.navigate(Screen::NewThread {
                 host: id,
                 project: None,
             });
         }
-        self.setup.selected = selected;
-        self.setup.preferred = prior
-            .as_ref()
-            .map(|c| c.engine)
-            .filter(|e| self.setup.selected.contains(e))
-            .or_else(|| self.setup.selected.first().copied());
-        if let Some(config) = prior {
-            self.setup.permissions = config.permissions;
-        }
-        if let Some(text) = previous {
-            self.setup.instructions.borrow_mut().set_text(&text);
-        }
         self.controller.sync(core);
-        if existing {
-            self.setup.page = Page::Provision;
-            let selected = self.setup.selected.clone();
-            for &engine in selected.difference(&installed) {
-                if core
-                    .active_host()
-                    .and_then(|h| h.engines.get(&engine))
-                    .is_some_and(|s| matches!(s.install, InstallState::Absent))
-                {
-                    self.install_selected(core, engine);
-                }
+        if restore {
+            let preferences = &core
+                .account()
+                .fleet()
+                .expect("invariant: restoring a saved fleet")
+                .preferences;
+            self.setup.selected = EngineId::ALL
+                .into_iter()
+                .filter(|&engine| preferences.selected(engine))
+                .collect();
+            self.show_setup(core, Page::Restore);
+            for &engine in self.setup.selected.clone().difference(&installed) {
+                self.install_selected(core, engine);
             }
-        } else if !installed.is_empty() && core.account().machines().len() > 1 {
-            let prefs = self.setup.preferences(core);
-            core.account_mut().publish_fleet(prefs, true);
-            self.setup.page = Page::Provision;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.controller.restore_speech(core);
+        } else if core.account().upgrading() {
+            self.save_setup(core, Destination::Workspace);
         } else {
-            self.setup.page = Page::Engines;
+            self.show_setup(core, Page::Engines);
+            self.refresh_accounts(core);
         }
         true
     }
 
-    pub(super) fn setup_actions(&mut self, core: &mut Core) -> bool {
-        if !self.setup.visible() {
-            return false;
+    fn refresh_accounts(&mut self, core: &mut Core) {
+        use crate::settings::view::{ViewAction, dispatch};
+        use artisan_api::{DiscoveryState, SignInState};
+        for engine in EngineId::ALL {
+            let stale = core
+                .active_host()
+                .and_then(|host| host.engines.get(&engine))
+                .is_some_and(|status| {
+                    matches!(status.install, InstallState::Installed { .. })
+                        && !matches!(status.sign_in, SignInState::LoggingIn { .. })
+                        && !matches!(
+                            status.discovery,
+                            DiscoveryState::Fresh { .. } | DiscoveryState::Refreshing { .. }
+                        )
+                });
+            if stale {
+                dispatch(
+                    &mut self.controller,
+                    core,
+                    ViewAction::EngineAction(engine, EngineCommand::Refresh {}),
+                );
+            }
         }
-        let Some(action) = self.setup.action.take() else {
+    }
+
+    fn restore_ready(&mut self, core: &mut Core) -> bool {
+        let Some(host) = core.active_host().filter(|host| host.is_live()) else {
+            return false;
+        };
+        if self.setup.selected.iter().all(|engine| {
+            host.engines
+                .get(engine)
+                .is_some_and(|s| matches!(s.install, InstallState::Installed { .. }))
+        }) {
+            self.finish_setup(core, Destination::Workspace);
+            return true;
+        }
+        false
+    }
+
+    fn back(&mut self, core: &mut Core) {
+        if self.setup.preview_returning.is_none() {
+            match self.setup.page {
+                Page::SignIn if core.account().upgrading() => {
+                    core.account_mut().sign_out();
+                    return;
+                }
+                Page::SignIn => {
+                    core.account_mut().dismiss_error();
+                    self.sign_in.problem = None;
+                }
+                Page::Computer if core.account().is_local() && core.account().setup_complete() => {
+                    core.account_mut().upgrade();
+                    return;
+                }
+                Page::Computer | Page::Engines if core.account().is_local() => {
+                    core.account_mut().cancel_local_setup();
+                    return;
+                }
+                Page::Computer | Page::Engines => {
+                    core.account_mut().sign_out();
+                    return;
+                }
+                Page::Restore
+                | Page::Choice
+                | Page::Welcome
+                | Page::Features
+                | Page::ComputerUse
+                | Page::Speech
+                | Page::Defaults
+                | Page::Project
+                | Page::Saving
+                | Page::Start
+                | Page::Workspace => {}
+            }
+        }
+        let page = self.setup.previous(core);
+        self.show_setup(core, page);
+    }
+
+    pub(super) fn setup_actions(&mut self, core: &mut Core) -> bool {
+        let action = self.setup.action.take();
+        let Some(action) = action else {
             return false;
         };
         match action {
-            Action::Pair => match core.account().local_forge() {
-                LocalForge::Unenrolled | LocalForge::Revoked { .. } => {
-                    let name = self.setup.name.borrow().text().to_owned();
-                    core.account_mut().enroll_named(Some(name));
+            Action::Local => {
+                if self.setup.preview_returning.is_some() {
+                    self.show_setup(core, Page::Engines);
+                } else {
+                    core.account_mut().use_local();
                 }
-                LocalForge::Claimed { .. } => core.account_mut().confirm_forge(),
-                LocalForge::Unknown | LocalForge::Pending => {
-                    core.account_mut().refresh_local_forge();
-                }
-                LocalForge::Enrolled { .. } => core.reconnect_now(),
-                LocalForge::OtherAccount => core.account_mut().sign_out(),
-            },
-            Action::Refresh => core.account_mut().refresh_fleet(),
-            Action::Toggle(engine) => {
-                if !self.setup.selected.remove(&engine) {
-                    self.setup.selected.insert(engine);
-                }
-                self.setup.preferred = self
-                    .setup
-                    .preferred
-                    .filter(|e| self.setup.selected.contains(e))
-                    .or_else(|| self.setup.selected.first().copied());
             }
-            Action::Prefer(engine) => self.setup.preferred = Some(engine),
-            Action::Permissions(value) => self.setup.permissions = value,
-            Action::Show(page) => {
-                self.controller.sync(core);
-                if let Page::Account(engine) = page {
-                    self.controller.engines.prepare(engine);
-                }
-                self.setup.page = page;
+            Action::Back => self.back(core),
+            Action::Next => {
+                let page = self.setup.next(core);
+                self.show_setup(core, page);
             }
-            Action::Install(engine) => self.install_selected(core, engine),
-            Action::Publish => {
-                let preferences = self.setup.preferences(core);
-                core.account_mut().publish_fleet(preferences, true);
-                self.setup.page = Page::Provision;
-                self.controller.sync(core);
-                for engine in self.setup.selected.clone() {
-                    if core
-                        .active_host()
-                        .and_then(|h| h.engines.get(&engine))
-                        .is_none_or(|s| {
-                            matches!(
-                                s.install,
-                                InstallState::Absent | InstallState::Failed { .. }
-                            )
-                        })
-                    {
-                        self.install_selected(core, engine);
+            Action::Pair => self.pair(core),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::ConfirmVoice(choice) => {
+                let next = self.setup.next(core);
+                self.show_setup(core, next);
+                match choice {
+                    Some(setup) => self.controller.confirm_voice(core, setup),
+                    None => {
+                        self.setup.features.insert(Feature::Voice, false);
                     }
                 }
             }
-            Action::Open(folder) => {
-                if self.setup.page == Page::Project
-                    && core
-                        .account()
-                        .fleet()
-                        .is_some_and(|fleet| fleet.revision == 0)
-                    && !core.account().publishing_fleet()
-                {
-                    self.setup.selected.clear();
-                    self.setup.preferred = None;
-                    let preferences = self.setup.preferences(core);
-                    core.account_mut().publish_fleet(preferences, true);
-                }
-                core.account_mut().finish_setup();
-                self.setup.page = Page::Reveal;
-                if folder && let Some(workspace) = self.workspace_mut() {
-                    workspace.sidebar.add_project(core);
+            Action::DeclineComputerUse => {
+                self.setup.features.insert(Feature::ComputerUse, false);
+                self.show_setup(core, Page::Defaults);
+            }
+            Action::Refresh => core.account_mut().refresh_fleet(),
+            Action::Prefer(engine) => self.setup.preferred = Some(engine),
+            Action::Permissions(value) => self.setup.permissions = value,
+            Action::Install(engine) => self.install_selected(core, engine),
+            Action::Enable(engine) => {
+                self.setup.selected.insert(engine);
+                self.setup.preferred.get_or_insert(engine);
+            }
+            Action::Feature(feature, enabled) => {
+                self.setup.features.insert(feature, enabled);
+            }
+            Action::Retry => self.retry_save(core),
+            Action::Open(destination) => {
+                if self.setup.preview_returning.is_some() || self.setup.page == Page::Restore {
+                    self.finish_setup(core, destination);
+                } else {
+                    self.save_setup(core, destination);
                 }
             }
         }
         true
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/shell/entry/setup.rs"]
+mod tests;

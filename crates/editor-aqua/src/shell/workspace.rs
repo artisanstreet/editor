@@ -41,7 +41,13 @@ impl SettingsPlatformEffect {
             ViewAction::OpenUrl(url) => Some(Self::OpenUrl(url.clone())),
             ViewAction::ExportDiagnostics => Some(Self::ExportDiagnostics),
             ViewAction::CopyText(text) => Some(Self::CopyText(text.clone())),
+            #[cfg(not(target_arch = "wasm32"))]
+            ViewAction::MicrophoneMenu(_)
+            | ViewAction::TestMicrophone
+            | ViewAction::ChooseMicrophone(_) => None,
             ViewAction::Navigate(_)
+            | ViewAction::SetVoice(_)
+            | ViewAction::SetTelemetry(_)
             | ViewAction::DownloadSpeech(_)
             | ViewAction::SearchChanged
             | ViewAction::ToggleLicence(_)
@@ -65,6 +71,8 @@ impl SettingsPlatformEffect {
             | ViewAction::AccountFinish
             | ViewAction::AccountDismiss
             | ViewAction::AccountRefresh
+            | ViewAction::Upgrade
+            | ViewAction::MarketplaceAccess(_)
             | ViewAction::AccountSignOut
             | ViewAction::AccountSignOutEverywhere
             | ViewAction::ForgeOpen(_)

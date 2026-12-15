@@ -79,26 +79,45 @@ pub enum Route {
     Computers,
     Usage,
     FirstComputer,
+    Local(LocalScreen),
+    Dictation,
     Setup(crate::shell::entry::setup::Page),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalScreen {
+    Welcome,
+    Account,
+    Marketplace,
+    Workspace,
 }
 
 #[cfg(windows)]
 impl Route {
     pub(crate) fn parse(text: &str) -> Result<Self, RouteError> {
+        use crate::shell::entry::setup::Page;
         let (head, tail) = text
             .split_once(':')
             .map_or((text, None), |(head, tail)| (head, Some(tail)));
-        use crate::shell::entry::setup::Page;
         match (head, tail) {
+            ("local", Some("welcome")) => Ok(Self::Local(LocalScreen::Welcome)),
+            ("local", Some("account")) => Ok(Self::Local(LocalScreen::Account)),
+            ("local", Some("marketplace")) => Ok(Self::Local(LocalScreen::Marketplace)),
+            ("local", Some("workspace")) => Ok(Self::Local(LocalScreen::Workspace)),
+            ("setup", Some("dictation")) => Ok(Self::Dictation),
             ("setup", Some("first")) => Ok(Self::FirstComputer),
+            ("setup", Some("welcome")) => Ok(Self::Setup(Page::Welcome)),
+            ("setup", Some("choice")) => Ok(Self::Setup(Page::Choice)),
+            ("setup", Some("sign-in")) => Ok(Self::Setup(Page::SignIn)),
             ("setup", Some("computer")) => Ok(Self::Setup(Page::Computer)),
+            ("setup", Some("restore")) => Ok(Self::Setup(Page::Restore)),
             ("setup", Some("engines")) => Ok(Self::Setup(Page::Engines)),
+            ("setup", Some("features")) => Ok(Self::Setup(Page::Features)),
+            ("setup", Some("speech")) => Ok(Self::Setup(Page::Speech)),
+            ("setup", Some("computer-use")) => Ok(Self::Setup(Page::ComputerUse)),
             ("setup", Some("defaults")) => Ok(Self::Setup(Page::Defaults)),
-            ("setup", Some("provision")) => Ok(Self::Setup(Page::Provision)),
-            ("setup", Some("account")) => {
-                Ok(Self::Setup(Page::Account(artisan_api::EngineId::Codex)))
-            }
             ("setup", Some("project")) => Ok(Self::Setup(Page::Project)),
+            ("setup", Some("saving")) => Ok(Self::Setup(Page::Saving)),
             ("thread", thread) => Ok(Self::Thread(thread.map(str::to_owned))),
             ("new-thread", project) => Ok(Self::NewThread(project.map(str::to_owned))),
             ("marketplace", None) => Ok(Self::Marketplace),
@@ -169,7 +188,14 @@ impl Served {
                 path: editor_dir.to_owned(),
             });
         }
-        Self::launch(fixture_path, root, editor_dir, None).map(|launched| launched.0)
+        Self::launch(
+            fixture_path,
+            root,
+            editor_dir,
+            None,
+            HostId(MACHINE_ID.to_owned()),
+        )
+        .map(|launched| launched.0)
     }
 
     fn launch(
@@ -177,6 +203,7 @@ impl Served {
         root: &Path,
         editor_dir: &Path,
         latency: Option<Duration>,
+        primary: HostId,
     ) -> Result<(Self, EditorFiles, HostId, Fixture), ScenarioError> {
         let bytes = std::fs::read(fixture_path).map_err(|source| ScenarioError::ReadFixture {
             path: fixture_path.to_owned(),
@@ -212,7 +239,7 @@ impl Served {
                 .to_string();
         }
         let mut invites = vec![ForgeInvite {
-            host: HostId(MACHINE_ID.to_owned()),
+            host: primary,
             name: fixture
                 .stage
                 .machine
@@ -285,13 +312,40 @@ impl Scenario {
     pub(crate) fn start(
         fixture_path: &Path,
         latency: Option<Duration>,
+        route: &Route,
     ) -> Result<(Self, crate::core::Core), ScenarioError> {
         let directory = tempfile::tempdir().map_err(ScenarioError::Directory)?;
         let editor_dir = directory.path().join("editor");
-        let (served, files, host, fixture) =
-            Served::launch(fixture_path, directory.path(), &editor_dir, latency)?;
-        let core =
-            crate::qualification::sign_in::open_signed_in(files).map_err(ScenarioError::Core)?;
+        let primary = if matches!(route, Route::Local(_)) {
+            HostId::local()
+        } else {
+            HostId(MACHINE_ID.to_owned())
+        };
+        let (served, files, host, fixture) = Served::launch(
+            fixture_path,
+            directory.path(),
+            &editor_dir,
+            latency,
+            primary,
+        )?;
+        let core = if let Route::Local(screen) = route {
+            let mut core =
+                crate::qualification::sign_in::open_core(files).map_err(ScenarioError::Core)?;
+            if *screen != LocalScreen::Welcome {
+                core.account_mut().use_local();
+                core.account_mut().finish_setup();
+                core.drain_with(|_, _| {});
+            }
+            core
+        } else {
+            let mut core = crate::qualification::sign_in::open_signed_in(files)
+                .map_err(ScenarioError::Core)?;
+            if *route == Route::Dictation {
+                core.set_setting("voice_enabled", true.into())
+                    .expect("invariant: the fixture can enable voice");
+            }
+            core
+        };
         Ok((
             Self {
                 host,
@@ -305,7 +359,17 @@ impl Scenario {
 
     pub(crate) fn screen(&self, route: &Route) -> Result<crate::core::Screen, NoThread> {
         Ok(match route {
-            Route::FirstComputer | Route::Setup(_) => crate::core::Screen::NewThread {
+            Route::Local(LocalScreen::Account) => {
+                crate::core::Screen::Settings(SettingsPage::Account)
+            }
+            Route::Local(LocalScreen::Marketplace) | Route::Marketplace => {
+                crate::core::Screen::Marketplace
+            }
+            Route::Local(LocalScreen::Welcome) => crate::core::Screen::Home,
+            Route::Local(LocalScreen::Workspace)
+            | Route::Dictation
+            | Route::FirstComputer
+            | Route::Setup(_) => crate::core::Screen::NewThread {
                 host: self.host.clone(),
                 project: None,
             },
@@ -331,7 +395,6 @@ impl Scenario {
                 project: project.clone().map(artisan_api::ProjectId::from),
             },
             Route::Settings(page) => crate::core::Screen::Settings(*page),
-            Route::Marketplace => crate::core::Screen::Marketplace,
             Route::Computers => crate::core::Screen::Computers,
             Route::Usage => crate::core::Screen::Usage,
         })

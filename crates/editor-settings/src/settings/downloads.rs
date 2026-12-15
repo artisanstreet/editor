@@ -7,7 +7,7 @@ use std::{
 use editor_core::{delivery::Delivery, runtime};
 use editor_speech::{
     MODELS, Model, ModelId,
-    download::{self, Capacity, DownloadError},
+    download::{self, Capacity, DownloadError, Source},
 };
 
 enum Update {
@@ -71,6 +71,11 @@ impl Downloads {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn stage_model(&mut self, id: ModelId) {
+        self.states.insert(id, Status::Downloaded);
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.inventory.take();
     }
@@ -82,7 +87,7 @@ impl Downloads {
             .fits(*model, inventory.installed.contains(&model.id))
             || matches!(
                 self.states.get(&model.id),
-                Some(Status::Downloading(_) | Status::Failed(_))
+                Some(Status::Downloading(_) | Status::Downloaded | Status::Failed(_))
             )
     }
 
@@ -99,7 +104,7 @@ impl Downloads {
         }
     }
 
-    pub(super) fn start(&mut self, id: ModelId) -> bool {
+    pub(super) fn start(&mut self, id: ModelId, source: Source) -> bool {
         let model = MODELS
             .into_iter()
             .find(|model| model.id == id)
@@ -115,7 +120,7 @@ impl Downloads {
         self.tasks
             .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
                 async move {
-                    let result = download::install(model, |percent| {
+                    let result = download::install(model, source, |percent| {
                         send.offer(Update::Progress(id, percent))
                     })
                     .await;

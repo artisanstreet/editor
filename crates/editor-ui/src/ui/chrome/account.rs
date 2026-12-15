@@ -42,6 +42,7 @@ const BLACK: Oklch = Oklch::new(0.0, 0.0, 0.0);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Identity {
+    Local { computer: String },
     Named { name: String, detail: String },
     Unnamed { detail: String },
 }
@@ -66,6 +67,7 @@ impl Identity {
     #[must_use]
     fn label(&self) -> &str {
         match self {
+            Self::Local { .. } => "Local",
             Self::Named { name, .. } => name,
             Self::Unnamed { detail } => detail,
         }
@@ -187,7 +189,10 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
         .child(entry(Spot::Settings, "Settings", AssetId::TABLER_SETTINGS))
         .child(crate::ui::chrome::card::double_rule(theme, MENU_PADDING))
         .children(limits(theme, &palette, &sheet.account.limits))
-        .child(entry(Spot::SignOut, "Sign out", AssetId::TABLER_LOGOUT))
+        .children(
+            (!matches!(sheet.account.identity, Identity::Local { .. }))
+                .then(|| entry(Spot::SignOut, "Sign out", AssetId::TABLER_LOGOUT)),
+        )
         .build();
     Surface::Menu
         .build(theme, vec![content])
@@ -233,6 +238,10 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element
 
 fn identity_lines(theme: &ArtisanTheme, palette: &Palette, identity: &Identity) -> Vec<Element> {
     match identity {
+        Identity::Local { computer } => vec![
+            label(theme, "Local", palette.ink, FontWeight::NORMAL),
+            label(theme, computer, palette.ink_dim, FontWeight::NORMAL),
+        ],
         Identity::Named { name, detail } => vec![
             label(theme, name, palette.ink, FontWeight::NORMAL),
             label(theme, detail, palette.ink_dim, FontWeight::NORMAL),

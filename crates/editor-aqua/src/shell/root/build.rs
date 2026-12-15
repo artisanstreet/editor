@@ -36,6 +36,13 @@ impl RootViews {
             width: crate::measure::narrow(window.inner_size.width),
             height: crate::measure::narrow(window.inner_size.height),
         };
+        if shell.entry.setup.speech() {
+            let app_media = Self::app_media(shell, window);
+            shell
+                .entry
+                .controller
+                .prepare_voice_language(&shell.core, &app_media.image_assets);
+        }
         if let Some(entry) = shell
             .entry
             .view(&shell.core, &theme, &shell.titlebar, window)
@@ -59,14 +66,6 @@ impl RootViews {
             now,
             reduced,
         };
-        let sweep = shell.entry.setup.cover(&theme, viewport, || {
-            shell.entry.setup_screen(
-                &shell.core,
-                &theme,
-                shell.titlebar.entry(&theme, window),
-                viewport.width,
-            )
-        });
         let workspace = shell.entry.workspace_mut().ok_or(BuildError::NoWorkspace)?;
         if matches!(shell.core.screen(), Screen::Settings(_)) {
             workspace
@@ -416,7 +415,13 @@ impl RootViews {
             Some((tree, strip)) => (Some(tree), strip),
             None => (None, Vec::new()),
         };
-        let (search, tree, overlay) = self.search_parts(workspace, &theme, tree, now);
+        let (search, tree, overlay) = self.search_parts(
+            workspace,
+            &theme,
+            tree,
+            shell.core.account().is_local(),
+            now,
+        );
         let overview = match (overview_shown(&screen, card_width), workspace.side_panel) {
             (false, _) => None,
             (true, crate::shell::workspace::SidePanel::Overview) => crate::frame::overview::card(
@@ -488,7 +493,7 @@ impl RootViews {
             body,
             crate::shell::lost::shrink(shown, viewport),
             shown.opacity,
-            sweep.or_else(|| phase.covers().then(|| self.lost.cover(&shell.core, &cover))),
+            phase.covers().then(|| self.lost.cover(&shell.core, &cover)),
             !matches!(phase, crate::shell::lost::Phase::Away { .. }),
         );
         let root = view::workspace(
@@ -574,9 +579,6 @@ impl RootViews {
         }
         self.sync_account_menu(shell, ui, ctx, window);
         self.sync_sign_in(shell, ui, ctx, window);
-        if shell.entry.setup.revealing() {
-            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-        }
         self.sync_imprint(shell, ui, ctx, window);
         if self.sidebar_views.sidebar.take_search_focus() {
             ui.focus_key(crate::frame::search::QUERY);

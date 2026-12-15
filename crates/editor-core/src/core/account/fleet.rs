@@ -47,13 +47,21 @@ impl Account {
         }
     }
 
-    fn persist_fleet(&mut self) {
-        if let Err(error) = config_file::write(&self.replica_path(), &self.replica.saved) {
-            self.replica.error = Some(Problem::caused_by("Couldn't save setup progress.", &error));
+    fn persist_fleet(&mut self) -> bool {
+        match config_file::write(&self.replica_path(), &self.replica.saved) {
+            Ok(()) => true,
+            Err(error) => {
+                self.replica.error =
+                    Some(Problem::caused_by("Couldn't save setup progress.", &error));
+                false
+            }
         }
     }
 
     pub fn setup_complete(&self) -> bool {
+        if self.is_local() || self.upgrading() {
+            return matches!(self.local, Some(super::LocalAccount::Active { .. }));
+        }
         self.replica
             .saved
             .finished
@@ -70,9 +78,15 @@ impl Account {
     }
 
     pub fn finish_setup(&mut self) {
-        if let LocalForge::Enrolled { machine_id } = self.local_forge() {
-            self.replica.saved.finished = Some(machine_id);
-            self.persist_fleet();
+        if self.local == Some(super::LocalAccount::SettingUp) {
+            self.save_local(Some(super::LocalAccount::Active { marketplace: false }));
+        } else if let LocalForge::Enrolled { machine_id } = self.local_forge() {
+            let previous = self.replica.saved.finished.replace(machine_id);
+            if !self.persist_fleet() {
+                self.replica.saved.finished = previous;
+            } else if self.upgrading() {
+                self.save_local(None);
+            }
         }
     }
 
