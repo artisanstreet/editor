@@ -14,7 +14,7 @@ use std::{
 mod surface;
 pub use surface::ImageSurface;
 
-const DECODE_FAILURE: &str = "Image is invalid or exceeds preview limits (32 MiB source, 64 MiB decoded, 8192px edges, 120 animation frames)";
+const PARALLEL_COPIES: usize = 4;
 
 #[derive(Debug, Clone)]
 pub enum BlobImage {
@@ -49,6 +49,20 @@ pub(crate) struct BlobRequest {
 
 type Shown = (BlobHash, Edge);
 
+enum Demand {
+    View,
+    Direct,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BlobView(Rc<RefCell<Option<BlobImage>>>);
+
+impl BlobView {
+    pub fn current(&self) -> Option<BlobImage> {
+        self.0.borrow().clone()
+    }
+}
+
 struct Thumbnail {
     source: Arc<[u8]>,
     light: OnceCell<Option<Arc<ImageHandle>>>,
@@ -59,6 +73,7 @@ struct Thumbnail {
 struct ImageValues {
     kept: HashMap<Shown, BlobImage>,
     retained: HashMap<Shown, Retained>,
+    views: HashMap<Shown, Weak<RefCell<Option<BlobImage>>>>,
     original: Option<(BlobHash, BlobImage)>,
 }
 
@@ -67,6 +82,20 @@ pub struct BlobImages {
     values: Weak<RefCell<ImageValues>>,
 }
 impl BlobImages {
+    pub fn observe(&self, hash: &BlobHash, edge: Edge) -> BlobView {
+        let Some(values) = self.values.upgrade() else {
+            return BlobView::default();
+        };
+        let mut values = values.borrow_mut();
+        let shown = (hash.clone(), edge);
+        if let Some(view) = values.views.get(&shown).and_then(Weak::upgrade) {
+            return BlobView(view);
+        }
+        let view = Rc::new(RefCell::new(values.lookup(&shown)));
+        values.views.insert(shown, Rc::downgrade(&view));
+        BlobView(view)
+    }
+
     pub fn lookup(&self, hash: &BlobHash, edge: Edge) -> Option<BlobImage> {
         self.values
             .upgrade()?
@@ -100,6 +129,14 @@ impl BlobImages {
 impl ImageValues {
     fn prune(&mut self) {
         self.retained.retain(|_, result| result.alive());
+        self.views.retain(|_, view| view.strong_count() > 0);
+    }
+
+    fn publish(&mut self, shown: Shown, image: BlobImage) {
+        if let Some(view) = self.views.get(&shown).and_then(Weak::upgrade) {
+            view.replace(Some(image.clone()));
+        }
+        self.kept.insert(shown, image);
     }
 
     fn lookup(&self, shown: &Shown) -> Option<BlobImage> {
@@ -116,6 +153,7 @@ pub(super) struct ImageCache {
     thumbnails: HashMap<BlobHash, Thumbnail>,
     loads: HashMap<BlobRequest, (u64, AbortOnDropHandle<()>)>,
     decoding: HashMap<BlobRequest, (u64, AbortOnDropHandle<()>)>,
+    waiting: VecDeque<(Shown, Demand)>,
     order: VecDeque<Shown>,
     generation: u64,
     assets: Option<ImageAssets>,
@@ -184,17 +222,38 @@ impl HostData {
                 .get(&shown)
                 .and_then(Retained::upgrade)
                 .is_some()
-            || self.images.loads.len() + self.images.decoding.len() >= 4
         {
             return;
         }
-        values.kept.insert(shown.clone(), BlobImage::Loading);
+        let demand = if values.views.contains_key(&shown) {
+            Demand::View
+        } else {
+            Demand::Direct
+        };
+        values.publish(shown.clone(), BlobImage::Loading);
         drop(values);
-        let (hash, edge) = shown;
-        self.fetch_image(BlobRequest {
-            hash,
-            size: ImageSize::Fit(edge),
-        });
+        self.images.waiting.push_back((shown, demand));
+        self.start_copies();
+    }
+
+    fn start_copies(&mut self) {
+        while self.images.loads.len() + self.images.decoding.len() < PARALLEL_COPIES {
+            let Some((shown, demand)) = self.images.waiting.pop_front() else {
+                break;
+            };
+            if matches!(demand, Demand::View) {
+                let mut values = self.images.values.borrow_mut();
+                if values.views.get(&shown).and_then(Weak::upgrade).is_none() {
+                    values.kept.remove(&shown);
+                    continue;
+                }
+            }
+            let (hash, edge) = shown;
+            self.fetch_image(BlobRequest {
+                hash,
+                size: ImageSize::Fit(edge),
+            });
+        }
     }
     pub fn load_original(&mut self, hash: BlobHash) {
         let originals = |request: &BlobRequest, _: &mut (u64, AbortOnDropHandle<()>)| {
@@ -241,7 +300,10 @@ impl HostData {
         self.images.loads.remove(&request);
         match (result, self.images.assets.as_ref()) {
             (Ok(bytes), Some(_)) if bytes.len() > artisan_api::TUNNEL_BODY_MAX_BYTES => {
-                self.finish_image(request, Err(DECODE_FAILURE.into()));
+                self.finish_image(
+                    request,
+                    Err("Image exceeds the connection's transfer limit".into()),
+                );
                 true
             }
             (Ok(bytes), Some(assets)) => {
@@ -264,7 +326,7 @@ impl HostData {
                     }
                     Err(error) => {
                         tracing::debug!(host = %self.id, image = %request.hash, %error, "couldn't start decoding an image");
-                        self.finish_image(request, Err(DECODE_FAILURE.into()));
+                        self.finish_image(request, Err(::diagnostics::chain(&error)));
                         true
                     }
                 }
@@ -299,9 +361,9 @@ impl HostData {
                     ImageStatus::Ready { .. } => break Ok(Arc::new(handle)),
                     ImageStatus::Failed(error) => {
                         tracing::debug!(image = %key.hash, %error, "couldn't decode an image");
-                        break Err(DECODE_FAILURE.to_owned());
+                        break Err(::diagnostics::chain(&error));
                     }
-                    ImageStatus::Cancelled => break Err(DECODE_FAILURE.to_owned()),
+                    ImageStatus::Cancelled => break Err("Image loading cancelled".into()),
                 }
             };
             sender
@@ -331,6 +393,7 @@ impl HostData {
         true
     }
     fn finish_image(&mut self, request: BlobRequest, result: Result<Arc<ImageHandle>, String>) {
+        self.start_copies();
         let image = match result {
             Ok(image) => BlobImage::Ready(image),
             Err(error) => BlobImage::Failed(error.into()),
@@ -357,18 +420,19 @@ impl HostData {
             self.images.thumbnails.remove(&shown.0);
         }
         values.retained.remove(&shown);
-        values.kept.insert(shown.clone(), image);
+        values.publish(shown.clone(), image);
         self.images.order.push_back(shown);
-        while values.kept.len() > 16
-            || values
-                .kept
-                .values()
-                .filter_map(|image| match image {
-                    BlobImage::Ready(image) => image.decoded_bytes(),
-                    BlobImage::Loading | BlobImage::Failed(_) => None,
-                })
-                .sum::<u64>()
-                > 4 * 1024 * 1024
+        while self.images.order.len() > 1
+            && (self.images.order.len() > 16
+                || values
+                    .kept
+                    .values()
+                    .filter_map(|image| match image {
+                        BlobImage::Ready(image) => image.decoded_bytes(),
+                        BlobImage::Loading | BlobImage::Failed(_) => None,
+                    })
+                    .sum::<u64>()
+                    > 4 * 1024 * 1024)
         {
             let Some(oldest) = self.images.order.pop_front() else {
                 break;

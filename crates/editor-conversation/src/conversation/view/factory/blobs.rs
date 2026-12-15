@@ -84,7 +84,8 @@ impl RowFactory {
                 resources.scale,
             ),
         };
-        let state = resources.images.lookup(hash, edge);
+        let view = resources.images.observe(hash, edge);
+        let state = view.current();
         let preparation = match &state {
             Some(BlobImage::Failed(_)) => super::Preparation::Paint,
             Some(BlobImage::Ready(image))
@@ -219,7 +220,7 @@ impl RowFactory {
         let seq = item.seq;
         let visible_hash = hash.clone();
         frame = frame.on_visible(move || {
-            if active.get() {
+            if active.get() && view.current().is_none() {
                 emit(
                     id.clone(),
                     seq,
