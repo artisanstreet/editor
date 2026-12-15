@@ -51,15 +51,12 @@ pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element 
         .child(
             Text::new(title.to_owned())
                 .text_style(TextRole::Title.style(theme))
+                .wrap(true)
                 .hsl_color(theme.colors.text.to_reference_text_color())
                 .build(),
         )
         .child(phrase_text(theme, TextRole::Caption, body))
         .build();
-    card(theme, content)
-}
-
-pub(crate) fn card(theme: &ArtisanTheme, content: Element) -> Element {
     Surface::Tooltip(Tooltip::Card)
         .build(theme, vec![content])
         .style(Style::new().width(Length::Px(WIDTH)))
