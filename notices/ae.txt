@@ -1727,6 +1727,7 @@ Used by:
 - quinn-proto 0.11.19 <https://github.com/quinn-rs/quinn>
 - quinn-udp 0.5.16 <https://github.com/quinn-rs/quinn>
 - quinn 0.11.11 <https://github.com/quinn-rs/quinn>
+- sys-locale 0.3.2 <https://github.com/1Password/sys-locale>
 - webp 0.3.1 <https://github.com/jaredforth/webp.git>
 - zune-core 0.5.3 <https://github.com/etemesi254/zune-image>
 - zune-jpeg 0.5.15 <https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg>
