@@ -153,10 +153,10 @@ impl Entry {
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
         let carve = Carve::of(theme);
         let compact = width < 310.0;
-        let (title, id, action) = if cloud {
-            ("Artisan account", "setup-artisan", Action::Next)
+        let (title, id, label, action) = if cloud {
+            ("Artisan account", "setup-artisan", "Sign In", Action::Next)
         } else {
-            ("Local account", "setup-local", Action::Local)
+            ("Local account", "setup-local", "Continue", Action::Local)
         };
         let identity = TextRole::Heading
             .text(theme, title)
@@ -165,12 +165,12 @@ impl Entry {
         let control = ui::button(
             theme,
             id,
-            "Continue",
+            label,
             ButtonTone::Neutral,
             false,
             self.choose(action),
         )
-        .aria_label(format!("Continue with {title}"));
+        .aria_label(format!("{label} with {title}"));
         let rows = [
             (Icon::Terminal, "Run engines locally", true),
             (Icon::World, "Sign in from anywhere", cloud),
