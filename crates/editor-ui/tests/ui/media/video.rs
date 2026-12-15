@@ -134,6 +134,8 @@ fn video_with_previews(duration: Duration, wake: aqua::mailbox::Wake) -> Video {
         transport: Transport::Paused,
     };
     let session = Session {
+        demand: PreviewDemand::default(),
+        expanded: 0,
         source: "clip.mp4".to_owned().into(),
         fetcher: MediaFetcher::new("video", |_| unreachable!("frames are supplied locally")),
         assets,
@@ -195,6 +197,8 @@ fn a_seek_into_the_sound_after_the_last_picture_starts_at_the_playhead() {
     assert!(status.success());
     let bytes: Arc<[u8]> = std::fs::read(file.path()).unwrap().into();
     let mut session = Session {
+        demand: PreviewDemand::default(),
+        expanded: 0,
         source: "clip.mp4".to_owned().into(),
         fetcher: MediaFetcher::new("video", move |_| {
             let data = Arc::clone(&bytes);
@@ -212,7 +216,7 @@ fn a_seek_into_the_sound_after_the_last_picture_starts_at_the_playhead() {
     let next = |session: &mut Session| {
         wait_for("the next frame", LIVENESS, || session.drain().then_some(()));
     };
-    session.load();
+    session.load(Poster::default());
     next(&mut session);
     let start = Duration::from_millis(1_500);
     session.scrub(Seek::Commit(start));
@@ -280,6 +284,7 @@ fn video_scrubbing_tracks_the_pointer_through_redraws_and_delayed_previews() {
         PointerButton::Primary,
     );
     app.handle_input(&press);
+    assert!(!video.session.borrow_mut().update_demand());
     assert_eq!(refresh(&mut app), Duration::from_secs(10));
     for (x, expected) in [(bar.x - 3.0, 0), (bar.right() + 5.0, 20)] {
         app.handle_input(&InputEvent::PointerMove(pointer(x, bar.y - 40.0, 1)));
