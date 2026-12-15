@@ -11,5 +11,5 @@ platforms = [
 
 [final-excludes]
 third-party = [
-    { name = "aqua", git = "https://github.com/artisanstreet/aqua", rev = "5c4ce8fb518d68c3911647cd4e23b52ab95f4480" },
+    { name = "aqua", git = "https://github.com/artisanstreet/aqua", rev = "e41a333bce88850b310cbdec2a42268ce2d0037e" },
 ]

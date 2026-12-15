@@ -136,13 +136,13 @@ fn completed_image_invalidates_retained_loading_row() {
     let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
     app.mount(|_| list()).unwrap();
     app.set_viewport(400.0, 300.0, 1.0);
-    app.layout().unwrap();
+    app.build_frame().unwrap();
     assert!(
         loading(&app),
         "the pending image must first mount its loading state"
     );
     app.refresh(vec![list()]).unwrap();
-    app.layout().unwrap();
+    app.build_frame().unwrap();
     assert_eq!(renders.get(), 1, "unchanged settled rows must be retained");
 
     let ready = test_support::wait::wait_for(

@@ -68,7 +68,29 @@ pub(crate) struct ImageState {
     wake: aqua::mailbox::Mailbox<()>,
 }
 
+impl Drop for ImageState {
+    fn drop(&mut self) {
+        self.release_views();
+    }
+}
+
 impl ImageState {
+    fn release(&self, index: usize) {
+        self.loader.release(
+            &self.fetcher,
+            &self.sources[index],
+            &format!("image-{index}"),
+            self.size,
+            self.waiters[index],
+        );
+    }
+
+    fn release_views(&self) {
+        for index in 0..self.sources.len() {
+            self.release(index);
+        }
+    }
+
     pub(crate) fn new(
         block: &ImageBlock,
         fetcher: MediaFetcher,
@@ -112,6 +134,11 @@ impl ImageState {
         if self.size.covers(size) {
             return false;
         }
+        for (index, source) in self.sources.iter().enumerate() {
+            if crate::ui::media::image::sized_by_forge(source) {
+                self.release(index);
+            }
+        }
         self.size = size;
         self.refresh()
     }
@@ -123,13 +150,7 @@ impl ImageState {
             match self.interactions[index].demand.poll() {
                 Visibility::Hidden => continue,
                 Visibility::Leaving => {
-                    self.loader.release(
-                        &self.fetcher,
-                        source,
-                        &format!("image-{index}"),
-                        self.size,
-                        self.waiters[index],
-                    );
+                    self.release(index);
                     if matches!(
                         self.loaded[index],
                         Loaded::Ready(..)
