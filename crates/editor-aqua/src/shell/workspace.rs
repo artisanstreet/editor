@@ -55,6 +55,7 @@ impl SettingsPlatformEffect {
             | ViewAction::EngineCode(_)
             | ViewAction::PooledCode(..)
             | ViewAction::AddAccount(_)
+            | ViewAction::Vault(_, _)
             | ViewAction::OpenApiKey
             | ViewAction::CancelApiKey
             | ViewAction::SaveApiKey

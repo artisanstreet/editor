@@ -234,7 +234,10 @@ fn answer<T: serde::de::DeserializeOwned>(
 
 async fn start(turn: &Turn) -> Result<Connection, RunError> {
     let mut args = vec![SERVE.to_owned()];
-    args.extend(profile_args(&turn.home));
+    args.extend(profile_args(&crate::vault::profile(
+        &turn.home,
+        turn.launch.credential.as_ref(),
+    )));
     let process = process::spawn(turn, &args).await.map_err(RunError::Spawn)?;
     Connection::initialize(process).await
 }

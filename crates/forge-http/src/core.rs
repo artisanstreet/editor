@@ -251,7 +251,7 @@ impl CoreClient {
         .map(|_| ())
     }
 
-    async fn machine_post<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn machine_post<T: serde::de::DeserializeOwned>(
         &self,
         call: &'static str,
         path: &str,

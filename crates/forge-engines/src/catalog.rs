@@ -23,6 +23,7 @@ pub(crate) struct Listing {
 }
 
 pub(crate) struct Program<'a> {
+    pub credential: Option<&'a crate::vault::Credential>,
     pub binary: Option<&'a Path>,
     pub env: &'a [(String, String)],
     pub home: &'a Path,
@@ -44,6 +45,8 @@ pub(crate) enum ListModelsError {
     NotInstalled(NotInstalled),
     #[error("ask codex app-server for its models")]
     CodexCall(#[source] crate::rpc::CallError),
+    #[error(transparent)]
+    Vault(#[from] crate::vault::AuthenticateError),
     #[error("codex model/list omitted data")]
     CodexNoData,
     #[error("codex model/list timed out after {}s", DEADLINE.as_secs())]
@@ -127,6 +130,9 @@ fn command(program: &Program<'_>) -> Result<tokio::process::Command, NotInstalle
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(credential) = program.credential {
+        credential.configure(&mut command);
+    }
     Ok(command)
 }
 
@@ -724,6 +730,7 @@ async fn codex(program: &Program<'_>) -> Result<Listing, ListModelsError> {
         let mut session = crate::rpc::Session::codex(command)
             .await
             .map_err(ListModelsError::CodexCall)?;
+        session.authenticate(program.credential).await?;
         let mut rows = Vec::new();
         let mut cursor = None;
         for _ in 0..16 {
@@ -750,7 +757,7 @@ async fn codex(program: &Program<'_>) -> Result<Listing, ListModelsError> {
                 break;
             }
         }
-        Ok(rows)
+        Ok::<_, ListModelsError>(rows)
     })
     .await
     .map_err(|_elapsed| ListModelsError::CodexTimedOut)??;
@@ -940,8 +947,9 @@ async fn antigravity(
     http: &reqwest::Client,
 ) -> Result<Listing, ListModelsError> {
     let command = command(program).map_err(ListModelsError::NotInstalled)?;
+    let profile = crate::vault::profile(program.home, program.credential);
     let (probed, digest) = tokio::join!(
-        crate::antigravity::probe(command, program.home),
+        crate::antigravity::probe(command, &profile),
         models_dev(http, program.home),
     );
     let probed = probed.map_err(ListModelsError::AntigravityProbe)?;

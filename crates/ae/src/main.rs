@@ -13,6 +13,7 @@ mod service;
 mod status;
 mod sys;
 mod ui;
+mod vault;
 mod wsl;
 
 use artisan_api::EngineId;
@@ -120,6 +121,11 @@ enum Command {
         about = "The account steps behind `ae pair`, for the Editor"
     )]
     Account(account::AccountArgs),
+    #[command(about = "Manage your encrypted Artisan Editor vault")]
+    Vault {
+        #[command(subcommand)]
+        command: vault::Command,
+    },
     #[command(about = "Forge's engines: list, install, sign in")]
     Engine {
         #[command(subcommand)]
@@ -255,6 +261,8 @@ enum AeError {
     #[error(transparent)]
     Engine(#[from] engine::EngineError),
     #[error(transparent)]
+    Vault(#[from] vault::Error),
+    #[error(transparent)]
     Firewall(#[from] firewall::FirewallError),
 }
 
@@ -291,6 +299,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
             | Command::Pair { .. }
             | Command::Devices { .. }
             | Command::Account(_)
+            | Command::Vault { .. }
             | Command::Engine { .. }
     );
     if forge_command && let Some(distro) = wsl::forge_target(cli.distro.as_deref())? {
@@ -343,6 +352,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, AeError> {
         },
         Command::Account(args) => Ok(account::run(&args)?),
         Command::Engine { command } => Ok(engine::run(command)?),
+        Command::Vault { command } => Ok(vault::run(command)?),
         Command::Firewall => Ok(firewall::run()?),
     };
     if check {

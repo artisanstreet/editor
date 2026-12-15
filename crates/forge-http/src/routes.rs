@@ -500,6 +500,32 @@ pub(crate) struct ReadResourceError {
     source: forge_runs::resources::ResourceError,
 }
 
+fn vault_failure(error: &crate::vault::SyncError) -> artisan_api::Failure {
+    use crate::vault::SyncError;
+    use artisan_api::EngineFailure;
+    artisan_api::Failure::Engine(match error {
+        SyncError::Invalid(engine) => EngineFailure::ApiKeyInvalid { engine: *engine },
+        SyncError::Account
+        | SyncError::Unenrolled
+        | SyncError::Blocked
+        | SyncError::Refused {
+            status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
+        } => EngineFailure::VaultAccess,
+        SyncError::Refused {
+            status: StatusCode::CONFLICT,
+        } => EngineFailure::VaultConflict,
+        SyncError::Identity(_)
+        | SyncError::Client(_)
+        | SyncError::Refused { .. }
+        | SyncError::Request(_)
+        | SyncError::Crypto(_)
+        | SyncError::Packet(_)
+        | SyncError::Access(_)
+        | SyncError::Receipt
+        | SyncError::Encode(_) => EngineFailure::VaultSync,
+    })
+}
+
 fn engines_failure(engine: EngineId, kind: EngineKind<'_>) -> artisan_api::Failure {
     use artisan_api::{EngineFailure, Failure};
     Failure::Engine(match kind {
@@ -718,6 +744,8 @@ route_errors! {
     EditorReply(forge_runs::runtime::EditorReplyError) => forge_runs::runtime::EditorReplyError::wire,
     ValidateVersion(VersionError) => |error| validate_version(&error.source, error.engine),
     NotInstalled(forge_engines::NotInstalled) => |error| engines_failure(error.engine, EngineKind::NotInstalled),
+    VaultAccess(forge_engines::VaultAccessError) => internal,
+    Vault(crate::vault::SyncError) => vault_failure,
     SubmitCode(forge_engines::SubmitCodeError) => submit_code,
     AddAccount(forge_engines::AddAccountError) => add_account_failure,
     PooledLoginCode(forge_engines::PooledLoginCodeError) => pooled_login_code_failure,
@@ -1704,6 +1732,7 @@ async fn engine_action(
                         Command::Rollback {} => engines.rollback(engine).await.map(drop),
                         Command::Use { version } => engines.use_version(engine, &version).await,
                         Command::Login { .. }
+                        | Command::Vault { .. }
                         | Command::LoginApiKey { .. }
                         | Command::LoginCode { .. }
                         | Command::CancelLogin { .. }
@@ -1735,6 +1764,13 @@ async fn engine_action(
                 }
             });
         }
+        Command::Vault {
+            account_id,
+            operation,
+        } => {
+            crate::vault::change(app.hub.data_dir(), &engines, engine, &account_id, operation)
+                .await?;
+        }
         Command::Login {} => engines.login(engine)?,
         Command::LoginApiKey { key } => {
             if engine != EngineId::Codex {
@@ -1751,7 +1787,12 @@ async fn engine_action(
         }
         Command::LoginCode { code } => engines.submit_login_code(engine, &code).await?,
         Command::CancelLogin {} => engines.cancel_login(engine),
-        Command::Logout {} => engines.logout(engine)?,
+        Command::Logout {} => {
+            let _guard = engines.vault_sync_guard().await;
+            if !engines.pause_vault(engine)? {
+                engines.logout(engine)?;
+            }
+        }
         Command::AddAccount {} => {
             engines.add_account(engine)?;
         }

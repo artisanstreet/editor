@@ -13,6 +13,8 @@ path = "src/main.rs"
 test = true
 
 [dependencies]
+console = { version = "=0.16.6", default-features = false }
+zeroize.workspace = true
 artisan-account.workspace = true
 artisan-api.workspace = true
 artisan-paths.workspace = true

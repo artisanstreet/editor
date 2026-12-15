@@ -295,6 +295,12 @@ impl SettingsController {
                 .iter()
                 .map(|editor| ("settings-codex-api-key".to_owned(), Rc::clone(editor))),
         );
+        editors.extend(
+            self.engines
+                .vault
+                .as_ref()
+                .and_then(super::vault::Form::editor),
+        );
         for (key, editor) in editors {
             let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
             if let Some(node) = ui.tree().sole_node_with_key(hash) {
@@ -315,6 +321,20 @@ impl SettingsController {
             self.archive.sync(None);
             self.prompt.sync_host(None);
             self.prompt_editor.borrow_mut().set_text("");
+        }
+    }
+
+    fn sync_credentials(&mut self, core: &Core, page: SettingsPage) {
+        if self
+            .engines
+            .vault
+            .as_ref()
+            .is_some_and(|form| !form.current(core, page))
+        {
+            self.engines.vault = None;
+        }
+        if page.parent() != SettingsPage::Engine(EngineId::Codex) {
+            self.engines.api_key = None;
         }
     }
 
@@ -345,6 +365,7 @@ impl SettingsController {
             | Screen::RemoteDesktop { .. }
             | Screen::Usage => {
                 self.engines.api_key = None;
+                self.engines.vault = None;
                 self.clear_search();
                 return;
             }
@@ -354,9 +375,7 @@ impl SettingsController {
         {
             host.load_prompt(false);
         }
-        if page.parent() != SettingsPage::Engine(EngineId::Codex) {
-            self.engines.api_key = None;
-        }
+        self.sync_credentials(core, page);
         if let SettingsPage::Engine(engine) = page.parent() {
             self.engines.prepare(engine);
             if let Some(host) = host.as_ref().and_then(|id| core.host_mut(id)) {
@@ -835,6 +854,7 @@ impl SettingsController {
             | EngineCommand::Rollback {}
             | EngineCommand::Use { .. }
             | EngineCommand::Login {}
+            | EngineCommand::Vault { .. }
             | EngineCommand::LoginApiKey { .. }
             | EngineCommand::LoginCode { .. }
             | EngineCommand::Logout {}
@@ -1048,6 +1068,7 @@ fn engine_verb(action: &EngineCommand) -> &'static str {
         EngineCommand::Rollback {} => "roll back",
         EngineCommand::Use { .. } => "switch the version of",
         EngineCommand::Versions {} => "list the published versions of",
+        EngineCommand::Vault { .. } => "update the vault credential for",
         EngineCommand::Login {} | EngineCommand::LoginApiKey { .. } => "start signing in to",
         EngineCommand::AddAccount {} => "add an account to",
         EngineCommand::LoginCode { .. } | EngineCommand::AccountLoginCode { .. } => {

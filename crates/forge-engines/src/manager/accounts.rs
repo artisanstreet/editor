@@ -129,7 +129,7 @@ impl Engines {
                 self.publish_sign_in(engine, after);
             }
         }
-        sign_in.state()
+        self.sign_in_state(engine)
     }
 
     pub fn login(&self, engine: EngineId) -> Result<(), NotInstalled> {

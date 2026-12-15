@@ -21,6 +21,7 @@ pub mod tls;
 mod update;
 #[cfg(unix)]
 pub mod upgrade;
+pub mod vault;
 
 use artisan_api::EngineId;
 use artisan_api::Timestamp;

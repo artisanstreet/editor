@@ -259,6 +259,7 @@ fn an_account_switched_out_of_the_pool_leaves_the_accumulated_bar() {
             pooled("pro", plan(ClaudePro), 80.0),
             pooled("max", plan(ClaudeMax), 50.0),
         ],
+        vault: None,
         primary_pooling: Pooling::Included,
     };
     let counted = |status: &EngineStatus| match &account_view([status])[0].gauge {

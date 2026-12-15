@@ -76,6 +76,13 @@ impl Session {
         Ok(session)
     }
 
+    pub(crate) async fn authenticate(
+        &mut self,
+        credential: Option<&crate::vault::Credential>,
+    ) -> Result<(), crate::vault::AuthenticateError> {
+        crate::vault::authenticate(&mut self.process, credential).await
+    }
+
     pub(crate) async fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
         self.next_id += 1;
         let id = self.next_id;

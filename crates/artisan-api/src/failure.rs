@@ -374,6 +374,12 @@ pub enum EngineFailure {
     ApiKeyUnsupported { engine: EngineId },
     #[error("Enter an API key for {engine}.")]
     ApiKeyInvalid { engine: EngineId },
+    #[error("This computer has no access to your Artisan Editor vault.")]
+    VaultAccess,
+    #[error("The vault changed on another computer. Try again.")]
+    VaultConflict,
+    #[error("Couldn’t sync your Artisan Editor vault. Check your connection and try again.")]
+    VaultSync,
     #[error("{engine} can't pool several accounts.")]
     AccountsUnpooled { engine: EngineId },
     #[error("That {engine} account no longer exists.")]
@@ -572,9 +578,11 @@ impl EngineFailure {
             | Self::SignInClosed { .. }
             | Self::ApiKeyUnsupported { .. }
             | Self::ApiKeyInvalid { .. }
+            | Self::VaultAccess
+            | Self::VaultConflict
             | Self::AccountsUnpooled { .. } => ErrorCode::BadRequest,
             Self::UnknownAccount { .. } => ErrorCode::NotFound,
-            Self::AccountSetup { .. } => ErrorCode::Internal,
+            Self::VaultSync | Self::AccountSetup { .. } => ErrorCode::Internal,
         }
     }
 }

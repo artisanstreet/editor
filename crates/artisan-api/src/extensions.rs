@@ -203,8 +203,24 @@ pub enum McpMutation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum VaultAction {
+    Save {
+        key: crate::Secret,
+        setup_token: bool,
+    },
+    Remove,
+    Resume,
+    Pause,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum EngineCommand {
+    Vault {
+        account_id: String,
+        operation: VaultAction,
+    },
     Install {},
     Update {},
     Rollback {},
@@ -241,6 +257,7 @@ pub enum EngineCommand {
 impl EngineCommand {
     pub const fn as_str(&self) -> &'static str {
         match self {
+            Self::Vault { .. } => "vault",
             Self::Install {} => "install",
             Self::Update {} => "update",
             Self::Rollback {} => "rollback",

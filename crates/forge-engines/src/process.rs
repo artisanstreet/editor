@@ -146,8 +146,10 @@ impl StdinWriter {
             program: self.program.clone(),
             source,
         })?;
-        self.trace
-            .record(Kind::In, &String::from_utf8_lossy(&bytes));
+        if value["method"] != "account/login/start" {
+            self.trace
+                .record(Kind::In, &String::from_utf8_lossy(&bytes));
+        }
         bytes.push(b'\n');
         let written = match self.stdin.write_all(&bytes).await {
             Ok(()) => self.stdin.flush().await,
@@ -230,6 +232,9 @@ fn spawn_now(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(credential) = &turn.launch.credential {
+        credential.configure(&mut command);
+    }
     let trace = turn
         .trace_dir
         .as_deref()

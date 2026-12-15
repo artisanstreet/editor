@@ -68,6 +68,8 @@ pub enum StartError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InitializeError {
+    #[error(transparent)]
+    Vault(#[from] crate::vault::AuthenticateError),
     #[error("send initialize")]
     Send(#[source] SendError),
     #[error("read the answer to initialize")]
@@ -222,6 +224,10 @@ fn launch_key(turn: &Turn) -> u64 {
     turn.home.hash(&mut hasher);
     turn.launch.args.hash(&mut hasher);
     turn.launch.env.hash(&mut hasher);
+    if let Some(credential) = &turn.launch.credential {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(credential.secret().expose().as_bytes()).hash(&mut hasher);
+    }
     let config = super::codex_home(turn).join("config.toml");
     match std::fs::read(&config) {
         Ok(bytes) => bytes.hash(&mut hasher),
@@ -261,7 +267,13 @@ impl Server {
         .await
         .map_err(StartError::Spawn)?
         .with_line_limit(super::MAX_LINE_BYTES);
-        match tokio::time::timeout(INITIALIZE_TIMEOUT, initialize(&mut process)).await {
+        let ready = async {
+            initialize(&mut process).await?;
+            crate::vault::authenticate(&mut process, turn.launch.credential.as_ref())
+                .await
+                .map_err(InitializeError::Vault)
+        };
+        match tokio::time::timeout(INITIALIZE_TIMEOUT, ready).await {
             Err(_elapsed) => {
                 return Err(StartError::InitializeTimedOut {
                     stderr: process.stderr(),

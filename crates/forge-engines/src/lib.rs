@@ -35,6 +35,7 @@ pub mod trace;
 #[path = "../tests/transcript/unit.rs"]
 mod transcript_tests;
 mod usage;
+pub mod vault;
 
 pub use account::{SignIn, SubmitCodeError};
 pub use commands::{MissingPrompt, normalize_command};
@@ -58,10 +59,12 @@ pub use harness::{
     SetTitleError, SideQueryError, SideReply, SideUsage, Turn, UserInput,
 };
 pub use manager::{
+    AccessError as VaultAccessError, BinaryLease, EngineChange, Engines, InactiveVault,
+};
+pub use manager::{
     AddAccountError, InstallError, ListVersionsError, NoBuild, NotInstalled, PooledLoginCodeError,
     RemoveAccountError, SetPoolingError, UnknownAccount, ValidateVersionError,
 };
-pub use manager::{BinaryLease, EngineChange, Engines};
 pub use marketplace::{
     FetchSkillError, SKILLS_SH_URL, SearchSkillsError, fetch_skill, search_skills,
 };

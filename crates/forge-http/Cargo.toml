@@ -16,6 +16,8 @@ name = "replay_engine"
 path = "../forge-engines/tests/fakes/engine/main.rs"
 
 [dependencies]
+artisan-vault.workspace = true
+zeroize.workspace = true
 artisan-folders = { workspace = true, features = ["host"] }
 artisan-paths.workspace = true
 dirs.workspace = true

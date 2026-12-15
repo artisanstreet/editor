@@ -165,6 +165,9 @@ fn launch_credentials_never_reach_the_trace() {
         "OPENCODE_SERVER_PASSWORD".to_owned(),
         "server-password-42".to_owned(),
     ));
+    launch.credential = Some(forge_engines::vault::Credential::Openai {
+        secret: "synthetic-editor-credential-42".into(),
+    });
     let started = Trace::start(dir.path(), "codex-t-3", Secrets::of(&launch, &[])).unwrap();
     let frame = serde_json::json!({
         "method": "thread/start",
@@ -176,6 +179,7 @@ fn launch_credentials_never_reach_the_trace() {
                 },
             },
             "text": "the token was gateway-token-0123456789 and the password server-password-42",
+            "apiKey": "synthetic-editor-credential-42",
         },
     });
     started.trace.record(Kind::In, &frame.to_string());
@@ -189,6 +193,7 @@ fn launch_credentials_never_reach_the_trace() {
         "gateway-token-0123456789",
         "header-secret",
         "server-password-42",
+        "synthetic-editor-credential-42",
     ] {
         assert!(
             !traced.contains(secret),

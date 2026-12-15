@@ -225,8 +225,20 @@ pub struct Variant {
     pub label: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultStatus {
+    Empty,
+    Waiting,
+    Saved,
+    Paused,
+    Blocked,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EngineStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<VaultStatus>,
     #[serde(default, skip_serializing_if = "crate::DiscoveryState::is_unknown")]
     pub discovery: crate::DiscoveryState,
     pub engine: EngineId,

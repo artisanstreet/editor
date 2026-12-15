@@ -82,7 +82,7 @@ pub fn write_file(path: &Path, contents: &[u8]) -> Result<(), PrivateFileError> 
     written
 }
 
-fn write_new(path: &Path, contents: &[u8]) -> Result<(), PrivateFileError> {
+pub fn write_new(path: &Path, contents: &[u8]) -> Result<(), PrivateFileError> {
     let failed = |source| PrivateFileError::Write {
         path: path.to_path_buf(),
         source,

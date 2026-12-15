@@ -46,6 +46,7 @@ pub enum ViewAction {
     EngineCode(artisan_api::EngineId),
     PooledCode(artisan_api::EngineId, artisan_api::AccountId),
     AddAccount(artisan_api::EngineId),
+    Vault(artisan_api::EngineId, super::vault::Action),
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
@@ -217,6 +218,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.diagnostics_result = Some(result);
             return true;
         }
+        ViewAction::Vault(engine, action) => super::vault::handle(controller, core, engine, action),
         ViewAction::OpenApiKey => controller.engines.open_api_key(),
         ViewAction::CancelApiKey => controller.engines.api_key = None,
         ViewAction::SaveApiKey => {
@@ -643,7 +645,7 @@ pub fn build_with_account(
             super::browser_view::section(host, theme, core.clock().timestamp(), &emit)
         }
         (SettingsPage::Engine(engine), Some(host)) => {
-            super::engine_view::page(controller, host, engine, page, theme, &emit)
+            super::engine_view::page(controller, core, host, engine, page, theme, &emit)
         }
         (SettingsPage::Account, _) => {
             super::account_view::page(controller, core, theme, account, &emit)
@@ -2337,6 +2339,7 @@ struct ViewSnapshot {
     engine_errors: std::collections::HashMap<artisan_api::EngineId, Problem>,
     engine_versions: std::collections::HashSet<artisan_api::EngineId>,
     api_key_open: bool,
+    vault_open: bool,
     skill_pending: std::collections::HashSet<String>,
     skill_error: Option<Problem>,
     engine_codes: std::collections::HashMap<artisan_api::EngineId, String>,
@@ -2465,6 +2468,7 @@ impl ViewSnapshot {
             engine_errors: controller.engines.errors.clone(),
             engine_versions: controller.engines.choosing_version.clone(),
             api_key_open: controller.engines.api_key.is_some(),
+            vault_open: controller.engines.vault.is_some(),
             skill_pending: controller.skill_pending.clone(),
             skill_error: controller.skill_error.clone(),
             engine_codes: controller

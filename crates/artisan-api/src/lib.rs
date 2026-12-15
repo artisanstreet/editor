@@ -37,7 +37,7 @@ pub use engine::{
     EngineStatus, ForecastBasis, ForecastLatest, HARNESS_CONFIGS_KEY, InstallState, Integrity,
     LAST_PROJECT_KEY, MODEL_CONFIGS_KEY, MODEL_GROUPS_KEY, Model, Permissions, Plan, PlanReading,
     Pooling, PublishedVersion, Seat, SignInState, SlashCommand, Speed, SpendLine, UsageCadence,
-    UsageForecast, UsageLimits, UsageSpend, UsageWindow, Variant, model_config_key,
+    UsageForecast, UsageLimits, UsageSpend, UsageWindow, Variant, VaultStatus, model_config_key,
     saved_model_config,
 };
 pub use event::{Envelope, Event, LiveCoverage, LiveTarget};
@@ -45,7 +45,7 @@ pub use extensions::{
     CatalogSkill, EngineCommand, GlobalPrompt, InstallListing, Listing, MCP_AUTH_KEY,
     McpAuthStatus, McpMutation, McpServer, McpSignInFinish, McpSignInStart, McpSignInStarted,
     McpSignOut, PromptCandidate, PromptEngineState, PromptEngineStatus, ResolvePrompt, SavePrompt,
-    SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin,
+    SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin, VaultAction,
 };
 pub use failure::{
     AgentFailure, AnswerRefusal, ApiError, AuthFailure, DraftFailure, EngineFailure,

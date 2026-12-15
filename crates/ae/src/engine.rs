@@ -18,6 +18,8 @@ pub(crate) enum EngineError {
     Runtime(#[source] std::io::Error),
     #[error(transparent)]
     Ask(#[from] AskError),
+    #[error(transparent)]
+    Access(#[from] forge_engines::VaultAccessError),
     #[error("install {}", engine.display_name())]
     Install {
         engine: EngineId,
@@ -61,7 +63,10 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
     let engines = Engines::new(&data);
     runtime.block_on(async move {
         match command {
-            EngineCommand::List { json } => list(&engines, json).await,
+            EngineCommand::List { json } => {
+                crate::vault::apply(&data, &engines).await;
+                list(&engines, json).await
+            }
             EngineCommand::Install { engines: chosen } => {
                 let chosen = if chosen.is_empty() {
                     pick_engines(&engines)?
@@ -74,6 +79,7 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                         .map_err(|source| EngineError::Install { engine, source })?;
                     ui::success(format!("{} {version} is installed", engine.display_name()));
                 }
+                crate::vault::apply(&data, &engines).await;
                 Ok(())
             }
             EngineCommand::Login { engine } => {
@@ -88,6 +94,14 @@ pub(crate) fn run(command: EngineCommand) -> Result<(), EngineError> {
                     "Sign out of",
                     "which engine to sign out of",
                 )?;
+                crate::vault::apply(&data, &engines).await;
+                if engines.pause_vault(engine)? {
+                    ui::success(format!(
+                        "{} signed out on this computer",
+                        engine.display_name()
+                    ));
+                    return Ok(());
+                }
                 engines.logout(engine)?;
                 ui::success(format!("Signing {} out.", engine.display_name()));
                 Ok(())

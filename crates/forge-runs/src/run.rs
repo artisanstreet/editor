@@ -1187,6 +1187,9 @@ pub(crate) async fn prepare(
     })
     .await
     .map_err(|source| PrepareError::HomeTask { engine, source })??;
+    if matches!(seat, artisan_api::Seat::Primary) {
+        launch.credential = engines.vault_credential(engine);
+    }
     launch.env.splice(
         0..0,
         forge_engines::Engines::launch_env(engine, &binary, &home),

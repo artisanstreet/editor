@@ -266,6 +266,7 @@ fn picker_status(
         partial_models: false,
         partial_commands: false,
         accounts: Vec::new(),
+        vault: None,
         primary_pooling: artisan_api::Pooling::Included,
     }
 }
@@ -431,6 +432,7 @@ fn every_setting_engine() -> artisan_api::EngineStatus {
         partial_models: false,
         partial_commands: false,
         accounts: Vec::new(),
+        vault: None,
         primary_pooling: artisan_api::Pooling::Included,
     }
 }
