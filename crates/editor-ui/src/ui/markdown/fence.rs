@@ -1,4 +1,4 @@
-use crate::ui::kit::{Space, Spaced, TextRole};
+use crate::ui::kit::TextRole;
 use crate::ui::text::slice::slice;
 use std::ops::Range;
 use std::rc::Rc;
@@ -8,11 +8,9 @@ use aqua_text::document::{
     CopySubstitution, SelectionDocumentId, SelectionSource, SelectionSourceId, SourceSlice,
 };
 use aqua_text::{StyledSpan, TextStyle};
-use aqua_ui::collection::List;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
-use unicode_width::UnicodeWidthStr;
 
 use super::inline::SWATCH_SLOT;
 use super::{CodeFence, CodeTokenKind};
@@ -37,8 +35,7 @@ struct Line {
 
 pub(super) struct Fence {
     source: String,
-    lines: Arc<[Line]>,
-    widest: usize,
+    lines: Vec<Line>,
 }
 
 pub(super) type CopyFactory = Rc<dyn Fn(&str, &str) -> Element>;
@@ -152,15 +149,9 @@ impl Fence {
                 colors,
             })
             .collect();
-        let widest = lines
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, line)| UnicodeWidthStr::width(line.text.as_ref()))
-            .map_or(0, |(index, _)| index);
         Self {
             source: source.to_owned(),
-            lines: lines.into(),
-            widest,
+            lines,
         }
     }
 
@@ -203,54 +194,20 @@ impl Fence {
         copy: Option<CopyFactory>,
         on_color: Option<Rc<dyn Fn(ShowCopyMenu)>>,
     ) -> Element {
-        let lines = Arc::clone(&self.lines);
-        let ids: Arc<[SelectionSourceId]> = sources.iter().map(|source| source.id).collect();
-        let theme = *theme;
-        let count = lines.len();
-        let body = List::new()
-            .items(0..count)
-            .key(|line| *line)
-            .virtualize()
-            .width_probe(self.widest)
-            .estimated_row_height(Length::Px(ProseTypography::CODE_LINE_PX))
-            .style(Style::new().width(Length::Pct(100.0)).height(Length::Px(
-                crate::ui::rich::charts::scale::f32_of_count(count.min(24))
-                    * ProseTypography::CODE_LINE_PX,
-            )))
-            .row(move |index| {
-                line_view(
-                    &lines[*index],
-                    &theme,
-                    document,
-                    ids[*index],
-                    on_color.clone(),
-                )
-            })
-            .build()
-            .with_key(format!("{id}-lines"));
-        let mut content = ui::Container::column()
-            .spaced(Space::S8)
+        let content = ui::Container::column()
             .width(Length::Pct(100.0))
-            .child(body);
-        if count > 24 {
-            content = content.child(crate::ui::rich::narrative::callout::text(
-                &theme,
-                &format!(
-                    "{} · Scroll to read more",
-                    crate::ui::locale::count(count, "line", "lines")
-                ),
-                TextRole::Caption,
-                theme.colors.text_muted,
-            ));
-        }
+            .children(self.lines.iter().zip(sources).map(|(line, source)| {
+                line_view(line, theme, document, source.id, on_color.clone())
+            }))
+            .build();
         let placement = if self.source.contains('\n') {
             CopyPlacement::TopRight
         } else {
             CopyPlacement::CenterRight
         };
         card::render(
-            &theme,
-            content.build(),
+            theme,
+            content,
             copy.map(|copy| (copy(id, &self.source), placement)),
             false,
         )
@@ -329,7 +286,7 @@ fn line_view(
         .hsl_color(theme.colors.text.to_reference_text_color())
         .spans(spans)
         .inline_paints(paints)
-        .wrap(false)
+        .wrap(true)
         .selection_source_in(
             document,
             SourceSlice {
@@ -353,11 +310,13 @@ fn line_view(
             InputResponse::default()
         });
     }
-    ui::Container::new()
-        .height(ProseTypography::CODE_LINE_PX)
-        .clip(true)
-        .child(element)
-        .build()
+    element.style(
+        Style::new()
+            .width(Length::Pct(100.0))
+            .min_height(Length::Px(
+                theme.typography.size(ProseTypography::CODE_LINE_PX),
+            )),
+    )
 }
 
 fn span(text: &str, style: &TextStyle, color: Oklch) -> StyledSpan {
@@ -369,3 +328,7 @@ fn span(text: &str, style: &TextStyle, color: Oklch) -> StyledSpan {
         paint.alpha,
     ])
 }
+
+#[cfg(test)]
+#[path = "../../../tests/markdown/fence.rs"]
+mod tests;
