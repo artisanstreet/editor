@@ -301,6 +301,17 @@ impl RootViews {
                 )
             })
             .flatten();
+        let warning = titlebar_scope.as_ref().and_then(|scope| {
+            let host = shell.core.host_if_instance(&scope.host, scope.instance)?;
+            if scope.agent.is_some() || host.thread_unavailable(&scope.thread).is_some() {
+                return None;
+            }
+            crate::shell::cache_banner::warning(
+                &theme,
+                host.runs.get(&scope.thread)?,
+                shell.core.clock().timestamp(),
+            )
+        });
         self.context_reading = titlebar_scope.and_then(|scope| {
             let host = shell.core.host_if_instance(&scope.host, scope.instance)?;
             let subject =
@@ -441,6 +452,10 @@ impl RootViews {
             }
         };
         aqua_core::checkpoint::reach();
+        let (center, overview) = match warning {
+            Some(card) => crate::frame::overview::with_warning(center, overview, card),
+            None => (center, overview),
+        };
         let image_preview = self.image_preview_layer(&theme, window, now, reduced);
         let body = {
             {

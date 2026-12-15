@@ -301,6 +301,38 @@ pub(crate) fn panel(theme: &ArtisanTheme, inspector: Element) -> Element {
     )
 }
 
+pub(crate) fn with_warning(
+    center: Element,
+    panel: Option<Element>,
+    warning: Element,
+) -> (Element, Option<Element>) {
+    let stack = |content: Element, width, bottom| {
+        Container::column()
+            .width(width)
+            .height(Length::Pct(100.0))
+            .style(Style::new().flex_shrink(0.0))
+            .child(
+                Container::column()
+                    .style(
+                        Style::new()
+                            .flex_shrink(0.0)
+                            .padding_insets(aqua_core::Insets {
+                                bottom,
+                                ..aqua_core::Insets::uniform(Inset::Frame.px())
+                            }),
+                    )
+                    .child(warning)
+                    .build(),
+            )
+            .child(content.style(shrinking().flex_grow(1.0)))
+            .build()
+    };
+    match panel {
+        Some(panel) => (center, Some(stack(panel, Length::Px(OUTER_WIDTH), 0.0))),
+        None => (stack(center, Length::Pct(100.0), Inset::Frame.px()), None),
+    }
+}
+
 fn frame(surface: Element, align: AlignItems, key: &'static str) -> Element {
     Container::row()
         .padded(Space::from(Inset::Frame))

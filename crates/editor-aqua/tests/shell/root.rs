@@ -1430,7 +1430,7 @@ fn a_wheel_notch_keeps_requesting_frames_even_if_the_first_frame_is_unchanged() 
     clippy::too_many_lines,
     reason = "one scenario from warm thread through expiry"
 )]
-fn uncached_banner_appears_on_expiry_without_a_new_thread_action() {
+fn cache_warning_appears_on_expiry_without_a_new_thread_action() {
     use artisan_api::{
         EngineConfig, EngineId, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
     };
@@ -1554,8 +1554,8 @@ fn uncached_banner_appears_on_expiry_without_a_new_thread_action() {
     assert!(
         !painted_texts(&resources.ui)
             .iter()
-            .any(|text| text.contains("Cache expired")),
-        "warm threads must not show the uncached banner"
+            .any(|text| text.contains("Token cache has expired")),
+        "warm threads must not show the cache warning"
     );
 
     let mut runtime = headless(window.clone());
@@ -1580,13 +1580,17 @@ fn uncached_banner_appears_on_expiry_without_a_new_thread_action() {
 
     rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     let texts = painted_texts(&resources.ui);
-    assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("Cache expired") && text.contains("227K")),
-        "{texts:?}"
-    );
+    assert!(texts.iter().any(|text| text == "Token cache has expired"));
+    assert!(texts.iter().any(|text| text.contains("227K")), "{texts:?}");
     assert!(!texts.iter().any(|text| text == "Start new thread"));
+    let mut wide_window = window.clone();
+    wide_window.inner_size.width = 1700.0;
+    resources.ui.set_viewport(1700.0, 700.0, 1.0);
+    rebuild(&mut root, &mut shell, &mut resources.ui, &wide_window);
+    let warning = keyed(&resources.ui, "uncached-thread-banner").unwrap();
+    let overview = keyed(&resources.ui, "artisan-thread-overview").unwrap();
+    assert!(warning.bottom() <= overview.y);
+    assert!(warning.x >= overview.x && warning.right() <= overview.right());
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -449,6 +449,7 @@ catalog! {
     (SVGL_MICROSOFT_AZURE, "svgl.microsoft-azure", Some("0 0 96 96"), false, "svg/svgl/microsoft-azure.svg"),
     (SVGL_OPENAI, "svgl.openai", Some("0 0 256 260"), true, "svg/svgl/openai.svg"),
     (SVGL_QWEN, "svgl.qwen", Some("0 0 24 24"), true, "svg/svgl/qwen.svg"),
+    (TABLER_ALERT_CIRCLE, "tabler.alert-circle", Some("0 0 24 24"), true, "svg/tabler/alert-circle.svg"),
     (TABLER_ALERT_TRIANGLE, "tabler.alert-triangle", Some("0 0 24 24"), true, "svg/tabler/alert-triangle.svg"),
     (TABLER_ARCHIVE, "tabler.archive", Some("0 0 24 24"), true, "svg/tabler/archive.svg"),
     (TABLER_ARROW_BACK_UP, "tabler.arrow-back-up", Some("0 0 24 24"), true, "svg/tabler/arrow-back-up.svg"),
