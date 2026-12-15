@@ -312,9 +312,10 @@ impl RowFactory {
                     Ok(Preparation::Failed(
                         super::super::source_actions::failed_body(
                             &self.theme,
-                            match error {
-                                BodyError::Present { source, .. } => source.to_string(),
-                                other => other.to_string(),
+                            if let BodyError::Present { source, .. } = error {
+                                source.to_string()
+                            } else {
+                                error.to_string()
                             },
                             format!("copy-full-{id}"),
                             copy_source,
