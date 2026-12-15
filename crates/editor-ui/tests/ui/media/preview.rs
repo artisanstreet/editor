@@ -590,15 +590,15 @@ fn preview_png(width: u32) -> std::sync::Arc<[u8]> {
     bytes.into_inner().into()
 }
 
-#[test]
-fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
-    use aqua_core::{Point, PointerEvent, PointerKind, Role, ScrollDelta};
-    use std::cell::RefCell;
-    let (_directory, core, config) = connected();
-    let instance = core.host(&config.id).unwrap().instance();
+fn comparison_fixture() -> (tempfile::TempDir, Core, Preview, aqua::ImageAssets, Instant) {
+    let (directory, core, config) = connected();
+    let instance = core
+        .host(&config.id)
+        .expect("connected preview host")
+        .instance();
     let model: Rc<ImageCompare> = Rc::new(
         serde_json::from_str(r#"{"before":{"src":"before.png"},"after":{"src":"after.png"}}"#)
-            .unwrap(),
+            .expect("valid comparison model"),
     );
     let loader = Images::new();
     let assets = aqua::ImageAssets::default();
@@ -630,6 +630,49 @@ fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
         },
     );
     preview.refresh(&core);
+    (directory, core, preview, assets, now)
+}
+
+fn comparison_split(app: &aqua::UiApp) -> f64 {
+    app.tree()
+        .emit_semantics()
+        .into_iter()
+        .find(|node| node.role == aqua_core::Role::Slider)
+        .expect("comparison slider")
+        .numeric_range
+        .expect("slider range")
+        .value
+        .round()
+}
+
+fn image_bounds(app: &mut aqua::UiApp) -> Vec<aqua_core::Rect> {
+    app.tree_mut()
+        .emit_scene()
+        .iter()
+        .filter_map(|(_, item)| {
+            if let aqua_core::DisplayItem::Image { bounds, .. } = item {
+                Some(*bounds)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn pointer(x: f32, buttons: u8) -> aqua_core::PointerEvent {
+    aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: aqua_core::Point::new(x, 300.0),
+        buttons,
+    }
+}
+
+#[test]
+fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
+    use aqua_core::{Point, ScrollDelta};
+    use std::cell::RefCell;
+    let (_directory, core, mut preview, _assets, now) = comparison_fixture();
     let viewport = Size::new(800.0, 600.0);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let render = |preview: &Preview| {
@@ -662,20 +705,14 @@ fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
         at: Point::new(300.0, 300.0),
         delta: ScrollDelta { x: 0.0, y },
     };
-    let drag = |app: &mut aqua::UiApp, preview: &mut Preview, from, to| {
-        let pointer = |x, buttons| PointerEvent {
-            contact: 0,
-            kind: PointerKind::Mouse,
-            position: Point::new(x, 300.0),
-            buttons,
-        };
+    let drag = |app: &mut aqua::UiApp, preview: &mut Preview, from: f32, to: f32| {
         input(
             app,
             preview,
             InputEvent::PointerDown(pointer(from, 1), PointerButton::Primary),
         );
         for fraction in [0.25, 0.5, 1.0] {
-            let x = (to - from) * fraction + from;
+            let x = (to - from).mul_add(fraction, from);
             input(app, preview, InputEvent::PointerMove(pointer(x, 1)));
         }
         input(
@@ -684,67 +721,32 @@ fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
             InputEvent::PointerUp(pointer(to, 0), PointerButton::Primary),
         );
     };
-    let split = |app: &aqua::UiApp| {
-        app.tree()
-            .emit_semantics()
-            .into_iter()
-            .find(|node| node.role == Role::Slider)
-            .unwrap()
-            .numeric_range
-            .unwrap()
-            .value
-            .round()
-    };
-    let images = |app: &mut aqua::UiApp| {
-        app.tree_mut()
-            .emit_scene()
-            .iter()
-            .filter_map(|(_, item)| {
-                if let aqua_core::DisplayItem::Image { bounds, .. } = item {
-                    Some(*bounds)
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-    };
     input(&mut app, &mut preview, wheel(-64.0));
-    let enlarged = images(&mut app);
+    let enlarged = image_bounds(&mut app);
     assert_eq!(enlarged.len(), 2);
     assert_eq!(enlarged[0], enlarged[1]);
     assert!(enlarged[0].w > viewport.w && preview.pan.x > 0.0);
     drag(&mut app, &mut preview, 600.0, 500.0);
-    let shifted = images(&mut app);
+    let shifted = image_bounds(&mut app);
     assert_eq!(shifted[0], shifted[1]);
     assert!(
         (shifted[0].x - enlarged[0].x + 100.0).abs() < 1.0,
         "pan from {enlarged:?} to {shifted:?} with {gestures:?}"
     );
-    assert_eq!(split(&app), 50.0);
+    assert_eq!(comparison_split(&app), 50.0);
     input(
         &mut app,
         &mut preview,
-        InputEvent::PointerMove(PointerEvent {
-            contact: 0,
-            kind: PointerKind::Mouse,
-            position: Point::new(400.0, 300.0),
-            buttons: 0,
-        }),
+        InputEvent::PointerMove(pointer(400.0, 0)),
     );
-    assert_eq!(images(&mut app), shifted);
+    assert_eq!(image_bounds(&mut app), shifted);
     drag(&mut app, &mut preview, 400.0, 200.0);
-    assert_eq!(split(&app), 25.0);
-    assert_eq!(images(&mut app), shifted);
-    let press = PointerEvent {
-        contact: 0,
-        kind: PointerKind::Mouse,
-        position: Point::new(600.0, 300.0),
-        buttons: 1,
-    };
+    assert_eq!(comparison_split(&app), 25.0);
+    assert_eq!(image_bounds(&mut app), shifted);
     input(
         &mut app,
         &mut preview,
-        InputEvent::PointerDown(press, PointerButton::Primary),
+        InputEvent::PointerDown(pointer(600.0, 1), PointerButton::Primary),
     );
     input(
         &mut app,
@@ -754,13 +756,10 @@ fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
     input(
         &mut app,
         &mut preview,
-        InputEvent::PointerMove(PointerEvent {
-            position: Point::new(700.0, 300.0),
-            ..press
-        }),
+        InputEvent::PointerMove(pointer(700.0, 1)),
     );
-    assert_eq!(images(&mut app), shifted);
+    assert_eq!(image_bounds(&mut app), shifted);
     input(&mut app, &mut preview, wheel(128.0));
     assert_eq!(preview.pan, Point::new(0.0, 0.0));
-    assert_eq!(split(&app), 25.0);
+    assert_eq!(comparison_split(&app), 25.0);
 }
