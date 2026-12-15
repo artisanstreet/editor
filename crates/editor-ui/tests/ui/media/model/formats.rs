@@ -114,5 +114,6 @@ fn long_ply_headers_and_large_faces_reach_the_same_surface_as_obj() {
         assert!(mesh.positions.iter().any(|v| v.x > 0.5));
     }
     let invalid = ply.replace("\n4200 0 1 2 ", "\n4294967295 0 1 2 ");
-    assert!(parse(invalid.as_bytes(), Some(Format::Ply), None).is_err());
+    parse(invalid.as_bytes(), Some(Format::Ply), None)
+        .expect_err("the list claims indices beyond the file");
 }
