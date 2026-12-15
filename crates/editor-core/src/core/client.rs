@@ -1390,10 +1390,7 @@ fn decode_state(bytes: &[u8]) -> Result<State, CallFailure> {
     serde_json::from_slice(bytes).map_err(CallFailure::Decode)
 }
 
-async fn read_body(
-    response: reqwest::Response,
-    limit: usize,
-) -> Result<Vec<u8>, ReadBodyError> {
+async fn read_body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, ReadBodyError> {
     use futures::StreamExt as _;
     if response
         .content_length()
