@@ -513,7 +513,11 @@ impl MediaFrame {
             ),
         };
         if let Some(visible) = self.visible {
-            children.push(visibility_probe(visible));
+            children.push(visibility_probe(move |shown| {
+                if shown {
+                    visible();
+                }
+            }));
         }
         let clipped = !matches!(self.size, FrameSize::Attachment);
         let mut element = if let Some((label, action)) = self.activation {
@@ -554,15 +558,14 @@ impl MediaFrame {
     }
 }
 
-pub(crate) fn visibility_probe(visible: Rc<dyn Fn()>) -> Element {
+pub(crate) fn visibility_probe(observe: impl Fn(bool) + 'static) -> Element {
     Canvas::new()
         .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
         .on_observe(move |tree, node| {
-            if let Some(bounds) = tree.visual_rect(node)
-                && !bounds.intersect(tree.observe_clip(node)).is_empty()
-            {
-                visible();
-            }
+            observe(
+                tree.visual_rect(node)
+                    .is_some_and(|bounds| !bounds.intersect(tree.observe_clip(node)).is_empty()),
+            );
         })
         .build()
         .exclude_from_hit_testing()

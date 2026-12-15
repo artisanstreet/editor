@@ -1,4 +1,5 @@
 use super::*;
+use aqua::images::ImageStatus;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use test_support::wait::{LIVENESS, wait_until};
@@ -403,7 +404,7 @@ fn png_and_webp_transparency_survives_the_gallery_cache() {
             .iter()
             .map(|image| match image {
                 Loaded::Ready(image, _) => image.surface,
-                Loaded::Loading | Loaded::Failed(_) => unreachable!("the gallery has settled"),
+                Loaded::Loading(_) | Loaded::Failed(_) => unreachable!("the gallery has settled"),
             })
             .collect::<Vec<_>>();
         assert_eq!(surfaces, expected);
@@ -452,4 +453,53 @@ fn a_valid_image_rejected_by_the_asset_limit_can_be_retried_after_release() {
         state.refresh();
         matches!(state.loaded[0], Loaded::Ready(..))
     });
+}
+
+#[test]
+fn gallery_releases_pixels_offscreen_without_changing_the_row_height() {
+    use aqua_text::{SharedFonts, SharedRuns};
+
+    let assets = aqua::ImageAssets::default();
+    let loader = Images::new();
+    let fetcher = MediaFetcher::new("test", |_| {
+        Box::pin(async { Ok(test_support::editor::forge::png(24).into()) })
+    })
+    .owned_by(&[1], 1);
+    let block = ImageBlock::linked(std::iter::once((
+        "image.png".to_owned().into(),
+        String::new(),
+    )));
+    let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
+    let emit: Rc<dyn Fn(Action)> = Rc::new(|_| {});
+    let frame = |state: &ImageState, top| {
+        let view = state
+            .view(&block, &ArtisanTheme::resolved(), "gallery", 320.0, &emit)
+            .unwrap();
+        Container::new()
+            .width(320.0)
+            .height(320.0)
+            .clip(true)
+            .child(view.style(Style::new().absolute_at(Some(0.0), Some(top), None, None)))
+            .build()
+    };
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| frame(&state, 0.0)).unwrap();
+    app.set_viewport(320.0, 320.0, 1.0);
+    for _ in 0..2 {
+        app.refresh(vec![frame(&state, 0.0)]).unwrap();
+        app.build_frame().unwrap();
+        wait_until("gallery to reload its square image", LIVENESS, || {
+            loader.drain(&assets);
+            state.refresh();
+            matches!(state.loaded[0], Loaded::Ready(..))
+        });
+        let aspect = image_aspect(&state.loaded[0]);
+        app.refresh(vec![frame(&state, -400.0)]).unwrap();
+        app.build_frame().unwrap();
+        assert!(state.refresh());
+        app.refresh(vec![frame(&state, -400.0)]).unwrap();
+        app.build_frame().unwrap();
+        assert_eq!(assets.stats().images, 0);
+        assert!((aspect - image_aspect(&state.loaded[0])).abs() < f32::EPSILON);
+    }
 }

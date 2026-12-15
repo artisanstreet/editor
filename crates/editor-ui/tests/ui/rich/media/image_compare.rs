@@ -55,7 +55,7 @@ fn sizing_uses_hints_and_height_cap_when_images_are_unavailable() {
         width: Some(1200.0),
         height: Some(600.0),
     };
-    let images = [ImageState::Loading, ImageState::Loading];
+    let images = [ImageState::Loading(None), ImageState::Loading(None)];
     assert_eq!(frame_size(&images, hint), (2.0, 960.0));
     assert_eq!(
         frame_size(&images, super::super::super::SizeHint::default()),
@@ -89,7 +89,7 @@ fn data_images_use_asset_decoder_and_release_leases_on_scope_change() {
         || {
             loader.drain(&assets);
             state.refresh();
-            state.images.iter().all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { width: 2, height: 1 })))
+            state.images.iter().all(|image| matches!(image, ImageState::Decoding(preview, _) if matches!(preview.handle.status(), ImageStatus::Ready { width: 2, height: 1 })))
         },
     );
     assert_eq!(frame_size(&state.images, model.hint), (2.0, 48.0));
@@ -340,7 +340,7 @@ fn evicted_compare_images_stay_ready_without_refetching() {
             state
                 .images
                 .iter()
-                .all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. })))
+                .all(|image| matches!(image, ImageState::Decoding(preview, _) if matches!(preview.handle.status(), ImageStatus::Ready { .. })))
         },
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -358,7 +358,7 @@ fn evicted_compare_images_stay_ready_without_refetching() {
         state
             .images
             .iter()
-            .all(|image| matches!(image, ImageState::Decoding(handle, _) if matches!(handle.status(), ImageStatus::Ready { .. })))
+            .all(|image| matches!(image, ImageState::Decoding(preview, _) if matches!(preview.handle.status(), ImageStatus::Ready { .. })))
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
@@ -380,52 +380,69 @@ fn clipped_comparisons_leave_the_decoder_available_for_the_visible_pair() {
         }))
         .unwrap()
     };
-    let first = pair(1);
-    let second = pair(3);
-    let mut hidden = CompareState::new(&first, fetcher(), loader.clone(), SHOWN);
-    let mut shown = CompareState::new(&second, fetcher(), loader.clone(), SHOWN);
-    let frame = |state: &CompareState, model, id, top| {
-        state
-            .view(
-                model,
-                &crate::ui::theme::ArtisanTheme::resolved(),
-                id,
-                320.0,
-                Rc::new(|_| {}),
-            )
-            .unwrap()
-            .style(Style::new().absolute_at(Some(0.0), Some(top), None, None))
+    let fetcher = fetcher();
+    let models = (0..=254).step_by(2).map(pair).collect::<Vec<_>>();
+    let mut states = models
+        .iter()
+        .map(|model| CompareState::new(model, fetcher.clone(), loader.clone(), SHOWN))
+        .collect::<Vec<_>>();
+    let render = |states: &[CompareState], current: usize| {
+        let mut root = Container::new().width(320.0).height(180.0).clip(true);
+        for (index, state) in states.iter().enumerate() {
+            let top = if index == current { 0.0 } else { -200.0 };
+            let frame = state
+                .view(
+                    &models[index],
+                    &crate::ui::theme::ArtisanTheme::resolved(),
+                    &format!("pair-{index}"),
+                    320.0,
+                    Rc::new(|_| {}),
+                )
+                .unwrap();
+            root =
+                root.child(frame.style(Style::new().absolute_at(Some(0.0), Some(top), None, None)));
+        }
+        root.build()
     };
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| {
-        Container::new()
-            .width(320.0)
-            .height(180.0)
-            .clip(true)
-            .child(frame(&hidden, &first, "first", -200.0))
-            .child(frame(&shown, &second, "second", 0.0))
-            .build()
-    })
-    .unwrap();
+    app.mount(|_| render(&states, 0)).unwrap();
     app.set_viewport(320.0, 180.0, 1.0);
-    app.build_frame().unwrap();
-    test_support::wait::wait_until(
-        "only the visible pair to load",
-        test_support::wait::LIVENESS,
-        || {
-            hidden.refresh();
-            shown.refresh();
-            loader.drain(&assets);
-            shown
-                .images
-                .iter()
-                .all(|image| matches!(image, ImageState::Decoding(..)))
-        },
-    );
-    assert!(
-        hidden
-            .images
-            .iter()
-            .all(|image| matches!(image, ImageState::Loading))
-    );
+    for current in (0..states.len()).chain([0]) {
+        app.refresh(vec![render(&states, current)]).unwrap();
+        app.build_frame().unwrap();
+        for state in &mut states {
+            state.refresh();
+        }
+        app.refresh(vec![render(&states, current)]).unwrap();
+        app.build_frame().unwrap();
+        test_support::wait::wait_until(
+            "visible comparison to reuse two image slots",
+            test_support::wait::LIVENESS,
+            || {
+                loader.drain(&assets);
+                states[current].refresh();
+                states[current]
+                    .images
+                    .iter()
+                    .all(|image| matches!(image, ImageState::Decoding(..)))
+            },
+        );
+        assert_eq!(assets.stats().images, 2);
+        for (index, state) in states.iter().enumerate() {
+            if index != current {
+                assert!(
+                    state
+                        .images
+                        .iter()
+                        .all(|image| matches!(image, ImageState::Loading(_)))
+                );
+            }
+        }
+        if current > 0 {
+            assert_eq!(
+                frame_size(&states[current - 1].images, models[current - 1].hint),
+                (1.0, 48.0)
+            );
+        }
+    }
 }

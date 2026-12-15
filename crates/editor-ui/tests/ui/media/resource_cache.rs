@@ -113,10 +113,22 @@ fn a_ninth_load_waits_for_admission_and_is_woken_when_a_slot_frees() {
         cache.load::<Image>(&owner, &"overflow".into(), 1, 9, overflow.wake()),
         Load::Pending
     ));
+    let audio = Count::default();
+    assert!(matches!(
+        cache.load::<Audio>(&owner, &"track".into(), 1, 10, audio.wake()),
+        Load::Pending
+    ));
+    let hidden = Count::default();
+    assert!(matches!(
+        cache.load::<Image>(&owner, &"hidden".into(), 1, 10, hidden.wake()),
+        Load::Pending
+    ));
+    cache.withdraw::<Image>(&"hidden".into(), 10);
     assert_eq!(live(&cache), (8, 8));
     let task = runtime.spawn(std::future::pending::<()>());
     assert!(tickets[0].attach(task.abort_handle()));
     assert!(tickets.remove(1).publish(Arc::from([1]), 1, drop));
+    assert_eq!((audio.get(), hidden.get()), (1, 0));
     assert_eq!(
         overflow.get(),
         1,

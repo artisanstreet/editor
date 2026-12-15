@@ -20,11 +20,11 @@ type Release = Box<dyn FnOnce(Output) + Send>;
 type Rejected = Box<dyn FnOnce() + Send>;
 
 struct Waiter {
-    id: u64,
+    id: (TypeId, u64),
     wake: aqua::mailbox::Wake,
 }
 
-fn enlist(waiters: &mut Vec<Waiter>, id: u64, wake: aqua::mailbox::Wake) {
+fn enlist(waiters: &mut Vec<Waiter>, id: (TypeId, u64), wake: aqua::mailbox::Wake) {
     if !waiters.iter().any(|known| known.id == id) {
         waiters.push(Waiter { id, wake });
     }
@@ -252,6 +252,7 @@ impl ResourceCache {
         wake: aqua::mailbox::Wake,
     ) -> Load<L> {
         let mut state = self.state();
+        let waiter = (TypeId::of::<L>(), waiter);
         if state.closed {
             return Load::Pending;
         }
@@ -363,6 +364,23 @@ impl ResourceCache {
         }
         .run();
         any
+    }
+
+    pub(crate) fn withdraw<L: ResourceLoader>(&self, source: &L::Source, waiter: u64) {
+        let waiter = (TypeId::of::<L>(), waiter);
+        self.state().admission.retain(|entry| entry.id != waiter);
+        self.remove(|entry| {
+            if !entry.matches::<L>(source) {
+                return false;
+            }
+            match &mut entry.slot {
+                Slot::Pending { waiters, .. } => {
+                    waiters.retain(|entry| entry.id != waiter);
+                    waiters.is_empty()
+                }
+                Slot::Ready { .. } | Slot::TooLarge => true,
+            }
+        });
     }
 
     pub(crate) fn forget<L: ResourceLoader>(&self, source: &L::Source) {

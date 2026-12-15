@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use aqua::images::{ImageHandle, ImageStatus};
+use aqua::images::ImageHandle;
 use aqua_core::{InputEvent, PointerButton};
 use aqua_ui::{
     element::{Container, Text},
@@ -21,7 +21,9 @@ use super::{ImageBlock, layout};
 use crate::ui::media_frame::MediaFrame;
 use crate::ui::{
     media::{
-        image::{ImageError, ImageLoader, Images, PreviewDemand, PreviewImage, cache_key},
+        image::{
+            ImageError, ImageLoader, Images, PreviewDemand, PreviewImage, Visibility, cache_key,
+        },
         source::{MediaFetcher, MediaLoadError, MediaSource},
     },
     theme::ArtisanTheme,
@@ -31,7 +33,7 @@ use editor_core::host::ImageSurface;
 static NEXT_WAITER: AtomicU64 = AtomicU64::new(1 << 63);
 
 enum Loaded {
-    Loading,
+    Loading(f32),
     Ready(PreviewImage, ImageSize),
     Failed(ImageError),
 }
@@ -75,7 +77,10 @@ impl ImageState {
         size: ImageSize,
     ) -> Self {
         let sources: Vec<_> = block.images.iter().map(|image| image.src.clone()).collect();
-        let loading = sources.iter().map(|_| Loaded::Loading).collect();
+        let loading = sources
+            .iter()
+            .map(|_| Loaded::Loading(16.0 / 9.0))
+            .collect();
         let interactions = sources
             .iter()
             .map(|_| Rc::new(Interaction::default()))
@@ -116,13 +121,32 @@ impl ImageState {
         self.wake.drain();
         let mut changed = false;
         for (index, source) in self.sources.iter().enumerate() {
-            if !self.interactions[index].demand.requested() {
-                continue;
+            match self.interactions[index].demand.poll() {
+                Visibility::Hidden => continue,
+                Visibility::Leaving => {
+                    self.loader.release(
+                        &self.fetcher,
+                        source,
+                        &format!("image-{index}"),
+                        self.size,
+                        self.waiters[index],
+                    );
+                    if matches!(
+                        self.loaded[index],
+                        Loaded::Ready(..)
+                            | Loaded::Failed(ImageError::Asset(aqua::ImageAssetError::OverBudget))
+                    ) {
+                        self.loaded[index] = Loaded::Loading(image_aspect(&self.loaded[index]));
+                        changed = true;
+                    }
+                    continue;
+                }
+                Visibility::Visible => {}
             }
             match &self.loaded[index] {
                 Loaded::Ready(_, asked) if asked.covers(self.size) => continue,
                 Loaded::Failed(_) => continue,
-                Loaded::Ready(..) | Loaded::Loading => {}
+                Loaded::Ready(..) | Loaded::Loading(_) => {}
             }
             let wake = crate::ui::media::wake_on(&self.wake);
             let answer = self.loader.preview(
@@ -135,13 +159,12 @@ impl ImageState {
             );
             let next = match (answer, &self.loaded[index]) {
                 (None, Loaded::Ready(shown, asked)) => Loaded::Ready(shown.clone(), *asked),
-                (None, Loaded::Loading | Loaded::Failed(_)) => Loaded::Loading,
+                (None, Loaded::Loading(_) | Loaded::Failed(_)) => continue,
                 (Some(Ok(image)), _) => Loaded::Ready(image, self.size),
                 (Some(Err(_)), Loaded::Ready(shown, _)) => Loaded::Ready(shown.clone(), self.size),
-                (Some(Err(error)), Loaded::Loading | Loaded::Failed(_)) => Loaded::Failed(error),
+                (Some(Err(error)), Loaded::Loading(_) | Loaded::Failed(_)) => Loaded::Failed(error),
             };
             let same = match (&self.loaded[index], &next) {
-                (Loaded::Loading, Loaded::Loading) => true,
                 (Loaded::Ready(a, _), Loaded::Ready(b, _)) => a.handle.id() == b.handle.id(),
                 (Loaded::Failed(a), Loaded::Failed(b)) => a == b,
                 _ => false,
@@ -161,7 +184,7 @@ impl ImageState {
         }
         let key = cache_key(&self.fetcher, source, &format!("image-{index}"), self.size);
         self.fetcher.resources().forget::<ImageLoader>(&key);
-        self.loaded[index] = Loaded::Loading;
+        self.loaded[index] = Loaded::Loading(16.0 / 9.0);
         self.refresh();
         true
     }
@@ -196,7 +219,7 @@ impl ImageState {
                     .filter(|alt| !alt.trim().is_empty())
                     .unwrap_or_else(|| match loaded {
                         Loaded::Failed(error) => error.summary(),
-                        Loaded::Ready(..) | Loaded::Loading => picture.src.raw(),
+                        Loaded::Ready(..) | Loaded::Loading(_) => picture.src.raw(),
                     });
                 let slot = index;
                 let retry =
@@ -214,7 +237,7 @@ impl ImageState {
                     });
                 let surface = match loaded {
                     Loaded::Ready(image, _) => image.surface,
-                    Loaded::Loading | Loaded::Failed(_) => ImageSurface::Opaque,
+                    Loaded::Loading(_) | Loaded::Failed(_) => ImageSurface::Opaque,
                 };
                 let mut frame = MediaFrame::picture(
                     theme,
@@ -231,7 +254,7 @@ impl ImageState {
                         index: slot,
                         image: image.handle.clone(),
                     }),
-                    Loaded::Loading | Loaded::Failed(_) => None,
+                    Loaded::Loading(_) | Loaded::Failed(_) => None,
                 };
                 let opens_on_press = matches!(loaded, Loaded::Ready(..));
                 let interaction = &self.interactions[index];
@@ -382,7 +405,7 @@ impl ImageState {
                     ) => {
                         frame = frame.role(aqua_core::Role::Group);
                     }
-                    Loaded::Loading
+                    Loaded::Loading(_)
                     | Loaded::Failed(ImageError::Load(
                         MediaLoadError::Invalid | MediaLoadError::TooLarge,
                     )) => {}
@@ -391,7 +414,7 @@ impl ImageState {
                     Container::column()
                         .width(shown_width)
                         .child(frame)
-                        .children(interaction.demand.probe(&self.wake))
+                        .child(interaction.demand.probe(&self.wake))
                         .build(),
                 );
                 index += 1;
@@ -407,14 +430,14 @@ impl ImageState {
     reason = "image dimensions are bounded by the decoder"
 )]
 fn image_aspect(image: &Loaded) -> f32 {
-    if let Loaded::Ready(image, _) = image
-        && let ImageStatus::Ready { width, height } = image.handle.status()
-        && width > 0
-        && height > 0
-    {
-        return width as f32 / height as f32;
+    match image {
+        Loaded::Loading(aspect) => *aspect,
+        Loaded::Ready(image, _) => {
+            let (width, height) = image.dimensions;
+            width as f32 / height as f32
+        }
+        Loaded::Failed(_) => 16.0 / 9.0,
     }
-    16.0 / 9.0
 }
 
 fn content(
@@ -426,7 +449,7 @@ fn content(
 ) -> aqua_ui::element::Element {
     match image {
         Loaded::Ready(image, _) => MediaFrame::image_content(image.handle.clone()),
-        Loaded::Loading | Loaded::Failed(_) => {
+        Loaded::Loading(_) | Loaded::Failed(_) => {
             let mut panel = Container::column()
                 .width(width)
                 .height(height)
