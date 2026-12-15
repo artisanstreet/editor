@@ -6,7 +6,7 @@ use crate::ui::{
         Carve,
         glyph::{Icon, glyph},
     },
-    kit::{ButtonTone, Space, Spaced, TextRole},
+    kit::{ButtonTone, IconSize, Space, Spaced, Surface, TextRole},
     theme::ArtisanTheme,
 };
 use aqua_ui::{
@@ -132,7 +132,7 @@ impl Entry {
     }
 
     fn comparison(&self, theme: &ArtisanTheme, width: f32) -> Element {
-        let stacked = width < 398.0;
+        let stacked = width < 400.0;
         let edge = if stacked {
             width
         } else {
@@ -156,101 +156,84 @@ impl Entry {
                 true,
             ))
             .child(cards)
-            .child(between(
-                self.back_button(theme),
-                ui::desc(theme, "You can upgrade to Artisan Cloud at any time."),
-            ))
             .build()
     }
 
     fn account_option(&self, theme: &ArtisanTheme, width: f32, cloud: bool) -> Element {
-        let compact = width < 312.0;
-        let (icon, title, copy, rows, control) = if cloud && compact {
+        let carve = Carve::of(theme);
+        let compact = width < 300.0;
+        let mark = if compact { 32.0 } else { 42.0 };
+        let (icon, title, control) = if cloud {
             (
-                Icon::World,
-                "Cloud",
-                "All your computers.",
-                [
-                    "Artisan account",
-                    "Multiple Forges",
-                    "Synced settings",
-                    "Remote access",
-                    "Automatic setup",
-                ],
-                self.primary(theme, "Use Cloud", Action::Next),
-            )
-        } else if compact {
-            (
-                Icon::Laptop,
-                "Local",
-                "This computer only.",
-                [
-                    "No sign-in",
-                    "One Forge",
-                    "Local settings",
-                    "Local access",
-                    "Manual setup",
-                ],
-                self.control(theme, "Use Local", Action::Local, ButtonTone::Neutral),
-            )
-        } else if cloud {
-            (
-                Icon::World,
-                "Artisan Cloud",
-                "Your workspace on every computer.",
-                [
-                    "Sign in with an Artisan account",
-                    "Connect multiple computers",
-                    "Sync engines and preferences",
-                    "Access your computers remotely",
-                    "Set up new computers automatically",
-                ],
-                self.primary(theme, "Continue with Cloud", Action::Next),
+                IconSize::Lg
+                    .glyph(
+                        editor_assets::AssetId::ARTISAN_WORDMARK_RING,
+                        carve.ink.to_reference_paint(),
+                    )
+                    .style(
+                        Style::new()
+                            .width(Length::Px(mark))
+                            .height(Length::Px(mark)),
+                    ),
+                "Artisan account",
+                self.primary(
+                    theme,
+                    if compact {
+                        "Sign in or sign up"
+                    } else {
+                        "Sign in or create an account"
+                    },
+                    Action::Next,
+                ),
             )
         } else {
             (
-                Icon::Laptop,
+                glyph(Icon::Laptop, mark * 0.8, carve.ink),
                 "Local",
-                "Your workspace on this computer.",
-                [
-                    "No Artisan account required",
-                    "One Forge on this computer",
-                    "Engines and settings stay local",
-                    "Access from this computer only",
-                    "Online Marketplace by request",
-                ],
                 self.control(
                     theme,
-                    "Continue locally",
+                    if compact {
+                        "Continue locally"
+                    } else {
+                        "Continue without an account"
+                    },
                     Action::Local,
                     ButtonTone::Neutral,
                 ),
             )
         };
-        let carve = Carve::of(theme);
         let identity = ui::inline(Space::S8.px())
-            .children((!compact).then(|| glyph(icon, 22.0, carve.ink)))
+            .height(mark)
+            .child(icon)
             .child(TextRole::Title.text(theme, title).build())
-            .children(cloud.then(|| ui::inset_tag(theme, "Recommended")))
+            .children((cloud && !compact).then(|| ui::inset_tag(theme, "Recommended")))
             .build();
-        let intro = ui::stack(Space::S8)
-            .child(identity)
-            .child(ui::desc(theme, copy))
-            .build();
-        let list = ui::stack(Space::S12)
-            .children(rows.map(|text| {
-                ui::inline(Space::S8.px())
-                    .children((width > 225.0).then(|| glyph(Icon::Check, 16.0, carve.ink_dim)))
-                    .child(ui::text(theme, TextRole::Label, ui::Ink::Plain, text))
-                    .build()
+        let rows = [
+            ("Computers", "This computer only", "Multiple computers"),
+            ("Engines & settings", "Stored locally", "Synced"),
+            ("Remote access", "Unavailable", "Included"),
+            ("New computers", "Manual setup", "Automatic setup"),
+        ];
+        let list = ui::stack(if compact { Space::S12 } else { Space::S16 })
+            .children(rows.map(|(label, local, account)| {
+                let value = if cloud { account } else { local };
+                let name = ui::desc(theme, label);
+                let detail = ui::text(theme, TextRole::Label, ui::Ink::Plain, value);
+                if compact {
+                    ui::stack(Space::S2).child(name).child(detail).build()
+                } else {
+                    between(name, detail)
+                }
             }))
+            .build();
+        let content = ui::stack(Space::S24)
+            .child(identity)
+            .child(list)
+            .child(control)
             .build();
         Container::column()
             .width(width)
-            .child(ui::card(
-                theme,
-                vec![ui::block(intro), ui::block(list), ui::block(control)],
-            ))
+            .child(Surface::Card.build(theme, vec![ui::block(content)]))
             .build()
     }
 
