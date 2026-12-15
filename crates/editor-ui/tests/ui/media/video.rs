@@ -25,7 +25,7 @@ fn a_full_cache_can_keep_the_poster_layer_visible_through_a_seek() {
         Job::new(&wake, move |sender| async move {
             sender.show(DecodedFrame {
                 clip,
-                data: vec![255; 1280 * 720 * 4],
+                data: Arc::from(vec![255; 1280 * 720 * 4]),
                 position,
                 mode,
             });
@@ -91,7 +91,7 @@ fn a_busy_window_catches_up_and_keeps_the_last_frame_when_playback_ends() {
     let show = |value| {
         frames.show(DecodedFrame {
             clip: Arc::clone(&clip),
-            data: vec![value; 4],
+            data: Arc::from([value; 4]),
             position: Duration::from_millis(u64::from(value)),
             mode: Mode::Play,
         });
@@ -102,7 +102,7 @@ fn a_busy_window_catches_up_and_keeps_the_last_frame_when_playback_ends() {
     let Pending::Frame(current) = frames.take() else {
         panic!("the window missed an available frame")
     };
-    assert_eq!(current.data, [3; 4]);
+    assert_eq!(current.data.as_ref(), &[3; 4]);
     assert_eq!(current.position, Duration::from_millis(3));
     assert_eq!(wakes.load(Ordering::Relaxed), 1);
     show(4);
@@ -111,7 +111,7 @@ fn a_busy_window_catches_up_and_keeps_the_last_frame_when_playback_ends() {
     let Pending::Ended(Some(last)) = frames.take() else {
         panic!("playback ended without showing the final frame")
     };
-    assert_eq!(last.data, [5; 4]);
+    assert_eq!(last.data.as_ref(), &[5; 4]);
     assert_eq!(wakes.load(Ordering::Relaxed), 2);
     assert!(matches!(frames.take(), Pending::Empty));
 }

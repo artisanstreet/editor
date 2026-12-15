@@ -363,13 +363,14 @@ async fn wait_until(origin: Instant, offset: Duration) -> Result<(), Error> {
 async fn read_pixels(
     output: &mut (impl AsyncRead + Unpin),
     size: usize,
-) -> std::io::Result<Option<Vec<u8>>> {
-    let mut data = vec![0; size];
-    let received = output.read(&mut data).await?;
+) -> std::io::Result<Option<Arc<[u8]>>> {
+    let mut data: Arc<[u8]> = std::iter::repeat_n(0u8, size).collect();
+    let buffer = Arc::get_mut(&mut data).expect("invariant: a freshly collected Arc is unique");
+    let received = output.read(buffer).await?;
     if received == 0 {
         return Ok(None);
     }
-    output.read_exact(&mut data[received..]).await?;
+    output.read_exact(&mut buffer[received..]).await?;
     Ok(Some(data))
 }
 

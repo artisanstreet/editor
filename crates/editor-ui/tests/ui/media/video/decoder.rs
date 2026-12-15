@@ -106,7 +106,7 @@ async fn a_seek_preserves_fast_frames_and_variable_gaps_on_the_source_clock() {
     assert_eq!(seen.len(), offsets.len());
     for ((index, (data, position, elapsed)), micros) in seen.iter().enumerate().zip(offsets) {
         let offset = Duration::from_micros(micros);
-        assert_eq!(*data, [u8::try_from(index + 1).unwrap(); 4]);
+        assert_eq!(data.as_ref(), &[u8::try_from(index + 1).unwrap(); 4]);
         assert_eq!(*position, start + offset);
         assert!(
             *elapsed >= offset && *elapsed <= offset + Duration::from_millis(1),
@@ -133,7 +133,7 @@ async fn seeking_a_paused_video_shows_the_preview_immediately_without_moving_the
     )
     .await
     .unwrap();
-    assert_eq!(preview, Some((vec![42; 4], start, Duration::ZERO)));
+    assert_eq!(preview, Some((Arc::from([42; 4]), start, Duration::ZERO)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -162,7 +162,7 @@ async fn a_full_pixel_pipe_can_drain_before_the_timestamp_arrives() {
     result.unwrap();
     assert_eq!(
         picture,
-        Some((vec![1, 2, 3, 4], Duration::from_micros(12345)))
+        Some((Arc::from([1, 2, 3, 4]), Duration::from_micros(12345)))
     );
 }
 
