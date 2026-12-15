@@ -136,7 +136,7 @@ pub struct StoredSource {
     provider: ScopedSourceProvider,
     header: Arc<SourceIndexHeader>,
     revision: u64,
-    owner: String,
+    pub(super) owner: String,
 }
 
 impl std::fmt::Debug for StoredSource {
@@ -457,6 +457,7 @@ enum LeafPhase {
     },
     WaitingWorker(PreparationInput),
     Working,
+    Published(Rc<StoredLeaf>),
     Ready(Rc<StoredLeaf>),
     RemarkWaiting {
         shown: Rc<StoredLeaf>,
@@ -470,9 +471,11 @@ enum LeafPhase {
 impl LeafPhase {
     const fn settled(&self) -> bool {
         match self {
-            Self::Ready(_) | Self::RemarkWaiting { .. } | Self::Remarking(_) | Self::Failed(_) => {
-                true
-            }
+            Self::Published(_)
+            | Self::Ready(_)
+            | Self::RemarkWaiting { .. }
+            | Self::Remarking(_)
+            | Self::Failed(_) => true,
             Self::Metadata(_) | Self::Source { .. } | Self::WaitingWorker(_) | Self::Working => {
                 false
             }
@@ -485,15 +488,20 @@ impl LeafPhase {
             | Self::Source { .. }
             | Self::WaitingWorker(_)
             | Self::RemarkWaiting { .. } => true,
-            Self::Working | Self::Ready(_) | Self::Remarking(_) | Self::Failed(_) => false,
+            Self::Working
+            | Self::Published(_)
+            | Self::Ready(_)
+            | Self::Remarking(_)
+            | Self::Failed(_) => false,
         }
     }
 
     const fn shown(&self) -> Option<&Rc<StoredLeaf>> {
         match self {
-            Self::Ready(leaf) | Self::RemarkWaiting { shown: leaf, .. } | Self::Remarking(leaf) => {
-                Some(leaf)
-            }
+            Self::Published(leaf)
+            | Self::Ready(leaf)
+            | Self::RemarkWaiting { shown: leaf, .. }
+            | Self::Remarking(leaf) => Some(leaf),
             Self::Metadata(_)
             | Self::Source { .. }
             | Self::WaitingWorker(_)
@@ -1082,7 +1090,7 @@ impl StoredOwner {
         let mut remarked = Vec::new();
         for entry in &mut self.leaves {
             let shown = match &entry.phase {
-                LeafPhase::Ready(shown) => Rc::clone(shown),
+                LeafPhase::Published(shown) | LeafPhase::Ready(shown) => Rc::clone(shown),
                 LeafPhase::Metadata(_)
                 | LeafPhase::Source { .. }
                 | LeafPhase::WaitingWorker(_)
@@ -1092,7 +1100,7 @@ impl StoredOwner {
                 | LeafPhase::Failed(_) => continue,
             };
             entry.phase = match shown.revision(&entry.key, vocabulary) {
-                Revision::Kept => LeafPhase::Ready(shown),
+                Revision::Kept => continue,
                 Revision::Remark(input) => {
                     remarked.push(entry.key.clone());
                     LeafPhase::RemarkWaiting {
@@ -1108,6 +1116,17 @@ impl StoredOwner {
         }
     }
 
+    pub fn retire_outside(&mut self, owner: &str, window: &Range<usize>) {
+        self.leaves.retain(|entry| {
+            entry.source.owner != owner
+                || window.contains(&leaf_ordinal(&entry.key, entry.descriptor.ordinal))
+                || entry
+                    .phase
+                    .shown()
+                    .is_some_and(|leaf| Rc::strong_count(leaf) > 1)
+        });
+    }
+
     fn trim_leaves(&mut self) {
         trim_idle(&mut self.leaves, self.cache_target, |entry| {
             match &entry.phase {
@@ -1117,6 +1136,7 @@ impl StoredOwner {
                 | LeafPhase::Source { .. }
                 | LeafPhase::WaitingWorker(_)
                 | LeafPhase::Working
+                | LeafPhase::Published(_)
                 | LeafPhase::Ready(_)
                 | LeafPhase::RemarkWaiting { .. }
                 | LeafPhase::Remarking(_) => None,
@@ -1153,11 +1173,16 @@ impl StoredOwner {
                     && entry.descriptor == descriptor
             };
             if same {
-                let entry = self
+                let mut entry = self
                     .leaves
                     .remove(index)
                     .unwrap_or_else(|| panic!("invariant: leaf {key} was found at {index}"));
                 let result = match &entry.phase {
+                    LeafPhase::Published(leaf) => {
+                        let shown = Rc::clone(leaf);
+                        entry.phase = LeafPhase::Ready(Rc::clone(&shown));
+                        LeafPreparation::Ready(shown)
+                    }
                     LeafPhase::Ready(leaf)
                     | LeafPhase::RemarkWaiting { shown: leaf, .. }
                     | LeafPhase::Remarking(leaf) => LeafPreparation::Ready(Rc::clone(leaf)),
@@ -1240,6 +1265,7 @@ impl StoredOwner {
                 .map(|(offset, limit)| (collector.reference.clone(), offset, limit)),
             LeafPhase::WaitingWorker(_)
             | LeafPhase::Working
+            | LeafPhase::Published(_)
             | LeafPhase::Ready(_)
             | LeafPhase::RemarkWaiting { .. }
             | LeafPhase::Remarking(_)
@@ -1322,6 +1348,7 @@ impl StoredOwner {
             LeafPhase::Metadata(_)
             | LeafPhase::Source { .. }
             | LeafPhase::Working
+            | LeafPhase::Published(_)
             | LeafPhase::Ready(_)
             | LeafPhase::Remarking(_)
             | LeafPhase::Failed(_) => {
@@ -1412,6 +1439,7 @@ impl StoredOwner {
             LeafPhase::Metadata(_)
             | LeafPhase::Source { .. }
             | LeafPhase::WaitingWorker(_)
+            | LeafPhase::Published(_)
             | LeafPhase::Ready(_)
             | LeafPhase::RemarkWaiting { .. }
             | LeafPhase::Failed(_) => {
@@ -1452,7 +1480,7 @@ impl StoredOwner {
             return None;
         }
         entry.capacity = None;
-        entry.phase = LeafPhase::Ready(Rc::new(StoredLeaf {
+        entry.phase = LeafPhase::Published(Rc::new(StoredLeaf {
             descriptor: entry.descriptor.clone(),
             source: parts.source,
             context: parts.context,

@@ -196,16 +196,7 @@ pub(super) fn layout(
         y: y.domain,
         stacked: spec.stacks(),
     };
-    let sampled = (!matches!(spec.mark, Mark::Scatter)
-        && tracks
-            .iter()
-            .any(|track| track.len() > index_of(f64::from(snapshot.width)).saturating_mul(2)))
-    .then(|| {
-        tracks
-            .iter()
-            .map(|track| samples(track, view, snapshot.width))
-            .collect::<Vec<_>>()
-    });
+    let sampled = sampled_tracks(spec.mark, &tracks, view, snapshot.width);
     let drawing = sampled.as_deref().unwrap_or(&tracks);
     match spec.mark {
         Mark::Line => marks.lines(drawing, &mut shapes, false),
@@ -616,6 +607,19 @@ impl Marks<'_> {
             }
         }
     }
+}
+
+fn sampled_tracks(mark: Mark, tracks: &[Track], view: Domain, width: f32) -> Option<Vec<Track>> {
+    (!matches!(mark, Mark::Scatter)
+        && tracks
+            .iter()
+            .any(|track| track.len() > index_of(f64::from(width)).saturating_mul(2)))
+    .then(|| {
+        tracks
+            .iter()
+            .map(|track| samples(track, view, width))
+            .collect::<Vec<_>>()
+    })
 }
 
 pub(super) fn samples(track: &Track, view: Domain, width: f32) -> Track {

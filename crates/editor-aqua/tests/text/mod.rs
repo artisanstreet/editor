@@ -527,7 +527,7 @@ fn large_drafts_keep_graphemes_and_undo_only_the_changed_ranges() {
     assert!(editor.undo());
     assert!(editor.text().starts_with("🦀e"));
     assert!(editor.undo());
-    assert!(editor.text() == text);
+    assert_eq!(editor.text(), text);
     assert_eq!(editor.selection(), 0..2);
     assert!(editor.selection_reversed());
     assert!(editor.redo());

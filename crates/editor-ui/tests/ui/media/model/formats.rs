@@ -76,5 +76,44 @@ fn ply_reads_faces_in_either_order_and_refuses_impossible_counts() {
     let b = ply(&format!("{face}{vertices}"), &format!("{indices}{points}")).unwrap();
     assert_eq!(a.positions, b.positions);
     assert_eq!(a.normals, b.normals);
-    assert!(ply(&vertices.replace("vertex 3", "vertex 999999999"), points).is_err());
+    let error = ply(&vertices.replace("vertex 3", "vertex 999999999"), points)
+        .expect_err("an impossible vertex count");
+    assert!(error.contains("do not fit"));
+}
+
+#[test]
+fn long_ply_headers_and_large_faces_reach_the_same_surface_as_obj() {
+    use std::fmt::Write as _;
+    let vertices = 4_200_u16;
+    let comment = "comment surface sampled from an outline\n".repeat(2_000);
+    let mut ply = format!(
+        "ply\nformat ascii 1.0\n{comment}element vertex {vertices}\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uint int vertex_indices\nend_header\n"
+    );
+    let mut obj = String::new();
+    for i in 0..vertices {
+        let radians = f32::from(i) * std::f32::consts::TAU / f32::from(vertices);
+        let (y, x) = radians.sin_cos();
+        writeln!(ply, "{x} {y} 0").unwrap();
+        writeln!(obj, "v {x} {y} 0").unwrap();
+    }
+    write!(ply, "{vertices}").unwrap();
+    obj.push('f');
+    for i in 0..vertices {
+        write!(ply, " {i}").unwrap();
+        write!(obj, " {}", i + 1).unwrap();
+    }
+    ply.push('\n');
+    obj.push('\n');
+    for (source, format) in [(&ply, Format::Ply), (&obj, Format::Obj)] {
+        let mesh = parse(source.as_bytes(), Some(format), None).unwrap();
+        assert!(
+            mesh.positions.len() >= 3 * 4_096,
+            "{format:?} lost the end of its face"
+        );
+        assert!(mesh.positions.iter().any(|v| v.x < -0.5));
+        assert!(mesh.positions.iter().any(|v| v.x > 0.5));
+    }
+    let invalid = ply.replace("\n4200 0 1 2 ", "\n4294967295 0 1 2 ");
+    parse(invalid.as_bytes(), Some(Format::Ply), None)
+        .expect_err("the list claims indices beyond the file");
 }
