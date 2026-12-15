@@ -198,7 +198,7 @@ impl MeshBuilder {
             .faces
             .iter()
             .flatten()
-            .any(|corner| corner.color.is_some_and(|color| color.is_finite()))
+            .any(|corner| corner.color.is_some_and(Vec3::is_finite))
             .then(|| Vec::with_capacity(count));
         for face in self.faces {
             let fallback = face_normal(face).expect("invariant: mesh faces have a finite normal");
