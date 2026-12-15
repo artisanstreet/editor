@@ -122,6 +122,13 @@ jobs:
           codesign --force --sign - --timestamp=none "app/Artisan Editor.app"
           codesign --verify --strict --verbose=2 "app/Artisan Editor.app"
           python3 src/release.py package --binaries app --output dist --app editor --os "$RELEASE_OS" --arch "$RELEASE_ARCH"
+          image="dist/Artisan-Editor-macos-$RELEASE_ARCH.dmg"
+          hdiutil create -volname "Artisan Editor" -srcfolder app -format UDZO -fs HFS+ "$image"
+          mount="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          codesign --verify --strict --verbose=2 "$mount/Artisan Editor.app"
+          diff -r "app/Artisan Editor.app" "$mount/Artisan Editor.app"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-${{ matrix.os }}-${{ matrix.arch }}
