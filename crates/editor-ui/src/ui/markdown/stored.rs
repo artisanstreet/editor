@@ -3,13 +3,11 @@ use std::rc::Rc;
 
 use artisan_api::{ContentRange, ContentRef, SourceIndexFormat, SourceIndexRange};
 
-const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const RANGE_BYTES: u32 = 65_536;
-const MAX_INDEX_ENTRIES: usize = 16;
 pub const PAGE_LEAVES: usize = artisan_api::SOURCE_INDEX_PAGE_LEAVES as usize;
 const PAGES_PER_SOURCE: usize = 8;
 const MAX_CACHED_PAGES: usize = 24;
-const MAX_PREPARED_ENTRIES: usize = 48;
+const IDLE_LEAVES: usize = 48;
 const MAX_PENDING_JOBS: usize = 48;
 pub(crate) const PREPARED_BYTES: usize = 4 * 1024 * 1024;
 const QUEUE_DEPTH: usize = 8;
@@ -20,12 +18,6 @@ fn validate_page(
     offset: Option<u64>,
     page: &SourceIndexRange,
 ) -> Result<(), String> {
-    if reference.bytes > MAX_SOURCE_BYTES as u64 {
-        return Err(
-            "Markdown source exceeds the 64 MiB source admission limit; export the full source"
-                .to_owned(),
-        );
-    }
     if page.index.source != *reference
         || page.index.format != format
         || page.index.version != artisan_api::SOURCE_INDEX_VERSION
@@ -68,12 +60,11 @@ impl RangeCollector {
     pub(crate) fn new(reference: ContentRef, range: Range<usize>) -> Result<Self, String> {
         if range.start > range.end
             || u64::try_from(range.end).map_or(true, |end| end > reference.bytes)
-            || range.len() > MAX_SOURCE_BYTES
         {
-            return Err("Markdown source range exceeds its admission limit".to_owned());
+            return Err("Markdown source range is outside its immutable source".to_owned());
         }
         let cursor = range.start;
-        let text = String::with_capacity(range.len());
+        let text = String::with_capacity(range.len().min(RANGE_BYTES as usize));
         Ok(Self {
             reference,
             range,
@@ -110,6 +101,12 @@ impl RangeCollector {
             .text
             .get(start..end)
             .ok_or("Markdown source response splits a UTF-8 boundary")?;
+        self.text.try_reserve(fragment.len()).map_err(|error| {
+            format!(
+                "Could not grow Markdown source range {:?} at byte {cursor}: {error}",
+                self.range
+            )
+        })?;
         self.text.push_str(fragment);
         self.cursor = platform_offset(page.end.min(self.range.end as u64))?;
         Ok(())
@@ -139,7 +136,7 @@ pub struct StoredSource {
     provider: ScopedSourceProvider,
     header: Arc<SourceIndexHeader>,
     revision: u64,
-    owner: String,
+    pub(super) owner: String,
 }
 
 impl std::fmt::Debug for StoredSource {
@@ -204,26 +201,28 @@ pub enum LeafPreparation {
     Failed(String),
 }
 
-struct PreparedLease {
-    permit: std::cell::Cell<Option<OwnedSemaphorePermit>>,
-    wake: aqua::mailbox::Wake,
-}
-
-impl PreparedLease {
-    fn take(&self) -> Option<OwnedSemaphorePermit> {
-        self.permit.take()
+pub(super) fn trim_idle<T>(
+    entries: &mut VecDeque<T>,
+    target: usize,
+    cost: impl Fn(&T) -> Option<usize>,
+) {
+    let mut bytes = 0usize;
+    let mut count = 0usize;
+    for size in entries.iter().filter_map(&cost) {
+        bytes = bytes.saturating_add(size);
+        count += 1;
     }
-
-    fn restore(&self, permit: Option<OwnedSemaphorePermit>) {
-        self.permit.set(permit);
-    }
-}
-
-impl Drop for PreparedLease {
-    fn drop(&mut self) {
-        drop(self.permit.take());
-        (self.wake)();
-    }
+    entries.retain(|entry| {
+        if count <= IDLE_LEAVES && bytes <= target {
+            return true;
+        }
+        let Some(size) = cost(entry) else {
+            return true;
+        };
+        bytes -= size;
+        count -= 1;
+        false
+    });
 }
 
 pub struct StoredLeaf {
@@ -234,7 +233,7 @@ pub struct StoredLeaf {
     pub(crate) content: IndexedLeafContent,
     mentions: LeafMentions,
     proof: LeafProof,
-    capacity: PreparedLease,
+    pub(super) resident_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,14 +349,6 @@ pub enum PrepareLeafError {
         #[source]
         source: super::MarkdownIndexError,
     },
-    #[error(
-        "Markdown leaf {leaf} needs {bytes} bytes of syntax, beyond its budget; open the full source"
-    )]
-    SyntaxBudget { leaf: String, bytes: usize },
-    #[error(
-        "Markdown preview of leaf {leaf} needs {bytes} bytes, beyond its presentation-memory budget; open the full source"
-    )]
-    PresentationBudget { leaf: String, bytes: usize },
     #[error("Markdown preparation worker stopped before it finished leaf {leaf}")]
     WorkerStopped {
         leaf: String,
@@ -466,6 +457,7 @@ enum LeafPhase {
     },
     WaitingWorker(PreparationInput),
     Working,
+    Published(Rc<StoredLeaf>),
     Ready(Rc<StoredLeaf>),
     RemarkWaiting {
         shown: Rc<StoredLeaf>,
@@ -473,20 +465,16 @@ enum LeafPhase {
         decided: Arc<artisan_mentions::MessageVocabulary>,
     },
     Remarking(Rc<StoredLeaf>),
-    RemarkBlocked {
-        shown: Rc<StoredLeaf>,
-        needed: usize,
-    },
     Failed(String),
 }
 
 impl LeafPhase {
     const fn settled(&self) -> bool {
         match self {
-            Self::Ready(_)
+            Self::Published(_)
+            | Self::Ready(_)
             | Self::RemarkWaiting { .. }
             | Self::Remarking(_)
-            | Self::RemarkBlocked { .. }
             | Self::Failed(_) => true,
             Self::Metadata(_) | Self::Source { .. } | Self::WaitingWorker(_) | Self::Working => {
                 false
@@ -501,19 +489,19 @@ impl LeafPhase {
             | Self::WaitingWorker(_)
             | Self::RemarkWaiting { .. } => true,
             Self::Working
+            | Self::Published(_)
             | Self::Ready(_)
             | Self::Remarking(_)
-            | Self::RemarkBlocked { .. }
             | Self::Failed(_) => false,
         }
     }
 
     const fn shown(&self) -> Option<&Rc<StoredLeaf>> {
         match self {
-            Self::Ready(leaf)
+            Self::Published(leaf)
+            | Self::Ready(leaf)
             | Self::RemarkWaiting { shown: leaf, .. }
-            | Self::Remarking(leaf)
-            | Self::RemarkBlocked { shown: leaf, .. } => Some(leaf),
+            | Self::Remarking(leaf) => Some(leaf),
             Self::Metadata(_)
             | Self::Source { .. }
             | Self::WaitingWorker(_)
@@ -598,12 +586,10 @@ pub struct StoredOwner {
     leaves: VecDeque<LeafEntry>,
     generation: u64,
     capacity: Arc<Semaphore>,
-    prepared_capacity: Arc<Semaphore>,
     worker: Option<Result<tokio::sync::mpsc::Sender<WorkerJob>, String>>,
     delivery: Delivery<Completion>,
     vocabulary: Arc<artisan_mentions::MessageVocabulary>,
-    budget: usize,
-    syntax_budget: usize,
+    cache_target: usize,
 }
 
 impl std::fmt::Debug for StoredOwner {
@@ -614,20 +600,19 @@ impl std::fmt::Debug for StoredOwner {
 
 impl Default for StoredOwner {
     fn default() -> Self {
-        Self::with_budgets(PREPARED_BYTES, PREPARED_BYTES / 8)
+        Self::with_cache_target(PREPARED_BYTES)
     }
 }
 
 impl StoredOwner {
     #[must_use]
-    fn with_budgets(budget: usize, syntax_budget: usize) -> Self {
+    fn with_cache_target(cache_target: usize) -> Self {
         Self {
             indices: VecDeque::new(),
             pages: VecDeque::new(),
             leaves: VecDeque::new(),
             generation: 0,
-            capacity: Arc::new(Semaphore::new(budget)),
-            prepared_capacity: Arc::new(Semaphore::new(budget)),
+            capacity: Arc::new(Semaphore::new(PREPARED_BYTES)),
             worker: None,
             delivery: Delivery::new(
                 const {
@@ -636,8 +621,7 @@ impl StoredOwner {
                 },
             ),
             vocabulary: Arc::default(),
-            budget,
-            syntax_budget,
+            cache_target,
         }
     }
 }
@@ -694,7 +678,6 @@ struct LeafJob<'a> {
     key: &'a str,
     descriptor: &'a SourceLeafDescriptor,
     vocabulary: Option<&'a Arc<artisan_mentions::MessageVocabulary>>,
-    syntax_budget: usize,
 }
 
 fn prepare_parts(
@@ -752,12 +735,6 @@ fn prepare_parts(
         ),
     };
     let syntax_bytes = content.resident_bytes();
-    if syntax_bytes > job.syntax_budget {
-        return Err(PrepareLeafError::SyntaxBudget {
-            leaf: leaf(),
-            bytes: syntax_bytes,
-        });
-    }
     let leaf_context = record.context.clone();
     let table_continues = record.table_continues;
     let context_bytes = leaf_context.lists.capacity()
@@ -860,12 +837,6 @@ impl StoredOwner {
         if !provider.is_available() {
             return StoredPreparation::Failed("Host disconnected".to_owned());
         }
-        if reference.bytes > MAX_SOURCE_BYTES as u64 {
-            return StoredPreparation::Failed(
-                "Markdown source exceeds the 64 MiB source admission limit; export the full source"
-                    .to_owned(),
-            );
-        }
         if let Some(index) = self.indices.iter().position(|entry| entry.owner == owner) {
             let same = {
                 let entry = &self.indices[index];
@@ -878,16 +849,6 @@ impl StoredOwner {
             }
             self.indices.remove(index);
             self.leaves.retain(|entry| entry.source.owner != owner);
-        }
-        while self.indices.len() >= MAX_INDEX_ENTRIES {
-            let Some(index) = self
-                .indices
-                .iter()
-                .position(|entry| !matches!(entry.phase, IndexPhase::Loading { .. }))
-            else {
-                return StoredPreparation::Pending;
-            };
-            self.indices.remove(index);
         }
         let revision = self.next_generation();
         let cached = self
@@ -1129,9 +1090,7 @@ impl StoredOwner {
         let mut remarked = Vec::new();
         for entry in &mut self.leaves {
             let shown = match &entry.phase {
-                LeafPhase::Ready(shown) | LeafPhase::RemarkBlocked { shown, .. } => {
-                    Rc::clone(shown)
-                }
+                LeafPhase::Published(shown) | LeafPhase::Ready(shown) => Rc::clone(shown),
                 LeafPhase::Metadata(_)
                 | LeafPhase::Source { .. }
                 | LeafPhase::WaitingWorker(_)
@@ -1141,7 +1100,7 @@ impl StoredOwner {
                 | LeafPhase::Failed(_) => continue,
             };
             entry.phase = match shown.revision(&entry.key, vocabulary) {
-                Revision::Kept => LeafPhase::Ready(shown),
+                Revision::Kept => continue,
                 Revision::Remark(input) => {
                     remarked.push(entry.key.clone());
                     LeafPhase::RemarkWaiting {
@@ -1157,10 +1116,34 @@ impl StoredOwner {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one leaf lookup walking the source, page and preparation states of a stored leaf"
-    )]
+    pub fn retire_outside(&mut self, owner: &str, window: &Range<usize>) {
+        self.leaves.retain(|entry| {
+            entry.source.owner != owner
+                || window.contains(&leaf_ordinal(&entry.key, entry.descriptor.ordinal))
+                || entry
+                    .phase
+                    .shown()
+                    .is_some_and(|leaf| Rc::strong_count(leaf) > 1)
+        });
+    }
+
+    fn trim_leaves(&mut self) {
+        trim_idle(&mut self.leaves, self.cache_target, |entry| {
+            match &entry.phase {
+                LeafPhase::Ready(leaf) if Rc::strong_count(leaf) == 1 => Some(leaf.resident_bytes),
+                LeafPhase::Failed(_) => Some(0),
+                LeafPhase::Metadata(_)
+                | LeafPhase::Source { .. }
+                | LeafPhase::WaitingWorker(_)
+                | LeafPhase::Working
+                | LeafPhase::Published(_)
+                | LeafPhase::Ready(_)
+                | LeafPhase::RemarkWaiting { .. }
+                | LeafPhase::Remarking(_) => None,
+            }
+        });
+    }
+
     fn prepare_leaf(
         &mut self,
         key: &str,
@@ -1190,17 +1173,19 @@ impl StoredOwner {
                     && entry.descriptor == descriptor
             };
             if same {
-                let entry = self
+                let mut entry = self
                     .leaves
                     .remove(index)
                     .unwrap_or_else(|| panic!("invariant: leaf {key} was found at {index}"));
                 let result = match &entry.phase {
+                    LeafPhase::Published(leaf) => {
+                        let shown = Rc::clone(leaf);
+                        entry.phase = LeafPhase::Ready(Rc::clone(&shown));
+                        LeafPreparation::Ready(shown)
+                    }
                     LeafPhase::Ready(leaf)
                     | LeafPhase::RemarkWaiting { shown: leaf, .. }
-                    | LeafPhase::Remarking(leaf)
-                    | LeafPhase::RemarkBlocked { shown: leaf, .. } => {
-                        LeafPreparation::Ready(Rc::clone(leaf))
-                    }
+                    | LeafPhase::Remarking(leaf) => LeafPreparation::Ready(Rc::clone(leaf)),
                     LeafPhase::Failed(error) => LeafPreparation::Failed(error.clone()),
                     LeafPhase::Metadata(_)
                     | LeafPhase::Source { .. }
@@ -1214,21 +1199,10 @@ impl StoredOwner {
         }
         let source_len = descriptor.source_end - descriptor.source_start;
         let metadata_len = descriptor.metadata_end - descriptor.metadata_start;
-        let Some(bytes) = source_len
-            .checked_add(metadata_len)
-            .and_then(|size| size.checked_add(u64::from(RANGE_BYTES)))
-        else {
-            return LeafPreparation::Failed(
-                "Markdown source exceeds the preparation ownership budget; open the full source"
-                    .to_owned(),
-            );
-        };
-        if bytes > self.budget as u64 {
-            return LeafPreparation::Failed(
-                "Markdown source exceeds the preparation ownership budget; open the full source"
-                    .to_owned(),
-            );
-        }
+        let bytes = source_len
+            .saturating_add(metadata_len)
+            .saturating_add(u64::from(RANGE_BYTES))
+            .min(PREPARED_BYTES as u64);
         if self
             .leaves
             .iter()
@@ -1238,23 +1212,11 @@ impl StoredOwner {
         {
             return LeafPreparation::Pending;
         }
-        while self.leaves.len() >= MAX_PREPARED_ENTRIES {
-            let Some(index) = self.leaves.iter().position(|entry| entry.phase.settled()) else {
-                return LeafPreparation::Pending;
-            };
-            self.leaves.remove(index);
-        }
-        let capacity = loop {
-            if let Ok(capacity) = Arc::clone(&self.capacity)
-                .try_acquire_many_owned(u32::try_from(bytes).unwrap_or(u32::MAX))
-            {
-                break Arc::new(capacity);
-            }
-            let Some(index) = self.leaves.iter().position(|entry| entry.phase.settled()) else {
-                return LeafPreparation::Pending;
-            };
-            self.leaves.remove(index);
+        let permits = u32::try_from(bytes).expect("invariant: a read uses at most PREPARED_BYTES");
+        let Ok(permit) = Arc::clone(&self.capacity).try_acquire_many_owned(permits) else {
+            return LeafPreparation::Pending;
         };
+        let capacity = Arc::new(permit);
         let Ok(metadata_start) = usize::try_from(descriptor.metadata_start) else {
             return LeafPreparation::Failed(
                 "Markdown source offset exceeds this platform".to_owned(),
@@ -1303,10 +1265,10 @@ impl StoredOwner {
                 .map(|(offset, limit)| (collector.reference.clone(), offset, limit)),
             LeafPhase::WaitingWorker(_)
             | LeafPhase::Working
+            | LeafPhase::Published(_)
             | LeafPhase::Ready(_)
             | LeafPhase::RemarkWaiting { .. }
             | LeafPhase::Remarking(_)
-            | LeafPhase::RemarkBlocked { .. }
             | LeafPhase::Failed(_) => None,
         };
         if let Some((reference, offset, limit)) = request {
@@ -1386,9 +1348,9 @@ impl StoredOwner {
             LeafPhase::Metadata(_)
             | LeafPhase::Source { .. }
             | LeafPhase::Working
+            | LeafPhase::Published(_)
             | LeafPhase::Ready(_)
             | LeafPhase::Remarking(_)
-            | LeafPhase::RemarkBlocked { .. }
             | LeafPhase::Failed(_) => {
                 unreachable!("invariant: leaf {key} reserved the worker while it waits for it")
             }
@@ -1398,7 +1360,6 @@ impl StoredOwner {
             LeafKind::Plain => None,
             LeafKind::Message => Some(Arc::clone(&self.vocabulary)),
         };
-        let syntax_budget = self.syntax_budget;
         let generation = entry.generation;
         let key = key.to_owned();
         let sender = self.delivery.sender();
@@ -1413,7 +1374,6 @@ impl StoredOwner {
                 key: &job_key,
                 descriptor: &descriptor,
                 vocabulary: vocabulary.as_ref(),
-                syntax_budget,
             };
             let result = prepare_parts(&job, &input, engine).map_err(|error| {
                 Box::new(FailedPreparation {
@@ -1458,73 +1418,6 @@ impl StoredOwner {
         false
     }
 
-    fn admit(&mut self, key: &str, bytes: usize) -> Option<OwnedSemaphorePermit> {
-        let count = u32::try_from(bytes).unwrap_or_else(|_| {
-            panic!("invariant: leaf {key} prepares {bytes} bytes, bounded by its budget")
-        });
-        loop {
-            if let Ok(permit) = Arc::clone(&self.prepared_capacity).try_acquire_many_owned(count) {
-                return Some(permit);
-            }
-            let oldest = self
-                .leaves
-                .iter()
-                .position(|entry| entry.key != key && entry.phase.settled())?;
-            self.leaves.remove(oldest);
-        }
-    }
-
-    fn remark_permit(
-        &mut self,
-        key: &str,
-        shown: &StoredLeaf,
-        bytes: usize,
-    ) -> Option<OwnedSemaphorePermit> {
-        let held = shown.capacity.take();
-        let count = held.as_ref().map_or(0, OwnedSemaphorePermit::num_permits);
-        if let Some(mut permit) = held {
-            if count >= bytes {
-                drop(permit.split(count - bytes));
-                return Some(permit);
-            }
-            let Some(extra) = self.admit(key, bytes - count) else {
-                shown.capacity.restore(Some(permit));
-                return None;
-            };
-            permit.merge(extra);
-            return Some(permit);
-        }
-        self.admit(key, bytes)
-    }
-
-    fn unblock_remarks(&mut self) {
-        let available = self.prepared_capacity.available_permits();
-        for entry in &mut self.leaves {
-            let LeafPhase::RemarkBlocked { shown, needed } = &entry.phase else {
-                continue;
-            };
-            let held = shown.capacity.take();
-            let count = held.as_ref().map_or(0, OwnedSemaphorePermit::num_permits);
-            shown.capacity.restore(held);
-            if available + count < *needed {
-                continue;
-            }
-            let shown = Rc::clone(shown);
-            entry.phase = match shown.revision(&entry.key, &self.vocabulary) {
-                Revision::Kept => LeafPhase::Ready(shown),
-                Revision::Remark(input) => LeafPhase::RemarkWaiting {
-                    shown,
-                    input,
-                    decided: Arc::clone(&self.vocabulary),
-                },
-            };
-        }
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one publication walking failure, obsolete marks, admission and the new leaf"
-    )]
     fn publish(
         &mut self,
         key: String,
@@ -1546,9 +1439,9 @@ impl StoredOwner {
             LeafPhase::Metadata(_)
             | LeafPhase::Source { .. }
             | LeafPhase::WaitingWorker(_)
+            | LeafPhase::Published(_)
             | LeafPhase::Ready(_)
             | LeafPhase::RemarkWaiting { .. }
-            | LeafPhase::RemarkBlocked { .. }
             | LeafPhase::Failed(_) => {
                 unreachable!(
                     "invariant: leaf {key} publishes only the preparation it is waiting for"
@@ -1586,53 +1479,8 @@ impl StoredOwner {
             entry.phase = requeued(&key, shown, input, &self.vocabulary);
             return None;
         }
-        let bytes = parts.bytes;
-        let permit = if bytes > self.budget {
-            None
-        } else {
-            match &shown {
-                Some(shown) => self.remark_permit(&key, shown, bytes),
-                None => self.admit(&key, bytes),
-            }
-        };
-        let index = self
-            .leaves
-            .iter()
-            .position(|entry| entry.key == key && entry.generation == generation)
-            .unwrap_or_else(|| panic!("invariant: admission never evicts leaf {key} itself"));
-        let entry = &mut self.leaves[index];
-        let Some(permit) = permit else {
-            let error = PrepareLeafError::PresentationBudget {
-                leaf: key.clone(),
-                bytes,
-            };
-            let described = described(&error);
-            tracing::warn!(
-                leaf = key,
-                error = described,
-                "admit a stored Markdown leaf"
-            );
-            return match shown {
-                Some(shown) if bytes <= self.budget => {
-                    entry.phase = LeafPhase::RemarkBlocked {
-                        shown,
-                        needed: bytes,
-                    };
-                    None
-                }
-                Some(shown) => {
-                    entry.phase = LeafPhase::Ready(shown);
-                    None
-                }
-                None => {
-                    entry.phase = LeafPhase::Failed(described);
-                    entry.capacity = None;
-                    Some(StoredUpdate::Leaf { key, ordinal })
-                }
-            };
-        };
         entry.capacity = None;
-        entry.phase = LeafPhase::Ready(Rc::new(StoredLeaf {
+        entry.phase = LeafPhase::Published(Rc::new(StoredLeaf {
             descriptor: entry.descriptor.clone(),
             source: parts.source,
             context: parts.context,
@@ -1646,10 +1494,7 @@ impl StoredOwner {
                 descriptor: entry.descriptor.clone(),
                 generation,
             },
-            capacity: PreparedLease {
-                permit: std::cell::Cell::new(Some(permit)),
-                wake: self.delivery.waker(),
-            },
+            resident_bytes: parts.bytes,
         }));
         Some(match shown {
             Some(_) => StoredUpdate::Remarked { key, ordinal },
@@ -1667,7 +1512,11 @@ impl StoredOwner {
             .retain(|entry| entry.source.provider.is_available());
         self.pages.retain(|(provider, _)| provider.is_available());
         let mut updates = Vec::new();
-        for completion in self.delivery.drain() {
+        let completed = self.delivery.drain();
+        if !completed.is_empty() {
+            self.trim_leaves();
+        }
+        for completion in completed {
             match completion {
                 Completion::Index {
                     owner,
@@ -1828,7 +1677,6 @@ impl StoredOwner {
                 } => updates.extend(self.publish(key, generation, vocabulary.as_ref(), result)),
             }
         }
-        self.unblock_remarks();
         let keys: Vec<_> = self
             .leaves
             .iter()

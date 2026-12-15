@@ -116,11 +116,6 @@ impl MarkdownPresenter {
                 + rich.source.language.as_ref().map_or(0, String::capacity)
                 + rich.prepared.resident_bytes()
         }));
-        if bytes > super::super::stored::PREPARED_BYTES / 2 {
-            return Err(PresenterError::Unavailable(
-                "Markdown leaf exceeds its normalized-memory budget; open the full source",
-            ));
-        }
         let selection_batch = Arc::new(SelectionSourceBatch::new(
             document,
             selection_owner,
@@ -130,6 +125,7 @@ impl MarkdownPresenter {
         let previous = self.stored_leaves.get_mut().insert(
             key,
             StoredProjectedLeaf {
+                resident_bytes: bytes.saturating_add(leaf.resident_bytes),
                 leaf,
                 prefix: prefix.to_vec(),
                 selection_batch,
@@ -233,6 +229,7 @@ impl MarkdownPresenter {
             };
         let element = self.linked_media(id, ordinal, spans, element, body.theme, services)?;
         Ok(StoredProjectedMarkdown {
+            resident_bytes: entry.resident_bytes,
             element,
             selection_batch: Arc::clone(&entry.selection_batch),
             geometry,
