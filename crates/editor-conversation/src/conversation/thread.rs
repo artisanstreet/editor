@@ -719,13 +719,29 @@ impl ThreadView {
             self.items.range(later).count() + self.work.range(later).count()
         });
         let (mut older, mut newer) = (false, false);
+        let (left, right) = (before, after);
+        let visible_limit = if self.compact() && shown.is_some() {
+            maximum + PAGE as usize
+        } else {
+            maximum
+        };
         match growth {
             Growth::Earlier if shown.is_some() => before = 0,
             Growth::Later => after = 0,
             Growth::Earlier | Growth::Update => {}
         }
-        while self.entries() > keep && before + after > 0 {
-            let take_older = before > after;
+        while self.entries() > keep {
+            let take_older = if before + after > 0 {
+                before > after
+            } else if self.entries() > visible_limit {
+                match growth {
+                    Growth::Earlier if self.entries() > left + 1 => false,
+                    Growth::Later if self.entries() > right + 1 => true,
+                    Growth::Earlier | Growth::Later | Growth::Update => break,
+                }
+            } else {
+                break;
+            };
             if !self.evict(take_older) {
                 break;
             }
