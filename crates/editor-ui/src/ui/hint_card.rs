@@ -51,6 +51,7 @@ pub fn hint_card(theme: &ArtisanTheme, title: &str, body: &[Phrase]) -> Element 
         .child(
             Text::new(title.to_owned())
                 .text_style(TextRole::Title.style(theme))
+                .wrap(true)
                 .hsl_color(theme.colors.text.to_reference_text_color())
                 .build(),
         )

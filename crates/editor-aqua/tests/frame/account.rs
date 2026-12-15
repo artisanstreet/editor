@@ -85,7 +85,6 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
                 scope: None,
                 used_percent: 40.0,
                 resets_at: None,
-                forecast: None,
                 accounts: Accounts::One,
             }]),
         }],
@@ -151,6 +150,10 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
     }));
     run_until(&mut app, &mut host, 1000);
     assert!(shows(&app, "Weekly usage for Claude Code"));
+    assert!(shows(
+        &app,
+        "You have used 40% of your weekly usage for Claude Code."
+    ));
 }
 
 #[test]

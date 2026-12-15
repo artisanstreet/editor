@@ -1,11 +1,11 @@
 use crate::ui::asset::source_asset_glyph;
 use crate::ui::chrome::card::POLAR_HAZE;
-use crate::ui::chrome::limits::{EngineLimits, Gauge, Limit};
+use crate::ui::chrome::limits::{self, Accounts, EngineLimits, Gauge, Limit};
 use crate::ui::chrome::menu::{Event, Menu, Spot};
 use crate::ui::engine::engine_icon;
-use crate::ui::kit::Face;
+use crate::ui::hint_card;
 use crate::ui::kit::hover::live;
-use crate::ui::kit::{Hover, Radius, Space, Surface};
+use crate::ui::kit::{Face, Hover, Radius, Space, Surface};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::images::ImageHandle;
 use aqua::{Style, pct, px};
@@ -355,31 +355,27 @@ fn limit_row(
             engine.display_name(),
             limit.label
         ))
-        .tooltip_with(0.5, crate::ui::hint_card::presence(), {
+        .tooltip_with(0.5, hint_card::presence(), {
             let theme = *theme;
             let limit = limit.clone();
             move || {
-                let now = chrono::Utc::now().timestamp_millis();
-                let phrases = match &limit.accounts {
-                    crate::ui::chrome::limits::Accounts::One => {
-                        crate::ui::chrome::limits::explanation(
+                let name = engine.display_name();
+                let (title, phrases) = match &limit.accounts {
+                    Accounts::One => (
+                        format!("{} usage for {name}", limit.label),
+                        limits::explanation(
                             &limit,
-                            crate::ui::chrome::limits::outlook(&limit, now),
+                            engine,
+                            chrono::Utc::now().timestamp_millis(),
                             crate::ui::local_time::occasion,
-                        )
-                    }
-                    crate::ui::chrome::limits::Accounts::Pooled(pool) => {
-                        crate::ui::chrome::limits::pool_explanation(
-                            pool,
-                            crate::ui::local_time::occasion,
-                        )
-                    }
+                        ),
+                    ),
+                    Accounts::Pooled(pool) => (
+                        format!("Weekly usage across\n{} {name} accounts", pool.counted),
+                        limits::pool_explanation(pool, crate::ui::local_time::occasion),
+                    ),
                 };
-                crate::ui::hint_card::hint_card(
-                    &theme,
-                    &crate::ui::chrome::limits::title(engine, &limit),
-                    &phrases,
-                )
+                hint_card::hint_card(&theme, &title, &phrases)
             }
         })
 }

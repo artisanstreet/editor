@@ -52,16 +52,43 @@ pub(super) fn posix_locale(value: &str) -> Option<Locale> {
 
 #[cfg(windows)]
 pub(super) fn detect() -> SystemLocales {
-    let read = windows_registry::CURRENT_USER
-        .open(r"Control Panel\International")
-        .and_then(|key| key.get_string("LocaleName"));
-    SystemLocales::uniform(match read {
+    let key = match windows_registry::CURRENT_USER.open(r"Control Panel\International") {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::warn!(%error, "read the Windows regional settings");
+            return SystemLocales::uniform(FALLBACK);
+        }
+    };
+    let mut locales = SystemLocales::uniform(match key.get_string("LocaleName") {
         Ok(name) => windows_locale(&name),
         Err(error) => {
-            tracing::warn!(%error, "read the Windows user locale; formatting for en-US");
+            tracing::warn!(%error, "read the Windows user locale");
             FALLBACK
         }
-    })
+    });
+    match key.get_string("iTime") {
+        Ok(cycle) => apply_hour_cycle(&mut locales.time, &cycle),
+        Err(error) => tracing::warn!(%error, "use the locale's default clock"),
+    }
+    locales
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn apply_hour_cycle(locale: &mut Locale, cycle: &str) {
+    use icu_locale_core::extensions::unicode::{key, value};
+    let hour_cycle = match cycle {
+        "0" => value!("h12"),
+        "1" => value!("h23"),
+        other => {
+            tracing::warn!(other, "unknown Windows clock preference");
+            return;
+        }
+    };
+    locale
+        .extensions
+        .unicode
+        .keywords
+        .set(key!("hc"), hour_cycle);
 }
 
 #[cfg(any(windows, test))]
@@ -79,6 +106,11 @@ pub(super) fn windows_locale(name: &str) -> Locale {
 #[cfg(not(windows))]
 pub(super) fn detect() -> SystemLocales {
     SystemLocales::from_environment(|key| {
-        std::env::var_os(key).map(|value| value.to_string_lossy().into_owned())
+        let value = std::env::var_os(key).map(|value| value.to_string_lossy().into_owned());
+        #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
+        if key == "LANG" && value.as_deref().is_none_or(str::is_empty) {
+            return sys_locale::get_locale();
+        }
+        value
     })
 }
