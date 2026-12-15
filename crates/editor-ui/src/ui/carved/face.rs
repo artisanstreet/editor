@@ -69,12 +69,10 @@ fn rgb(red: u8, green: u8, blue: u8) -> Oklch {
 
 #[must_use]
 fn horizon() -> Vec<Stop> {
-    vec![
-        stop(0.0, rgb(0xc6, 0xdb, 0xf0)),
-        stop(0.25, rgb(0x6f, 0x9b, 0xcb)),
-        stop(0.58, rgb(0x33, 0x59, 0x9a)),
-        stop(0.92, rgb(0x1d, 0x32, 0x70)),
-    ]
+    super::tokens::HORIZON
+        .iter()
+        .map(|&(at, r, g, b)| stop(at, rgb(r, g, b)))
+        .collect()
 }
 
 #[must_use]
@@ -339,17 +337,16 @@ impl Outline {
     }
 
     fn new(dark: bool) -> Self {
-        if dark {
-            Self {
-                rim: [super::black(0.40), super::black(0.64)],
-                glint: [super::white(0.18), super::white(0.045)],
-            }
-        } else {
-            let shade = Oklch::new(0.21, 0.034, 264.665);
-            Self {
-                rim: [shade.with_alpha(0.10), shade.with_alpha(0.16)],
-                glint: [super::white(0.92), super::white(0.35)],
-            }
+        let index = usize::from(dark);
+        Self {
+            rim: [
+                super::tokens::RIM_TOP[index],
+                super::tokens::RIM_BOTTOM[index],
+            ],
+            glint: [
+                super::tokens::GLINT_TOP[index],
+                super::tokens::GLINT_BOTTOM[index],
+            ],
         }
     }
 

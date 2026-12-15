@@ -16,7 +16,8 @@
     "skipLibCheck": true,
     "types": [
       "node",
-      "chrome"
+      "chrome",
+      "vite/client"
     ],
     "noEmit": true
   },

@@ -101,6 +101,8 @@ windows-registry = "0.6"
 
 [build-dependencies]
 aqua-shader-build.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 aqua-gpu-ref.workspace = true

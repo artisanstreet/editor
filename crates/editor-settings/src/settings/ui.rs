@@ -27,11 +27,8 @@ use editor_ui::{
 
 pub(crate) const CONTROL_WIDTH: f32 = 148.0;
 const ROW_HEIGHT: f32 = 64.0;
-const PAD_X: f32 = 20.0;
-const SECTION_TITLE: Type = Type::sans(15.2, 19.0, 500);
-pub(crate) const LABEL: Type = Type::sans(15.0, 20.0, 400);
-pub(crate) const DESC: Type = Type::sans(13.44, 19.0, 400);
-const META: Type = Type::sans(13.0, 18.0, 400);
+pub(crate) use editor_ui::carved::tokens::{DESC, LABEL};
+use editor_ui::carved::tokens::{META, PAGE_PAD_X, ROW_PAD_X as PAD_X, SECTION_TITLE};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ink {
@@ -125,7 +122,6 @@ pub(crate) fn column() -> Container {
         .style(Style::new().gap(28.0))
 }
 
-const PAGE_PAD_X: f32 = 36.0;
 const PAGE_WIDTH: f32 = 2.0f32.mul_add(PAGE_PAD_X, 880.0);
 
 pub const PROMPT_EDGE_TOP: &str = "global-prompt-edge-top";
