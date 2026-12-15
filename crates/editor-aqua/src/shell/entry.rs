@@ -1,3 +1,4 @@
+pub(crate) mod setup;
 use crate::core::{AccountPhase, Core, CoreEvent, EntryGate, Screen};
 
 use crate::core::AUTH_ORIGIN;
@@ -5,6 +6,7 @@ use crate::shell::workspace::{NotificationEffects, Workspace};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 pub struct Entry {
+    pub(crate) setup: setup::Setup,
     workspace: Option<(String, Workspace)>,
     held_drafts: Option<crate::composer::persistence::HeldDrafts>,
     failure: Option<crate::core::Problem>,
@@ -32,6 +34,7 @@ impl Entry {
         selections: crate::shell::selection::SelectionAllocator,
     ) -> Self {
         Self {
+            setup: setup::Setup::default(),
             workspace: None,
             held_drafts: None,
             failure,
@@ -57,7 +60,7 @@ impl Entry {
         core: &mut Core,
     ) -> (Vec<crate::shell::workspace::SettingsPlatformEffect>, bool) {
         let mut effects = Vec::new();
-        let mut changed = false;
+        let mut changed = self.setup_actions(core);
         for action in std::mem::take(&mut *self.actions.borrow_mut()) {
             effects.extend(crate::shell::workspace::SettingsPlatformEffect::of(&action));
             changed |= crate::settings::view::dispatch(&mut self.controller, core, action);
@@ -165,7 +168,7 @@ impl Entry {
     }
 
     pub(crate) fn drain(&mut self, core: &mut Core) -> bool {
-        self.controller.drain(core)
+        self.controller.drain(core) | self.local_setup(core)
     }
 
     pub(crate) fn view(
@@ -176,7 +179,14 @@ impl Entry {
         window: &aqua::prelude::ObservedWindowState,
     ) -> Option<aqua_ui::element::Element> {
         match core.entry_gate() {
-            EntryGate::Ready { .. } => None,
+            EntryGate::Ready { .. } => self.setup.visible().then(|| {
+                self.setup_screen(
+                    core,
+                    theme,
+                    titlebar.entry(theme, window),
+                    crate::measure::narrow(window.inner_size.width),
+                )
+            }),
             EntryGate::Restoring | EntryGate::SignedOut => {
                 Some(self.sign_in_screen(core, theme, titlebar, window))
             }
@@ -249,7 +259,7 @@ impl Entry {
     }
 
     pub(crate) fn sync_editors(&self, ui: &mut aqua::UiApp) {
-        if self.workspace.is_some() {
+        if self.workspace.is_some() && !self.setup.visible() {
             return;
         }
         self.controller.sync_editors(ui);
@@ -293,6 +303,11 @@ impl Entry {
             self.held_drafts = Some(held);
             effects
         });
+        self.setup = if ready.is_some() {
+            setup::Setup::begin(core)
+        } else {
+            setup::Setup::default()
+        };
         self.landed = false;
         let mounted = ready.map(|account| {
             let (mut workspace, effects) =

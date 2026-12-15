@@ -961,6 +961,16 @@ impl SettingsController {
             }
             match completion.result {
                 Completion::Setting(request, result) => {
+                    if result.is_ok()
+                        && core
+                            .account()
+                            .machines()
+                            .iter()
+                            .any(|m| m.id == request.target.host.0 && m.revoked_at.is_none())
+                    {
+                        core.account_mut()
+                            .publish_preference(request.target.key, &request.value);
+                    }
                     let host =
                         core.host_mut_if_instance(&request.target.host, request.target.instance);
                     let client = host.as_ref().map(|host| host.client.clone());
@@ -1020,6 +1030,17 @@ impl SettingsController {
                         continue;
                     }
                     let result = result.map(|prompt| {
+                        if core
+                            .account()
+                            .machines()
+                            .iter()
+                            .any(|m| m.id == request.host && m.revoked_at.is_none())
+                        {
+                            core.account_mut().publish_preference(
+                                "global_prompt",
+                                &Value::String(prompt.text.clone()),
+                            );
+                        }
                         let version = prompt.version;
                         let current =
                             core.host_mut(&HostId(request.host.clone()))

@@ -200,6 +200,9 @@ impl Session {
         )
         .map_err(SessionError::Surface)?;
         let mut app = ShellApplication::for_qualification(core, resources, RootViews::default());
+        if let Route::Setup(page) = &options.route {
+            app.shell.entry.setup.preview(*page);
+        }
         let tap = app.tap_render();
         let id = AquaWindowId::new(1).expect("invariant: window id 1 is nonzero");
         let mut size = aqua::prelude::WindowOptions::default().inner_size;
@@ -266,6 +269,8 @@ impl Session {
     }
 
     fn frame(&mut self) -> Result<(), SessionError> {
+        self.app.shell.entry.setup.film_time =
+            self.film.as_ref().map(|film| film.now.as_secs_f64());
         self.apply_stage();
         self.aqua.dispatch_wake(&mut self.app, self.id);
         self.aqua.dispatch_window_requests(&mut self.app);

@@ -1,0 +1,204 @@
+use super::{AbortOnDropHandle, Account, Message, NetworkError, access, config_file, runtime};
+use crate::core::{Problem, account::LocalForge};
+use artisan_account::network::fleet::{Fleet, Preferences, Update};
+use std::time::Duration;
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Saved {
+    current: Option<Fleet>,
+    pending: Option<Update>,
+    finished: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Replica {
+    saved: Saved,
+    generation: u64,
+    task: Option<AbortOnDropHandle<()>>,
+    error: Option<Problem>,
+    writing: bool,
+}
+
+impl Account {
+    fn replica_path(&self) -> std::path::PathBuf {
+        let id = &self
+            .profile()
+            .expect("invariant: fleet settings belong to a signed-in account")
+            .account_id;
+        access::onboarding_path(&self.files.dir, &self.base_url, id).with_extension("fleet.json")
+    }
+
+    pub(super) fn reset_fleet(&mut self) {
+        self.replica = Replica {
+            generation: self.replica.generation + 1,
+            ..Replica::default()
+        };
+        if self.profile().is_some() {
+            match config_file::read(&self.replica_path()) {
+                Ok(saved) => self.replica.saved = saved,
+                Err(error) => {
+                    self.replica.error =
+                        Some(Problem::caused_by("Couldn't read fleet settings.", &error));
+                    return;
+                }
+            }
+            self.refresh_fleet();
+        }
+    }
+
+    fn persist_fleet(&mut self) {
+        if let Err(error) = config_file::write(&self.replica_path(), &self.replica.saved) {
+            self.replica.error = Some(Problem::caused_by("Couldn't save setup progress.", &error));
+        }
+    }
+
+    pub fn setup_complete(&self) -> bool {
+        self.replica
+            .saved
+            .finished
+            .as_ref()
+            .is_some_and(|id| match self.local_forge() {
+                LocalForge::Enrolled { machine_id } => *id == machine_id,
+                LocalForge::Unknown => true,
+                LocalForge::Unenrolled
+                | LocalForge::Pending
+                | LocalForge::Claimed { .. }
+                | LocalForge::OtherAccount
+                | LocalForge::Revoked { .. } => false,
+            })
+    }
+
+    pub fn finish_setup(&mut self) {
+        if let LocalForge::Enrolled { machine_id } = self.local_forge() {
+            self.replica.saved.finished = Some(machine_id);
+            self.persist_fleet();
+        }
+    }
+
+    pub fn fleet(&self) -> Option<&Fleet> {
+        self.replica.saved.current.as_ref()
+    }
+
+    pub fn fleet_error(&self) -> Option<&Problem> {
+        self.replica.error.as_ref()
+    }
+
+    pub fn publishing_fleet(&self) -> bool {
+        self.replica.saved.pending.is_some()
+    }
+
+    pub fn pairing(&self) -> bool {
+        self.forge.is_some()
+    }
+
+    pub(in crate::core) fn effective_preferences(&self) -> Preferences {
+        let mut preferences = self
+            .fleet()
+            .map(|fleet| fleet.preferences.clone())
+            .unwrap_or_else(Preferences::default);
+        if let Some(update) = &self.replica.saved.pending {
+            preferences.extend(update.preferences.clone());
+        }
+        preferences
+    }
+
+    pub fn publish_preference(&mut self, key: &str, value: &serde_json::Value) {
+        if self.fleet().is_some_and(|fleet| {
+            fleet.revision > 0 && !self.effective_preferences().matches(key, value)
+        }) {
+            let mut changes = Preferences::default();
+            changes.record(key, value);
+            self.publish_fleet(changes, false);
+        }
+    }
+
+    pub fn publish_fleet(&mut self, preferences: Preferences, initialize: bool) {
+        if preferences.is_empty() || self.profile().is_none() {
+            return;
+        }
+        match &mut self.replica.saved.pending {
+            Some(update) => update.preferences.extend(preferences),
+            None => {
+                self.replica.saved.pending = Some(Update {
+                    initialize,
+                    preferences,
+                })
+            }
+        }
+        self.persist_fleet();
+        if !self.replica.writing {
+            self.refresh_fleet();
+        }
+    }
+
+    pub fn refresh_fleet(&mut self) {
+        if !self.replica.writing {
+            self.request_fleet(Duration::ZERO);
+        }
+    }
+
+    fn request_fleet(&mut self, delay: Duration) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let http = self.http.clone();
+        let sender = self.delivery.sender();
+        self.replica.generation += 1;
+        let generation = self.replica.generation;
+        let update = self.replica.saved.pending.clone();
+        self.replica.writing = update.is_some() && delay.is_zero();
+        self.replica.task = Some(AbortOnDropHandle::new(runtime().spawn(async move {
+            if !delay.is_zero() {
+                artisan_runtime::sleep(delay)
+                    .await
+                    .expect("invariant: fleet timer remains available");
+            }
+            let result = http.fleet(&session, update.as_ref()).await;
+            sender
+                .offer(Message::Fleet(generation, update, result))
+                .await;
+        })));
+    }
+
+    pub(super) fn received_fleet(
+        &mut self,
+        generation: u64,
+        sent: Option<Update>,
+        result: Result<Fleet, NetworkError>,
+    ) {
+        if self.replica.generation != generation {
+            return;
+        }
+        self.replica.writing = false;
+        let mut delay = Duration::from_secs(30);
+        match result {
+            Ok(state) => {
+                let changed = self
+                    .fleet()
+                    .is_none_or(|old| old.revision != state.revision);
+                let retry = self.replica.error.take().is_some();
+                let acknowledged = sent.is_some();
+                if let (Some(sent), Some(pending)) = (sent, &mut self.replica.saved.pending) {
+                    pending.preferences.acknowledge(&sent.preferences);
+                    if pending.preferences.is_empty() {
+                        self.replica.saved.pending = None;
+                    } else {
+                        pending.initialize = false;
+                        delay = Duration::ZERO;
+                    }
+                }
+                self.replica.saved.current = Some(state);
+                if changed || retry || acknowledged {
+                    self.persist_fleet();
+                    self.changed();
+                }
+            }
+            Err(error) => {
+                self.replica.error =
+                    Some(Problem::caused_by("Couldn't sync fleet settings.", &error));
+                self.changed();
+            }
+        }
+        self.request_fleet(delay);
+    }
+}

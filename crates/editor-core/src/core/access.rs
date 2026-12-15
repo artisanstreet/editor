@@ -50,7 +50,7 @@ pub(crate) fn entry_gate(phase: &AccountPhase) -> EntryGate {
     }
 }
 
-fn onboarding_path(data_dir: &Path, base_url: &str, account_id: &str) -> PathBuf {
+pub(crate) fn onboarding_path(data_dir: &Path, base_url: &str, account_id: &str) -> PathBuf {
     use base64::Engine as _;
     let origin = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(base_url.as_bytes());
     data_dir

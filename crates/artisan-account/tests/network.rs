@@ -1,4 +1,6 @@
 #![cfg(test)]
+#[path = "network/fleet.rs"]
+mod fleet;
 #[path = "network/settings.rs"]
 mod settings;
 

@@ -68,6 +68,11 @@ pub(crate) async fn run(
     };
     let account_id = identity.account_id.clone();
     tracing::info!(machine = %identity.machine_id, "account services starting");
+    tasks.spawn(crate::fleet::run(
+        identity.clone(),
+        app.hub.clone(),
+        shutdown.clone(),
+    ));
     tasks.spawn(crate::sync::run_config_loop(
         data_dir,
         app.hub.clone(),

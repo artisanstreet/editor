@@ -800,6 +800,7 @@ impl Core {
             key: key.to_owned(),
             source,
         })?;
+        self.account.publish_preference(key, &value);
         self.settings.put(key, Some(value.clone()));
         let revision = self.saves.submit(key.to_owned(), value);
         self.events.push(CoreEvent::SettingsChanged);
@@ -1397,7 +1398,22 @@ impl Core {
         })
     }
     fn deliver_account(&mut self, receive: &mut impl FnMut(&mut Self, CoreEvent)) {
+        let before = self.account.fleet().map(|state| state.revision);
         let acknowledgement = self.account.drain();
+        if let Some(fleet) = self.account.fleet()
+            && Some(fleet.revision) != before
+        {
+            let preferences = self.account.effective_preferences();
+            for (key, value) in preferences.values(artisan_api::SettingOwner::Editor) {
+                if key == "dark_mode" && self.settings.get("theme").is_some() {
+                    continue;
+                }
+                if let Err(error) = self.set_setting(key, value) {
+                    self.account
+                        .report("Couldn't apply an Editor preference.", &error);
+                }
+            }
+        }
         self.dispatch_events(receive);
         drop(acknowledgement);
     }
@@ -1408,6 +1424,28 @@ impl Core {
     fn deliver_host(&mut self, id: &HostId, receive: &mut impl FnMut(&mut Self, CoreEvent)) {
         if let Some(host) = self.hosts.get_mut(id) {
             host.drain();
+            let choices = host.take_choices();
+            if !choices.is_empty()
+                && self
+                    .account
+                    .profile()
+                    .is_some_and(|profile| super::access::live_machine(profile, &id.0).is_some())
+                && self.account.fleet().is_some_and(|fleet| fleet.revision > 0)
+            {
+                use super::host::preferences::Preference;
+                let mut preferences = self.account.effective_preferences();
+                let previous = preferences.clone();
+                for choice in choices {
+                    match choice {
+                        Preference::ModelConfig(config) => preferences.remember_model(&config),
+                        Preference::ModelGroup { engine, group } => {
+                            preferences.remember_group(engine, &group)
+                        }
+                    }
+                }
+                preferences.acknowledge(&previous);
+                self.account.publish_fleet(preferences, false);
+            }
         }
         self.dispatch_events(receive);
     }

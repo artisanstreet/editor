@@ -1,4 +1,5 @@
 mod enrollment;
+mod fleet;
 pub mod management;
 use artisan_account::network::settings::Outcome;
 use management::Management;
@@ -228,6 +229,11 @@ enum SignInStatus {
 }
 
 enum Message {
+    Fleet(
+        u64,
+        Option<artisan_account::network::fleet::Update>,
+        Result<artisan_account::network::fleet::Fleet, NetworkError>,
+    ),
     Requested(
         u64,
         String,
@@ -268,6 +274,7 @@ impl Drop for AccountEvents {
 }
 
 pub struct Account {
+    replica: fleet::Replica,
     files: EditorFiles,
     services: Services,
     http: CoreSessionClient,
@@ -415,6 +422,7 @@ impl Account {
             base_url,
             phase,
             session,
+            replica: fleet::Replica::default(),
             onboarding: None,
             binding: None,
             last_error: None,
@@ -566,6 +574,7 @@ impl Account {
         )
     }
     fn load_onboarding(&mut self) {
+        self.reset_fleet();
         let Some(id) = self.profile().map(|p| p.account_id.clone()) else {
             self.onboarding = None;
             return;
@@ -597,6 +606,7 @@ impl Account {
         self.management.close();
         self.session = None;
         self.phase = AccountPhase::SignedOut;
+        self.reset_fleet();
         self.onboarding = None;
         self.relay_quota = None;
         self.sign_in = None;
@@ -910,6 +920,9 @@ impl Account {
         })));
     }
     pub fn enroll_this_forge(&mut self) {
+        self.enroll_named(None);
+    }
+    pub fn enroll_named(&mut self, label: Option<String>) {
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -925,7 +938,10 @@ impl Account {
         self.last_error = None;
         self.forge = Some(AbortOnDropHandle::new(runtime().spawn(async move {
             let result = async {
-                let mut args = vec!["account", "--core_url", &core_url, "enroll", "--json"];
+                let mut args = vec!["account", "--core", &core_url, "enroll", "--json"];
+                if let Some(label) = label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    args.extend(["--label", label]);
+                }
                 if replace {
                     args.push("--replace");
                 }
@@ -1022,6 +1038,10 @@ impl Account {
     }
     fn apply(&mut self, message: Message) -> Option<tokio::sync::oneshot::Sender<()>> {
         match message {
+            Message::Fleet(generation, sent, result) => {
+                self.received_fleet(generation, sent, result);
+                None
+            }
             Message::Requested(generation, email, result, applied)
                 if generation == self.sign_generation =>
             {

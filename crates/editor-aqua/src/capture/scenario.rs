@@ -78,6 +78,7 @@ pub enum Route {
     Marketplace,
     Computers,
     Usage,
+    Setup(crate::shell::entry::setup::Page),
 }
 
 #[cfg(windows)]
@@ -86,7 +87,16 @@ impl Route {
         let (head, tail) = text
             .split_once(':')
             .map_or((text, None), |(head, tail)| (head, Some(tail)));
+        use crate::shell::entry::setup::Page;
         match (head, tail) {
+            ("setup", Some("computer")) => Ok(Self::Setup(Page::Computer)),
+            ("setup", Some("engines")) => Ok(Self::Setup(Page::Engines)),
+            ("setup", Some("defaults")) => Ok(Self::Setup(Page::Defaults)),
+            ("setup", Some("provision")) => Ok(Self::Setup(Page::Provision)),
+            ("setup", Some("account")) => {
+                Ok(Self::Setup(Page::Account(artisan_api::EngineId::Codex)))
+            }
+            ("setup", Some("project")) => Ok(Self::Setup(Page::Project)),
             ("thread", thread) => Ok(Self::Thread(thread.map(str::to_owned))),
             ("new-thread", project) => Ok(Self::NewThread(project.map(str::to_owned))),
             ("marketplace", None) => Ok(Self::Marketplace),
@@ -293,6 +303,10 @@ impl Scenario {
 
     pub(crate) fn screen(&self, route: &Route) -> Result<crate::core::Screen, NoThread> {
         Ok(match route {
+            Route::Setup(_) => crate::core::Screen::NewThread {
+                host: self.host.clone(),
+                project: None,
+            },
             Route::Thread(thread) => {
                 let thread = match thread {
                     Some(thread) => thread.clone(),

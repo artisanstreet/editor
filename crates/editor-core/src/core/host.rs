@@ -7,7 +7,7 @@ mod overlay;
 mod pages;
 pub use browsers::{BrowserPairing, BrowserRemoval, ForgeLocation};
 pub use images::{BlobImage, BlobImages, ImageSurface};
-mod preferences;
+pub(in crate::core) mod preferences;
 mod project_icons;
 mod sending;
 mod settings;

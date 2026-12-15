@@ -2634,3 +2634,12 @@ pub fn engine_version_menu(
         controller, status, theme, emit,
     ))
 }
+
+pub fn setup_account(
+    controller: &SettingsController,
+    status: &artisan_api::EngineStatus,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    super::engine_view::setup(controller, status, theme, emit)
+}

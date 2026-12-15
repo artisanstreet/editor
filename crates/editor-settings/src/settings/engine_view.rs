@@ -757,3 +757,71 @@ pub(crate) fn add_account_command(status: Option<&EngineStatus>) -> EngineComman
         Some(_) | None => EngineCommand::Login {},
     }
 }
+
+pub(super) fn setup(
+    controller: &SettingsController,
+    status: &EngineStatus,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let engine = status.engine;
+    let busy = controller.engines.busy.contains(&engine);
+    let mut content = ui::column();
+    let mut signing = false;
+    for (state, target) in std::iter::once((&status.sign_in, LoginTarget::Primary)).chain(
+        status
+            .accounts
+            .iter()
+            .map(|a| (&a.sign_in, LoginTarget::Pooled(a.id.clone()))),
+    ) {
+        match state {
+            SignInState::LoggingIn { .. } => {
+                signing = true;
+                if let Some(form) = logging_in(controller, engine, state, &target, theme, emit) {
+                    content = content.child(form);
+                }
+            }
+            SignInState::SignedIn { account, .. } => {
+                content = content.child(ui::note(theme, account.as_deref().unwrap_or("Connected")))
+            }
+            SignInState::Failed { message } => content = content.child(ui::note(theme, message)),
+            SignInState::Unknown | SignInState::SignedOut => {}
+        }
+    }
+    if signing {
+        return content.build();
+    }
+    if engine == EngineId::Codex
+        && let Some(form) = api_key_form(controller, theme, emit)
+    {
+        return content.child(form).build();
+    }
+    let connected = matches!(status.sign_in, SignInState::SignedIn { .. });
+    if !connected || engine.pools_accounts() {
+        content = content.child(button(
+            theme,
+            "setup-provider",
+            if connected {
+                "Add another account"
+            } else {
+                "Sign in"
+            },
+            ButtonTone::Primary,
+            busy,
+            ViewAction::AddAccount(engine),
+            Rc::clone(emit),
+        ));
+    }
+    if engine == EngineId::Codex && !connected {
+        content = content.child(button(
+            theme,
+            "setup-key",
+            "Use an API key",
+            ButtonTone::Neutral,
+            busy,
+            ViewAction::OpenApiKey,
+            Rc::clone(emit),
+        ));
+    }
+    content.build()
+}
