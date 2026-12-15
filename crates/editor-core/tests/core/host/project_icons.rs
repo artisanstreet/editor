@@ -218,3 +218,37 @@ fn rereading_an_unchanged_project_icon_leaves_the_window_alone() {
         assert_eq!(changed, expected, "{shown}");
     }
 }
+
+#[test]
+fn every_requested_project_gets_an_icon_read_even_when_the_first_batch_is_busy() {
+    let mut state = empty_state();
+    for i in 0..9 {
+        state.projects.push(Project {
+            id: ProjectId(format!("project-{i}")),
+            path: format!("/work/project-{i}"),
+            name: format!("project-{i}"),
+            seq: i + 1,
+            created_at: 0,
+            removed: false,
+        });
+    }
+    let projects: Vec<_> = state
+        .projects
+        .iter()
+        .map(|project| project.id.clone())
+        .collect();
+    let mut forge = StubbedHost::start(state, axum::Router::new());
+    for project in &projects {
+        forge.host_mut().load_project_icon(project);
+    }
+    for project in &projects {
+        forge
+            .take("GET", &format!("/projects/{}/icon", project.0))
+            .respond(None::<BlobRef>);
+    }
+    forge.settle("every project resolved its icon", |core, id| {
+        projects
+            .iter()
+            .all(|project| core.host(id).unwrap().project_icon_checked(project))
+    });
+}

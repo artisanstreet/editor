@@ -6,7 +6,7 @@ mod images;
 mod overlay;
 mod pages;
 pub use browsers::{BrowserPairing, BrowserRemoval, ForgeLocation};
-pub use images::{BlobImage, BlobImages, ImageSurface};
+pub use images::{BlobImage, BlobImages, BlobView, ImageSurface};
 mod preferences;
 mod project_icons;
 mod sending;
@@ -1825,6 +1825,7 @@ impl HostData {
         } else {
             self.project_icons.refresh(&project.id);
         }
+        self.start_icon_reads();
         if project.removed {
             self.projects.remove(&project.id);
         } else {
