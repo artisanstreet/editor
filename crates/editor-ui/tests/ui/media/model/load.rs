@@ -228,3 +228,56 @@ fn removing_owner_cancels_pending_fetch_and_recreation_loads_again() {
         .unwrap();
     assert!(matches!(&ready.geometry, Geometry::Software(mesh) if mesh.positions.len() == 3));
 }
+
+#[test]
+fn dense_stl_loads_as_a_continuous_surface_including_the_final_faces() {
+    let fixture = Fixture::new();
+    let request = || {
+        fixture.request(
+            &fixture.fetcher,
+            RendererCapability::Software,
+            Some(Format::Stl),
+            Some(Up::Y),
+            1,
+        )
+    };
+    assert!(request().is_none());
+    let side = 256u16;
+    let mut data = vec![0; 80];
+    data.extend_from_slice(&(2 * u32::from(side).pow(2)).to_le_bytes());
+    for row in 0..side {
+        for column in 0..side {
+            let (x, y) = (f32::from(column), f32::from(row));
+            for points in [
+                [[x, y], [x + 1.0, y], [x, y + 1.0]],
+                [[x + 1.0, y], [x + 1.0, y + 1.0], [x, y + 1.0]],
+            ] {
+                data.extend_from_slice(&[0; 12]);
+                for [px, py] in points {
+                    for value in [px, py, 0.0] {
+                        data.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                data.extend_from_slice(&[0; 2]);
+            }
+        }
+    }
+    fixture.reply(Ok(Arc::from(data)));
+    let loaded = request().unwrap().unwrap();
+    let Geometry::Software(mesh) = &loaded.geometry else {
+        panic!("expected software geometry")
+    };
+    assert!(mesh.positions.len() < usize::from(side).pow(2) * 6);
+    assert!(mesh.normals.iter().all(|normal| normal.z > 0.99));
+    let area = mesh
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|[a, b, c]| {
+            let (a, b, c) = (a.as_dvec3(), b.as_dvec3(), c.as_dvec3());
+            (b - a).cross(c - a).length() * 0.5
+        })
+        .sum::<f64>();
+    assert!((area - 2.0).abs() < 0.02, "surface area {area}");
+}
