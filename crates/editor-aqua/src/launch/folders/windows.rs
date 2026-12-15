@@ -1,5 +1,13 @@
+mod navigation;
+
 use artisan_folders::Dialog;
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+use navigation::{Navigation, Requests};
+use std::{
+    cell::OnceCell,
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    path::{Path, PathBuf},
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -32,11 +40,13 @@ fn local_path(item: &IShellItem) -> Result<PathBuf> {
 #[implement(IFileDialogEvents)]
 struct Boundary {
     root: PathBuf,
+    title: HSTRING,
+    requests: Requests,
+    navigation: OnceCell<Navigation>,
 }
 
 impl Boundary {
-    fn contains(&self, item: &IShellItem) -> Result<bool> {
-        let path = local_path(item)?;
+    fn contains(&self, path: &Path) -> Result<bool> {
         Ok(path.starts_with(&self.root)
             && path.canonicalize()?.starts_with(self.root.canonicalize()?))
     }
@@ -48,28 +58,61 @@ impl IFileDialogEvents_Impl for Boundary_Impl {
         _: Ref<'_, IFileDialog>,
         psifolder: Ref<'_, IShellItem>,
     ) -> Result<()> {
-        if self.contains(psifolder.ok()?)? {
-            Ok(())
-        } else {
-            Err(E_ACCESSDENIED.into())
+        let path = local_path(psifolder.ok()?)?;
+        if !self.contains(&path)? {
+            return Err(E_ACCESSDENIED.into());
+        }
+        match self.navigation.get() {
+            Some(navigation) => navigation.visit(path),
+            None => Ok(()),
         }
     }
 
     fn OnFileOk(&self, pfd: Ref<'_, IFileDialog>) -> Result<()> {
         let item = unsafe { pfd.ok()?.GetResult()? };
-        if self.contains(&item)? {
+        let path = local_path(&item)?;
+        if self.contains(&path)?
+            && self
+                .navigation
+                .get()
+                .is_none_or(|navigation| navigation.selectable(&path))
+        {
             Ok(())
         } else {
             Err(S_FALSE.into())
         }
     }
 
-    fn OnFolderChange(&self, _: Ref<'_, IFileDialog>) -> Result<()> {
+    fn OnFolderChange(&self, pfd: Ref<'_, IFileDialog>) -> Result<()> {
+        let dialog = pfd.ok()?;
+        if self.navigation.get().is_none() {
+            match Navigation::start(
+                dialog,
+                &self.root,
+                self.title.clone(),
+                Requests::clone(&self.requests),
+            ) {
+                Ok(navigation) => {
+                    self.navigation.set(navigation).unwrap_or_else(|_| {
+                        unreachable!("the project dialog starts navigation once")
+                    });
+                }
+                Err(error) => {
+                    unsafe {
+                        dialog.Close(error.code())?;
+                    }
+                    return Err(error);
+                }
+            }
+        }
         Ok(())
     }
 
     fn OnSelectionChange(&self, _: Ref<'_, IFileDialog>) -> Result<()> {
-        Ok(())
+        match self.navigation.get() {
+            Some(navigation) => navigation.abandon(),
+            None => Ok(()),
+        }
     }
 
     fn OnTypeChange(&self, _: Ref<'_, IFileDialog>) -> Result<()> {
@@ -123,9 +166,9 @@ fn show(dialog: &Dialog) -> Result<Option<PathBuf>> {
         )?;
         picker.SetTitle(&HSTRING::from(dialog.title()))?;
         picker.SetOkButtonLabel(w!("Select folder"))?;
-        let cookie = match dialog {
-            Dialog::Local { .. } => None,
-            Dialog::Remote { root, initial, .. } => {
+        let result = match dialog {
+            Dialog::Local { .. } => picker.Show(None),
+            Dialog::Remote { root, initial, .. } => navigation::with_requests(|requests| {
                 let item: IShellItem =
                     SHCreateItemFromParsingName(&HSTRING::from(root.as_os_str()), None)?;
                 let first: IShellItem =
@@ -134,15 +177,17 @@ fn show(dialog: &Dialog) -> Result<Option<PathBuf>> {
                 picker.SetFolder(&first)?;
                 let boundary: IFileDialogEvents = Boundary {
                     root: local_path(&item)?,
+                    title: HSTRING::from(dialog.title()),
+                    requests,
+                    navigation: OnceCell::new(),
                 }
                 .into();
-                Some(picker.Advise(&boundary)?)
-            }
+                let cookie = picker.Advise(&boundary)?;
+                let result = picker.Show(None);
+                picker.Unadvise(cookie)?;
+                result
+            }),
         };
-        let result = picker.Show(None);
-        if let Some(cookie) = cookie {
-            picker.Unadvise(cookie)?;
-        }
         match result {
             Ok(()) => {}
             Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),

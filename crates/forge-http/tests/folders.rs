@@ -93,3 +93,69 @@ async fn active_pickers_refresh_their_lease_and_abandoned_pickers_release_their_
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn leaving_a_folder_waiting_for_permission_allows_opening_a_sibling() {
+    let home = tempfile::tempdir().unwrap();
+    for child in ["Desktop", "Projects"] {
+        std::fs::create_dir(home.path().join(child)).unwrap();
+    }
+    std::fs::create_dir(home.path().join("Projects/Editor")).unwrap();
+    let sessions = Arc::new(Sessions::default());
+    let owner = DeviceId("editor".into());
+    let opened = start(&sessions, owner.clone(), home.path().to_owned())
+        .await
+        .unwrap();
+    let select = |folder| Selection {
+        session: opened.session,
+        folder,
+    };
+    let entries = sessions
+        .visit(
+            &owner,
+            select(opened.home.last().unwrap().id),
+            Folders::list,
+        )
+        .await
+        .unwrap();
+    let desktop = select(entries[0].id);
+    let projects = select(entries[1].id);
+    let (busy, waiting) = tokio::sync::oneshot::channel();
+    let (answer, prompt) = std::sync::mpsc::channel();
+    let first = tokio::spawn({
+        let sessions = Arc::clone(&sessions);
+        let owner = owner.clone();
+        async move {
+            sessions
+                .visit(&owner, desktop, move |tree, id| {
+                    busy.send(()).unwrap();
+                    prompt.recv_timeout(Duration::from_secs(10)).unwrap();
+                    tree.list(id)
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let listing = tokio::time::timeout(
+        Duration::from_secs(5),
+        sessions.visit(&owner, projects, Folders::list),
+    )
+    .await;
+    answer.send(()).unwrap();
+    first.await.unwrap().unwrap();
+    let children = listing
+        .expect("a permission prompt must not stall other folders")
+        .unwrap();
+    assert_eq!(children[0].name, "Editor");
+    let selected = sessions
+        .visit(&owner, select(children[0].id), Folders::resolve)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::canonicalize(selected).unwrap(),
+        home.path().join("Projects/Editor").canonicalize().unwrap()
+    );
+}

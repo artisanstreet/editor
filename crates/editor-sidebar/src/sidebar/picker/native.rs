@@ -17,15 +17,16 @@ pub(super) async fn pick(
     machine: String,
     opened: &Opened,
 ) -> Result<Option<FolderId>, OpenError> {
-    let runtime = tokio::runtime::Handle::current();
     let cancellation = CancellationToken::new();
     let _guard = cancellation.clone().drop_guard();
     let session = opened.session;
     let home = opened.home.clone();
     let stop = cancellation.clone();
-    let source = Box::new(move |folder| {
+    let source = move |folder| {
+        let client = client.clone();
+        let stop = stop.clone();
         let selection = Selection { session, folder };
-        runtime.block_on(async {
+        async move {
             tokio::select! {
                 () = stop.cancelled() => Err(SourceError::Cancelled),
                 result = tokio::time::timeout(Duration::from_secs(12), client.folders(selection)) => {
@@ -34,8 +35,8 @@ pub(super) async fn pick(
                         .map_err(SourceError::Declined)
                 }
             }
-        })
-    });
+        }
+    };
     let result = tokio::task::spawn_blocking(move || {
         artisan_folders::pick_remote(&executable, &machine, &home, source, &cancellation)
     })
