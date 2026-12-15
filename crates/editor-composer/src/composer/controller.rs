@@ -627,7 +627,9 @@ impl Composer {
         if !self.matches_host(host) || !self.metadata_ready(host) || !self.draft_editable() {
             return None;
         }
-        let config = PickerState::model_config(host, self.effective_config(host), engine, id)?;
+        let config = self
+            .picker
+            .model_config(host, self.effective_config(host), engine, id)?;
         let prompt = match &self.target {
             ComposerTarget::Thread { thread, .. } => host.runs.get(thread).and_then(|run| {
                 super::model_switch::prompt(run, host.engines.get(&run.engine), config.clone())
@@ -1123,6 +1125,9 @@ impl Composer {
         if self.release_if_host_gone(core) {
             return Vec::new();
         }
+        if let Some(host) = core.host(self.target.host()) {
+            self.picker.refresh_settings(core, host);
+        }
         let Some(session) = &mut self.session else {
             return Vec::new();
         };
@@ -1348,6 +1353,7 @@ impl Composer {
                 None => remembered_config(host).or_else(|| default_config(host)),
             },
         }
+        .map(|config| self.picker.curated_config(host, config))
     }
 
     pub fn placeholder(

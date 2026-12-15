@@ -1019,6 +1019,81 @@ fn pasting_the_first_image_keeps_the_caret_in_the_prompt() {
     );
 }
 
+#[test]
+fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
+    use crate::composer::picker::Axis;
+    use artisan_api::{EngineConfig, EngineId, Model};
+    let mut projects = ProjectsHost::with_projects(0);
+    projects
+        .core
+        .set_setting("curated_models", false.into())
+        .unwrap();
+    let host = projects.core.host_mut(&projects.id).unwrap();
+    let mut status = antigravity_with_two_models();
+    status.engine = EngineId::Codex;
+    status.models = ["gpt-5-astra", "gpt-6-astra"]
+        .map(|id| Model {
+            id: id.into(),
+            efforts: ["low", "high", "xhigh", "persistent", "ultra", "max"]
+                .map(str::to_owned)
+                .into(),
+            ..Model::default()
+        })
+        .into();
+    status.default_model = Some("gpt-6-astra".into());
+    host.engines.insert(status.engine, status);
+    let saved = EngineConfig {
+        model: Some("gpt-5-astra".into()),
+        effort: Some("max".into()),
+        ..EngineConfig::new(EngineId::Codex)
+    };
+    host.settings.replace(
+        serde_json::Map::from_iter([
+            ("default_engine_config".into(), serde_json::json!(saved)),
+            (
+                artisan_api::MODEL_CONFIGS_KEY.into(),
+                serde_json::json!({"codex/gpt-5-astra":saved}),
+            ),
+        ]),
+        1,
+    );
+    let owner = draft_owner(&projects);
+    assert_eq!(owner.effective_config(projects.host()).unwrap(), saved);
+    let options =
+        super::axis_options(&owner.controller.borrow(), projects.host(), Axis::Thinking).unwrap();
+    let ultra = options
+        .into_iter()
+        .find(|option| option.apply.effort.as_deref() == Some("ultra"))
+        .unwrap();
+    owner.controller.borrow_mut().config = Some(ultra.apply);
+    projects
+        .core
+        .set_setting("curated_models", true.into())
+        .unwrap();
+    owner.controller.borrow_mut().sync(&projects.core);
+    for draft in [&owner, &draft_owner(&projects)] {
+        let config = draft.effective_config(projects.host()).unwrap();
+        assert_eq!(config.model.as_deref(), Some("gpt-6-astra"));
+        assert_eq!(config.effort.as_deref(), Some("xhigh"));
+        assert_eq!(config.options["thinking_level"], "extra_high");
+        let options =
+            super::axis_options(&draft.controller.borrow(), projects.host(), Axis::Thinking)
+                .unwrap();
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| (option.apply.effort.as_deref().unwrap(), option.selected))
+                .collect::<Vec<_>>(),
+            [
+                ("low", false),
+                ("high", false),
+                ("xhigh", true),
+                ("persistent", false)
+            ]
+        );
+    }
+}
+
 fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
     use crate::composer::{
         controller::ComposerTarget,
