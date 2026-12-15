@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Artisan Editor for Browsers",
-  "description": "Connect your browser to Artisan so agents can read pages and take actions in your tabs.",
+  "description": "Connects Artisan Editor to your browser.",
   "version": "0.1.0",
   "minimum_chrome_version": "125",
   "icons": {

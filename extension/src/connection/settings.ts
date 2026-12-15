@@ -1,5 +1,6 @@
 import { Data, Effect, Either, Option, Schema, pipe } from "effect";
 import { message_of } from "../cdp/send.ts";
+import { normalised_code } from "./keys.ts";
 import { PairRequest } from "./messages.ts";
 
 export const default_address = "127.0.0.1:47901";
@@ -54,11 +55,21 @@ export const forget_pairing = Effect.tryPromise({
   catch: (error) => new StorageError({ step: "forget pairing", message: message_of(error) }),
 });
 
-export const save_address = (address: string) =>
-  Effect.tryPromise({
-    try: () => chrome.storage.local.set({ address }),
-    catch: (error) => new StorageError({ step: "save address", message: message_of(error) }),
-  });
+const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export const pairing_request = (input: string) => {
+  const text = normalised_code(input);
+  const code = text.slice(0, 8);
+  const route = [...text.slice(8)].reduce((value, letter) => value * 32 + alphabet.indexOf(letter), 0);
+  const port = route % 65536;
+  return Option.liftPredicate(text, (value) => /^[A-HJ-NP-Z2-9]{8}$/.test(value) ||
+    (/^[A-HJ-NP-Z2-9]{8}[A-D][A-HJ-NP-Z2-9]{3}$/.test(value) && port !== 0)).pipe(
+    Option.map((value) => PairRequest.make({
+      code,
+      address: value.length === 8 ? default_address : `${route >= 65536 ? "[::1]" : "127.0.0.1"}:${port}`,
+    })),
+  );
+};
 
 const pending_key = "pending_pair";
 

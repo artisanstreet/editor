@@ -178,13 +178,15 @@ fn replacement_editor(home: &Path) -> PathBuf {
         bundle.join("Contents/Info.plist"),
         "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>artisan-editor</string><key>CFBundleIdentifier</key><string>com.artisanstreet.editor</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>",
     ).expect("write the bundle metadata");
+    let status = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&bundle)
+        .status()
+        .expect("run codesign on the replacement bundle");
     assert!(
-        Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(bundle)
-            .status()
-            .expect("run codesign on the replacement bundle")
-            .success()
+        status.success(),
+        "codesign failed for {} with {status}",
+        bundle.display()
     );
     program
 }

@@ -7,12 +7,12 @@ export const PairRequest = Schema.TaggedStruct("Pair", {
 export type PairRequest = typeof PairRequest.Type;
 
 export const Request = Schema.Union(
-  PairRequest,
+  Schema.TaggedStruct("Pair", { code: Schema.String }),
   Schema.TaggedStruct("Unpair", {}),
-  Schema.TaggedStruct("SetAddress", { address: Schema.String }),
+  Schema.TaggedStruct("Retry", {}),
 );
 export type Request = typeof Request.Type;
-export const [Pair, Unpair, SetAddress] = Request.members;
+export const [Pair, Unpair, Retry] = Request.members;
 
 export const Reply = Schema.Union(
   Schema.TaggedStruct("Done", {}),

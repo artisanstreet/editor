@@ -455,6 +455,7 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
 pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
     const DIGIT: Type = Type::mono(20.0, 24.0, 500);
     let carve = Carve::of(theme);
+    let width = if code.len() > 9 { 25.0 } else { 38.0 };
     let cells = code.chars().map(|character| {
         let text = DIGIT.text(theme, carve.ink, character.to_string()).build();
         let cell = Container::new().height(44.0);
@@ -468,7 +469,7 @@ pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
                 .child(text)
                 .build()
         } else {
-            cell.width(38.0)
+            cell.width(width)
                 .style(
                     editor_ui::carved::well::sunken(&carve, RADIUS_MD)
                         .min_width(Length::Px(0.0))

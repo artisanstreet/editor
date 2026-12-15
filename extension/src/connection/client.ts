@@ -346,7 +346,7 @@ const session = (url: string, intent: Intent) =>
           onFailure: (error) =>
             Effect.as(
               Effect.logDebug(`connect to Forge: ${error.message}`),
-              lost(`Check that Artisan is running and that the Forge address is ${intent.address}`),
+              lost("Make sure Artisan Editor is open on this computer"),
             ),
           onSuccess: (socket) =>
             Intent.$match(intent, {
@@ -364,7 +364,7 @@ const refusal_text = (reason: RefusalReason, message: string) =>
     Match.when("expired_code", () => message || "That pairing code expired. Make a new one in the Artisan Editor."),
     Match.when("malformed", () => message || "Forge did not understand this extension."),
     Match.when("outdated", () =>
-      message || "This extension is older or newer than your Forge. Rebuild the extension from the same Artisan version and reload it.",
+      message || "Update Artisan Editor and the browser extension, then reconnect.",
     ),
     Match.when("replaced", () => message || "Another browser profile took over this pairing. Pair this profile on its own in the Artisan Editor."),
     Match.orElse(() => "Pair again from the Artisan Editor."),
@@ -429,7 +429,7 @@ const connect_with = (signal: Deferred.Deferred<void>, attempt: number, settings
                     yield* publish_status(
                       Offline.make({
                         address,
-                        problem: `something other than your Forge answered at ${address}; the extension trusted it with nothing`,
+                        problem: "Couldn’t verify Artisan Editor on this computer",
                         retry_at: Date.now() + delay,
                       }),
                     );

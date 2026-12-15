@@ -8,7 +8,7 @@ codegen-backend = true
 rustflags = ["-C", "target-cpu=x86-64-v3"]
 
 [target.x86_64-pc-windows-gnu]
-rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=+crt-static", "-C", "split-debuginfo=off"]
+rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=+crt-static", "-C", "split-debuginfo=off", "-C", "link-arg=-Wl,--start-group,-l:libstdc++.a,-l:libgcc_eh.a,-l:libgcc.a,-l:libwinpthread.a,-lmsvcrt,-lmingwex,--end-group"]
 
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", 'getrandom_backend="wasm_js"', "-C", "link-arg=-z", "-C", "link-arg=stack-size=33554432"]
