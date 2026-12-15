@@ -1,4 +1,5 @@
 use super::*;
+use crate::composer::attachment::Source;
 use crate::composer::draft_session::Submission;
 use crate::composer::draft_session::{KeptDraft, Unrecovered};
 use crate::composer::spool::tests::{Direct as _, Rule, ScriptedDisk, named, unit};
@@ -663,8 +664,8 @@ fn retiring_reads_a_pasted_image_outside_the_draft_and_keeps_what_was_typed_mean
     device.settle();
     let session = lease.handle.clone();
     session.mutate(|shared| {
-        shared.state.adopt(PendingUpload::from_path(
-            pasted.clone(),
+        shared.state.adopt(PendingUpload::held(
+            Source::Path(pasted.clone()),
             "pasted.png".into(),
         ));
     });
