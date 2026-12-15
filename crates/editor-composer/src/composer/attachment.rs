@@ -195,14 +195,6 @@ impl PendingUpload {
         }
     }
 
-    #[cfg(all(test, unix))]
-    pub(crate) fn from_path(path: PathBuf, name: String) -> Self {
-        Self {
-            origin: Arc::new(Source::Path(path)),
-            name,
-        }
-    }
-
     pub(crate) fn held(source: Source, name: String) -> Self {
         Self {
             origin: Arc::new(source),
