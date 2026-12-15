@@ -159,14 +159,12 @@ fn removing_host_keeps_the_composers_draft_and_unfinished_image_on_this_device()
         directory.path(),
         editor_aqua::composer::spool::LocalDisk::shared(),
     ));
-    let reopened = sessions
-        .open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new:".into(),
-            client,
-        )
-        .unwrap();
+    let reopened = sessions.open(
+        config.id.clone(),
+        core.host(&config.id).unwrap().instance(),
+        "new:".into(),
+        client,
+    );
     crate::shell::recovered(&reopened);
     assert_eq!(
         reopened.read(|state| state.body().text.clone()),

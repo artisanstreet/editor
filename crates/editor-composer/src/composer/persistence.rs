@@ -81,8 +81,6 @@ struct HeldBy {
     wake: aqua::mailbox::Sender<()>,
 }
 
-pub const MAX_OPEN_DRAFTS: usize = 64;
-
 struct Snapshot {
     scope: String,
     draft: KeptDraft,
@@ -165,15 +163,6 @@ pub struct UnkeptDrafts {
     pub count: usize,
     pub generation: u64,
     pub problem: editor_core::Problem,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "There are {MAX_OPEN_DRAFTS} open or unsaved drafts. Finish saving a draft, then reopen this thread."
-)]
-pub struct DraftsFull {
-    pub host: HostId,
-    pub scope: String,
 }
 
 impl Inner {
@@ -658,26 +647,12 @@ impl DraftSessions {
         instance: HostInstance,
         scope: String,
         client: ForgeClient,
-    ) -> Result<DraftLease, DraftsFull> {
+    ) -> DraftLease {
         let key = (host.clone(), instance, scope.clone());
         if let Some(session) = self.sessions.get(&key) {
-            return Ok(DraftLease::new(session.clone()));
+            return DraftLease::new(session.clone());
         }
-        if self.sessions.len() >= MAX_OPEN_DRAFTS {
-            let removable = self
-                .sessions
-                .iter()
-                .find(|(_, session)| {
-                    Arc::strong_count(&session.0) == 1 && session.0.shared().state.evictable()
-                })
-                .map(|(key, _)| key.clone());
-            if let Some(key) = removable {
-                self.sessions.remove(&key);
-            }
-        }
-        if self.sessions.len() >= MAX_OPEN_DRAFTS {
-            return Err(DraftsFull { host, scope });
-        }
+        self.sessions.retain(|_, session| session.in_use());
         let turn = self.spool.turn(&host, &scope);
         let (changed, _) = watch::channel(0);
         let session = DraftHandle(Arc::new(Inner {
@@ -705,7 +680,7 @@ impl DraftSessions {
         let lease = DraftLease::new(session.clone());
         let holdings = Arc::clone(&self.holdings);
         runtime().spawn_blocking(move || session.recover(turn, &holdings));
-        Ok(lease)
+        lease
     }
 
     pub fn retire(&mut self) {
@@ -719,7 +694,7 @@ impl DraftSessions {
         let mut retired = Vec::new();
         self.sessions.retain(|(id, instance, _), session| {
             if core.host_if_instance(id, *instance).is_some() {
-                return true;
+                return session.in_use();
             }
             retired.push(session.clone());
             false
@@ -955,6 +930,10 @@ fn unspool(
 }
 
 impl DraftHandle {
+    fn in_use(&self) -> bool {
+        Arc::strong_count(&self.0) > 1 || !self.0.shared().state.evictable()
+    }
+
     fn deadline_outcome(&self) -> ShutdownOutcome {
         self.read(|state| match (state.pending(), state.stuck()) {
             (false, _) => ShutdownOutcome::Saved,

@@ -140,14 +140,12 @@ fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(
-                config.id.clone(),
-                core.host(&config.id).unwrap().instance(),
-                "new".into(),
-                client,
-            )
-            .unwrap();
+        let lease = sessions.open(
+            config.id.clone(),
+            core.host(&config.id).unwrap().instance(),
+            "new".into(),
+            client,
+        );
         load(&lease, &listener, &acceptor).await;
         let mut changed = lease.subscribe();
         let draft = json!({"text": "preserve this prompt"});
@@ -252,22 +250,18 @@ fn replacing_host_invalidates_old_draft_writer_but_preserves_current_writer() {
     let (_directory, mut core, config, client) = fixture();
     let (_spool, mut sessions) = crate::composer::draft_sessions();
     let old_instance = core.host(&config.id).unwrap().instance();
-    let old = sessions
-        .open(
-            config.id.clone(),
-            old_instance,
-            "new".into(),
-            client.clone(),
-        )
-        .unwrap();
+    let old = sessions.open(
+        config.id.clone(),
+        old_instance,
+        "new".into(),
+        client.clone(),
+    );
     block_on_session(&old, |state| !state.recovering());
     type_into(&old, typed("old pairing"));
     core.remove_host(&config.id).unwrap();
     test_support::editor::core::connect_client(&mut core, &config, client.clone());
     let current_instance = core.host(&config.id).unwrap().instance();
-    let current = sessions
-        .open(config.id.clone(), current_instance, "new".into(), client)
-        .unwrap();
+    let current = sessions.open(config.id.clone(), current_instance, "new".into(), client);
     block_on_session(&current, |state| !state.recovering());
     type_into(&current, typed("current pairing"));
 
@@ -294,14 +288,12 @@ fn dropping_lease_and_manager_flushes_a_loaded_dirty_draft() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(
-                config.id.clone(),
-                core.host(&config.id).unwrap().instance(),
-                "new".into(),
-                client,
-            )
-            .unwrap();
+        let lease = sessions.open(
+            config.id.clone(),
+            core.host(&config.id).unwrap().instance(),
+            "new".into(),
+            client,
+        );
         load(&lease, &listener, &acceptor).await;
         let handle = DraftHandle::clone(&lease);
         let mut changed = handle.subscribe();
@@ -342,14 +334,12 @@ fn graceful_teardown_finishes_an_inflight_write_and_queued_post() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(
-                config.id.clone(),
-                core.host(&config.id).unwrap().instance(),
-                "new".into(),
-                client,
-            )
-            .unwrap();
+        let lease = sessions.open(
+            config.id.clone(),
+            core.host(&config.id).unwrap().instance(),
+            "new".into(),
+            client,
+        );
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("send survives teardown"));
         lease
@@ -415,14 +405,12 @@ fn explicit_host_removal_cancels_an_inflight_write_and_queued_post() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(
-                config.id.clone(),
-                core.host(&config.id).unwrap().instance(),
-                "new".into(),
-                client,
-            )
-            .unwrap();
+        let lease = sessions.open(
+            config.id.clone(),
+            core.host(&config.id).unwrap().instance(),
+            "new".into(),
+            client,
+        );
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("stale pairing"));
         lease
@@ -502,14 +490,12 @@ fn process_exit_waits_for_draft_write_acceptance() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(
-                config.id.clone(),
-                core.host(&config.id).unwrap().instance(),
-                "new".into(),
-                client,
-            )
-            .unwrap();
+        let lease = sessions.open(
+            config.id.clone(),
+            core.host(&config.id).unwrap().instance(),
+            "new".into(),
+            client,
+        );
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("persist before process exit"));
         drop(lease);
@@ -546,14 +532,12 @@ fn process_exit_reports_a_pending_draft_at_the_deadline() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(
-                config.id.clone(),
-                core.host(&config.id).unwrap().instance(),
-                "new".into(),
-                client,
-            )
-            .unwrap();
+        let lease = sessions.open(
+            config.id.clone(),
+            core.host(&config.id).unwrap().instance(),
+            "new".into(),
+            client,
+        );
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("server never acknowledges"));
         drop(lease);
@@ -597,14 +581,12 @@ fn process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(
-                config.id.clone(),
-                core.host(&config.id).unwrap().instance(),
-                "new".into(),
-                client,
-            )
-            .unwrap();
+        let lease = sessions.open(
+            config.id.clone(),
+            core.host(&config.id).unwrap().instance(),
+            "new".into(),
+            client,
+        );
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("server never acknowledges"));
         std::fs::write(spool.path().join("drafts"), b"not a folder").unwrap();
@@ -648,14 +630,12 @@ fn process_exit_reports_a_rejected_draft_write() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(
-                config.id.clone(),
-                core.host(&config.id).unwrap().instance(),
-                "new".into(),
-                client,
-            )
-            .unwrap();
+        let lease = sessions.open(
+            config.id.clone(),
+            core.host(&config.id).unwrap().instance(),
+            "new".into(),
+            client,
+        );
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("local draft"));
         drop(lease);
@@ -705,9 +685,7 @@ fn closing_offline_keeps_the_draft_on_this_device_until_forge_takes_it() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client.clone())
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client.clone());
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("typed while Forge was unreachable"));
         drop(lease);
@@ -730,9 +708,7 @@ fn closing_offline_keeps_the_draft_on_this_device_until_forge_takes_it() {
         drop(socket);
 
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client)
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client);
         let (mut socket, route, _) = request(&listener, &acceptor).await;
         assert_eq!(route, "GET /drafts/new HTTP/1.1");
         respond(&mut socket, json!({"revision": 0, "body": null})).await;
@@ -1074,9 +1050,7 @@ fn a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client.clone())
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client.clone());
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("text beside a dropped image"));
         let dropped = directory.path().join("dropped.png");
@@ -1117,9 +1091,7 @@ fn a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft() {
         drop(held);
 
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client)
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client);
         let mut changed = lease.subscribe();
         let hash = "f".repeat(64);
         let mut revision = 0;
@@ -1282,9 +1254,7 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
         };
         let scope = target.scope();
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(host.clone(), instance, scope.clone(), client)
-            .unwrap();
+        let lease = sessions.open(host.clone(), instance, scope.clone(), client);
         answer_empty_draft(&listener, &acceptor, 0).await;
         wait_for_session(&lease, DraftSession::is_loaded).await;
         type_into(&lease, typed("send me"));
@@ -1378,9 +1348,7 @@ fn typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client.clone())
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client.clone());
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("first"));
         let (mut socket, route, body) = request(&listener, &acceptor).await;
@@ -1413,9 +1381,7 @@ fn typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep() {
         drop(offline);
 
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client)
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client);
         let (mut socket, route, _) = request(&listener, &acceptor).await;
         assert_eq!(route, "GET /drafts/new HTTP/1.1");
         respond(
@@ -1458,9 +1424,7 @@ fn an_image_whose_upload_failed_after_leaving_the_draft_uploads_on_retry() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client.clone())
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client.clone());
         load(&lease, &listener, &acceptor).await;
         let mut changed = lease.subscribe();
         hand_over_pasted_image(&lease, client);
@@ -1530,9 +1494,7 @@ fn closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_tak
     run(async {
         let (listener, acceptor, client) = server().await;
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client.clone())
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client.clone());
         load(&lease, &listener, &acceptor).await;
         hand_over_pasted_image(&lease, client.clone());
         let (socket, route, _) = request_bytes(&listener, &acceptor).await;
@@ -1555,9 +1517,7 @@ fn closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_tak
         drop(socket);
 
         let mut sessions = DraftSessions::with_spool(spool.clone());
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client)
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client);
         let mut changed = lease.subscribe();
         let hash = "c".repeat(64);
         for _ in 0..2 {
@@ -1613,9 +1573,7 @@ fn an_image_still_uploading_when_leaving_the_draft_is_kept() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let mut lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client.clone())
-            .unwrap();
+        let mut lease = sessions.open(config.id.clone(), instance, "new".into(), client.clone());
         load(&lease, &listener, &acceptor).await;
         let mut png = Vec::new();
         image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 40, 40, 255]))
@@ -1764,9 +1722,7 @@ fn a_failed_image_upload_during_a_conflict_still_asks_which_draft_to_keep() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions
-            .open(config.id.clone(), instance, "new".into(), client.clone())
-            .unwrap();
+        let lease = sessions.open(config.id.clone(), instance, "new".into(), client.clone());
         load(&lease, &listener, &acceptor).await;
         let mut changed = lease.subscribe();
         type_into(&lease, typed("mine"));
@@ -1824,64 +1780,44 @@ fn a_failed_image_upload_during_a_conflict_still_asks_which_draft_to_keep() {
 }
 
 #[test]
-fn a_full_set_of_open_drafts_refuses_a_new_one_until_one_settles_and_closes() {
-    use editor_aqua::composer::persistence::MAX_OPEN_DRAFTS;
+fn opening_many_drafts_keeps_earlier_edits_and_allows_another_composer() {
+    use editor_aqua::composer::draft_session::DraftSession;
 
     let (_directory, core, config, _client) = fixture();
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
         let (listener, acceptor, client) = server().await;
         let forge = tokio::spawn(async move {
-            loop {
+            for _ in 0..66 {
                 let (mut socket, _, _) = request(&listener, &acceptor).await;
                 respond(&mut socket, json!({"revision": 0, "body": null})).await;
             }
         });
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let mut leases: Vec<DraftLease> = (0..MAX_OPEN_DRAFTS)
-            .map(|draft| {
-                sessions
-                    .open(
-                        config.id.clone(),
-                        instance,
-                        format!("thread:{draft}"),
-                        client.clone(),
-                    )
-                    .expect("a slot is free")
-            })
-            .collect();
-        let full = sessions
-            .open(
+        let mut open = |draft| {
+            sessions.open(
                 config.id.clone(),
                 instance,
-                "thread:new".into(),
+                format!("thread:{draft}"),
                 client.clone(),
             )
-            .expect_err("every slot holds an open draft");
-        assert_eq!(full.host, config.id);
-        assert_eq!(full.scope, "thread:new");
-
-        let first = leases.remove(0);
-        let mut changed = first.subscribe();
-        while !first.read(editor_aqua::composer::draft_session::DraftSession::is_loaded) {
-            changed.changed().await.unwrap();
-        }
-        drop(first);
-        test_support::wait::wait_until(
-            "a closed draft with nothing left to save to free its slot",
-            Duration::from_secs(5),
-            || {
-                sessions
-                    .open(
-                        config.id.clone(),
-                        instance,
-                        "thread:new".into(),
-                        client.clone(),
-                    )
-                    .is_ok()
-            },
+        };
+        let leases: Vec<_> = (0..65).map(&mut open).collect();
+        let latest = open(65);
+        forge.await.unwrap();
+        wait_for_session(&leases[0], DraftSession::is_loaded).await;
+        wait_for_session(&latest, DraftSession::is_loaded).await;
+        type_into(&leases[0], typed("first draft"));
+        type_into(&latest, typed("latest draft"));
+        let reopened = open(0);
+        assert_eq!(
+            reopened.read(|state| state.body().text.clone()),
+            "first draft"
         );
-        forge.abort();
+        assert_eq!(
+            latest.read(|state| state.body().text.clone()),
+            "latest draft"
+        );
     });
 }
 
