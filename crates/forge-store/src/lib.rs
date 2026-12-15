@@ -82,7 +82,7 @@ pub use recall::{
     RecallTouchingError, RetryPace, SearchCursor, SearchHit, SearchPage, Touch,
 };
 pub use resources::{
-    CollectSnapshotsError, KeptAtViewError, MAX_RESOURCE_SNAPSHOT_BYTES, ResourceFailure,
+    CollectSnapshotsError, KeptAtViewError, PendingSnapshot, ResourceFailure,
     keep as keep_resource_snapshot,
 };
 pub use retained::RetainedError;
