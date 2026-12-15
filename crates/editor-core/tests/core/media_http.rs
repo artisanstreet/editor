@@ -112,6 +112,47 @@ fn a_large_download_keeps_the_last_pixels_on_disk_until_the_preview_closes() {
 }
 
 #[test]
+fn leaving_a_preview_closes_the_unfinished_http_response() {
+    runtime().block_on(within(
+        "cancelling an unfinished preview",
+        Duration::from_secs(10),
+        async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let http =
+                media_http::MediaHttpClient::new(test_support::editor::media::LoopbackStubs(vec![
+                    address,
+                ]));
+            let fetch = http.get(&format!("http://{address}/photo.bmp"), true);
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 512];
+                assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16777216\r\n\r\n")
+                    .await
+                    .unwrap();
+                let chunk = vec![7; 64 * 1024];
+                for _ in 0..128 {
+                    socket.write_all(&chunk).await.unwrap();
+                }
+                socket
+            };
+            let mut socket = tokio::select! {
+                response = fetch => panic!("the response ended early: {:?}", response.err()),
+                socket = serve => socket,
+            };
+            if let Err(error) = socket.read_to_end(&mut Vec::new()).await {
+                assert!(matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ));
+            }
+        },
+    ));
+}
+
+#[test]
 fn the_first_video_bytes_reach_the_player_while_the_server_is_still_sending() {
     runtime().block_on(within(
         "streaming the recording",

@@ -191,7 +191,7 @@ fn builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .pool_idle_timeout(Duration::from_secs(90))
-        .timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(30))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -484,3 +484,7 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
         || (first & 0xffc0) == 0xfec0
         || (first == 0x2001 && second == 0x0db8))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../tests/core/media_http/timeout.rs"]
+mod timeout;
