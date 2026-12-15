@@ -462,10 +462,13 @@ async fn rich_resources_use_the_paired_forge_project_and_reject_non_regular_file
         .unwrap();
     assert_eq!(directory.status(), 400);
     let oversized = project_dir.join("oversized.bin");
-    std::fs::File::create(&oversized)
-        .unwrap()
-        .set_len(129 * 1024 * 1024)
-        .unwrap();
+    let offset = 129 * 1024 * 1024_u64;
+    {
+        use std::io::{Seek as _, SeekFrom, Write as _};
+        let mut file = std::fs::File::create(&oversized).unwrap();
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(b"last page").unwrap();
+    }
     assert_eq!(
         editor
             .http
@@ -477,6 +480,41 @@ async fn rich_resources_use_the_paired_forge_project_and_reject_non_regular_file
             .status(),
         400
     );
+    let page = editor
+        .http
+        .get(&endpoint)
+        .query(&[("path", "oversized.bin")])
+        .query(&[("offset", offset)])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<artisan_api::ResourceRange>()
+        .await
+        .unwrap();
+    assert_eq!(page.start, offset);
+    assert_eq!(page.version.size, offset + 9);
+    assert_eq!(page.bytes, b"last page");
+    let outside = dir.path().join("unrelated.txt");
+    std::fs::write(&outside, b"unrelated notes").unwrap();
+    let refused = editor
+        .http
+        .get(&endpoint)
+        .query(&[("path", &outside)])
+        .query(&[("offset", 3)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 400);
+    assert!(matches!(
+        refused
+            .json::<artisan_api::ApiError>()
+            .await
+            .unwrap()
+            .failure,
+        artisan_api::Failure::Resource(artisan_api::ResourceFailure::Refused { .. })
+    ));
     assert_eq!(
         editor
             .http

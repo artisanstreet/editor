@@ -1,4 +1,5 @@
 mod error;
+mod resource;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::AbortOnDropHandle;
@@ -415,34 +416,6 @@ impl ForgeClient {
             )
             .query(query)
             .query(&[("compact", "true")]),
-        )
-        .await
-    }
-
-    pub async fn resource(
-        &self,
-        thread: &ThreadId,
-        path: &str,
-        from_home: bool,
-        item: Option<&str>,
-        size: ImageSize,
-    ) -> Result<Vec<u8>, CallError> {
-        let shown = item.map(|item| ("item", item));
-        self.call_bytes(
-            self.request(reqwest::Method::GET, &format!("/threads/{thread}/resource"))
-                .query(&[
-                    ("path", path),
-                    ("from_home", if from_home { "true" } else { "false" }),
-                ])
-                .query(&shown.into_iter().collect::<Vec<_>>())
-                .query(
-                    &size
-                        .edge()
-                        .map(|edge| ("edge", edge))
-                        .into_iter()
-                        .collect::<Vec<_>>(),
-                ),
-            BodyLimit::RESOURCE,
         )
         .await
     }

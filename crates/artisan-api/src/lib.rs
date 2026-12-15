@@ -14,6 +14,7 @@ pub mod media;
 mod model;
 mod reassembly;
 mod request;
+mod resource;
 mod search;
 mod secret;
 mod settings;
@@ -77,6 +78,7 @@ pub use request::{
     Skill, State, Steer, ThreadCursor, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
     ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, WorkSpan, WriteDraft,
 };
+pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{

@@ -1357,6 +1357,7 @@ struct ResourceQuery {
     from_home: bool,
     item: Option<ItemId>,
     edge: Option<u32>,
+    offset: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1380,6 +1381,17 @@ async fn resource(
         path: query.path,
         from_home: query.from_home,
     };
+    if let Some(offset) = query.offset {
+        let page = app
+            .hub
+            .resource_range(&thread, query.item.as_ref(), &written, offset)
+            .await
+            .map_err(|source| ReadResourceError {
+                path: written.path,
+                source,
+            })?;
+        return Ok(Json(page).into_response());
+    }
     let bytes = match app
         .hub
         .read_resource(&thread, query.item.as_ref(), &written)

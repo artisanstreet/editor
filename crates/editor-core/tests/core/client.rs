@@ -1,3 +1,6 @@
+#[path = "client/resource.rs"]
+mod resource;
+
 use artisan_api::{TUNNEL_BODY_MAX_BYTES, ThreadId};
 use axum::extract::Query;
 use axum::routing::get;
@@ -11,7 +14,7 @@ struct Asked {
 }
 
 #[test]
-fn a_file_the_relay_cannot_carry_does_not_open_over_a_direct_connection_either() {
+fn a_single_response_must_fit_the_transport_even_over_a_direct_connection() {
     let router = axum::Router::new().route(
         "/threads/{id}/resource",
         get(|Query(asked): Query<Asked>| async move {
@@ -43,7 +46,7 @@ fn a_file_the_relay_cannot_carry_does_not_open_over_a_direct_connection_either()
             None,
             artisan_api::ImageSize::Original,
         ))
-        .expect_err("a file one byte over the Relay limit is refused on every transport");
+        .expect_err("an unframed response over the transport limit is refused");
     assert!(
         matches!(
             *over.failure,

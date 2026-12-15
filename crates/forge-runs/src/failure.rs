@@ -682,6 +682,9 @@ impl ResourceError {
             Self::NotRegular { path: file } => {
                 Failure::Resource(ResourceFailure::NotAFile { path: path(file) })
             }
+            Self::Changed { path: file, .. } => {
+                Failure::Resource(ResourceFailure::FileChanged { path: path(file) })
+            }
             Self::TooLarge { bytes, .. } => too_large(
                 Limited::File,
                 *bytes,
