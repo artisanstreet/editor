@@ -56,7 +56,7 @@ use std::{
     hash::{Hash, Hasher},
     num::NonZeroUsize,
     path::PathBuf,
-    sync::{Arc, LazyLock},
+    sync::Arc,
 };
 
 #[derive(Debug)]
@@ -273,13 +273,30 @@ struct SourceImage {
     permit: tokio::sync::OwnedSemaphorePermit,
 }
 
-async fn image_slot() -> tokio::sync::OwnedSemaphorePermit {
-    static SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
-        LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
-    Arc::clone(&SLOTS)
-        .acquire_owned()
-        .await
-        .expect("invariant: the attachment worker pool stays open")
+impl SourceImage {
+    fn read(
+        key: u64,
+        source: &Source,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<Self, ReadImageError> {
+        let bytes = source.read()?;
+        let placeholder = match super::encode::placeholder(&bytes) {
+            Ok(placeholder) => Some(placeholder),
+            Err(error) => {
+                tracing::debug!(
+                    key,
+                    error = %diagnostics::chain(&error),
+                    "no quick preview for the attachment; it shows once converted"
+                );
+                None
+            }
+        };
+        Ok(Self {
+            bytes,
+            placeholder,
+            permit,
+        })
+    }
 }
 
 enum Completion {
@@ -300,6 +317,8 @@ pub struct Attachments {
     next: u64,
     client: ForgeClient,
     delivery: Delivery<Completion>,
+    conversions: Arc<tokio::sync::Semaphore>,
+    previews: Arc<tokio::sync::Semaphore>,
 }
 
 impl Attachments {
@@ -310,6 +329,8 @@ impl Attachments {
             notice: None,
             next: 0,
             client,
+            conversions: Arc::new(tokio::sync::Semaphore::new(2)),
+            previews: Arc::new(tokio::sync::Semaphore::new(2)),
             delivery: Delivery::new(
                 NonZeroUsize::new(32)
                     .expect("invariant: the attachment delivery capacity is non-zero"),
@@ -356,31 +377,20 @@ impl Attachments {
             task: None,
         });
         let sender = self.delivery.sender();
-        let task =
-            runtime().spawn(async move {
-                let permit = image_slot().await;
-                let result =
-                    editor_core::runtime::spawn_blocking(move || {
-                        source.read().map(|bytes| {
-                    let placeholder = match super::encode::placeholder(&bytes) {
-                        Ok(placeholder) => Some(placeholder),
-                        Err(error) => {
-                            tracing::debug!(
-                                key,
-                                error = %diagnostics::chain(&error),
-                                "no quick preview for the attachment; it shows once converted"
-                            );
-                            None
-                        }
-                    };
-                    SourceImage { bytes, placeholder, permit }
-                })
-                    })
-                    .await
-                    .map_err(LoadAttachmentError::Task)
-                    .and_then(|result| result.map_err(LoadAttachmentError::Read));
-                sender.offer(Completion::Read(key, result)).await;
-            });
+        let conversions = Arc::clone(&self.conversions);
+        let task = runtime().spawn(async move {
+            let permit = conversions
+                .acquire_owned()
+                .await
+                .expect("invariant: the draft conversion pool stays open");
+            let result = editor_core::runtime::spawn_blocking(move || {
+                SourceImage::read(key, &source, permit)
+            })
+            .await
+            .map_err(LoadAttachmentError::Task)
+            .and_then(|result| result.map_err(LoadAttachmentError::Read));
+            sender.offer(Completion::Read(key, result)).await;
+        });
         if let Some(item) = self.items.last_mut() {
             item.task = Some(task.abort_handle());
         }
@@ -418,8 +428,12 @@ impl Attachments {
     fn load_preview(&mut self, key: u64, hash: BlobHash) {
         let client = self.client.clone();
         let sender = self.delivery.sender();
+        let previews = Arc::clone(&self.previews);
         let task = runtime().spawn(async move {
-            let permit = image_slot().await;
+            let permit = previews
+                .acquire_owned()
+                .await
+                .expect("invariant: the draft preview pool stays open");
             let result = client
                 .blob(&hash, artisan_api::ImageSize::Original)
                 .await
