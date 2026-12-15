@@ -3,6 +3,92 @@ use super::{
     ModelSpecification, ResolutionChange, ResolvedModelConfig, ThinkingLevel,
 };
 
+fn excluded_reasoning(engine: EngineId, model: &str, id: &str, semantic: &ChoiceSemantic) -> bool {
+    let opus = engine == EngineId::Claude && model.split('[').next() == Some("claude-opus-5-5");
+    matches!(engine, EngineId::Claude | EngineId::Codex)
+        && (id == "ultra"
+            || matches!(semantic, ChoiceSemantic::Intensity(ThinkingLevel::Max))
+            || (opus
+                && matches!(
+                    semantic,
+                    ChoiceSemantic::Intensity(ThinkingLevel::Light | ThinkingLevel::ExtraHigh)
+                )))
+}
+
+impl super::Model {
+    pub fn curate_reasoning(
+        &self,
+        config: &mut EngineConfig,
+        customizations: &[super::ModelCustomization],
+    ) {
+        for binding in [
+            ConfigBinding::Effort(
+                config
+                    .effort
+                    .clone()
+                    .or_else(|| self.default_effort.clone()),
+            ),
+            ConfigBinding::Variant(
+                config
+                    .variant
+                    .clone()
+                    .or_else(|| self.default_variant.clone()),
+            ),
+        ] {
+            let (ConfigBinding::Effort(Some(id)) | ConfigBinding::Variant(Some(id))) = &binding
+            else {
+                continue;
+            };
+            let semantic = super::reasoning_semantic(config.engine, id);
+            if customizations.is_empty()
+                && !excluded_reasoning(config.engine, &self.id, id, &semantic)
+            {
+                continue;
+            }
+            let spec = self.specification(config.engine, customizations);
+            let Some(selected) = spec
+                .controls
+                .iter()
+                .flat_map(|control| &control.choices)
+                .find(|choice| choice.binding == binding && spec.excluded_by_curation(choice))
+            else {
+                continue;
+            };
+            let limit = if let ChoiceSemantic::Intensity(level) = selected.semantic {
+                level
+            } else {
+                ThinkingLevel::Max
+            };
+            let replacement = spec
+                .visible_choices(ModelAxis::Thinking, config, true)
+                .into_iter()
+                .filter_map(|choice| {
+                    let ChoiceSemantic::Intensity(level) = choice.semantic else {
+                        return None;
+                    };
+                    let same_field = matches!(
+                        (&binding, &choice.binding),
+                        (ConfigBinding::Effort(_), ConfigBinding::Effort(_))
+                            | (ConfigBinding::Variant(_), ConfigBinding::Variant(_))
+                    );
+                    (same_field && !choice.hidden).then_some((level, choice))
+                })
+                .min_by_key(|(level, _)| (*level > limit, (*level as u8).abs_diff(limit as u8)));
+            if let Some((_, choice)) = replacement {
+                *config = choice.apply(config);
+            } else {
+                if matches!(binding, ConfigBinding::Effort(_)) {
+                    config.effort = None;
+                } else {
+                    config.variant = None;
+                }
+                config.options.remove("thinking_level");
+                config.options.remove("thinking_enabled");
+            }
+        }
+    }
+}
+
 impl ModelSpecification {
     pub(super) fn push(&mut self, axis: ModelAxis, choice: ModelChoice) {
         match self
@@ -18,6 +104,16 @@ impl ModelSpecification {
         }
     }
 
+    fn excluded_by_curation(&self, choice: &ModelChoice) -> bool {
+        choice.visibility_override != Some(false)
+            && excluded_reasoning(
+                self.identity.harness,
+                &self.identity.native_id,
+                &choice.id,
+                &choice.semantic,
+            )
+    }
+
     pub fn visible_choices(
         &self,
         axis: ModelAxis,
@@ -31,21 +127,10 @@ impl ModelSpecification {
             .into_iter()
             .flat_map(|control| &control.choices)
             .filter_map(|choice| {
-                let opus = self.identity.harness == EngineId::Claude
-                    && self.identity.native_id.split('[').next() == Some("claude-opus-5-5");
-                let bad = matches!(self.identity.harness, EngineId::Claude | EngineId::Codex)
-                    && (matches!(
-                        choice.semantic,
-                        ChoiceSemantic::Intensity(ThinkingLevel::Max)
-                    ) || choice.id == "ultra"
-                        || (opus
-                            && matches!(
-                                choice.semantic,
-                                ChoiceSemantic::Intensity(
-                                    ThinkingLevel::Light | ThinkingLevel::ExtraHigh
-                                )
-                            )));
-                let hidden = choice.visibility_override.unwrap_or(hide_bad && bad);
+                if hide_bad && self.excluded_by_curation(choice) {
+                    return None;
+                }
+                let hidden = choice.visibility_override == Some(true);
                 if hidden && !choice.binding.selected(config) {
                     None
                 } else {

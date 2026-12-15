@@ -297,7 +297,11 @@ impl PickerState {
         let preferences = core.settings().preferences();
         self.show_all_models = preferences.show_all_models.on();
         self.hide_bad_model_options = preferences.hide_bad_model_options.on();
-        self.customizations = host.settings.model_customizations().to_vec();
+        let customizations = host.settings.model_customizations();
+        if self.customizations != customizations {
+            self.customizations.clear();
+            self.customizations.extend_from_slice(customizations);
+        }
     }
 
     pub(crate) fn for_target(core: &editor_core::Core, host: &editor_core::HostId) -> Self {
@@ -318,6 +322,8 @@ impl PickerState {
             return Vec::new();
         };
         let mut effective = model.resolve_config(config, &self.customizations).effective;
+        self.curate_reasoning(model, &mut effective);
+        let base = effective.clone();
         effective.effort = effective.effort.or_else(|| model.default_effort.clone());
         effective.variant = effective.variant.or_else(|| model.default_variant.clone());
         effective.speed = effective.speed.or_else(|| {
@@ -355,7 +361,7 @@ impl PickerState {
                     description,
                     advisory: choice.advisory.clone(),
                     selected: choice.binding.selected(&effective),
-                    apply: choice.apply(config),
+                    apply: choice.apply(&base),
                 }
             })
             .collect()
@@ -436,7 +442,41 @@ impl PickerState {
     pub(crate) fn toggle_group(&mut self, engine: EngineId, name: String, open: bool) {
         self.groups.insert((engine, name), !open);
     }
+    pub(crate) fn curated_config(
+        &self,
+        host: &editor_core::HostData,
+        mut config: EngineConfig,
+    ) -> EngineConfig {
+        if let Some(id) = config.model.as_deref()
+            && let Some(status) = host.engines.get(&config.engine)
+            && let Some(model) = status.models.iter().find(|model| model.id == id)
+        {
+            let selected = if self.show_all_models {
+                model
+            } else {
+                super::model_line::curated_model(config.engine, &status.models, id).unwrap_or(model)
+            };
+            if selected.id != id {
+                config.model = Some(selected.id.clone());
+                config = selected
+                    .resolve_config(&config, &self.customizations)
+                    .effective;
+            }
+            self.curate_reasoning(selected, &mut config);
+        }
+        config
+    }
+
+    fn curate_reasoning(&self, model: &Model, config: &mut EngineConfig) {
+        if self.hide_bad_model_options
+            && matches!(config.engine, EngineId::Claude | EngineId::Codex)
+        {
+            model.curate_reasoning(config, &self.customizations);
+        }
+    }
+
     pub(crate) fn model_config(
+        &self,
         host: &editor_core::HostData,
         current: Option<EngineConfig>,
         engine: EngineId,
@@ -471,6 +511,7 @@ impl PickerState {
             config = model.carry_thinking_preference(preference, &config, customizations);
         }
         config = model.resolve_config(&config, customizations).effective;
+        self.curate_reasoning(model, &mut config);
         Some(config)
     }
     pub(crate) fn pane_config(
@@ -500,7 +541,7 @@ impl PickerState {
                     | ModelRow::Model { .. } => None,
                 })
             })?;
-        Self::model_config(host, current, engine, &id)
+        self.model_config(host, current, engine, &id)
     }
 
     fn push_engine_rows(

@@ -51,7 +51,7 @@ fn codex_model(id: &str) -> Option<(CodexClass, Version)> {
 fn latest_of_each_class<Class: Copy + Ord>(
     models: &[Model],
     identify: impl Fn(&str) -> Option<(Class, Version)>,
-) -> Vec<usize> {
+) -> BTreeMap<Class, (Version, usize)> {
     let mut latest: BTreeMap<Class, (Version, usize)> = BTreeMap::new();
     for (index, model) in models.iter().enumerate() {
         let Some((class, version)) = identify(&model.id) else {
@@ -66,25 +66,36 @@ fn latest_of_each_class<Class: Copy + Ord>(
             })
             .or_insert((version, index));
     }
-    latest.into_values().map(|(_, index)| index).collect()
+    latest
 }
 
-#[must_use]
-fn claude_lineup(models: &[Model]) -> Vec<usize> {
-    latest_of_each_class(models, claude_model)
-}
-
-#[must_use]
-fn codex_lineup(models: &[Model]) -> Vec<usize> {
-    latest_of_each_class(models, codex_model)
+pub(super) fn curated_model<'a>(
+    engine: EngineId,
+    models: &'a [Model],
+    id: &str,
+) -> Option<&'a Model> {
+    let (_, index) = match engine {
+        EngineId::Claude => {
+            latest_of_each_class(models, claude_model).remove(&claude_model(id)?.0)?
+        }
+        EngineId::Codex => latest_of_each_class(models, codex_model).remove(&codex_model(id)?.0)?,
+        EngineId::OpenCode | EngineId::Antigravity => return None,
+    };
+    Some(&models[index])
 }
 
 #[must_use]
 pub fn visible_models(engine: EngineId, models: &[Model], show_all: bool) -> Vec<usize> {
     let lineup = match (show_all, engine) {
         (true, _) | (false, EngineId::OpenCode | EngineId::Antigravity) => Vec::new(),
-        (false, EngineId::Claude) => claude_lineup(models),
-        (false, EngineId::Codex) => codex_lineup(models),
+        (false, EngineId::Claude) => latest_of_each_class(models, claude_model)
+            .into_values()
+            .map(|(_, index)| index)
+            .collect(),
+        (false, EngineId::Codex) => latest_of_each_class(models, codex_model)
+            .into_values()
+            .map(|(_, index)| index)
+            .collect(),
     };
     if lineup.is_empty() {
         (0..models.len()).collect()
