@@ -18,6 +18,14 @@ fn constant(key: &str) -> String {
     key.replace('-', "_").to_ascii_uppercase()
 }
 
+fn visibility(key: &str) -> &'static str {
+    if key.starts_with("button-") {
+        "pub(crate)"
+    } else {
+        "pub"
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tokens: Tokens = serde_json::from_str(include_str!("src/ui/carved/tokens.json"))?;
     let mut source = String::new();
@@ -26,29 +34,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             colors.map(|[l, c, h, a]| format!("Oklch::new({l:?}, {c:?}, {h:?}).with_alpha({a:?})"));
         writeln!(
             source,
-            "pub const {}: [Oklch; 2] = [{light}, {dark}];",
+            "pub(crate) const {}: [Oklch; 2] = [{light}, {dark}];",
             constant(&key)
         )?;
     }
     for (key, layers) in tokens.shadows {
         writeln!(
             source,
-            "pub const {}: &[[f32; 5]] = &{layers:?};",
+            "pub(crate) const {}: &[[f32; 5]] = &{layers:?};",
             constant(&key)
         )?;
     }
     writeln!(
         source,
-        "pub const HORIZON: &[(f32, u8, u8, u8)] = &{:?};",
+        "pub(crate) const HORIZON: &[(f32, u8, u8, u8)] = &{:?};",
         tokens.horizon
     )?;
     for (key, pixels) in tokens.pixels {
-        writeln!(source, "pub const {}: f32 = {pixels:?};", constant(&key))?;
+        writeln!(
+            source,
+            "{} const {}: f32 = {pixels:?};",
+            visibility(&key),
+            constant(&key)
+        )?;
     }
     for (key, (size, line, weight)) in tokens.text {
         writeln!(
             source,
-            "pub const {}: Type = Type::sans({size:?}, {line:?}, {weight});",
+            "{} const {}: Type = Type::sans({size:?}, {line:?}, {weight});",
+            visibility(&key),
             constant(&key)
         )?;
     }

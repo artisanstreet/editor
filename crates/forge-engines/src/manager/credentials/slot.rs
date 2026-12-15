@@ -73,7 +73,7 @@ impl Slot {
     }
 
     #[must_use]
-    pub const fn seat(&self) -> &Seat {
+    pub(super) const fn seat(&self) -> &Seat {
         &self.seat
     }
 

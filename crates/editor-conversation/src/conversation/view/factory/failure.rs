@@ -8,9 +8,7 @@ use aqua_ui::style::{Length, Style};
 use artisan_api::{EngineId, ErrorKind, Item, ItemId, ItemKind};
 use editor_assets::AssetId;
 use editor_ui::kit::surface::rimmed;
-use editor_ui::kit::{
-    Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, Surface, TextRole,
-};
+use editor_ui::kit::{Finish, IconButton, IconButtonSize, IconSize, Space, Spaced, TextRole};
 use editor_ui::theme::{ArtisanTheme, Oklch};
 use std::rc::Rc;
 
@@ -153,18 +151,6 @@ pub(in crate::conversation::view) fn approval_card(
         Style::new()
             .width(Length::Pct(100.0))
             .min_width(Length::Pct(0.0)),
-    )
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the compact notice lifts its rimmed frame with the card surface's own shadow token"
-)]
-pub fn compact_notice(theme: &ArtisanTheme, content: Element) -> Element {
-    rimmed(theme, Space::S8, content).style(
-        Style::new()
-            .max_width(Length::Pct(100.0))
-            .shadows(Surface::Card.shadows(theme)),
     )
 }
 
