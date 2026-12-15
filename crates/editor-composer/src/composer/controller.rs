@@ -129,22 +129,14 @@ fn open_draft(
     core: &Core,
     sessions: &mut DraftSessions,
     target: &ComposerTarget,
-) -> (Option<DraftLease>, Option<editor_core::Problem>) {
-    let Some(host) = core.host(target.host()) else {
-        return (None, None);
-    };
-    match sessions.open(
+) -> Option<DraftLease> {
+    let host = core.host(target.host())?;
+    Some(sessions.open(
         host.id.clone(),
         host.instance(),
         target.scope(),
         host.client.clone(),
-    ) {
-        Ok(lease) => (Some(lease), None),
-        Err(full) => {
-            tracing::warn!(host = %full.host, scope = %full.scope, "draft capacity reached; composer disabled");
-            (None, Some(editor_core::Problem::new(full.to_string())))
-        }
-    }
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +204,7 @@ impl Drop for Composer {
 
 impl Composer {
     pub fn new(core: &Core, sessions: &mut DraftSessions, target: ComposerTarget) -> Self {
-        let (session, notice) = open_draft(core, sessions, &target);
+        let session = open_draft(core, sessions, &target);
         let mut editor = Editor::new("", Mode::Prompt);
         editor.set_disabled(
             session
@@ -242,7 +234,7 @@ impl Composer {
             next_file_key: 0,
             file_shake: None,
             parked: Vec::new(),
-            notice,
+            notice: None,
             switch_prompt: None,
             refused: None,
             send_state: SendState::Idle,
@@ -310,20 +302,17 @@ impl Composer {
         self.attachments = core
             .host(self.target.host())
             .map(|host| Attachments::new(host.client.clone()));
-        let (session, notice) = open_draft(core, sessions, &self.target);
-        if notice.is_some()
-            || session
+        let session = open_draft(core, sessions, &self.target);
+        self.editor.borrow_mut().set_disabled(
+            session
                 .as_ref()
-                .is_some_and(|session| session.read(DraftSession::recovering))
-        {
-            self.editor.borrow_mut().set_disabled(true);
-        }
+                .is_none_or(|session| session.read(DraftSession::recovering)),
+        );
         self.shown_epoch = session
             .as_ref()
             .map_or(0, |session| session.read(DraftSession::epoch));
         self.lost_chips.clear();
         self.session = session;
-        self.notice = notice;
     }
 
     fn hand_off_attachments(&mut self) {
