@@ -4,46 +4,55 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Artisan</title>
-    <link rel="stylesheet" href="./options.css" />
+    <link rel="stylesheet" href="./fonts.css" />
+    <link rel="stylesheet" href="../../../crates/editor-settings/src/settings/ui.css" />
+    <link rel="stylesheet" href="./otp.css" />
   </head>
-  <body>
-    <main>
-      <header>
-        <img src="/icons/icon-48.png" alt="" width="32" height="32" />
-        <div>
-          <h1>Artisan</h1>
-          <p class="lede">Lets your Artisan agents use this browser, with your logins, in background tabs.</p>
-        </div>
+  <body class="artisan">
+    <main class="settings">
+      <header class="section-heading">
+        <h1 class="inline">
+          <img src="/icons/icon-48.png" alt="" width="24" height="24" />
+          Artisan
+        </h1>
+        <span id="status-text" class="meta" role="status">Checking…</span>
       </header>
-
-      <section class="card" aria-live="polite">
-        <div class="status">
-          <span id="status-dot" class="dot"></span>
-          <span id="status-text">Checking…</span>
+      <section class="card outlined" aria-labelledby="title">
+        <div class="block">
+          <div class="row">
+            <div class="titled">
+              <h2 id="title">Pair this browser</h2>
+              <p id="status-detail" class="description" aria-live="polite"></p>
+            </div>
+            <button id="unpair" type="button" class="secondary outlined" hidden>Unpair</button>
+          </div>
+          <form id="pair-form" class="stack" hidden>
+            <div class="row">
+              <div class="otp" id="otp">
+                <input id="code" type="text" aria-label="Pairing code" aria-describedby="status-detail code-hint"
+                  autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required />
+              </div>
+              <button id="connect" type="submit" class="horizon outlined" disabled>Connect</button>
+            </div>
+            <p id="code-hint" class="description" role="alert" hidden></p>
+          </form>
+          <p id="problem" class="description danger" role="alert" hidden></p>
         </div>
-        <p id="status-detail" class="detail"></p>
-        <button id="unpair" type="button" class="quiet" hidden>Unpair this browser</button>
+        <details class="block" id="forge">
+          <summary class="description">Forge address</summary>
+          <form id="address-form" class="stack">
+            <div class="row">
+              <div class="well outlined grow">
+                <input id="address" type="text" aria-label="Forge address" aria-describedby="address-detail"
+                  autocomplete="off" spellcheck="false" required />
+              </div>
+              <button type="submit" class="secondary outlined">Save</button>
+            </div>
+            <p id="address-detail" class="description"></p>
+          </form>
+        </details>
       </section>
-
-      <section id="pair-section" class="card">
-        <h2>Pair with Artisan</h2>
-        <p class="detail">Open the Artisan Editor → Settings → Extensions → Browser → <strong>Pair a browser</strong>, then enter the code it shows.</p>
-        <form id="pair-form">
-          <label>Pairing code<input id="code" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH" required /></label>
-          <label>Name this browser<input id="name" autocomplete="off" spellcheck="false" required /></label>
-          <button type="submit" class="primary">Connect</button>
-        </form>
-        <p id="pair-problem" class="problem" hidden></p>
-      </section>
-
-      <details class="card">
-        <summary>Advanced</summary>
-        <form id="address-form">
-          <label>Forge address<input id="address" autocomplete="off" spellcheck="false" required /></label>
-          <button type="submit">Save</button>
-        </form>
-        <p class="detail">The Editor shows the address next to the code when it isn't the usual one.</p>
-      </details>
+      <p id="access" class="description">Pairing lets Artisan agents use your logins and open background tabs grouped by thread.</p>
     </main>
     <script type="module" src="./options.ts"></script>
   </body>

@@ -39,7 +39,6 @@ import { release_every_tab } from "../tabs/lifecycle.ts";
 import {
   Pairing,
   Settings,
-  default_browser_name,
   drop_pending_pair,
   hold_pending_pair,
   load_settings,
@@ -263,7 +262,6 @@ const pair_with = (socket: Socket, address: string, request: PairRequest, replac
     const key_of_code = yield* Effect.mapError(code_key(request.code), crypto_lost);
     const offered = yield* Effect.mapError(transcript("artisan-browser/2 pair", [share.public_key, device.identity]), crypto_lost);
     const code_proof = yield* Effect.mapError(mac(key_of_code, offered), crypto_lost);
-    const name = request.name.trim() || default_browser_name();
     yield* socket.send(
       encode_outbound(
         Pair.make({
@@ -271,7 +269,6 @@ const pair_with = (socket: Socket, address: string, request: PairRequest, replac
           share: encode(share.public_key),
           identity: encode(device.identity),
           code_proof,
-          name,
           product: product(),
           ...Option.match(replaces, { onNone: () => ({}), onSome: (browser) => ({ replaces: browser }) }),
         }),
@@ -295,7 +292,7 @@ const pair_with = (socket: Socket, address: string, request: PairRequest, replac
       Effect.mapError((error) => lost(`the extension couldn't take back the tabs of its previous pairing (${error.message})`)),
     );
     yield* keep_device(paired.browser, device).pipe(
-      Effect.zipRight(save_pairing(new Pairing({ browser: paired.browser, forge: paired.forge }), name, address)),
+      Effect.zipRight(save_pairing(new Pairing({ browser: paired.browser, forge: paired.forge }), address)),
       Effect.mapError((error) =>
         lost(
           `Forge paired this browser but the extension couldn't save its key (${error.message}); remove it in the Artisan Editor and pair again`,

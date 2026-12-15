@@ -7,6 +7,7 @@ import { Effect, Either } from "effect";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { Pair, Unpair } from "../../src/connection/messages.ts";
 import {
   type Bytes,
   Device,
@@ -283,12 +284,28 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   await options.click("summary");
   await options.fill("#address", `127.0.0.1:${forge.port}`);
   await options.click("#address-form button");
-  await options.fill("#code", "abcd-efgh");
-  await options.fill("#name", "Test Chromium");
+  await options.locator("#address").waitFor({ state: "hidden" });
+  await options.evaluate(() => chrome.storage.local.set({ name: "Old custom name" }));
+  await options.fill("#code", "abcd-efg0");
+  expect(await options.isDisabled("#connect")).toBe(true);
+  await options.press("#code", "Backspace");
+  expect(await options.inputValue("#code")).toBe("ABCDEFG");
+  expect(await options.isDisabled("#connect")).toBe(true);
+  await options.press("#code", "x");
+  await options.press("#code", "ArrowLeft");
+  await options.press("#code", "H");
+  expect(await options.inputValue("#code")).toBe("ABCDEFGH");
+  await options.fill("#code", "ZZ");
+  await options.evaluate(() => {
+    const clipboard_data = new DataTransfer();
+    clipboard_data.setData("text/plain", "abcd-efgh");
+    document.querySelector("#code")?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard_data, cancelable: true }));
+  });
+  expect(await options.inputValue("#code")).toBe("ABCDEFGH");
   await options.click("#pair-form button");
 
   const tricked = await forge.next((frame) => frame["type"] === "pair");
-  expect(tricked).toMatchObject({ name: "Test Chromium", protocol: 2 });
+  expect(tricked).toMatchObject({ name: "", protocol: 2 });
   expect(tricked["code"]).toBeUndefined();
   expect(tricked["replaces"]).toBeUndefined();
   expect(forge.origins.at(-1)).toMatch(/^chrome-extension:\/\//);
@@ -303,6 +320,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
     polling: 100,
   });
 
+  expect(await options.evaluate(() => chrome.storage.local.get("name"))).toEqual({});
   const site = `http://127.0.0.1:${port_of(pages)}`;
   const opened = await forge.call({
     op: "navigate",
@@ -506,6 +524,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   });
   expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBe("brw_test");
   forge.refuse = false;
+  await options.click("summary");
   await options.click("#address-form button");
   await forge.next((frame) => frame["type"] === "prove");
   await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
@@ -515,11 +534,11 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
 
   const address = `127.0.0.1:${forge.port}`;
   await options.evaluate(
-    (address) => chrome.runtime.sendMessage({ _tag: "Pair", code: "wxyz-2345", name: "Test Chromium", address }),
-    address,
+    (request) => chrome.runtime.sendMessage(request),
+    { ...Pair.make({ code: "wxyz-2345", address }), name: "Test Chromium" },
   );
   const repair = await forge.next((frame) => frame["type"] === "pair");
-  expect(repair["replaces"]).toBe("brw_test");
+  expect(repair).toMatchObject({ replaces: "brw_test", name: "" });
   await forge.answer_pair(repair, "WXYZ2345", "brw_fresh", true);
   await expect
     .poll(async () => options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"]), { timeout: within_ms })
@@ -529,10 +548,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   expect(context.pages().some((page) => page.url() === `${site}/form.html?peek`)).toBe(true);
 
   forge.drop_pairs = true;
-  await options.evaluate(
-    (address) => chrome.runtime.sendMessage({ _tag: "Pair", code: "kmnp-qrst", name: "Test Chromium", address }),
-    address,
-  );
+  await options.evaluate((request) => chrome.runtime.sendMessage(request), Pair.make({ code: "kmnp-qrst", address }));
   await forge.next((frame) => frame["type"] === "pair");
   await forge.next((frame) => frame["type"] === "pair");
   await forge.next((frame) => frame["type"] === "pair");
@@ -545,6 +561,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   await forge.next((frame) => frame["type"] === "hello");
   await saw_status("Update the Artisan extension.");
   forge.outdated = false;
+  await options.click("summary");
   await options.click("#address-form button");
   await forge.next((frame) => frame["type"] === "prove");
   await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
@@ -566,7 +583,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   });
   const live = forge.socket!;
   const kicked = new Promise<void>((done) => live.once("close", () => done()));
-  const unpaired = await options.evaluate(() => chrome.runtime.sendMessage({ _tag: "Unpair" }));
+  const unpaired = await options.evaluate((request) => chrome.runtime.sendMessage(request), Unpair.make({}));
   expect(unpaired["_tag"]).toBe("Rejected");
   await kicked;
   expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBeUndefined();
